@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreVideo
 import Testing
 @testable import CaptureKit
 
@@ -194,5 +195,66 @@ struct CaptureMagnifierTests {
             provider: provider, decode: nil,
             shouldInterpolate: false, intent: .defaultIntent
         ))
+    }
+
+    @Test("CaptureMagnifierSampler matches CaptureMagnifier.samplePixel across sRGB, premultiplied alpha, and Display P3")
+    func sessionSamplerParity() throws {
+        // 1. sRGB + premultiplied alpha
+        let srgbImage = try makeImage(width: 2, height: 2, pixels: [
+            255, 0, 0, 255, 100, 50, 0, 128,
+            0, 0, 0, 0, 30, 41, 59, 255,
+        ])
+        let srgbSampler = CaptureMagnifierSampler(image: srgbImage)
+        for y in 0..<2 {
+            for x in 0..<2 {
+                #expect(srgbSampler.samplePixel(x: x, y: y) == CaptureMagnifier.samplePixel(in: srgbImage, x: x, y: y))
+            }
+        }
+        #expect(srgbSampler.samplePixel(x: -1, y: 0) == nil)
+        #expect(srgbSampler.samplePixel(x: 2, y: 0) == nil)
+
+        // 2. Display P3 wide-gamut sweep (64 colors) matches CoreGraphics conversion within ±1 LSB
+        let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        var p3Pixels: [UInt8] = []
+        p3Pixels.reserveCapacity(64 * 4)
+        let steps: [UInt8] = [0, 85, 170, 255]
+        for r in steps {
+            for g in steps {
+                for b in steps {
+                    p3Pixels.append(contentsOf: [r, g, b, 255])
+                }
+            }
+        }
+        let p3Image = try makeImage(width: 8, height: 8, pixels: p3Pixels, colorSpace: p3)
+        let p3Sampler = CaptureMagnifierSampler(image: p3Image)
+        for y in 0..<8 {
+            for x in 0..<8 {
+                let expected = try #require(CaptureMagnifier.samplePixel(in: p3Image, x: x, y: y))
+                let actual = try #require(p3Sampler.samplePixel(x: x, y: y))
+                #expect(abs(actual.r - expected.r) <= 1)
+                #expect(abs(actual.g - expected.g) <= 1)
+                #expect(abs(actual.b - expected.b) <= 1)
+            }
+        }
+
+        // 3. Direct CVPixelBuffer (32BGRA) sampling
+        var pb: CVPixelBuffer?
+        let status = CVPixelBufferCreate(kCFAllocatorDefault, 2, 1, kCVPixelFormatType_32BGRA, nil, &pb)
+        #expect(status == kCVReturnSuccess)
+        let buffer = try #require(pb)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let base = try #require(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
+        // Pixel 0: #1E293B -> B=59, G=41, R=30, A=255
+        base[0] = 59; base[1] = 41; base[2] = 30; base[3] = 255
+        // Pixel 1: premultiplied half-alpha (R=100, G=50, B=0, A=128)
+        base[4] = 0; base[5] = 50; base[6] = 100; base[7] = 128
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+
+        let pbSampler = try #require(CaptureMagnifierSampler(pixelBuffer: buffer))
+        #expect(pbSampler.samplePixel(x: 0, y: 0)?.formatted(as: .hex) == "#1E293B")
+        let half = try #require(pbSampler.sample(x: 1, y: 0))
+        #expect(abs(half.r - 199) <= 1)
+        #expect(abs(half.g - 100) <= 1)
+        #expect(half.b == 0)
     }
 }

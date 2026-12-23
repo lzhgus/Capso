@@ -1,6 +1,7 @@
 // Packages/CaptureKit/Sources/CaptureKit/Scrolling/ScrollStitcher.swift
 import Accelerate
 import CoreGraphics
+import CoreVideo
 import Foundation
 
 public enum StitchResult: Sendable {
@@ -55,6 +56,9 @@ public final class ScrollStitcher: @unchecked Sendable {
     private var footerHeight = 0
     private var colorSpace: CGColorSpace = CGColorSpaceCreateDeviceRGB()
     private var lastFrame: CGImage?
+    private var footerBytes: UnsafeMutableRawPointer?
+    private var footerCapacityRows = 0
+    private var hasRawFooterBytes = false
     private var _totalHeight = 0
 
     // Incremental downscaled preview buffer (bounded to maxPreviewWidth × maxPreviewHeight).
@@ -113,6 +117,7 @@ public final class ScrollStitcher: @unchecked Sendable {
     deinit {
         free(bodyBytes)
         free(previewBytes)
+        free(footerBytes)
     }
 
     /// Incrementally maintained downscaled preview image (<= 560×2400 px),
@@ -138,17 +143,31 @@ public final class ScrollStitcher: @unchecked Sendable {
         guard totalPreviewHeight > 0 else { return nil }
 
         if previewFooterHeight > 0 {
-            guard let footer = croppedFooter(),
-                  ensurePreviewCapacityLocked(rows: previewBodyHeight + previewFooterHeight),
-                  let previewBase = previewBytes,
-                  draw(
-                      footer,
-                      into: previewBase.advanced(by: previewBodyHeight * previewBytesPerRow),
-                      width: previewWidth,
-                      bytesPerRow: previewBytesPerRow,
-                      height: previewFooterHeight,
-                      interpolation: .low
-                  ) else { return nil }
+            guard ensurePreviewCapacityLocked(rows: previewBodyHeight + previewFooterHeight),
+                  let previewBase = previewBytes else { return nil }
+            let previewFooterDst = previewBase.advanced(by: previewBodyHeight * previewBytesPerRow)
+            if hasRawFooterBytes, let footerBase = footerBytes {
+                guard scaleBGRA(
+                    src: footerBase,
+                    srcWidth: width,
+                    srcHeight: footerHeight,
+                    srcBytesPerRow: bytesPerRow,
+                    dst: previewFooterDst,
+                    dstWidth: previewWidth,
+                    dstHeight: previewFooterHeight,
+                    dstBytesPerRow: previewBytesPerRow
+                ) else { return nil }
+            } else {
+                guard let footer = croppedFooter(),
+                      draw(
+                          footer,
+                          into: previewFooterDst,
+                          width: previewWidth,
+                          bytesPerRow: previewBytesPerRow,
+                          height: previewFooterHeight,
+                          interpolation: .low
+                      ) else { return nil }
+            }
         }
 
         guard let previewBase = previewBytes else { return nil }
@@ -170,13 +189,20 @@ public final class ScrollStitcher: @unchecked Sendable {
             }
 
             if footerHeight > 0 {
-                guard let footer = croppedFooter() else { return nil }
                 let (neededRows, overflow) = bodyHeight.addingReportingOverflow(footerHeight)
                 guard !overflow,
                       ensureCapacityLocked(rows: neededRows),
-                      let base = bodyBytes,
-                      draw(footer, into: base.advanced(by: bodyHeight * bytesPerRow), height: footerHeight) else {
+                      let base = bodyBytes else {
                     return nil
+                }
+                let dst = base.advanced(by: bodyHeight * bytesPerRow)
+                if hasRawFooterBytes, let footerBase = footerBytes {
+                    memcpy(dst, footerBase, footerHeight * bytesPerRow)
+                } else {
+                    guard let footer = croppedFooter(),
+                          draw(footer, into: dst, height: footerHeight) else {
+                        return nil
+                    }
                 }
             }
 
@@ -228,6 +254,10 @@ public final class ScrollStitcher: @unchecked Sendable {
             bodyBytes = nil
             capacityRows = 0
             lastFrame = nil
+            free(footerBytes)
+            footerBytes = nil
+            footerCapacityRows = 0
+            hasRawFooterBytes = false
             isFinished = true
 
             return CGImage(
@@ -252,16 +282,116 @@ public final class ScrollStitcher: @unchecked Sendable {
         }
     }
 
+    /// Zero-copy initial frame ingestion directly from a 32BGRA `CVPixelBuffer`
+    /// without allocating an intermediate `CGImage`.
+    public func setInitialFrame(_ pixelBuffer: CVPixelBuffer, colorSpace: CGColorSpace? = nil) {
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else { return }
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return }
+        let pbWidth = CVPixelBufferGetWidth(pixelBuffer)
+        let pbHeight = CVPixelBufferGetHeight(pixelBuffer)
+        let pbBPR = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        let resolvedColorSpace = Self.resolveColorSpace(for: pixelBuffer, override: colorSpace)
+        lock.withLock {
+            setInitialRawBGRALocked(
+                srcBase: base,
+                width: pbWidth,
+                height: pbHeight,
+                srcBytesPerRow: pbBPR,
+                colorSpace: resolvedColorSpace
+            )
+        }
+    }
+
     /// Excludes the bottom `height` rows of every frame from the stitched body.
     func setFooterHeight(_ height: Int) {
         lock.withLock {
-            guard bodyBytes != nil, height > 0, height < bodyHeight else { return }
+            guard let base = bodyBytes, height > 0, height < bodyHeight else { return }
             footerHeight = height
             bodyHeight -= height
             _totalHeight = bodyHeight + footerHeight
 
+            // Preserve the initial frame's bottom footer rows from `bodyBytes` before
+            // subsequent stitches overwrite them (keeps the CVPixelBuffer path 100% CGImage-free).
+            if ensureFooterCapacityLocked(rows: height), let dst = footerBytes {
+                memcpy(dst, base.advanced(by: bodyHeight * bytesPerRow), height * bytesPerRow)
+                hasRawFooterBytes = true
+            } else {
+                hasRawFooterBytes = false
+            }
+
             previewBodyHeight = min(previewBodyHeight, scaledPreviewRows(for: bodyHeight))
             cachedPreviewImage = nil
+        }
+    }
+
+    /// Zero-copy stitch directly from a 32BGRA `CVPixelBuffer`, avoiding any
+    /// intermediate `CGImage` allocation or `CGContext` draw.
+    public func stitch(newFrame pixelBuffer: CVPixelBuffer, detectedOffset: Int) -> StitchResult {
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+            return .alignmentFailed
+        }
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else {
+            return .alignmentFailed
+        }
+        let pbWidth = CVPixelBufferGetWidth(pixelBuffer)
+        let pbHeight = CVPixelBufferGetHeight(pixelBuffer)
+        let pbBPR = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        return lock.withLock {
+            let resolvedColorSpace: CGColorSpace = (bodyBytes != nil)
+                ? colorSpace
+                : Self.resolveColorSpace(for: pixelBuffer, override: nil)
+            return stitchRawBGRALocked(
+                srcBase: base,
+                frameWidth: pbWidth,
+                frameHeight: pbHeight,
+                srcBytesPerRow: pbBPR,
+                colorSpace: resolvedColorSpace,
+                detectedOffset: detectedOffset
+            )
+        }
+    }
+
+    /// Internal fast path for stitching from an already-locked 32BGRA raw pointer.
+    internal func stitchRawBGRA(
+        baseAddress: UnsafeRawPointer,
+        width frameWidth: Int,
+        height frameHeight: Int,
+        bytesPerRow srcBytesPerRow: Int,
+        colorSpace: CGColorSpace? = nil,
+        detectedOffset: Int
+    ) -> StitchResult {
+        lock.withLock {
+            stitchRawBGRALocked(
+                srcBase: baseAddress,
+                frameWidth: frameWidth,
+                frameHeight: frameHeight,
+                srcBytesPerRow: srcBytesPerRow,
+                colorSpace: colorSpace ?? self.colorSpace,
+                detectedOffset: detectedOffset
+            )
+        }
+    }
+
+    /// Internal fast path for setting initial frame from an already-locked 32BGRA raw pointer.
+    internal func setInitialRawBGRA(
+        baseAddress: UnsafeRawPointer,
+        width frameWidth: Int,
+        height frameHeight: Int,
+        bytesPerRow srcBytesPerRow: Int,
+        colorSpace: CGColorSpace? = nil
+    ) {
+        lock.withLock {
+            setInitialRawBGRALocked(
+                srcBase: baseAddress,
+                width: frameWidth,
+                height: frameHeight,
+                srcBytesPerRow: srcBytesPerRow,
+                colorSpace: colorSpace ?? CGColorSpaceCreateDeviceRGB()
+            )
         }
     }
 
@@ -307,6 +437,7 @@ public final class ScrollStitcher: @unchecked Sendable {
             let previousBodyHeight = bodyHeight
             bodyHeight += detectedOffset
             lastFrame = newFrame
+            hasRawFooterBytes = false
             _totalHeight = bodyHeight + footerHeight
 
             appendPreviewStripLocked(
@@ -316,6 +447,232 @@ public final class ScrollStitcher: @unchecked Sendable {
             )
             return .stitched(yOffset: detectedOffset)
         }
+    }
+
+    private func stitchRawBGRALocked(
+        srcBase: UnsafeRawPointer,
+        frameWidth: Int,
+        frameHeight: Int,
+        srcBytesPerRow: Int,
+        colorSpace: CGColorSpace,
+        detectedOffset: Int
+    ) -> StitchResult {
+        guard !isFinished else { return .alignmentFailed }
+        guard bodyBytes != nil else {
+            setInitialRawBGRALocked(
+                srcBase: srcBase,
+                width: frameWidth,
+                height: frameHeight,
+                srcBytesPerRow: srcBytesPerRow,
+                colorSpace: colorSpace
+            )
+            return bodyBytes != nil ? .stitched(yOffset: 0) : .limitReached
+        }
+        guard detectedOffset > 0 else { return detectedOffset < 0 ? .reversedScroll : .noChange }
+        guard frameWidth == width, srcBytesPerRow >= bytesPerRow else { return .alignmentFailed }
+
+        let contentBottom = frameHeight - footerHeight
+        guard detectedOffset < contentBottom else {
+            return .alignmentFailed
+        }
+
+        let (bodyPlusOffset, o1) = bodyHeight.addingReportingOverflow(detectedOffset)
+        let (projectedTotal, o2) = bodyPlusOffset.addingReportingOverflow(footerHeight)
+        guard !o1, !o2, projectedTotal <= _effectiveMaxHeight else {
+            return .limitReached
+        }
+
+        guard ensureCapacityLocked(rows: projectedTotal),
+              let base = bodyBytes else {
+            return .limitReached
+        }
+
+        let sourceTopRow = contentBottom - detectedOffset
+        let dst = base.advanced(by: bodyHeight * bytesPerRow)
+        Self.copyPackedBGRARows(
+            srcBase: srcBase,
+            srcBytesPerRow: srcBytesPerRow,
+            sourceTopRow: sourceTopRow,
+            rowCount: detectedOffset,
+            dst: dst,
+            dstBytesPerRow: bytesPerRow
+        )
+
+        if footerHeight > 0, ensureFooterCapacityLocked(rows: footerHeight), let footerDst = footerBytes {
+            Self.copyPackedBGRARows(
+                srcBase: srcBase,
+                srcBytesPerRow: srcBytesPerRow,
+                sourceTopRow: frameHeight - footerHeight,
+                rowCount: footerHeight,
+                dst: footerDst,
+                dstBytesPerRow: bytesPerRow
+            )
+            hasRawFooterBytes = true
+        }
+
+        let previousBodyHeight = bodyHeight
+        bodyHeight += detectedOffset
+        lastFrame = nil
+        _totalHeight = bodyHeight + footerHeight
+
+        appendPreviewStripLocked(
+            sourceBodyRows: dst,
+            sourceRowCount: detectedOffset,
+            previousBodyHeight: previousBodyHeight
+        )
+        return .stitched(yOffset: detectedOffset)
+    }
+
+    private func setInitialRawBGRALocked(
+        srcBase: UnsafeRawPointer,
+        width frameWidth: Int,
+        height frameHeight: Int,
+        srcBytesPerRow: Int,
+        colorSpace resolvedColorSpace: CGColorSpace
+    ) {
+        free(bodyBytes)
+        bodyBytes = nil
+        capacityRows = 0
+        isFinished = false
+
+        free(previewBytes)
+        previewBytes = nil
+        previewCapacityRows = 0
+        cachedPreviewImage = nil
+        hasRawFooterBytes = false
+
+        let (bpr, bprOverflow) = frameWidth.multipliedReportingOverflow(by: 4)
+        let effectiveMax = bprOverflow ? 0 : Self.computeEffectiveMaxRows(
+            width: frameWidth,
+            bytesPerRow: bpr,
+            maxHeight: maxHeight,
+            maxPixels: maxPixels,
+            maxBitmapBytes: maxBitmapBytes
+        )
+        _effectiveMaxHeight = effectiveMax
+
+        guard frameWidth > 0, frameHeight > 0, !bprOverflow, srcBytesPerRow >= bpr,
+              effectiveMax > 0, frameHeight <= effectiveMax else {
+            width = 0
+            bytesPerRow = 0
+            bodyHeight = 0
+            footerHeight = 0
+            lastFrame = nil
+            _totalHeight = 0
+            previewWidth = 0
+            previewBytesPerRow = 0
+            previewBodyHeight = 0
+            previewScale = 1.0
+            return
+        }
+
+        width = frameWidth
+        bytesPerRow = bpr
+        colorSpace = resolvedColorSpace.model == .rgb ? resolvedColorSpace : CGColorSpaceCreateDeviceRGB()
+        footerHeight = 0
+        bodyHeight = frameHeight
+        lastFrame = nil
+        _totalHeight = frameHeight
+
+        let doubledInitial = frameHeight.multipliedReportingOverflow(by: 2).overflow
+            ? effectiveMax
+            : frameHeight * 2
+        let initialRows = min(effectiveMax, max(frameHeight, doubledInitial, min(effectiveMax, 1024)))
+        guard ensureCapacityLocked(rows: initialRows), let base = bodyBytes else {
+            bodyHeight = 0
+            _totalHeight = 0
+            previewWidth = 0
+            previewBytesPerRow = 0
+            previewBodyHeight = 0
+            previewScale = 1.0
+            return
+        }
+
+        Self.copyPackedBGRARows(
+            srcBase: srcBase,
+            srcBytesPerRow: srcBytesPerRow,
+            sourceTopRow: 0,
+            rowCount: frameHeight,
+            dst: base,
+            dstBytesPerRow: bytesPerRow
+        )
+
+        previewScale = min(
+            1.0,
+            min(
+                Double(Self.maxPreviewWidth) / Double(width),
+                Double(Self.maxPreviewHeight) / Double(frameHeight)
+            )
+        )
+        previewWidth = min(Self.maxPreviewWidth, max(1, Int((Double(width) * previewScale).rounded())))
+        previewBytesPerRow = previewWidth * 4
+        let initialPreviewHeight = min(Self.maxPreviewHeight, scaledPreviewRows(for: frameHeight))
+        let initialPreviewCapacity = min(Self.maxPreviewHeight, max(initialPreviewHeight * 2, 512))
+        if ensurePreviewCapacityLocked(rows: initialPreviewCapacity), let previewBase = previewBytes {
+            if scaleBGRA(
+                src: base, srcWidth: width, srcHeight: frameHeight, srcBytesPerRow: bytesPerRow,
+                dst: previewBase, dstWidth: previewWidth, dstHeight: initialPreviewHeight, dstBytesPerRow: previewBytesPerRow
+            ) {
+                previewBodyHeight = initialPreviewHeight
+            } else {
+                previewBodyHeight = 0
+            }
+        } else {
+            previewBodyHeight = 0
+        }
+    }
+
+    @inline(__always)
+    private static func copyPackedBGRARows(
+        srcBase: UnsafeRawPointer,
+        srcBytesPerRow: Int,
+        sourceTopRow: Int,
+        rowCount: Int,
+        dst: UnsafeMutableRawPointer,
+        dstBytesPerRow: Int
+    ) {
+        let srcStart = srcBase.advanced(by: sourceTopRow * srcBytesPerRow)
+        if srcBytesPerRow == dstBytesPerRow {
+            memcpy(dst, srcStart, rowCount * dstBytesPerRow)
+        } else {
+            for r in 0..<rowCount {
+                memcpy(
+                    dst.advanced(by: r * dstBytesPerRow),
+                    srcStart.advanced(by: r * srcBytesPerRow),
+                    dstBytesPerRow
+                )
+            }
+        }
+    }
+
+    private static func resolveColorSpace(
+        for pixelBuffer: CVPixelBuffer,
+        override: CGColorSpace?
+    ) -> CGColorSpace {
+        if let override, override.model == .rgb {
+            return override
+        }
+        if let attachment = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferCGColorSpaceKey, nil),
+           CFGetTypeID(attachment) == CGColorSpace.typeID {
+            let cs = attachment as! CGColorSpace
+            if cs.model == .rgb {
+                return cs
+            }
+        }
+        return CGColorSpaceCreateDeviceRGB()
+    }
+
+    private func ensureFooterCapacityLocked(rows requiredRows: Int) -> Bool {
+        guard requiredRows > 0, bytesPerRow > 0 else { return false }
+        if footerBytes != nil, footerCapacityRows >= requiredRows {
+            return true
+        }
+        let (byteCount, overflow) = requiredRows.multipliedReportingOverflow(by: bytesPerRow)
+        guard !overflow, byteCount > 0 else { return false }
+        guard let resized = realloc(footerBytes, byteCount) else { return false }
+        footerBytes = resized
+        footerCapacityRows = requiredRows
+        return true
     }
 
     private func setInitialFrameLocked(_ frame: CGImage) {
@@ -328,6 +685,7 @@ public final class ScrollStitcher: @unchecked Sendable {
         previewBytes = nil
         previewCapacityRows = 0
         cachedPreviewImage = nil
+        hasRawFooterBytes = false
 
         let (bpr, bprOverflow) = frame.width.multipliedReportingOverflow(by: 4)
         let effectiveMax = bprOverflow ? 0 : Self.computeEffectiveMaxRows(

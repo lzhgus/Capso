@@ -1,6 +1,8 @@
 // Packages/CaptureKit/Sources/CaptureKit/Scrolling/ScrollCaptureController.swift
 import Accelerate
 import CoreGraphics
+import CoreMedia
+import CoreVideo
 import Foundation
 import os
 import Synchronization
@@ -54,12 +56,18 @@ public final class ScrollCaptureController: @unchecked Sendable {
     private enum StopRequest { case finish, discard }
     private let stopRequest = Mutex<StopRequest?>(nil)
     private let frameProvider: (@Sendable () async -> CGImage?)?
+    private let pixelBufferStreamProvider: (@Sendable () async -> (any PixelBufferStreamSource)?)?
+    private let activeStreamMailbox = OSAllocatedUnfairLock<StreamFrameMailbox?>(initialState: nil)
     private var frameCount = 0
 
-    /// A/B frame model. `shotA` is the last frame that was stitched.
+    /// A/B frame model. `shotA` is the last frame that was stitched (polling path).
     private var shotA: CGImage?
     private var shotAData: CFData?
     private var shotACropped: CGImage?
+    /// Owned reusable packed BGRA reference buffer for the zero-copy `CVPixelBuffer` stream path.
+    private var shotARaw: RawBGRAFrame?
+    /// Cached 32-column strips for `shotARaw` once `fixedRegions` is locked.
+    private var shotAStrips: SampledFrameStrips?
     private var fixedRegions: FixedRegions?
 
     /// Cached ScreenCaptureKit objects (created once, reused)
@@ -67,6 +75,7 @@ public final class ScrollCaptureController: @unchecked Sendable {
 
     public var currentPreviewImage: CGImage? { stitcher.previewImage }
     internal var lockedFixedRegionsForTesting: FixedRegions? { fixedRegions }
+    internal private(set) var didFallbackToPollingForTesting = false
 
     public init(config: ScrollCaptureConfig, frameProvider: (@Sendable () async -> CGImage?)? = nil) {
         self.config = config
@@ -76,6 +85,22 @@ public final class ScrollCaptureController: @unchecked Sendable {
             maxBitmapBytes: config.maxBitmapBytes
         )
         self.frameProvider = frameProvider
+        self.pixelBufferStreamProvider = nil
+    }
+
+    internal init(
+        config: ScrollCaptureConfig,
+        pixelBufferStreamProvider: (@Sendable () async -> (any PixelBufferStreamSource)?)?,
+        fallbackFrameProvider: (@Sendable () async -> CGImage?)? = nil
+    ) {
+        self.config = config
+        self.stitcher = ScrollStitcher(
+            maxHeight: config.maxHeight,
+            maxPixels: config.maxPixels,
+            maxBitmapBytes: config.maxBitmapBytes
+        )
+        self.frameProvider = fallbackFrameProvider
+        self.pixelBufferStreamProvider = pixelBufferStreamProvider
     }
 
     @discardableResult
@@ -93,10 +118,14 @@ public final class ScrollCaptureController: @unchecked Sendable {
     /// Finish with the stitched image. Discard always wins if both actions arrive.
     public func stop() {
         stopRequest.withLock { if $0 == nil { $0 = .finish } }
+        let mailbox = activeStreamMailbox.withLock { $0 }
+        mailbox?.signalStop()
     }
 
     public func cancel() {
         stopRequest.withLock { $0 = .discard }
+        let mailbox = activeStreamMailbox.withLock { $0 }
+        mailbox?.signalStop()
     }
 
     private var isStopped: Bool { Task.isCancelled || stopRequest.withLock { $0 != nil } }
@@ -104,25 +133,284 @@ public final class ScrollCaptureController: @unchecked Sendable {
 
     // MARK: - Capture Loop
 
+    private enum StreamingLoopOutcome {
+        case completed
+        case fallbackToPolling
+    }
+
     private func runCaptureLoop(
         onProgress: @escaping @Sendable (ScrollCaptureProgress) -> Void
     ) async -> CGImage? {
-        // Capture initial frame
-        guard !isDiscarded, let firstFrame = await captureFrame(), !isDiscarded else { return nil }
-        stitcher.setInitialFrame(firstFrame)
-        guard stitcher.totalHeight > 0 else { return nil }
-        shotA = firstFrame
-        shotAData = firstFrame.dataProvider?.data
+        // When a custom CGImage frameProvider is injected without a stream provider,
+        // stay on the deterministic polling path (used by mock/unit tests).
+        let shouldAttemptStream = (pixelBufferStreamProvider != nil) || (frameProvider == nil)
+        if shouldAttemptStream, !isStopped {
+            if let stream = await startPixelBufferStream() {
+                activeStreamMailbox.withLock { $0 = stream.mailbox }
+                defer {
+                    activeStreamMailbox.withLock {
+                        if $0 === stream.mailbox { $0 = nil }
+                    }
+                }
+                let outcome = await runStreamingLoop(stream: stream, onProgress: onProgress)
+                await stream.stop()
+                switch outcome {
+                case .completed:
+                    return isDiscarded ? nil : stitcher.finish()
+                case .fallbackToPolling:
+                    didFallbackToPollingForTesting = true
+                    bridgeRawReferenceToPollingIfNeeded()
+                }
+            } else {
+                didFallbackToPollingForTesting = true
+            }
+        }
+
+        return await runPollingLoop(onProgress: onProgress)
+    }
+
+    private func runStreamingLoop(
+        stream: any PixelBufferStreamSource,
+        onProgress: @escaping @Sendable (ScrollCaptureProgress) -> Void
+    ) async -> StreamingLoopOutcome {
+        while !isStopped {
+            let effectiveMaxHeight = stitcher.effectiveMaxHeight
+            if frameCount > 0, stitcher.totalHeight >= effectiveMaxHeight {
+                return .completed
+            }
+
+            let event = await stream.nextEvent()
+            guard !isStopped else { return .completed }
+
+            switch event {
+            case .stopped:
+                return .completed
+            case .streamEnded(let hadError):
+                return (hadError && !isStopped) ? .fallbackToPolling : .completed
+            case .frame(let pixelBuffer):
+                let step = processStreamingPixelBuffer(pixelBuffer)
+                switch step {
+                case .progress(let progress):
+                    onProgress(progress)
+                    if stitcher.totalHeight >= stitcher.effectiveMaxHeight {
+                        return .completed
+                    }
+                case .limitReached:
+                    return .completed
+                case .noChange:
+                    break
+                case .unsupportedFormat:
+                    return .fallbackToPolling
+                }
+            }
+        }
+        return .completed
+    }
+
+    private enum StreamStepResult {
+        case noChange
+        case progress(ScrollCaptureProgress)
+        case limitReached
+        case unsupportedFormat
+    }
+
+    private func processStreamingPixelBuffer(_ pixelBuffer: CVPixelBuffer) -> StreamStepResult {
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+            return .unsupportedFormat
+        }
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+        guard let rawBase = CVPixelBufferGetBaseAddress(pixelBuffer) else {
+            return .noChange
+        }
+        let pbBase = rawBase.assumingMemoryBound(to: UInt8.self)
+        let pbWidth = CVPixelBufferGetWidth(pixelBuffer)
+        let pbHeight = CVPixelBufferGetHeight(pixelBuffer)
+        let pbBPR = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        guard pbWidth > 0, pbHeight > 0, pbBPR >= pbWidth * 4 else { return .noChange }
+
+        if frameCount == 0 {
+            let pbColorSpace = Self.resolveColorSpace(for: pixelBuffer)
+            stitcher.setInitialRawBGRA(
+                baseAddress: rawBase,
+                width: pbWidth,
+                height: pbHeight,
+                bytesPerRow: pbBPR,
+                colorSpace: pbColorSpace
+            )
+            guard stitcher.totalHeight > 0 else { return .limitReached }
+            let rawFrame = RawBGRAFrame(
+                width: pbWidth,
+                height: pbHeight,
+                colorSpace: pbColorSpace
+            )
+            rawFrame.update(from: pbBase, width: pbWidth, height: pbHeight, srcBytesPerRow: pbBPR, colorSpace: pbColorSpace)
+            shotARaw = rawFrame
+            shotAStrips = nil
+            frameCount = 1
+            return .progress(ScrollCaptureProgress(
+                currentHeight: stitcher.totalHeight,
+                maxHeight: stitcher.effectiveMaxHeight,
+                frameCount: frameCount,
+                previewImage: stitcher.previewImage
+            ))
+        }
+
+        guard let shotARaw,
+              shotARaw.width == pbWidth,
+              shotARaw.height == pbHeight else {
+            return .noChange
+        }
+
+        // Fast identical-frame skip directly on locked IOSurface memory (zero CGImage).
+        if shotARaw.isIdentical(to: pbBase, width: pbWidth, height: pbHeight, srcBytesPerRow: pbBPR) {
+            return .noChange
+        }
+
+        let candidateRegions: FixedRegions
+        if let locked = fixedRegions {
+            candidateRegions = locked
+        } else {
+            let detected = shotARaw.pixels.withUnsafeBufferPointer { bufA in
+                HeaderDetector.detectFixedRegions(
+                    ptr1: bufA.baseAddress!,
+                    bpr1: shotARaw.bytesPerRow,
+                    ptr2: pbBase,
+                    bpr2: pbBPR,
+                    width: pbWidth,
+                    height: pbHeight,
+                    bpp: 4
+                )
+            }
+            candidateRegions = FixedRegions(header: detected.header, footer: detected.footer)
+        }
+
+        guard let area = candidateRegions.scrollingArea(width: pbWidth, height: pbHeight) else {
+            return .noChange
+        }
+
+        let rowStart = Int(area.minY)
+        let areaHeight = Int(area.height)
+        guard pbWidth >= 16, areaHeight >= 16, rowStart >= 0, rowStart + areaHeight <= pbHeight else {
+            return .noChange
+        }
+
+        let cols = Self.sampledColumnIndices(width: pbWidth)
+        let stripsA: SampledFrameStrips
+        if fixedRegions != nil, let cachedStrips = shotAStrips, cachedStrips.height == areaHeight {
+            stripsA = cachedStrips
+        } else {
+            stripsA = shotARaw.pixels.withUnsafeBufferPointer { bufA in
+                Self.extractStrips(
+                    ptr: bufA.baseAddress!,
+                    bytesPerRow: shotARaw.bytesPerRow,
+                    rowStart: rowStart,
+                    height: areaHeight,
+                    cols: cols,
+                    channelOffsets: (2, 1, 0)
+                )
+            }
+            if fixedRegions != nil {
+                shotAStrips = stripsA
+            }
+        }
+
+        let stripsB = Self.extractStrips(
+            ptr: pbBase,
+            bytesPerRow: pbBPR,
+            rowStart: rowStart,
+            height: areaHeight,
+            cols: cols,
+            channelOffsets: (2, 1, 0)
+        )
+
+        let offset: Int?
+        if let fast = Self.matchStrips(earlier: stripsA, later: stripsB) {
+            offset = fast
+        } else if let croppedA = shotARaw.makeCroppedCGImage(rowStart: rowStart, rowCount: areaHeight),
+                  let croppedB = Self.makeCroppedBGRACGImage(
+                      ptr: pbBase,
+                      width: pbWidth,
+                      bytesPerRow: pbBPR,
+                      rowStart: rowStart,
+                      rowCount: areaHeight,
+                      colorSpace: shotARaw.colorSpace
+                  ) {
+            offset = Self.visionVerticalOffset(croppedEarlier: croppedA, croppedLater: croppedB)
+        } else {
+            offset = nil
+        }
+
+        guard let offset, offset >= 3 else { return .noChange }
+
+        if fixedRegions == nil {
+            let effectiveFooter = (candidateRegions.footer > 0 && candidateRegions.footer < pbHeight)
+                ? candidateRegions.footer
+                : 0
+            guard offset < pbHeight - effectiveFooter else { return .noChange }
+            fixedRegions = candidateRegions
+            stitcher.setFooterHeight(candidateRegions.footer)
+            shotAStrips = nil
+        }
+
+        switch stitcher.stitchRawBGRA(
+            baseAddress: rawBase,
+            width: pbWidth,
+            height: pbHeight,
+            bytesPerRow: pbBPR,
+            colorSpace: shotARaw.colorSpace,
+            detectedOffset: offset
+        ) {
+        case .stitched:
+            shotARaw.update(from: pbBase, width: pbWidth, height: pbHeight, srcBytesPerRow: pbBPR, colorSpace: shotARaw.colorSpace)
+            shotAStrips = (fixedRegions != nil) ? stripsB : nil
+            frameCount += 1
+            return .progress(ScrollCaptureProgress(
+                currentHeight: stitcher.totalHeight,
+                maxHeight: stitcher.effectiveMaxHeight,
+                frameCount: frameCount,
+                previewImage: stitcher.previewImage
+            ))
+        case .limitReached:
+            return .limitReached
+        case .noChange, .reversedScroll, .alignmentFailed:
+            return .noChange
+        }
+    }
+
+    /// Converts the last stitched raw BGRA reference frame into `shotA`/`shotAData`
+    /// if a live `SCStream` drops mid-session and we continue via polling fallback.
+    private func bridgeRawReferenceToPollingIfNeeded() {
+        guard shotA == nil, let raw = shotARaw,
+              let image = raw.makeCroppedCGImage(rowStart: 0, rowCount: raw.height) else { return }
+        shotA = image
+        shotAData = image.dataProvider?.data
         shotACropped = nil
-        frameCount = 1
+    }
+
+    private func runPollingLoop(
+        onProgress: @escaping @Sendable (ScrollCaptureProgress) -> Void
+    ) async -> CGImage? {
+        if frameCount == 0 {
+            // Capture initial frame
+            guard !isDiscarded, let firstFrame = await captureFrame(), !isDiscarded else { return nil }
+            stitcher.setInitialFrame(firstFrame)
+            guard stitcher.totalHeight > 0 else { return nil }
+            shotA = firstFrame
+            shotAData = firstFrame.dataProvider?.data
+            shotACropped = nil
+            frameCount = 1
+
+            onProgress(ScrollCaptureProgress(
+                currentHeight: stitcher.totalHeight,
+                maxHeight: stitcher.effectiveMaxHeight,
+                frameCount: frameCount,
+                previewImage: stitcher.previewImage
+            ))
+        }
 
         let effectiveMaxHeight = stitcher.effectiveMaxHeight
-        onProgress(ScrollCaptureProgress(
-            currentHeight: stitcher.totalHeight,
-            maxHeight: effectiveMaxHeight,
-            frameCount: frameCount,
-            previewImage: stitcher.previewImage
-        ))
 
         // A pause in scrolling keeps the capture open.
         captureLoop: while !isStopped {
@@ -221,50 +509,67 @@ public final class ScrollCaptureController: @unchecked Sendable {
         return isDiscarded ? nil : stitcher.finish()
     }
 
-    // MARK: - Frame Capture
+    // MARK: - Live SCStream & Polling Frame Capture
+
+    private func resolveCaptureFilterAndConfig() async throws -> (filter: SCContentFilter, configuration: SCStreamConfiguration)? {
+        if let cachedCapture {
+            return cachedCapture
+        }
+        let content = try await SCShareableContent.excludingDesktopWindows(
+            false, onScreenWindowsOnly: false
+        )
+        guard let display = content.displays.first(where: {
+            $0.displayID == config.displayID
+        }) else {
+            return nil
+        }
+
+        let excludedBundleIDs: Set<String> = [
+            "com.apple.dock",
+            "com.apple.controlcenter",
+            "com.apple.notificationcenterui",
+            "com.apple.Spotlight",
+        ]
+        // The user can show a preview window after the first capture.
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let excludedApps = content.applications.filter {
+            $0.processID == pid || excludedBundleIDs.contains($0.bundleIdentifier)
+        }
+        let filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
+        let streamConfig = SCStreamConfiguration()
+        streamConfig.captureResolution = .best
+        streamConfig.showsCursor = false
+        streamConfig.sourceRect = config.captureRect
+        let scale = CGFloat(filter.pointPixelScale)
+        streamConfig.width = max(1, Int((config.captureRect.width * scale).rounded()))
+        streamConfig.height = max(1, Int((config.captureRect.height * scale).rounded()))
+
+        if excludedApps.contains(where: { $0.processID == pid }) {
+            cachedCapture = (filter, streamConfig)
+        }
+        return (filter, streamConfig)
+    }
+
+    private func startPixelBufferStream() async -> (any PixelBufferStreamSource)? {
+        if let pixelBufferStreamProvider {
+            return await pixelBufferStreamProvider()
+        }
+        do {
+            guard let (filter, baseConfig) = try await resolveCaptureFilterAndConfig() else {
+                return nil
+            }
+            return try await LiveScrollStream.start(filter: filter, baseConfiguration: baseConfig)
+        } catch {
+            return nil
+        }
+    }
 
     private func captureFrame() async -> CGImage? {
         if let frameProvider { return await frameProvider() }
         do {
-            let filter: SCContentFilter
-            let streamConfig: SCStreamConfiguration
-            if let cachedCapture {
-                (filter, streamConfig) = cachedCapture
-            } else {
-                let content = try await SCShareableContent.excludingDesktopWindows(
-                    false, onScreenWindowsOnly: false
-                )
-                guard let display = content.displays.first(where: {
-                    $0.displayID == config.displayID
-                }) else {
-                    return nil
-                }
-
-                let excludedBundleIDs: Set<String> = [
-                    "com.apple.dock",
-                    "com.apple.controlcenter",
-                    "com.apple.notificationcenterui",
-                    "com.apple.Spotlight",
-                ]
-                // The user can show a preview window after the first capture.
-                let pid = ProcessInfo.processInfo.processIdentifier
-                let excludedApps = content.applications.filter {
-                    $0.processID == pid || excludedBundleIDs.contains($0.bundleIdentifier)
-                }
-                filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
-                streamConfig = SCStreamConfiguration()
-                streamConfig.captureResolution = .best
-                streamConfig.showsCursor = false
-                streamConfig.sourceRect = config.captureRect
-                let scale = CGFloat(filter.pointPixelScale)
-                streamConfig.width = Int(config.captureRect.width * scale)
-                streamConfig.height = Int(config.captureRect.height * scale)
-
-                if excludedApps.contains(where: { $0.processID == pid }) {
-                    cachedCapture = (filter, streamConfig)
-                }
+            guard let (filter, streamConfig) = try await resolveCaptureFilterAndConfig() else {
+                return nil
             }
-
             return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: streamConfig)
         } catch {
             return nil
@@ -294,9 +599,13 @@ public final class ScrollCaptureController: @unchecked Sendable {
         }
 
         func scrollingArea(in frame: CGImage) -> CGRect? {
+            scrollingArea(width: frame.width, height: frame.height)
+        }
+
+        func scrollingArea(width: Int, height: Int) -> CGRect? {
             let rect = CGRect(
                 x: 0, y: header,
-                width: frame.width, height: frame.height - header - footer
+                width: width, height: height - header - footer
             )
             return rect.height > 0 ? rect : nil
         }
@@ -819,6 +1128,126 @@ public final class ScrollCaptureController: @unchecked Sendable {
         return bestDy
     }
 
+    /// Zero-copy vertical scroll registration directly on two 32BGRA `CVPixelBuffer`s,
+    /// avoiding `CGImage` allocation on the common FFT + SIMD16 matching path.
+    public static func verticalOffset(
+        earlier: CVPixelBuffer,
+        later: CVPixelBuffer,
+        area: CGRect? = nil
+    ) -> Int? {
+        guard CVPixelBufferGetPixelFormatType(earlier) == kCVPixelFormatType_32BGRA,
+              CVPixelBufferGetPixelFormatType(later) == kCVPixelFormatType_32BGRA else {
+            return nil
+        }
+        CVPixelBufferLockBaseAddress(earlier, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(earlier, .readOnly) }
+        CVPixelBufferLockBaseAddress(later, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(later, .readOnly) }
+
+        let widthA = CVPixelBufferGetWidth(earlier)
+        let heightA = CVPixelBufferGetHeight(earlier)
+        let widthB = CVPixelBufferGetWidth(later)
+        let heightB = CVPixelBufferGetHeight(later)
+        guard widthA == widthB, heightA == heightB, widthA >= 16, heightA >= 16,
+              let ptrA = CVPixelBufferGetBaseAddress(earlier)?.assumingMemoryBound(to: UInt8.self),
+              let ptrB = CVPixelBufferGetBaseAddress(later)?.assumingMemoryBound(to: UInt8.self) else {
+            return nil
+        }
+
+        let bprA = CVPixelBufferGetBytesPerRow(earlier)
+        let bprB = CVPixelBufferGetBytesPerRow(later)
+        let rowStart = area.map { Int($0.minY) } ?? 0
+        let height = area.map { Int($0.height) } ?? heightA
+        guard rowStart >= 0, height >= 16, rowStart + height <= heightA else { return nil }
+
+        let cols = sampledColumnIndices(width: widthA)
+        let stripsA = extractStrips(
+            ptr: ptrA,
+            bytesPerRow: bprA,
+            rowStart: rowStart,
+            height: height,
+            cols: cols,
+            channelOffsets: (2, 1, 0)
+        )
+        let stripsB = extractStrips(
+            ptr: ptrB,
+            bytesPerRow: bprB,
+            rowStart: rowStart,
+            height: height,
+            cols: cols,
+            channelOffsets: (2, 1, 0)
+        )
+        if let fast = matchStrips(earlier: stripsA, later: stripsB) {
+            return fast
+        }
+        // Rare low-confidence fallback to Vision on cropped CGImages.
+        let csA = resolveColorSpace(for: earlier)
+        let csB = resolveColorSpace(for: later)
+        guard let croppedA = makeCroppedBGRACGImage(
+            ptr: ptrA, width: widthA, bytesPerRow: bprA,
+            rowStart: rowStart, rowCount: height, colorSpace: csA
+        ),
+        let croppedB = makeCroppedBGRACGImage(
+            ptr: ptrB, width: widthB, bytesPerRow: bprB,
+            rowStart: rowStart, rowCount: height, colorSpace: csB
+        ) else {
+            return nil
+        }
+        return visionVerticalOffset(croppedEarlier: croppedA, croppedLater: croppedB)
+    }
+
+    private static func resolveColorSpace(for pixelBuffer: CVPixelBuffer) -> CGColorSpace {
+        if let attachment = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferCGColorSpaceKey, nil),
+           CFGetTypeID(attachment) == CGColorSpace.typeID {
+            let cs = attachment as! CGColorSpace
+            if cs.model == .rgb {
+                return cs
+            }
+        }
+        return CGColorSpaceCreateDeviceRGB()
+    }
+
+    private static func makeCroppedBGRACGImage(
+        ptr: UnsafePointer<UInt8>,
+        width: Int,
+        bytesPerRow: Int,
+        rowStart: Int,
+        rowCount: Int,
+        colorSpace: CGColorSpace
+    ) -> CGImage? {
+        guard width > 0, rowCount > 0 else { return nil }
+        let packedBPR = width * 4
+        var packed = Data(count: rowCount * packedBPR)
+        packed.withUnsafeMutableBytes { dstRaw in
+            let dst = dstRaw.baseAddress!
+            let src = ptr.advanced(by: rowStart * bytesPerRow)
+            if bytesPerRow == packedBPR {
+                memcpy(dst, src, rowCount * packedBPR)
+            } else {
+                for r in 0..<rowCount {
+                    memcpy(dst.advanced(by: r * packedBPR), src.advanced(by: r * bytesPerRow), packedBPR)
+                }
+            }
+        }
+        guard let provider = CGDataProvider(data: packed as CFData) else { return nil }
+        let bitmapInfo = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        )
+        return CGImage(
+            width: width,
+            height: rowCount,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: packedBPR,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )
+    }
+
     /// How many pixel rows `later` is scrolled down relative to `earlier`
     /// (negative when scrolled up), measured inside pre-cropped scrolling areas.
     static func verticalOffset(croppedEarlier a: CGImage, croppedLater b: CGImage) -> Int? {
@@ -842,5 +1271,276 @@ public final class ScrollCaptureController: @unchecked Sendable {
             return nil
         }
         return Int(observation.alignmentTransform.ty.rounded())
+    }
+}
+
+// MARK: - Live SCStream Support & Bounded Coalescing Mailbox
+
+extension ScrollCaptureController {
+    internal enum StreamEvent: @unchecked Sendable {
+        case frame(CVPixelBuffer)
+        case streamEnded(hadError: Bool)
+        case stopped
+    }
+
+    /// Single-slot bounded latest-frame mailbox providing drop-while-busy backpressure
+    /// and zero-polling wakeup between the `SCStreamOutput` queue and the capture task.
+    internal final class StreamFrameMailbox: @unchecked Sendable {
+        private struct PixelBufferBox: @unchecked Sendable {
+            let buffer: CVPixelBuffer
+        }
+
+        private struct State: @unchecked Sendable {
+            var latestFrame: PixelBufferBox?
+            var droppedFrameCount = 0
+            var isStopped = false
+            var endedWithError: Bool?
+            var waiter: CheckedContinuation<StreamEvent, Never>?
+        }
+
+        private let state = OSAllocatedUnfairLock<State>(initialState: State())
+
+        internal var droppedFrameCount: Int {
+            state.withLock { $0.droppedFrameCount }
+        }
+
+        internal func deliver(_ pixelBuffer: CVPixelBuffer) {
+            let box = PixelBufferBox(buffer: pixelBuffer)
+            let waiterToResume: CheckedContinuation<StreamEvent, Never>? = state.withLock { s in
+                guard !s.isStopped, s.endedWithError == nil else { return nil }
+                if let waiter = s.waiter {
+                    s.waiter = nil
+                    return waiter
+                }
+                if s.latestFrame != nil {
+                    s.droppedFrameCount &+= 1
+                }
+                s.latestFrame = box
+                return nil
+            }
+            waiterToResume?.resume(returning: .frame(box.buffer))
+        }
+
+        internal func markStreamEnded(hadError: Bool) {
+            let waiterToResume: CheckedContinuation<StreamEvent, Never>? = state.withLock { s in
+                guard !s.isStopped, s.endedWithError == nil else { return nil }
+                s.endedWithError = hadError
+                s.latestFrame = nil
+                let waiter = s.waiter
+                s.waiter = nil
+                return waiter
+            }
+            waiterToResume?.resume(returning: .streamEnded(hadError: hadError))
+        }
+
+        internal func signalStop() {
+            let waiterToResume: CheckedContinuation<StreamEvent, Never>? = state.withLock { s in
+                s.isStopped = true
+                s.latestFrame = nil
+                let waiter = s.waiter
+                s.waiter = nil
+                return waiter
+            }
+            waiterToResume?.resume(returning: .stopped)
+        }
+
+        internal func nextEvent() async -> StreamEvent {
+            if Task.isCancelled {
+                signalStop()
+                return .stopped
+            }
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let immediate: StreamEvent? = state.withLock { s in
+                        if s.isStopped {
+                            return .stopped
+                        }
+                        if let box = s.latestFrame {
+                            s.latestFrame = nil
+                            return .frame(box.buffer)
+                        }
+                        if let hadError = s.endedWithError {
+                            return .streamEnded(hadError: hadError)
+                        }
+                        s.waiter = continuation
+                        return nil
+                    }
+                    if let immediate {
+                        continuation.resume(returning: immediate)
+                    }
+                }
+            } onCancel: {
+                self.signalStop()
+            }
+        }
+    }
+
+    internal protocol PixelBufferStreamSource: AnyObject, Sendable {
+        var mailbox: StreamFrameMailbox { get }
+        func nextEvent() async -> StreamEvent
+        func stop() async
+    }
+
+    /// Owned reusable tightly-packed 32BGRA reference buffer for the last stitched frame.
+    /// Avoids retaining ScreenCaptureKit IOSurfaces across idle pauses while enabling
+    /// zero-CGImage comparison, header detection, and strip extraction.
+    private final class RawBGRAFrame {
+        var width: Int
+        var height: Int
+        var bytesPerRow: Int
+        var pixels: [UInt8]
+        var colorSpace: CGColorSpace
+
+        init(width: Int, height: Int, colorSpace: CGColorSpace) {
+            self.width = width
+            self.height = height
+            self.bytesPerRow = width * 4
+            self.pixels = [UInt8](repeating: 0, count: height * width * 4)
+            self.colorSpace = colorSpace
+        }
+
+        func update(
+            from srcBase: UnsafePointer<UInt8>,
+            width: Int,
+            height: Int,
+            srcBytesPerRow: Int,
+            colorSpace: CGColorSpace
+        ) {
+            let needed = height * width * 4
+            if pixels.count != needed {
+                pixels = [UInt8](repeating: 0, count: needed)
+            }
+            self.width = width
+            self.height = height
+            self.bytesPerRow = width * 4
+            self.colorSpace = colorSpace
+            let dstBPR = self.bytesPerRow
+            pixels.withUnsafeMutableBufferPointer { dstBuf in
+                let dst = dstBuf.baseAddress!
+                if srcBytesPerRow == dstBPR {
+                    memcpy(dst, srcBase, needed)
+                } else {
+                    for r in 0..<height {
+                        memcpy(dst.advanced(by: r * dstBPR), srcBase.advanced(by: r * srcBytesPerRow), dstBPR)
+                    }
+                }
+            }
+        }
+
+        func isIdentical(
+            to srcBase: UnsafePointer<UInt8>,
+            width: Int,
+            height: Int,
+            srcBytesPerRow: Int
+        ) -> Bool {
+            guard self.width == width, self.height == height else { return false }
+            let rowBytes = bytesPerRow
+            return pixels.withUnsafeBufferPointer { bufA in
+                let ptrA = bufA.baseAddress!
+                // Probe 16 evenly spaced rows first to reject scrolling frames in ~2µs.
+                let probeCount = min(16, height)
+                if probeCount > 0 {
+                    let step = max(1, height / probeCount)
+                    var r = step / 2
+                    while r < height {
+                        if memcmp(ptrA.advanced(by: r * rowBytes), srcBase.advanced(by: r * srcBytesPerRow), rowBytes) != 0 {
+                            return false
+                        }
+                        r += step
+                    }
+                }
+                if srcBytesPerRow == rowBytes {
+                    return memcmp(ptrA, srcBase, height * rowBytes) == 0
+                }
+                for r in 0..<height {
+                    if memcmp(ptrA.advanced(by: r * rowBytes), srcBase.advanced(by: r * srcBytesPerRow), rowBytes) != 0 {
+                        return false
+                    }
+                }
+                return true
+            }
+        }
+
+        func makeCroppedCGImage(rowStart: Int, rowCount: Int) -> CGImage? {
+            guard rowStart >= 0, rowCount > 0, rowStart + rowCount <= height else { return nil }
+            return pixels.withUnsafeBufferPointer { buf in
+                ScrollCaptureController.makeCroppedBGRACGImage(
+                    ptr: buf.baseAddress!,
+                    width: width,
+                    bytesPerRow: bytesPerRow,
+                    rowStart: rowStart,
+                    rowCount: rowCount,
+                    colorSpace: colorSpace
+                )
+            }
+        }
+    }
+
+    /// Live `SCStream` output wrapper delivering IOSurface-backed `CVPixelBuffer`s at up to 60 Hz.
+    private final class LiveScrollStream: NSObject, SCStreamOutput, SCStreamDelegate, PixelBufferStreamSource, @unchecked Sendable {
+        let mailbox = StreamFrameMailbox()
+        private let outputQueue = DispatchQueue(label: "com.capso.scrollcapture.stream", qos: .userInitiated)
+        private var stream: SCStream?
+        private let stopLock = OSAllocatedUnfairLock<Bool>(initialState: false)
+
+        static func start(
+            filter: SCContentFilter,
+            baseConfiguration: SCStreamConfiguration
+        ) async throws -> LiveScrollStream {
+            let streamConfig = SCStreamConfiguration()
+            streamConfig.captureResolution = baseConfiguration.captureResolution
+            streamConfig.showsCursor = baseConfiguration.showsCursor
+            streamConfig.sourceRect = baseConfiguration.sourceRect
+            streamConfig.width = baseConfiguration.width
+            streamConfig.height = baseConfiguration.height
+            streamConfig.pixelFormat = kCVPixelFormatType_32BGRA
+            streamConfig.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+            streamConfig.queueDepth = 3
+
+            let live = LiveScrollStream()
+            let scStream = SCStream(filter: filter, configuration: streamConfig, delegate: live)
+            live.stream = scStream
+            try scStream.addStreamOutput(live, type: .screen, sampleHandlerQueue: live.outputQueue)
+            do {
+                try await scStream.startCapture()
+            } catch {
+                live.mailbox.signalStop()
+                live.stream = nil
+                throw error
+            }
+            return live
+        }
+
+        func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+            guard type == .screen else { return }
+            if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+               let statusRaw = attachments.first?[.status] as? Int,
+               let status = SCFrameStatus(rawValue: statusRaw),
+               status != .complete {
+                return
+            }
+            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            mailbox.deliver(pixelBuffer)
+        }
+
+        func stream(_ stream: SCStream, didStopWithError error: Error) {
+            mailbox.markStreamEnded(hadError: true)
+        }
+
+        func nextEvent() async -> StreamEvent {
+            await mailbox.nextEvent()
+        }
+
+        func stop() async {
+            mailbox.signalStop()
+            let shouldStop = stopLock.withLock { stopped -> Bool in
+                if stopped { return false }
+                stopped = true
+                return true
+            }
+            guard shouldStop, let scStream = stream else { return }
+            stream = nil
+            try? await scStream.stopCapture()
+        }
     }
 }

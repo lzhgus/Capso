@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreVideo
 import Foundation
 import Synchronization
 import Testing
@@ -281,5 +282,267 @@ struct ScrollCapturePipelineTests {
             }
         }
         return makeImage(pixels, height: height)
+    }
+
+    private func pixelBufferFrame(scrolledTo scroll: Int, localAnimationAtRow animationRow: Int? = nil) throws -> CVPixelBuffer {
+        let height = header + viewport + footer
+        var pb: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+            &pb
+        )
+        #expect(status == kCVReturnSuccess)
+        let buffer = try #require(pb)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let base = try #require(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
+        let bpr = CVPixelBufferGetBytesPerRow(buffer)
+        for row in 0..<height {
+            let rowPtr = base.advanced(by: row * bpr)
+            for col in 0..<width {
+                let color: (UInt8, UInt8, UInt8)
+                if let animRow = animationRow, (animRow..<(animRow + 16)).contains(row), (120..<140).contains(col) {
+                    color = (10, 220, 10)
+                } else if row < header {
+                    color = (30, 60, 200)
+                } else if row >= header + viewport {
+                    color = (200, 40, 40)
+                } else if col >= width - scrollbar {
+                    let thumbTop = header + scroll * viewport / pageHeight
+                    color = (thumbTop..<thumbTop + 80).contains(row) ? (90, 90, 90) : (240, 240, 240)
+                } else {
+                    let p = ((scroll + row - header) * width + col) * 4
+                    color = (page[p], page[p + 1], page[p + 2])
+                }
+                let px = rowPtr.advanced(by: col * 4)
+                px[0] = color.2 // B
+                px[1] = color.1 // G
+                px[2] = color.0 // R
+                px[3] = 255     // A
+            }
+        }
+        return buffer
+    }
+
+    private final class MockPixelBufferStream: ScrollCaptureController.PixelBufferStreamSource, @unchecked Sendable {
+        let mailbox = ScrollCaptureController.StreamFrameMailbox()
+        let stopped = Mutex(false)
+
+        func nextEvent() async -> ScrollCaptureController.StreamEvent {
+            await mailbox.nextEvent()
+        }
+
+        func stop() async {
+            stopped.withLock { $0 = true }
+            mailbox.signalStop()
+        }
+    }
+
+    @Test("Zero-copy CVPixelBuffer verticalOffset and ScrollStitcher match real page pixels")
+    func pixelBufferDirectMatchAndStitch() throws {
+        let positions = [0, 130, 260, 200, 390, 520, 700]
+        let pb0 = try pixelBufferFrame(scrolledTo: positions[0])
+        let pb1 = try pixelBufferFrame(scrolledTo: positions[1])
+
+        let detected = HeaderDetector.detectFixedRegions(frame1: pb0, frame2: pb1)
+        #expect(detected.header == header)
+        #expect(detected.footer == footer)
+
+        let area = CGRect(x: 0, y: header, width: width, height: viewport)
+        #expect(ScrollCaptureController.verticalOffset(earlier: pb0, later: pb1, area: area) == 130)
+        #expect(ScrollCaptureController.verticalOffset(earlier: pb1, later: pb0, area: area) == -130)
+
+        let stitcher = ScrollStitcher()
+        stitcher.setInitialFrame(pb0)
+        stitcher.setFooterHeight(footer)
+
+        var prevPB = pb0
+        var lastPos = positions[0]
+        for pos in positions.dropFirst() {
+            let nextPB = try pixelBufferFrame(scrolledTo: pos)
+            guard let offset = ScrollCaptureController.verticalOffset(earlier: prevPB, later: nextPB, area: area),
+                  offset >= 3,
+                  case .stitched = stitcher.stitch(newFrame: nextPB, detectedOffset: offset) else {
+                continue
+            }
+            prevPB = nextPB
+            lastPos = pos
+        }
+
+        #expect(lastPos == positions.last)
+        #expect(stitcher.previewImage != nil)
+        let result = try #require(stitcher.finish())
+        let expectedBodyRows = lastPos + viewport
+        #expect(result.height == header + expectedBodyRows + footer)
+
+        let rows = rgbRows(result, columns: width - scrollbar)
+        let first = rgbRows(frame(scrolledTo: 0), columns: width - scrollbar)
+        #expect(Array(rows[0..<header]) == Array(first[0..<header]))
+        #expect(Array(rows[(rows.count - footer)...]) == Array(first[(first.count - footer)...]))
+
+        let pageRows = (0..<expectedBodyRows).map { row in
+            (0..<(width - scrollbar)).flatMap { col -> [UInt8] in
+                let i = (row * width + col) * 4
+                return [page[i], page[i + 1], page[i + 2]]
+            }
+        }
+        #expect(Array(rows[header..<(header + expectedBodyRows)]) == pageRows)
+    }
+
+    @Test("Live streaming CVPixelBuffer pipeline stitches accurately and ignores identical and animated frames")
+    func streamingPipelineEndToEnd() async throws {
+        let pb0 = try pixelBufferFrame(scrolledTo: 0)
+        let pbStaticDup = try pixelBufferFrame(scrolledTo: 0)
+        let pbAnim = try pixelBufferFrame(scrolledTo: 0, localAnimationAtRow: header + 200)
+        let pb1 = try pixelBufferFrame(scrolledTo: 130)
+        let pb2 = try pixelBufferFrame(scrolledTo: 260)
+        let pbUp = try pixelBufferFrame(scrolledTo: 180)
+        let pb3 = try pixelBufferFrame(scrolledTo: 390)
+
+        let stream = MockPixelBufferStream()
+        let config = ScrollCaptureConfig(
+            captureRect: CGRect(x: 0, y: 0, width: width, height: header + viewport + footer),
+            displayID: 1
+        )
+        let output = Mutex<CGImage?>(nil)
+        let progressCount = Mutex(0)
+        let controller = ScrollCaptureController(
+            config: config,
+            pixelBufferStreamProvider: { stream },
+            fallbackFrameProvider: nil
+        )
+
+        let worker = controller.start { progress in
+            let c = progressCount.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if c == 4 {
+                controller.stop()
+            }
+        } onComplete: { image in
+            output.withLock { $0 = image }
+        }
+
+        // Feed frames sequentially with short yields so each one is processed cleanly.
+        for pb in [pb0, pbStaticDup, pbAnim, pb1, pb2, pbUp, pb3] {
+            stream.mailbox.deliver(pb)
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(5))
+            worker.cancel()
+        }
+        await worker.value
+        timeout.cancel()
+
+        #expect(!worker.isCancelled)
+        #expect(stream.stopped.withLock { $0 })
+        #expect(!controller.didFallbackToPollingForTesting)
+        #expect(controller.lockedFixedRegionsForTesting == ScrollCaptureController.FixedRegions(header: header, footer: footer))
+
+        let result = try #require(output.withLock { $0 })
+        #expect(result.height == header + viewport + footer + 390)
+
+        let rows = rgbRows(result, columns: width - scrollbar)
+        let first = rgbRows(frame(scrolledTo: 0), columns: width - scrollbar)
+        #expect(Array(rows[0..<header]) == Array(first[0..<header]))
+        #expect(Array(rows[(rows.count - footer)...]) == Array(first[(first.count - footer)...]))
+    }
+
+    @Test("StreamFrameMailbox coalesces bursts with drop-while-busy backpressure and delivers latest frame")
+    func mailboxLatestFrameCoalescing() async throws {
+        let mailbox = ScrollCaptureController.StreamFrameMailbox()
+        let pb0 = try pixelBufferFrame(scrolledTo: 0)
+        let pb1 = try pixelBufferFrame(scrolledTo: 130)
+        let pb2 = try pixelBufferFrame(scrolledTo: 260)
+        let pb3 = try pixelBufferFrame(scrolledTo: 390)
+
+        // Deliver 4 frames while consumer is busy -> first 3 are coalesced/dropped, latest kept.
+        mailbox.deliver(pb0)
+        mailbox.deliver(pb1)
+        mailbox.deliver(pb2)
+        mailbox.deliver(pb3)
+        #expect(mailbox.droppedFrameCount == 3)
+
+        let event = await mailbox.nextEvent()
+        guard case .frame(let delivered) = event else {
+            Issue.record("Expected coalesced .frame event")
+            return
+        }
+        // Delivered frame must be pb3 (offset 0 vs pb3).
+        let area = CGRect(x: 0, y: header, width: width, height: viewport)
+        #expect(ScrollCaptureController.verticalOffset(earlier: delivered, later: pb3, area: area) == 0)
+
+        mailbox.signalStop()
+        let stopEvent = await mailbox.nextEvent()
+        guard case .stopped = stopEvent else {
+            Issue.record("Expected .stopped after signalStop")
+            return
+        }
+    }
+
+    @Test("Stream start failure and mid-session stream error gracefully fall back to polling")
+    func streamFailureFallsBackToPolling() async throws {
+        // Case 1: stream fails to start -> immediate polling fallback
+        let cg0 = frame(scrolledTo: 0)
+        let cg1 = frame(scrolledTo: 130)
+        let config = ScrollCaptureConfig(
+            captureRect: CGRect(x: 0, y: 0, width: cg0.width, height: cg0.height),
+            displayID: 1
+        )
+        let pollFrames1 = Mutex([cg0, cg1])
+        let out1 = Mutex<CGImage?>(nil)
+        let controller1 = ScrollCaptureController(
+            config: config,
+            pixelBufferStreamProvider: { nil },
+            fallbackFrameProvider: { pollFrames1.withLock { $0.isEmpty ? nil : $0.removeFirst() } }
+        )
+        let worker1 = controller1.start { progress in
+            if progress.frameCount == 2 { controller1.stop() }
+        } onComplete: { img in
+            out1.withLock { $0 = img }
+        }
+        let timeout1 = Task { try await Task.sleep(for: .seconds(5)); worker1.cancel() }
+        await worker1.value
+        timeout1.cancel()
+        #expect(!worker1.isCancelled)
+        #expect(controller1.didFallbackToPollingForTesting)
+        #expect(out1.withLock { $0 }?.height == cg0.height + 130)
+
+        // Case 2: stream delivers frame 0 + frame 1 (offset +130), then errors -> polling stitches frame 2 (+130)
+        let pb0 = try pixelBufferFrame(scrolledTo: 0)
+        let pb1 = try pixelBufferFrame(scrolledTo: 130)
+        let cg2 = frame(scrolledTo: 260)
+        let stream2 = MockPixelBufferStream()
+        let pollFrames2 = Mutex([cg2])
+        let out2 = Mutex<CGImage?>(nil)
+        let controller2 = ScrollCaptureController(
+            config: config,
+            pixelBufferStreamProvider: { stream2 },
+            fallbackFrameProvider: { pollFrames2.withLock { $0.isEmpty ? nil : $0.removeFirst() } }
+        )
+        let worker2 = controller2.start { progress in
+            if progress.frameCount == 3 { controller2.stop() }
+        } onComplete: { img in
+            out2.withLock { $0 = img }
+        }
+        stream2.mailbox.deliver(pb0)
+        try await Task.sleep(for: .milliseconds(25))
+        stream2.mailbox.deliver(pb1)
+        try await Task.sleep(for: .milliseconds(25))
+        stream2.mailbox.markStreamEnded(hadError: true)
+
+        let timeout2 = Task { try await Task.sleep(for: .seconds(5)); worker2.cancel() }
+        await worker2.value
+        timeout2.cancel()
+        #expect(!worker2.isCancelled)
+        #expect(controller2.didFallbackToPollingForTesting)
+        #expect(out2.withLock { $0 }?.height == cg0.height + 260)
     }
 }

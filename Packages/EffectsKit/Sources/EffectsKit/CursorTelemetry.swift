@@ -161,9 +161,20 @@ public final class CursorTelemetry: @unchecked Sendable {
 
     static let incrementalSaveInterval: TimeInterval = 5
     private let saveQueue = DispatchQueue(label: "com.capso.cursortelemetry.save", qos: .utility)
+    private let journalIOLock = NSLock()
     private var saveTimer: DispatchSourceTimer?
     /// Counts keystrokes too. -1 forces the next save, even with no events.
     private var lastSavedEventCount = -1
+    /// Incremental append-only journal tracking (synchronized by `stateLock`).
+    private var journalBaseURL: URL?
+    private var flushedEventCount = 0
+    private var flushedKeystrokeCount = 0
+    private var flushedOrigin: TimeInterval = 0
+    private var flushedSkippedShape: CursorShape?
+    private var flushedMaxEventTimestamp: TimeInterval = -Double.infinity
+    private var flushedMaxKeystrokeTimestamp: TimeInterval = -Double.infinity
+    private var needsBaseRewrite = true
+    private var hasWrittenJournalEntries = false
 
     private static let shapeSampleInterval: TimeInterval = 0.05
     /// Mouse events can arrive far more often than the cursor is worth checking.
@@ -431,6 +442,7 @@ public final class CursorTelemetry: @unchecked Sendable {
         stateLock.withLock {
             origin = hostTime
             lastSavedEventCount = -1
+            needsBaseRewrite = true
             guard hasStartSample,
                   let index = events.lastIndex(where: { $0.timestamp < hostTime }) else { return }
             let last = events[index]
@@ -453,6 +465,11 @@ public final class CursorTelemetry: @unchecked Sendable {
             _isPaused = true
             pauseStartUptime = hostTime
             pauses.append((hostTime, nil))
+            // Only force a base rewrite if this pause retroactively invalidates already-flushed events.
+            if hostTime <= flushedMaxEventTimestamp || hostTime <= flushedMaxKeystrokeTimestamp {
+                needsBaseRewrite = true
+                lastSavedEventCount = -1
+            }
             return true
         }
         if didPause {
@@ -471,6 +488,10 @@ public final class CursorTelemetry: @unchecked Sendable {
                 pauses[pauses.count - 1].end = end
                 delta = max(0, end - last.start)
                 accumulatedPauseDuration += delta
+                if last.start <= flushedMaxEventTimestamp || last.start <= flushedMaxKeystrokeTimestamp {
+                    needsBaseRewrite = true
+                    lastSavedEventCount = -1
+                }
             } else if let pausedAt = pauseStartUptime {
                 delta = max(0, hostTime - pausedAt)
                 accumulatedPauseDuration += delta
@@ -527,6 +548,16 @@ public final class CursorTelemetry: @unchecked Sendable {
             lastMoveTimestamp = nil
             lastTapEvents.removeAll()
             lastNSEvents.removeAll()
+            lastSavedEventCount = -1
+            journalBaseURL = nil
+            flushedEventCount = 0
+            flushedKeystrokeCount = 0
+            flushedOrigin = 0
+            flushedSkippedShape = nil
+            flushedMaxEventTimestamp = -Double.infinity
+            flushedMaxKeystrokeTimestamp = -Double.infinity
+            needsBaseRewrite = true
+            hasWrittenJournalEntries = false
             return true
         }
         guard canStart else { return }
@@ -953,12 +984,15 @@ public final class CursorTelemetry: @unchecked Sendable {
     }
 
     /// Stops the event tap and tears down capture resources.
+    /// Compacts any active incremental journal into its canonical `.cursor.json` file
+    /// and removes the `.journal` sidecar before returning.
     public func stop() {
         let (tapTotal, nsTotal) = stateLock.withLock { (receivedEventCount, nsEventCount) }
         Self.debugLog("stop() called; tap_total=\(tapTotal) ns_total=\(nsTotal)")
         teardownResources()
         // Waits for a save in progress, so the file can be removed once this returns.
         saveQueue.sync {}
+        compactActiveJournalIfNeeded()
     }
 
     /// Synchronously stops capture and returns an immutable `Sendable` snapshot
@@ -1039,7 +1073,12 @@ public final class CursorTelemetry: @unchecked Sendable {
         }
     }
 
-    // MARK: - Incremental save
+    // MARK: - Incremental save (O(Δ) append-only crash-recovery journal)
+
+    /// Returns the sidecar journal URL (`<url>.journal`) associated with a telemetry file.
+    public static func journalURL(for url: URL) -> URL {
+        URL(fileURLWithPath: url.path + ".journal")
+    }
 
     func startIncrementalSave(to url: URL, interval: TimeInterval = incrementalSaveInterval) {
         let timer = DispatchSource.makeTimerSource(queue: saveQueue)
@@ -1060,24 +1099,217 @@ public final class CursorTelemetry: @unchecked Sendable {
     }
 
     /// Returns whether there was anything new to save.
+    ///
+    /// On the initial save (or after a structural change such as `alignOrigin` or a
+    /// retroactive pause), writes a canonical `.cursor.json` base file atomically.
+    /// All subsequent periodic ticks append strictly the new delta records (`O(Δevents)`)
+    /// to `<url>.journal` via POSIX `open(O_APPEND)` + a single batched `write`.
     @discardableResult
     func saveIfChanged(to url: URL) -> Bool {
-        let changed = stateLock.withLock {
-            let count = events.count + keystrokes.count
-            defer { lastSavedEventCount = count }
-            return count != lastSavedEventCount
+        journalIOLock.withLock {
+            saveIfChangedLocked(to: url)
         }
-        guard changed else { return false }
-        do {
-            try CursorTelemetryCodec.encode(exportData()).write(to: url, options: .atomic)
-            return true
-        } catch {
-            stateLock.withLock { lastSavedEventCount = -1 }
+    }
+
+    private func saveIfChangedLocked(to url: URL) -> Bool {
+        enum SavePlan {
+            case unchanged
+            case rewriteBase(
+                events: [CursorEvent],
+                keystrokes: [KeystrokeEvent],
+                pauses: [(start: TimeInterval, end: TimeInterval?)],
+                origin: TimeInterval
+            )
+            case appendDelta(
+                deltaEvents: [CursorEvent],
+                deltaKeystrokes: [KeystrokeEvent],
+                newEventEnd: Int,
+                newKeystrokeEnd: Int,
+                pauses: [(start: TimeInterval, end: TimeInterval?)],
+                origin: TimeInterval,
+                initialSkippedShape: CursorShape?
+            )
+        }
+
+        let plan: SavePlan = stateLock.withLock {
+            if needsBaseRewrite || journalBaseURL != url {
+                return .rewriteBase(
+                    events: events,
+                    keystrokes: keystrokes,
+                    pauses: pauses,
+                    origin: origin
+                )
+            }
+
+            guard events.count != flushedEventCount || keystrokes.count != flushedKeystrokeCount else {
+                return .unchanged
+            }
+
+            let deltaEvents = events.count > flushedEventCount
+                ? Array(events[flushedEventCount..<events.count])
+                : []
+            let deltaKeystrokes = keystrokes.count > flushedKeystrokeCount
+                ? Array(keystrokes[flushedKeystrokeCount..<keystrokes.count])
+                : []
+            return .appendDelta(
+                deltaEvents: deltaEvents,
+                deltaKeystrokes: deltaKeystrokes,
+                newEventEnd: events.count,
+                newKeystrokeEnd: keystrokes.count,
+                pauses: pauses,
+                origin: origin,
+                initialSkippedShape: flushedSkippedShape
+            )
+        }
+
+        switch plan {
+        case .unchanged:
             return false
+
+        case .rewriteBase(let snapEvents, let snapKeystrokes, let snapPauses, let snapOrigin):
+            let built = Self.buildExportResult(
+                recordingRect: recordingRect,
+                events: snapEvents,
+                keystrokes: snapKeystrokes,
+                pauses: snapPauses,
+                origin: snapOrigin,
+                initialSkippedShape: nil
+            )
+            do {
+                let encoded = try CursorTelemetryCodec.encode(built.data)
+                try encoded.write(to: url, options: .atomic)
+                try? FileManager.default.removeItem(at: Self.journalURL(for: url))
+                stateLock.withLock {
+                    journalBaseURL = url
+                    let concurrentOriginChange = (origin != snapOrigin)
+                    let concurrentRetroactivePause = pauses.count > snapPauses.count
+                        && pauses[snapPauses.count...].contains {
+                            $0.start <= built.maxRawEventTimestamp || $0.start <= built.maxRawKeystrokeTimestamp
+                        }
+                    if !concurrentOriginChange && !concurrentRetroactivePause {
+                        flushedEventCount = snapEvents.count
+                        flushedKeystrokeCount = snapKeystrokes.count
+                        flushedOrigin = snapOrigin
+                        flushedSkippedShape = built.trailingSkippedShape
+                        flushedMaxEventTimestamp = built.maxRawEventTimestamp
+                        flushedMaxKeystrokeTimestamp = built.maxRawKeystrokeTimestamp
+                        needsBaseRewrite = false
+                        hasWrittenJournalEntries = false
+                        lastSavedEventCount = snapEvents.count + snapKeystrokes.count
+                    } else {
+                        needsBaseRewrite = true
+                        lastSavedEventCount = -1
+                    }
+                }
+                return true
+            } catch {
+                stateLock.withLock {
+                    needsBaseRewrite = true
+                    lastSavedEventCount = -1
+                }
+                return false
+            }
+
+        case .appendDelta(
+            let deltaEvents,
+            let deltaKeystrokes,
+            let newEventEnd,
+            let newKeystrokeEnd,
+            let snapPauses,
+            let snapOrigin,
+            let initialSkippedShape
+        ):
+            let built = Self.buildExportResult(
+                recordingRect: recordingRect,
+                events: deltaEvents,
+                keystrokes: deltaKeystrokes,
+                pauses: snapPauses,
+                origin: snapOrigin,
+                initialSkippedShape: initialSkippedShape
+            )
+            let exportedEvents = built.data.events
+            let exportedKeystrokes = built.data.keystrokes ?? []
+            do {
+                if !exportedEvents.isEmpty || !exportedKeystrokes.isEmpty {
+                    let bytes = try CursorTelemetryCodec.encodeJournalDelta(
+                        events: exportedEvents,
+                        keystrokes: exportedKeystrokes
+                    )
+                    try CursorTelemetryCodec.appendBytes(bytes, to: Self.journalURL(for: url))
+                }
+                stateLock.withLock {
+                    if journalBaseURL == url && !needsBaseRewrite && origin == snapOrigin {
+                        flushedEventCount = newEventEnd
+                        flushedKeystrokeCount = newKeystrokeEnd
+                        flushedSkippedShape = built.trailingSkippedShape
+                        if built.maxRawEventTimestamp > flushedMaxEventTimestamp {
+                            flushedMaxEventTimestamp = built.maxRawEventTimestamp
+                        }
+                        if built.maxRawKeystrokeTimestamp > flushedMaxKeystrokeTimestamp {
+                            flushedMaxKeystrokeTimestamp = built.maxRawKeystrokeTimestamp
+                        }
+                        if !exportedEvents.isEmpty || !exportedKeystrokes.isEmpty {
+                            hasWrittenJournalEntries = true
+                        }
+                        lastSavedEventCount = newEventEnd + newKeystrokeEnd
+                    } else {
+                        needsBaseRewrite = true
+                        lastSavedEventCount = -1
+                    }
+                }
+                return true
+            } catch {
+                stateLock.withLock {
+                    needsBaseRewrite = true
+                    lastSavedEventCount = -1
+                }
+                return false
+            }
+        }
+    }
+
+    private func compactActiveJournalIfNeeded() {
+        journalIOLock.withLock {
+            let compactionTarget: (url: URL, hasDirtyState: Bool)? = stateLock.withLock {
+                guard let url = journalBaseURL else { return nil }
+                let dirty = hasWrittenJournalEntries
+                    || needsBaseRewrite
+                    || events.count != flushedEventCount
+                    || keystrokes.count != flushedKeystrokeCount
+                return (url, dirty)
+            }
+            guard let target = compactionTarget else { return }
+
+            let jURL = Self.journalURL(for: target.url)
+            let journalExists = Darwin.access(jURL.path, F_OK) == 0
+            let baseExists = Darwin.access(target.url.path, F_OK) == 0
+            guard journalExists || (baseExists && target.hasDirtyState) else { return }
+
+            let snapshot = exportData()
+            do {
+                try Self.save(snapshot, to: target.url)
+                stateLock.withLock {
+                    flushedEventCount = events.count
+                    flushedKeystrokeCount = keystrokes.count
+                    flushedOrigin = origin
+                    needsBaseRewrite = false
+                    hasWrittenJournalEntries = false
+                    lastSavedEventCount = events.count + keystrokes.count
+                }
+            } catch {
+                // Best-effort compaction on stop; journal remains intact for crash recovery.
+            }
         }
     }
 
     // MARK: - Export & persistence
+
+    private struct ExportBuildResult {
+        let data: CursorTelemetryData
+        let trailingSkippedShape: CursorShape?
+        let maxRawEventTimestamp: TimeInterval
+        let maxRawKeystrokeTimestamp: TimeInterval
+    }
 
     /// Returns a snapshot of all events collected so far, thread-safely, with
     /// timestamps relative to the start of the video and paused time removed.
@@ -1085,13 +1317,34 @@ public final class CursorTelemetry: @unchecked Sendable {
         let (events, keystrokes, pauses, origin) = stateLock.withLock {
             (self.events, self.keystrokes, self.pauses, self.origin)
         }
+        return Self.buildExportResult(
+            recordingRect: recordingRect,
+            events: events,
+            keystrokes: keystrokes,
+            pauses: pauses,
+            origin: origin,
+            initialSkippedShape: nil
+        ).data
+    }
+
+    private static func buildExportResult(
+        recordingRect: CGRect,
+        events: [CursorEvent],
+        keystrokes: [KeystrokeEvent],
+        pauses: [(start: TimeInterval, end: TimeInterval?)],
+        origin: TimeInterval,
+        initialSkippedShape: CursorShape?
+    ) -> ExportBuildResult {
+        var maxEvTs = -Double.infinity
+        var maxKsTs = -Double.infinity
 
         // Fast path when there are no pauses at all (most recordings).
         if pauses.isEmpty {
             var exportedEvents: [CursorEvent] = []
             exportedEvents.reserveCapacity(events.count)
-            var skippedShape: CursorShape?
+            var skippedShape = initialSkippedShape
             for event in events {
+                if event.timestamp > maxEvTs { maxEvTs = event.timestamp }
                 let shape = event.shape ?? skippedShape
                 if event.timestamp < origin {
                     skippedShape = shape
@@ -1111,19 +1364,27 @@ public final class CursorTelemetry: @unchecked Sendable {
             if !keystrokes.isEmpty {
                 var ks: [KeystrokeEvent] = []
                 ks.reserveCapacity(keystrokes.count)
-                for key in keystrokes where key.timestamp >= origin {
-                    ks.append(KeystrokeEvent(timestamp: key.timestamp - origin, label: key.label, isCommand: key.isCommand))
+                for key in keystrokes {
+                    if key.timestamp > maxKsTs { maxKsTs = key.timestamp }
+                    if key.timestamp >= origin {
+                        ks.append(KeystrokeEvent(timestamp: key.timestamp - origin, label: key.label, isCommand: key.isCommand))
+                    }
                 }
                 if !ks.isEmpty {
                     exportedKeystrokes = ks
                 }
             }
 
-            return CursorTelemetryData(
-                recordingAreaWidth: Double(recordingRect.width),
-                recordingAreaHeight: Double(recordingRect.height),
-                events: exportedEvents,
-                keystrokes: exportedKeystrokes
+            return ExportBuildResult(
+                data: CursorTelemetryData(
+                    recordingAreaWidth: Double(recordingRect.width),
+                    recordingAreaHeight: Double(recordingRect.height),
+                    events: exportedEvents,
+                    keystrokes: exportedKeystrokes
+                ),
+                trailingSkippedShape: skippedShape,
+                maxRawEventTimestamp: maxEvTs,
+                maxRawKeystrokeTimestamp: maxKsTs
             )
         }
 
@@ -1210,6 +1471,7 @@ public final class CursorTelemetry: @unchecked Sendable {
             ks.reserveCapacity(keystrokes.count)
             var ksCursor = 0
             for key in keystrokes {
+                if key.timestamp > maxKsTs { maxKsTs = key.timestamp }
                 if let time = videoTimeFast(key.timestamp, cursor: &ksCursor) {
                     ks.append(KeystrokeEvent(timestamp: time, label: key.label, isCommand: key.isCommand))
                 }
@@ -1222,9 +1484,10 @@ public final class CursorTelemetry: @unchecked Sendable {
         // Shapes are only recorded when they change, so one on an event left out here moves to the next.
         var exportedEvents: [CursorEvent] = []
         exportedEvents.reserveCapacity(events.count)
-        var skippedShape: CursorShape?
+        var skippedShape = initialSkippedShape
         var evCursor = 0
         for event in events {
+            if event.timestamp > maxEvTs { maxEvTs = event.timestamp }
             let shape = event.shape ?? skippedShape
             guard let time = videoTimeFast(event.timestamp, cursor: &evCursor) else {
                 skippedShape = shape
@@ -1234,20 +1497,37 @@ public final class CursorTelemetry: @unchecked Sendable {
             exportedEvents.append(CursorEvent(timestamp: time, x: event.x, y: event.y, type: event.type, shape: shape))
         }
 
-        return CursorTelemetryData(
-            recordingAreaWidth: Double(recordingRect.width),
-            recordingAreaHeight: Double(recordingRect.height),
-            events: exportedEvents,
-            keystrokes: exportedKeystrokes
+        return ExportBuildResult(
+            data: CursorTelemetryData(
+                recordingAreaWidth: Double(recordingRect.width),
+                recordingAreaHeight: Double(recordingRect.height),
+                events: exportedEvents,
+                keystrokes: exportedKeystrokes
+            ),
+            trailingSkippedShape: skippedShape,
+            maxRawEventTimestamp: maxEvTs,
+            maxRawKeystrokeTimestamp: maxKsTs
         )
     }
 
-    /// Encodes an immutable telemetry snapshot as compact JSON and writes it atomically to `url`.
+    /// Encodes an immutable telemetry snapshot as compact JSON, writes it atomically to `url`,
+    /// and removes any stale `.journal` sidecar.
     public static func save(_ data: CursorTelemetryData, to url: URL) throws {
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let jsonData = try CursorTelemetryCodec.encode(data)
         try jsonData.write(to: url, options: .atomic)
+        let jURL = journalURL(for: url)
+        if Darwin.access(jURL.path, F_OK) == 0 {
+            try? FileManager.default.removeItem(at: jURL)
+        }
+    }
+
+    /// Compacts a base `.cursor.json` file together with any surviving `.journal` sidecar
+    /// into a single canonical `.cursor.json` file and removes the `.journal` sidecar.
+    public static func compactJournal(at url: URL) throws {
+        let merged = try load(from: url)
+        try save(merged, to: url)
     }
 
     /// Encodes and persists an immutable telemetry snapshot asynchronously on a dedicated
@@ -1265,10 +1545,17 @@ public final class CursorTelemetry: @unchecked Sendable {
         }
     }
 
-    /// Reads and decodes `CursorTelemetryData` from a JSON file.
+    /// Reads and decodes `CursorTelemetryData` from a JSON file, transparently replaying
+    /// any surviving incremental `.journal` sidecar after a crash.
     public static func load(from url: URL) throws -> CursorTelemetryData {
         let jsonData = try Data(contentsOf: url)
-        return try CursorTelemetryCodec.decode(from: jsonData)
+        let base = try CursorTelemetryCodec.decode(from: jsonData)
+        let jURL = journalURL(for: url)
+        if Darwin.access(jURL.path, F_OK) == 0,
+           let journalData = try? Data(contentsOf: jURL) {
+            return CursorTelemetryCodec.replayJournal(journalData, onto: base)
+        }
+        return base
     }
 
     // MARK: - Private helpers

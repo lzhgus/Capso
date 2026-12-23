@@ -269,4 +269,100 @@ struct EffectsKitPerformanceBenchmarks {
             }
         }
     }
+
+    @Test("Benchmark: Phase 2 CursorTelemetry O(delta) journal autosave vs O(N) full rewrite (50k & 100k events)")
+    func benchmarkIncrementalJournalVsFullRewrite() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-bench-journal-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        for baseCount in [50_000, 100_000] {
+            let deltaPerTick = 100
+            let ticks = 10
+
+            // Build baseline telemetry with `baseCount` accumulated events.
+            let telemetryBefore = CursorTelemetry(
+                recordingRect: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                moveThrottleInterval: 0,
+                fallbackHooks: nil,
+                initialStartTime: 100.0
+            )
+            let telemetryAfter = CursorTelemetry(
+                recordingRect: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                moveThrottleInterval: 0,
+                fallbackHooks: nil,
+                initialStartTime: 100.0
+            )
+            for i in 0..<baseCount {
+                let ts = 100.0 + Double(i) * 0.008
+                let pt = CGPoint(x: Double((i * 7) % 1920), y: Double((i * 11) % 1080))
+                let type: CursorEventType = (i % 100 == 0) ? .leftClick : .move
+                telemetryBefore.addEvent(timestamp: ts, globalPoint: pt, type: type)
+                telemetryAfter.addEvent(timestamp: ts, globalPoint: pt, type: type)
+            }
+
+            let beforeURL = dir.appendingPathComponent("before-\(baseCount).cursor.json")
+            let afterURL = dir.appendingPathComponent("after-\(baseCount).cursor.json")
+            let afterJournalURL = CursorTelemetry.journalURL(for: afterURL)
+
+            // Seed initial base file once for the incremental journal path.
+            #expect(telemetryAfter.saveIfChanged(to: afterURL))
+            try CursorTelemetry.save(telemetryBefore.exportData(), to: beforeURL)
+
+            let clock = ContinuousClock()
+            var beforeBytesTotal = 0
+            var afterBytesTotal = 0
+
+            // BEFORE: O(N) exportData() + encode + atomic write every 5s tick
+            let beforeElapsed = clock.measure {
+                for tick in 0..<ticks {
+                    let startIdx = baseCount + tick * deltaPerTick
+                    for j in 0..<deltaPerTick {
+                        let idx = startIdx + j
+                        telemetryBefore.addEvent(
+                            timestamp: 100.0 + Double(idx) * 0.008,
+                            globalPoint: CGPoint(x: Double((idx * 7) % 1920), y: Double((idx * 11) % 1080)),
+                            type: j == 0 ? .leftClick : .move
+                        )
+                    }
+                    let encoded = try! CursorTelemetryCodec.encode(telemetryBefore.exportData())
+                    try! encoded.write(to: beforeURL, options: .atomic)
+                    beforeBytesTotal += encoded.count
+                }
+            }
+
+            // AFTER: O(delta) incremental append-only journal flush every 5s tick
+            let afterElapsed = clock.measure {
+                for tick in 0..<ticks {
+                    let startIdx = baseCount + tick * deltaPerTick
+                    for j in 0..<deltaPerTick {
+                        let idx = startIdx + j
+                        telemetryAfter.addEvent(
+                            timestamp: 100.0 + Double(idx) * 0.008,
+                            globalPoint: CGPoint(x: Double((idx * 7) % 1920), y: Double((idx * 11) % 1080)),
+                            type: j == 0 ? .leftClick : .move
+                        )
+                    }
+                    _ = telemetryAfter.saveIfChanged(to: afterURL)
+                }
+            }
+            afterBytesTotal = (try? Data(contentsOf: afterJournalURL).count) ?? 0
+
+            // Verify lossless crash recovery of all baseCount + ticks * deltaPerTick events.
+            let recovered = try CursorTelemetry.load(from: afterURL)
+            #expect(recovered.events.count == baseCount + ticks * deltaPerTick)
+
+            let beforeMs = (Double(beforeElapsed.components.seconds) * 1000.0 + Double(beforeElapsed.components.attoseconds) / 1e15) / Double(ticks)
+            let afterMs = (Double(afterElapsed.components.seconds) * 1000.0 + Double(afterElapsed.components.attoseconds) / 1e15) / Double(ticks)
+            let beforeKB = Double(beforeBytesTotal) / Double(ticks) / 1024.0
+            let afterKB = Double(afterBytesTotal) / Double(ticks) / 1024.0
+            let speedup = beforeMs / max(afterMs, 1e-6)
+            let ioReduction = beforeKB / max(afterKB, 1e-6)
+            print(String(
+                format: "[BENCH][EffectsKit][P2] Autosave (%dk + %d/tick): BEFORE=%.3f ms (%.1f KB/tick) | AFTER=%.4f ms (%.2f KB/tick) | speedup=%.1fx | I/O=%.0fx less",
+                baseCount / 1000, deltaPerTick, beforeMs, beforeKB, afterMs, afterKB, speedup, ioReduction
+            ))
+        }
+    }
 }

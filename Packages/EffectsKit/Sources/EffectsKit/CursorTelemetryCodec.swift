@@ -81,6 +81,164 @@ internal enum CursorTelemetryCodec {
         return try encoder.encode(data)
     }
 
+    // MARK: - Incremental NDJSON Journal Encode / Replay
+
+    /// Encodes a delta batch of cursor events and keystrokes into newline-delimited
+    /// compact JSON records (`["e",ts,x,y,"type"(,"shape")]\n` and `["k",ts,"label",isCmd]\n`)
+    /// suitable for single-`write()` `O_APPEND` flushing.
+    static func encodeJournalDelta(
+        events: [CursorEvent],
+        keystrokes: [KeystrokeEvent]
+    ) throws -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(events.count * 48 + keystrokes.count * 36)
+
+        for e in events {
+            guard e.timestamp.isFinite, e.x.isFinite, e.y.isFinite else {
+                throw EncodingError.invalidValue(
+                    e,
+                    EncodingError.Context(
+                        codingPath: [],
+                        debugDescription: "Non-finite Double in CursorEvent journal record"
+                    )
+                )
+            }
+            appendLiteral("[\"e\",", to: &out)
+            appendDouble(e.timestamp, to: &out)
+            out.append(0x2C) // ','
+            appendDouble(e.x, to: &out)
+            out.append(0x2C) // ','
+            appendDouble(e.y, to: &out)
+            appendLiteral(",\"", to: &out)
+            appendEventType(e.type, to: &out)
+            if let shape = e.shape {
+                appendLiteral("\",\"", to: &out)
+                appendShape(shape, to: &out)
+                appendLiteral("\"]\n", to: &out)
+            } else {
+                appendLiteral("\"]\n", to: &out)
+            }
+        }
+
+        for k in keystrokes {
+            guard k.timestamp.isFinite else {
+                throw EncodingError.invalidValue(
+                    k,
+                    EncodingError.Context(
+                        codingPath: [],
+                        debugDescription: "Non-finite Double in KeystrokeEvent journal record"
+                    )
+                )
+            }
+            appendLiteral("[\"k\",", to: &out)
+            appendDouble(k.timestamp, to: &out)
+            out.append(0x2C) // ','
+            appendJSONString(k.label, to: &out)
+            if k.isCommand {
+                appendLiteral(",true]\n", to: &out)
+            } else {
+                appendLiteral(",false]\n", to: &out)
+            }
+        }
+
+        return out
+    }
+
+    /// Appends `bytes` to `url` via POSIX `open(O_APPEND)` + single batched `write` loop.
+    static func appendBytes(_ bytes: [UInt8], to url: URL) throws {
+        guard !bytes.isEmpty else { return }
+        let fd = url.withUnsafeFileSystemRepresentation { pathPtr -> Int32 in
+            guard let pathPtr else { return -1 }
+            return Darwin.open(pathPtr, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o644)
+        }
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        defer { _ = Darwin.close(fd) }
+
+        try bytes.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var totalWritten = 0
+            let totalCount = raw.count
+            while totalWritten < totalCount {
+                let n = Darwin.write(fd, base.advanced(by: totalWritten), totalCount - totalWritten)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                if n == 0 {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
+                }
+                totalWritten += n
+            }
+        }
+    }
+
+    /// Replays newline-delimited journal records onto a base `CursorTelemetryData` snapshot.
+    ///
+    /// Any incomplete trailing line lacking a terminating `\n` (or truncated mid-record due to
+    /// power loss / SIGKILL) is safely ignored while recovering all preceding committed records.
+    static func replayJournal(_ journalData: Data, onto base: CursorTelemetryData) -> CursorTelemetryData {
+        guard !journalData.isEmpty else { return base }
+
+        var events = base.events
+        var keystrokes = base.keystrokes ?? []
+        var sawKeystrokes = base.keystrokes != nil
+
+        journalData.withUnsafeBytes { raw in
+            guard let basePtr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            let totalCount = raw.count
+            let estimatedNewEvents = totalCount / 44
+            if estimatedNewEvents > 0 {
+                events.reserveCapacity(events.count + estimatedNewEvents)
+            }
+
+            var lineStart = 0
+            while lineStart < totalCount {
+                // Find the terminating newline; a trailing fragment without '\n' is an
+                // uncommitted partial write from a crash and must be ignored.
+                var lineEnd = lineStart
+                while lineEnd < totalCount && basePtr[lineEnd] != 0x0A {
+                    lineEnd &+= 1
+                }
+                guard lineEnd < totalCount else {
+                    break
+                }
+
+                var trimmedEnd = lineEnd
+                if trimmedEnd > lineStart && basePtr[trimmedEnd - 1] == 0x0D {
+                    trimmedEnd &-= 1
+                }
+
+                let lineLength = trimmedEnd - lineStart
+                if lineLength > 0 {
+                    var parser = FastParser(ptr: basePtr.advanced(by: lineStart), count: lineLength)
+                    if let record = parser.parseJournalRecord() {
+                        switch record {
+                        case .event(let e):
+                            events.append(e)
+                        case .keystroke(let k):
+                            keystrokes.append(k)
+                            sawKeystrokes = true
+                        }
+                    } else {
+                        // Stop replay on any corrupt/truncated line to preserve the valid prefix.
+                        break
+                    }
+                }
+
+                lineStart = lineEnd + 1
+            }
+        }
+
+        return CursorTelemetryData(
+            recordingAreaWidth: base.recordingAreaWidth,
+            recordingAreaHeight: base.recordingAreaHeight,
+            events: events,
+            keystrokes: sawKeystrokes ? keystrokes : nil
+        )
+    }
+
     @inline(__always)
     private static func appendLiteral(_ s: StaticString, to out: inout [UInt8]) {
         let buf = UnsafeBufferPointer(start: s.utf8Start, count: s.utf8CodeUnitCount)
@@ -693,6 +851,85 @@ internal enum CursorTelemetryCodec {
                 if spanEquals(span, "operationNotAllowed") { return .operationNotAllowed }
             default:
                 break
+            }
+            return nil
+        }
+
+        enum JournalRecord {
+            case event(CursorEvent)
+            case keystroke(KeystrokeEvent)
+        }
+
+        /// Parses a JSON string including full RFC 8259 escape sequences (used for keystroke labels).
+        mutating func parseJSONString() -> String? {
+            skipWS()
+            guard pos < count && ptr[pos] == 0x22 else { return nil }
+            let openQuote = pos
+            pos &+= 1
+            let contentStart = pos
+            var hasEscape = false
+            while pos < count {
+                let b = ptr[pos]
+                if b == 0x22 {
+                    let contentLen = pos &- contentStart
+                    pos &+= 1
+                    if !hasEscape {
+                        let slice = UnsafeBufferPointer(start: ptr.advanced(by: contentStart), count: contentLen)
+                        return String(decoding: slice, as: UTF8.self)
+                    }
+                    let fullData = Data(bytes: ptr.advanced(by: openQuote), count: pos - openQuote)
+                    return try? JSONDecoder().decode(String.self, from: fullData)
+                }
+                if b == 0x5C {
+                    hasEscape = true
+                    pos &+= 2
+                    continue
+                }
+                if b < 0x20 {
+                    return nil
+                }
+                pos &+= 1
+            }
+            return nil
+        }
+
+        mutating func parseJournalRecord() -> JournalRecord? {
+            guard expect(0x5B) else { return nil } // '['
+            guard let kind = parseSimpleStringSpan(), kind.length == 1 else { return nil }
+            let tag = ptr[kind.start]
+            if tag == 0x65 { // 'e' -> CursorEvent
+                guard expect(0x2C), let ts = parseDouble(),
+                      expect(0x2C), let x = parseDouble(),
+                      expect(0x2C), let y = parseDouble(),
+                      expect(0x2C), let typeSpan = parseSimpleStringSpan(),
+                      let eventType = matchEventType(typeSpan) else {
+                    return nil
+                }
+                var shape: CursorShape?
+                skipWS()
+                guard pos < count else { return nil }
+                if ptr[pos] == 0x2C {
+                    pos &+= 1
+                    guard let shapeSpan = parseSimpleStringSpan(),
+                          let parsedShape = matchShape(shapeSpan) else {
+                        return nil
+                    }
+                    shape = parsedShape
+                }
+                guard expect(0x5D) else { return nil } // ']'
+                skipWS()
+                guard pos == count else { return nil }
+                return .event(CursorEvent(timestamp: ts, x: x, y: y, type: eventType, shape: shape))
+            } else if tag == 0x6B { // 'k' -> KeystrokeEvent
+                guard expect(0x2C), let ts = parseDouble(),
+                      expect(0x2C), let label = parseJSONString(),
+                      expect(0x2C), let isCmd = parseBool(),
+                      expect(0x5D) else {
+                    return nil
+                }
+                skipWS()
+                guard pos == count else { return nil }
+                return .keystroke(KeystrokeEvent(timestamp: ts, label: label, isCommand: isCmd))
             }
             return nil
         }

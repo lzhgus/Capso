@@ -80,16 +80,16 @@ public final class ScreenRecorder {
     @ObservationIgnored
     private(set) var pauseTimeline = PauseTimeline()
 
-    private static var inProgressDirectory: URL {
+    nonisolated private static var inProgressDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Capso/InProgress", isDirectory: true)
     }
 
     /// Where recordings are written until they are finished. Unlike the temporary
     /// directory, the system never empties it between a crash and the next launch.
-    public static var recordingDirectory: URL { recordingDirectory(preferred: inProgressDirectory) }
+    nonisolated public static var recordingDirectory: URL { recordingDirectory(preferred: inProgressDirectory) }
 
-    static func recordingDirectory(preferred: URL) -> URL {
+    nonisolated static func recordingDirectory(preferred: URL) -> URL {
         do {
             try FileManager.default.createDirectory(at: preferred, withIntermediateDirectories: true)
             return preferred
@@ -100,11 +100,11 @@ public final class ScreenRecorder {
     }
 
     /// Deletes files that failed recordings left behind long enough ago that nothing can still use them.
-    public static func removeStaleRecordings() {
+    nonisolated public static func removeStaleRecordings() {
         removeStaleRecordings(in: inProgressDirectory, before: Date(timeIntervalSinceNow: -3 * 24 * 60 * 60))
     }
 
-    static func removeStaleRecordings(in directory: URL, before cutoff: Date) {
+    nonisolated static func removeStaleRecordings(in directory: URL, before cutoff: Date) {
         let files = (try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.contentModificationDateKey]
         )) ?? []
