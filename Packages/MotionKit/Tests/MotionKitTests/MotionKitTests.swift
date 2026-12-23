@@ -1866,6 +1866,34 @@ struct MotionKitTests {
             ("NEON6-2 #5b: untrimmed annotation-xml encoding is not HTML integration", #"<math><annotation-xml encoding=" text/html "><title><img src="https://evil.com/a.png"></title></annotation-xml></math>"#),
             ("NEON6-2 #5c: duplicate encoding first wins", #"<math><annotation-xml encoding="other" encoding="text/html"><title><img src="https://evil.com/a.png"></title></annotation-xml></math>"#),
             ("SVG style data-state breakout img", #"<svg><style><img src="https://evil.com/a.png"></style></svg>"#),
+            // Cycle 7 regressions & WHATWG §13.2.5 / §13.2.6 exact parity cases (C7-1..C7-8 / NEON7-1..NEON7-5).
+            ("C7-6 / NEON7-1: nested svg retains outer svg", #"<svg><svg></svg><title><img src="https://evil.com/a.png"></title></svg>"#),
+            ("C7-6 / NEON7-1: nested math retains outer math", #"<math><math></math><title><img src="https://evil.com/a.png"></title></math>"#),
+            ("C7-5 / NEON7-2: vertical tab does not terminate unquoted svg attr", "<svg x=a\u{000B}/><title><img src=\"https://evil.com/a.png\"></title></svg>"),
+            ("C7-5 / NEON7-2: vertical tab does not self-close svg script", "<svg><script x=a\u{000B}/>fetch(\"https://evil.com\")</script></svg>"),
+            ("C7-5 / NEON7-2: vertical tab does not terminate html script close tag", "<script>var x = \"</script\u{000B}>\"; fetch(\"https://evil.com\");</script>"),
+            ("C7-2 / NEON7-3a: HTML non-void <desc/> ignores self-closing inside svg desc", #"<svg><desc><desc/></desc><textarea><!--</textarea><script>fetch("https://evil.com")</script></desc></svg>"#),
+            ("C7-2 / NEON7-3b: open HTML div blocks </desc> inside svg desc", #"<svg><desc><div></desc><textarea><!--</textarea><script>fetch("https://evil.com")</script></div></desc></svg>"#),
+            ("C7-2 / NEON7-3b: open HTML div blocks </svg> inside svg desc", #"<svg><desc><div></svg></div></desc><title><img src="https://evil.com/a.png"></title></svg>"#),
+            ("C7-3 / NEON7-3c: mglyph inside MathML mtext stays MathML foreign", #"<math><mtext><mglyph><title><img src="https://evil.com/a.png"></title></mglyph></mtext></math>"#),
+            ("C7-3 / NEON7-3c: malignmark inside MathML mi stays MathML foreign", #"<math><mi><malignmark><title><img src="https://evil.com/a.png"></title></malignmark></mi></math>"#),
+            ("C7-3 / NEON7-3d: svg inside MathML annotation-xml without encoding enters SVG", #"<math><annotation-xml><svg><title><textarea><!--</textarea><script>fetch("https://evil.com")</script></title></svg></annotation-xml></math>"#),
+            ("C7-4 / NEON7-3e: uppercase &SOL; is not decoded in annotation-xml encoding", #"<math><annotation-xml encoding="text&SOL;html"><title><img src="https://evil.com/a.png"></title></annotation-xml></math>"#),
+            ("C7-7 / NEON7-4: foreign style after nested style closure", #"<svg><style><style></style>body{background:url("https://evil.com/a.png")}</style></svg>"#),
+            ("C7-7 / NEON7-4: foreign style after comment containing </style>", #"<svg><style><!--</style>-->body{background:url("https://evil.com/a.png")}</style></svg>"#),
+            ("C7-7 / NEON7-4: foreign style after tag attr containing </style>", #"<svg><style><g a="</style>"/>body{background:url("https://evil.com/a.png")}</style></svg>"#),
+            ("C7-7 / NEON7-4: foreign style entity-encoded CSS url()", #"<svg><style>body{background:url&#x28;"https&#x3a;//evil.com/a.png"&#x29;}</style></svg>"#),
+            ("C7-7 / NEON7-4: foreign style CDATA CSS url()", #"<svg><style><![CDATA[body{background:url("https://evil.com/a.png")}]]></style></svg>"#),
+            ("C7-8 / NEON7-4: foreign JSON script breakout img", #"<svg><script type="application/json"><img src="https://evil.com/a.png"></script></svg>"#),
+            ("C7-8 / NEON7-4: foreign script breakout img", #"<svg><script><img src="https://evil.com/a.png"></script></svg>"#),
+            ("C7-8 / NEON7-4: foreign script comment containing </script>", #"<svg><script><!--</script>-->fetch("https://evil.com")</script></svg>"#),
+            ("C7-8 / NEON7-4: foreign script entity-encoded fetch", #"<svg><script>&#x66;etch("https&#x3a;//evil.com")</script></svg>"#),
+            ("C7-8 / NEON7-4: foreign script CDATA fetch", #"<svg><script><![CDATA[fetch("https://evil.com")]]></script></svg>"#),
+            ("NEON7-5: foreign CDATA hides <!--", #"<svg><![CDATA[<!--]]><script>fetch("https://evil.com")</script></svg>"#),
+            ("NEON7-5: foreign CDATA hides </svg>", #"<svg><![CDATA[</svg>]]><title><img src="https://evil.com/a.png"></title></svg>"#),
+            ("NEON7-5: bogus comment <? ends at first >", #"<?<!--x><script>fetch("https://evil.com")</script>"#),
+            ("NEON7-5: bogus comment <! ends at first >", #"<!x<!--y><script>fetch("https://evil.com")</script>"#),
+            ("NEON7-5: bogus comment </1 ends at first >", #"</1<!--y><script>fetch("https://evil.com")</script>"#),
         ]
 
         for (label, html) in payloads {
@@ -1873,18 +1901,25 @@ struct MotionKitTests {
             #expect(!found.isEmpty, "Expected violation for \(label)")
         }
 
-        // MathML text integration inert HTML RCDATA must NOT false-positive (Astra Cycle 6 #3).
+        // MathML text integration & HTML integration inert HTML RCDATA must NOT false-positive (Astra Cycle 6 #3, C7-2, C7-7).
         #expect(HTMLMotionValidator.violations(in: #"<math><mtext><textarea readonly><script>fetch('/demo')</script></textarea></mtext></math>"#).isEmpty)
         #expect(HTMLMotionValidator.violations(in: #"<math><annotation-xml encoding="text&#x2f;html"><textarea readonly><script>fetch('/demo')</script></textarea></annotation-xml></math>"#).isEmpty)
+        #expect(HTMLMotionValidator.violations(in: #"<svg><desc><desc/></desc><textarea><img src="https://example.com/inert.png"></textarea></svg>"#).isEmpty)
+        #expect(HTMLMotionValidator.violations(in: #"<svg><![CDATA[<img src="https://example.com/cdata-text.png">]]></svg>"#).isEmpty)
+        #expect(HTMLMotionValidator.violations(in: #"<svg><style><![CDATA[<img src="https://example.com/cdata-text.png">]]></style></svg>"#).isEmpty)
         // WHATWG §13.2.5.32: leading '=' starts an attribute name, so `<svg =/>` IS self-closing while `<svg ==/>` is NOT.
         #expect(HTMLMotionValidator.violations(in: #"<svg =/><textarea readonly><script>fetch('/demo')</script></textarea>"#).isEmpty)
         #expect(!HTMLMotionValidator.violations(in: #"<svg ==/><title><img src="https://evil.com/a.png"></title></svg>"#).isEmpty)
 
-        // O(N) guard: unmatched namespace end tags, nested foreign `<style>`, & unclosed tags complete linearly.
+        // O(N) guard: unmatched end tags, malformed CSS url( tokens (C7-1), nested foreign `<style>`, & unclosed tags complete linearly.
         let pathologicalUnmatched = String(repeating: "<math><mtext>", count: 4_000) + String(repeating: "</svg>", count: 4_000)
         #expect(HTMLMotionValidator.violations(in: pathologicalUnmatched).isEmpty)
         let pathologicalForeignStyle = "<svg>" + String(repeating: "<style>", count: 4_000) + "</svg>"
         #expect(HTMLMotionValidator.violations(in: pathologicalForeignStyle).isEmpty)
+        let pathologicalCSSURL = "<style>" + String(repeating: "url(a ", count: 16_000) + "url(//a)</style>"
+        #expect(!HTMLMotionValidator.violations(in: pathologicalCSSURL).isEmpty)
+        let pathologicalForeignCSSURL = "<svg><style>" + String(repeating: "url( ", count: 16_000) + "a</style></svg>"
+        #expect(HTMLMotionValidator.violations(in: pathologicalForeignCSSURL).isEmpty)
         let pathologicalHTML = String(repeating: "<title>", count: 20_000)
         #expect(HTMLMotionValidator.violations(in: pathologicalHTML).isEmpty)
         let pathologicalSVG = "<svg>" + String(repeating: "<title/>", count: 5_000) + #"<img src="https://evil.com/end.png"></svg>"#
