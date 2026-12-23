@@ -673,6 +673,17 @@ final class PreferencesViewModel {
             }
         }
     }
+    var quickAccessSwipeGestures: Bool {
+        get {
+            access(keyPath: \.quickAccessSwipeGestures)
+            return settings.quickAccessSwipeGestures
+        }
+        set {
+            withMutation(keyPath: \.quickAccessSwipeGestures) {
+                settings.quickAccessSwipeGestures = newValue
+            }
+        }
+    }
     var quickAccessCloseAfterDrag: Bool {
         get {
             access(keyPath: \.quickAccessCloseAfterDrag)
