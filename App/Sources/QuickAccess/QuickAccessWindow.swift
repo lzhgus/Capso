@@ -9,9 +9,11 @@ import ShareKit
 final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     private static let cornerRadius: CGFloat = 14
     private static let dismissalEdgeInset: CGFloat = 8
+    /// How much of a collapsed card stays on screen.
+    static let collapsedPeekHeight: CGFloat = 22
     private static let swipeTimeoutInterval: TimeInterval = 2
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { !isCollapsed }
 
     var onCopy: (() -> Void)?
     var onSave: (() -> Void)?
@@ -27,13 +29,17 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     }
     var onClose: (() -> Void)?
     var onDismissedUnused: (() -> Void)?
+    /// Asks for all cards to be tucked away (`true`) or brought back (`false`).
+    var onCollapseRequested: ((Bool) -> Void)?
     /// Called with the public URL string when a cloud upload succeeds.
     var onUploadSucceeded: ((String) -> Void)?
 
     private var autoDismissTimer: Timer?
     private var isAutoDismissSuspended = false
     private var isContextMenuOpen = false
-    private var isAutoDismissHeld: Bool { isAutoDismissSuspended || isContextMenuOpen || swipeTracker != nil }
+    private var isAutoDismissHeld: Bool {
+        isAutoDismissSuspended || isContextMenuOpen || swipeTracker != nil || isCollapsed
+    }
     private var isPointerInside = false
     /// Screen location after a menu or save panel releases the pointer.
     var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
@@ -46,6 +52,12 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     private var entranceAnimationID = UUID()
     private var closeAnimationID = UUID()
     private var isClosing = false
+    private(set) var isCollapsed = false {
+        didSet {
+            (contentView as? NSHostingView<QuickAccessView>)?.rootView.isCollapsed = isCollapsed
+            isMovableByWindowBackground = !isCollapsed
+        }
+    }
     private var swipeTracker: QuickAccessSwipeTracker?
     private var swipeOriginFrame = NSRect.zero
     private var swipeTimeout: Timer?
@@ -159,10 +171,13 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
             onDragStarted: { [weak self] in self?.hideDuringExternalDrag() },
             onDragEnded:   { [weak self] dropped in self?.finishExternalDrag(dropped: dropped) },
             onHoverChanged: { [weak self] hovering in self?.hoverChanged(hovering) },
-            onClose:     { [weak self] in self?.onClose?() }
+            onClose:     { [weak self] in self?.onClose?() },
+            onExpand:    { [weak self] in self?.onCollapseRequested?(false) }
         )
 
         let hostingView = NSHostingView(rootView: view)
+        // Lets the window shrink to the collapsed strip around a full-size card.
+        hostingView.sizingOptions = []
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = NSColor.clear.cgColor
         hostingView.layer?.cornerRadius = Self.cornerRadius
@@ -180,6 +195,18 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .scrollWheel, handleSwipe(event) { return }
+        if isCollapsed, !isClosing {
+            switch event.type {
+            case .leftMouseDown:
+                onCollapseRequested?(false)
+                makeKey()
+                return
+            case .rightMouseDown:
+                return
+            default:
+                break
+            }
+        }
         // SwiftUI does not show the hosting view's menu, so open it here.
         let isContextClick = event.type == .rightMouseDown
             || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
@@ -237,7 +264,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         refreshAutoDismissAfterInteraction()
     }
 
-    // MARK: - Swipe to dismiss
+    // MARK: - Swipe gestures
 
     /// Returns `false` for mouse-wheel scrolling, which has no gesture phases.
     private func handleSwipe(_ event: NSEvent) -> Bool {
@@ -265,7 +292,12 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
                 ),
                 timestamp: event.timestamp
             )
-            applySwipeOffset()
+            if swipeTracker?.verticalSwipe == (isCollapsed ? .up : .down) {
+                swipeTracker = nil
+                onCollapseRequested?(!isCollapsed)
+            } else {
+                applySwipeOffset()
+            }
         } else if !event.phase.isDisjoint(with: [.ended, .cancelled]), let tracker = swipeTracker {
             swipeTracker = nil
             finishSwipe(event.phase.contains(.ended) ? tracker.end(timestamp: event.timestamp) : tracker.cancel())
@@ -277,7 +309,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     /// slides within it. The card then disappears at the screen edge instead
     /// of appearing on a neighbouring display.
     private func applySwipeOffset() {
-        guard let swipeTracker else { return }
+        guard let swipeTracker, !isCollapsed else { return }
         let offset = swipeTracker.offset
         let screenFrame = targetScreen.frame
         let windowShift = min(
@@ -307,6 +339,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     }
 
     private func finishSwipe(_ outcome: QuickAccessSwipeTracker.Outcome) {
+        guard !isClosing, !isCollapsed else { return }
         switch outcome {
         case .dismiss(let direction):
             swipeDismissDirection = direction
@@ -319,6 +352,26 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         case .none:
             refreshAutoDismissAfterInteraction()
         }
+    }
+
+    /// Tucks the card into a strip at the bottom of its screen.
+    func collapse(to collapsedFrame: NSRect) {
+        guard !isClosing else { return }
+        isCollapsed = true
+        swipeTracker = nil
+        stopAutoDismissTimer()
+        if isVisible {
+            if isKeyWindow {
+                // Ordering out is what hands the keyboard back, so Escape and
+                // the shortcuts cannot reach a card that is tucked away.
+                let behavior = animationBehavior
+                animationBehavior = .none
+                orderOut(nil)
+                animationBehavior = behavior
+            }
+            orderFrontRegardless()
+        }
+        animateFrame(to: collapsedFrame, duration: 0.3)
     }
 
     private func animateFrame(to target: NSRect, duration: TimeInterval) {
@@ -706,6 +759,11 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
             stackIndex: index,
             stackCount: count
         ))
+
+        if isCollapsed {
+            isCollapsed = false
+            hoverChanged(newFrame.contains(pointerLocation()))
+        }
 
         if transitionWindow != nil {
             setFrame(newFrame, display: false)

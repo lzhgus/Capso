@@ -58,4 +58,24 @@ public enum QuickAccessStackGeometry {
 
         return CGRect(origin: origin, size: windowSize)
     }
+
+    /// Where a collapsed stack is tucked away: a strip along the bottom of the
+    /// visible frame, in the stack's usual column.
+    public static func collapsedFrame(
+        position: QuickAccessPosition,
+        screenFrame: CGRect,
+        visibleFrame: CGRect,
+        windowSize: CGSize,
+        peekHeight: CGFloat
+    ) -> CGRect {
+        let column = frame(
+            position: position,
+            screenFrame: screenFrame,
+            visibleFrame: visibleFrame,
+            windowSize: windowSize,
+            stackIndex: 0,
+            stackCount: 1
+        )
+        return CGRect(x: column.minX, y: visibleFrame.minY, width: windowSize.width, height: peekHeight)
+    }
 }

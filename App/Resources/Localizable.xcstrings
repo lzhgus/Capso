@@ -2616,6 +2616,76 @@
         }
       }
     },
+    "Click or swipe up to show" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Klicken oder nach oben wischen zum Anzeigen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Haz clic o desliza hacia arriba para mostrar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cliquez ou balayez vers le haut pour afficher"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fai clic o scorri verso l'alto per mostrare"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "クリックまたは上にスワイプして表示"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "클릭하거나 위로 스와이프하여 표시"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clique ou deslize para cima para mostrar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нажмите или смахните вверх, чтобы показать"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Göstermek için tıklayın veya yukarı kaydırın"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点按或向上轻扫以显示"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按一下或向上滑動以顯示"
+          }
+        }
+      }
+    },
     "Copied %@" : {
       "localizations" : {
         "de" : {
@@ -5578,6 +5648,76 @@
         }
       }
     },
+    "Show screenshot" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bildschirmfoto anzeigen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar captura"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher la capture"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostra istantanea"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スクリーンショットを表示"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "스크린샷 표시"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar captura"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показать снимок"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekran görüntüsünü göster"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示截图"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顯示截圖"
+          }
+        }
+      }
+    },
     "Shrink on Zoom" : {
       "localizations" : {
         "de" : {
@@ -5718,72 +5858,72 @@
         }
       }
     },
-    "Swipe a preview toward the screen edge to close it" : {
+    "Swipe a preview toward the screen edge to close it, or down to tuck it away" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vorschau zum Bildschirmrand wischen, um sie zu schließen"
+            "value" : "Vorschau zum Bildschirmrand wischen, um sie zu schließen, oder nach unten, um sie wegzuklappen"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Desliza una vista previa hacia el borde de la pantalla para cerrarla"
+            "value" : "Desliza una vista previa hacia el borde de la pantalla para cerrarla, o hacia abajo para apartarla"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Balayez un aperçu vers le bord de l’écran pour le fermer"
+            "value" : "Balayez un aperçu vers le bord de l’écran pour le fermer, ou vers le bas pour le ranger"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Scorri un'anteprima verso il bordo dello schermo per chiuderla"
+            "value" : "Scorri un'anteprima verso il bordo dello schermo per chiuderla, o verso il basso per metterla da parte"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "プレビューを画面の端に向かってスワイプすると閉じます"
+            "value" : "プレビューを画面の端に向かってスワイプすると閉じ、下にスワイプすると一時的にしまいます"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "미리보기를 화면 가장자리로 스와이프하여 닫기"
+            "value" : "미리보기를 화면 가장자리로 스와이프하면 닫히고, 아래로 스와이프하면 잠시 숨겨집니다"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Deslize uma pré-visualização para a borda da tela para fechá-la"
+            "value" : "Deslize uma pré-visualização para a borda da tela para fechá-la, ou para baixo para recolhê-la"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Смахните превью к краю экрана, чтобы закрыть его"
+            "value" : "Смахните превью к краю экрана, чтобы закрыть его, или вниз, чтобы временно убрать"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kapatmak için önizlemeyi ekran kenarına doğru kaydırın"
+            "value" : "Kapatmak için önizlemeyi ekran kenarına, geçici olarak gizlemek için aşağı kaydırın"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "将预览向屏幕边缘轻扫即可关闭"
+            "value" : "将预览向屏幕边缘轻扫即可关闭，向下轻扫可暂时收起"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "將預覽向螢幕邊緣滑動即可關閉"
+            "value" : "將預覽向螢幕邊緣滑動即可關閉，向下滑動可暫時收起"
           }
         }
       }
