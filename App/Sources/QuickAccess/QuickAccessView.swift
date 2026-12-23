@@ -824,10 +824,12 @@ struct UploadFailureToast: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 6) {
-                warning
-                Text(verbatim: message).fixedSize()
-                actions
+            if !message.contains(where: \.isNewline) {
+                HStack(spacing: 6) {
+                    warning
+                    Text(verbatim: message).fixedSize()
+                    actions
+                }
             }
             VStack(alignment: .trailing, spacing: 6) {
                 HStack(alignment: .top, spacing: 6) {

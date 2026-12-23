@@ -165,11 +165,19 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
     }
 
     func testTrackpadScrollOnUploadErrorScrollsOnlyItsReason() throws {
+        try checkScrollingUploadError(String(repeating: "Folder/", count: 100))
+    }
+
+    func testNarrowMultilineUploadErrorStillScrollsBelowClose() throws {
+        try checkScrollingUploadError("Upload failed: E: x" + String(repeating: "\nx", count: 20))
+    }
+
+    private func checkScrollingUploadError(_ message: String) throws {
         let settings = try makeSettings(autoCloseInterval: nil)
         settings.quickAccessSwipeGestures = true
         let panel = CaptureResultPanel(settings: settings, screen: NSScreen.main, allowsAutoDismiss: false)
         panel.shouldReduceMotion = { true }
-        let toast = UploadFailureToast(message: String(repeating: "Folder/", count: 100), onRetry: {}, onDismiss: {})
+        let toast = UploadFailureToast(message: message, onRetry: {}, onDismiss: {})
         panel.host(CaptureResultCard(delivery: CaptureDelivery(), page: panel.page, uploadFailure: toast,
                                      onCopy: {}, onSave: {}, onClose: {}) {
             Color.gray
@@ -184,16 +192,14 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
 
         let scroll = try XCTUnwrap(panel.contentView?.firstSubview(of: NSScrollView.self))
         let frame = scroll.convert(scroll.bounds, to: nil)
+        XCTAssertLessThanOrEqual(frame.maxY, panel.frame.height - 8 - 40)
+        XCTAssertGreaterThanOrEqual(frame.minY, 8 + 34 + 8 + 8 + 24)
         let restingFrame = panel.frame
         let screenHeight = try XCTUnwrap(NSScreen.screens.first).frame.height
+        // These synthetic events have no window, so supply the local point in Quartz coordinates.
+        let point = CGPoint(x: frame.midX, y: screenHeight - frame.midY)
         for phase in [CGScrollPhase.began, .changed, .changed, .changed, .ended] {
-            let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                                              wheel1: phase == .changed ? -20 : 0, wheel2: 0, wheel3: 0))
-            // These synthetic events have no window, so supply the local point in Quartz coordinates.
-            event.location = CGPoint(x: frame.midX, y: screenHeight - frame.midY)
-            event.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
-            event.timestamp = CGEventTimestamp(ProcessInfo.processInfo.systemUptime * 1e9)
-            panel.sendEvent(try XCTUnwrap(NSEvent(cgEvent: event)))
+            panel.sendEvent(try wheelEvent(at: point, dx: 0, dy: phase == .changed ? -20 : 0, phase: phase))
             settleRunLoop(for: 0.01)
         }
         XCTAssertGreaterThan(scroll.contentView.bounds.minY, 0)
@@ -426,33 +432,28 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
         fingerDy: CGFloat,
         phase: CGScrollPhase?
     ) throws -> NSEvent {
-        func make(dx: CGFloat, dy: CGFloat) throws -> NSEvent {
-            let cgEvent = try XCTUnwrap(CGEvent(
-                scrollWheelEvent2Source: nil,
-                units: .pixel,
-                wheelCount: 2,
-                wheel1: Int32(dy),
-                wheel2: Int32(dx),
-                wheel3: 0
-            ))
-            if let phase {
-                cgEvent.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
-            }
-            cgEvent.location = CGPoint(x: window.frame.midX, y: window.frame.midY)
-            // Synthesized events carry no time; the flick detection needs it.
-            cgEvent.timestamp = CGEventTimestamp(ProcessInfo.processInfo.systemUptime * 1e9)
-            return try XCTUnwrap(NSEvent(cgEvent: cgEvent))
-        }
-
         // Ask the event which way its deltas move the fingers (that follows
         // the natural scrolling setting), then build the requested movement.
-        let probe = try make(dx: 1, dy: 1)
+        let point = CGPoint(x: window.frame.midX, y: window.frame.midY)
+        let probe = try wheelEvent(at: point, dx: 1, dy: 1, phase: phase)
         let unit = QuickAccessSwipeTracker.fingerDelta(
             scrollingDeltaX: probe.scrollingDeltaX,
             scrollingDeltaY: probe.scrollingDeltaY,
             isDirectionInvertedFromDevice: probe.isDirectionInvertedFromDevice
         )
-        return try make(dx: fingerDx * unit.dx, dy: fingerDy * unit.dy)
+        return try wheelEvent(at: point, dx: fingerDx * unit.dx, dy: fingerDy * unit.dy, phase: phase)
+    }
+
+    private func wheelEvent(at point: CGPoint, dx: CGFloat, dy: CGFloat, phase: CGScrollPhase?) throws -> NSEvent {
+        let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                          wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0))
+        if let phase {
+            event.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
+        }
+        event.location = point
+        // Synthesized events carry no time; the flick detection needs it.
+        event.timestamp = CGEventTimestamp(ProcessInfo.processInfo.systemUptime * 1e9)
+        return try XCTUnwrap(NSEvent(cgEvent: event))
     }
 
     private func makeImage() throws -> CGImage {

@@ -1279,6 +1279,55 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertTrue(capture.previewStack.panels.isEmpty)
     }
 
+    func testCompactUploadErrorKeepsCopySaveAndMoreActions() async throws {
+        let suite = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        settings.quickAccessAutoClose = false
+        let share = ShareCoordinator(destination: TestBucketShareDestination(bucket: "offline"),
+                                     networkPolicy: NetworkPolicy(isOffline: true))
+        let window = QuickAccessWindow(
+            result: CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero),
+            settings: settings, stackCardSize: .small, screen: NSScreen.main, shareCoordinator: share, autoUpload: true
+        )
+        window.shouldReduceMotion = { true }
+        var actions = [String]()
+        window.onCopy = { actions.append("copy") }
+        window.onSave = { actions.append("save") }
+        window.onAnnotate = { actions.append("edit") }
+        window.onPin = { actions.append("pin") }
+        window.onClose = { actions.append("close") }
+        window.show()
+        defer { window.close() }
+        try await waitUntil { window.frame.height > QuickAccessCardSize.small.panelSize.height }
+        window.makeKey()
+        func command(_ key: String, code: UInt16) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code
+            ))
+            XCTAssertTrue(window.performKeyEquivalent(with: event), key)
+        }
+        try command("c", code: 8)
+        try command("s", code: 1)
+        try command("e", code: 14)
+        try command("p", code: 35)
+        XCTAssertEqual(actions, ["copy", "save", "edit", "pin"])
+        let more = try XCTUnwrap(window.contentView?.firstSubview(of: NSPopUpButton.self))
+        XCTAssertTrue(more.isEnabled)
+        let dismiss = NSPoint(x: window.frame.width - 10 - 6 - 12, y: 8 + 6 + 12)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: dismiss, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )))
+        }
+        try await waitUntil { window.frame.size == QuickAccessCardSize.small.panelSize }
+        XCTAssertTrue(window.isVisible)
+        XCTAssertFalse(actions.contains("close"))
+    }
+
     func testCompactFailureResizesStackAndRestoresAfterRecovery() async throws {
         let (shot, suite) = try makeWindow(autoClose: false, cardSize: .small, reduceMotion: true)
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -1311,6 +1360,37 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertFalse(shot.frame.intersects(other.frame))
         shot.delivery.clearFailure()
         try await waitUntil { shot.frame == original && other.frame == neighbor }
+    }
+
+    func testExpandingFailureKeepsOlderPreviewVisibleWhenPageCapacityChanges() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let size = CaptureResultMetrics.panelSize
+        let tall = CGSize(width: size.width, height: screen.visibleFrame.height / 2)
+        let capacity = QuickAccessStackGeometry.pageCapacity(visibleFrame: screen.visibleFrame, windowSize: tall)
+        try XCTSkipUnless(capacity < QuickAccessStackGeometry.pageCapacity(visibleFrame: screen.visibleFrame, windowSize: size),
+                          "The display must fit two rows of regular previews.")
+        let suite = "ResizingPreview.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let stack = CaptureResultStack(settings: settings)
+        let cards = (0...capacity).map { _ in
+            CaptureResultPanel(settings: settings, screen: screen, allowsAutoDismiss: false)
+        }
+        defer { cards.forEach { $0.orderOut(nil) } }
+        for card in cards {
+            card.shouldReduceMotion = { true }
+            stack.present(card)
+        }
+        XCTAssertTrue(cards.allSatisfy(\.isVisible))
+        let oldest = cards[0]
+        oldest.page.onHeightChange?(tall.height)
+        XCTAssertEqual(oldest.page.index, 1)
+        XCTAssertEqual(oldest.page.count, 2)
+        XCTAssertTrue(oldest.isVisible)
+        XCTAssertFalse(cards[capacity].isVisible)
+        oldest.page.onHeightChange?(size.height)
+        XCTAssertEqual(oldest.page.index, 0)
+        XCTAssertTrue(cards.allSatisfy(\.isVisible))
     }
 
     func testOverflowPagesRemainReachableWithoutLeakingIntoCaptures() throws {

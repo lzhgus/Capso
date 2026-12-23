@@ -125,14 +125,15 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
 
     var body: some View {
         let mediaSize = cardSize.thumbnailSize
+        let hasPages = (page?.count ?? 1) > 1
         VStack(spacing: 8) {
             media()
                 .frame(width: mediaSize.width, height: mediaSize.height)
                 .clipShape(mediaShape)
                 .overlay(mediaShape.stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
                 .disabled(delivery.isBusy || confirmingDiscard)
-                .overlay(alignment: .topLeading) {
-                    if cardSize == .small && !confirmingDiscard && !delivery.isBusy && delivery.failed == nil && uploadFailure == nil {
+                .overlay(alignment: hasPages ? .bottomLeading : .topLeading) {
+                    if cardSize == .small && !confirmingDiscard && !delivery.isBusy && delivery.failed == nil {
                         actions()
                             .opacity(revealed ? 1 : 0)
                             .allowsHitTesting(revealed)
@@ -148,13 +149,13 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
                             .background(.black.opacity(0.8), in: mediaShape)
                             .padding(.leading, 6)
                             .padding(.trailing, 40)
-                            .padding(.top, (page?.count ?? 1) > 1 ? 38 : 6)
+                            .padding(.top, hasPages ? 38 : 6)
                             .padding(.bottom, 6)
                             .help(reason)
                     }
                 }
                 .overlay(alignment: .topLeading) {
-                    if let page, page.count > 1, !confirmingDiscard {
+                    if let page, hasPages, !confirmingDiscard {
                         pageControls(page)
                     }
                 }
@@ -255,7 +256,8 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.plain)
         .background(.regularMaterial, in: Capsule())
-        .padding(7)
+        .padding(.leading, 7)
+        .padding(.top, cardSize == .small ? 0 : 7)
     }
 
     private var discardPrompt: some View {
