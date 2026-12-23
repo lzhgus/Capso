@@ -89,6 +89,19 @@ struct AppSettingsTests {
         #expect(!AppSettings(defaults: defaults).quickAccessCloseAfterDrag)
     }
 
+    @Test("Quick Access swipe gestures default to on and persist")
+    func quickAccessSwipeGesturesPersists() {
+        let suite = "test.quickAccessSwipeGestures"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.quickAccessSwipeGestures)
+        settings.quickAccessSwipeGestures = false
+        #expect(!AppSettings(defaults: defaults).quickAccessSwipeGestures)
+    }
+
     @Test("Quick Access pointer following is opt-in and persists")
     func quickAccessFollowsPointerPersists() {
         let suite = "test.quickAccessFollowsPointer"
