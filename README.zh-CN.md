@@ -65,7 +65,7 @@ brew install --cask capso
 
 ## 为什么要做这个？
 
-市面上好用的 macOS 截图工具都需要付费，CleanShot X 卖 $29，Cap 要 $58。它们确实做得很好，但我们觉得截图录屏这样的基础功能，不应该被付费墙挡住。
+市面上好用的 macOS 截图工具都需要付费，CleanShot X 卖 $29，Cap (cap.so) 要 $58。它们确实做得很好，但我们觉得截图录屏这样的基础功能，不应该被付费墙挡住。
 
 所以我们做了 Capso：一个功能完整的免费替代品，完全开源。底层的 CaptureKit、AnnotationKit、OCRKit 等模块都是独立的 SPM 包，你完全可以拿去用在自己的项目里。
 
@@ -178,7 +178,7 @@ Capso 是我们送给 macOS 社区的礼物。也希望它能成为一个现代 
 
 ## 功能对比
 
-| | CleanShot X | Shottr | Cap | **Capso** |
+| | CleanShot X | Shottr | [Cap (cap.so)](https://cap.so) | **Capso** |
 |---|---|---|---|---|
 | 截图与滚动长图 | 完整 | 完整 | 基础 | **完整** |
 | All-in-One HUD 与 13×13 放大镜 | 有 | 仅放大镜 | 无 | **完整** |
@@ -191,6 +191,8 @@ Capso 是我们送给 macOS 社区的礼物。也希望它能成为一个现代 
 | 原生 Swift | 是 | 是 | 否（Tauri） | **是（Swift 6 + Metal）** |
 | 开源 | 否 | 否 | 部分 | **是（MIT）** |
 | 价格 | $29 | $8 | $58 | **免费** |
+
+Capso 是独立项目，与 [Cap (cap.so)](https://cap.so) 没有任何关联。
 
 ---
 

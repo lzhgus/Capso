@@ -65,7 +65,7 @@ Or [build from source](#build-from-source).
 
 ## Why Open Source?
 
-Every macOS screenshot tool worth using costs money — CleanShot X is $29, Cap is $58. They're excellent apps, but a core productivity feature shouldn't be locked behind a paywall.
+Every macOS screenshot tool worth using costs money — CleanShot X is $29, Cap (cap.so) is $58. They're excellent apps, but a core productivity feature shouldn't be locked behind a paywall.
 
 Capso is our answer: a **fully native, feature-complete alternative** that's free forever, built in the open, and architected so the underlying pieces (CaptureKit, AnnotationKit, OCRKit…) are reusable SPM packages you can drop into your own app.
 
@@ -176,7 +176,7 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 
 ## Comparison
 
-| | CleanShot X | Shottr | Cap | **Capso** |
+| | CleanShot X | Shottr | [Cap (cap.so)](https://cap.so) | **Capso** |
 |---|---|---|---|---|
 | Screenshots & Scrolling | Full | Full | Basic | **Full** |
 | All-in-One HUD & 13×13 Magnifier | Yes | Magnifier only | No | **Yes** |
@@ -189,6 +189,8 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 | Native Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6 + Metal)** |
 | Open Source | No | No | Partial | **Yes (MIT)** |
 | Price | $29 | $8 | $58 | **Free** |
+
+Capso is an independent project and is not affiliated with [Cap (cap.so)](https://cap.so).
 
 ---
 
