@@ -210,8 +210,8 @@ final class OCRCoordinator {
     private func showToast(_ message: String, error: Bool = false, screen: NSScreen?) {
         toastWindow?.orderOut(nil)
         let toast = ToastWindow(
-            message: message, icon: error ? "xmark.circle.fill" : "checkmark.circle.fill",
-            iconColor: error ? .systemRed : .systemGreen, screen: screen
+            message: message, icon: error ? "exclamationmark.triangle" : "checkmark.circle.fill",
+            iconColor: error ? .recoveryWarning : .systemGreen, screen: screen
         )
         toast.show()
         toastWindow = toast

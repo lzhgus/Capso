@@ -84,6 +84,31 @@ final class OCRSessionTests: XCTestCase {
         XCTAssertTrue(context.copies.isEmpty)
     }
 
+    func testNarrowWindowKeepsEditorSelectionAndCompositionWhenInsetsChange() async throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        let window = OCRWindow(image: context.image, anchorScreen: context.screen)
+        defer { window.close() }
+        window.show()
+        window.session.display([TextRegion(text: "Original", boundingBox: .zero, confidence: 1)],
+                               separator: "\n", detectLinks: false)
+        let editor = try await focusedEditor(in: window)
+        let padding = try XCTUnwrap(editor.textContainer).lineFragmentPadding
+        XCTAssertEqual(editor.textContainerInset.width + padding, 18)
+        editor.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0),
+                             replacementRange: editor.selectedRange())
+        let marked = editor.markedRange()
+        let selection = editor.selectedRange()
+        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: true)
+        try await waitUntil { editor.textContainerInset.width + padding == 15 }
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertEqual(editor.markedRange(), marked)
+        XCTAssertEqual(editor.selectedRange(), selection)
+        editor.insertText("你", replacementRange: editor.markedRange())
+        XCTAssertEqual(window.session.text, "Original你")
+    }
+
     func testCommandReturnCopiesEditsAndClosesOnTheWindowScreen() async throws {
         let context = try Context()
         defer { context.cleanUp() }

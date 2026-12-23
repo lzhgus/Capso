@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import OCRKit
 import SharedKit
 import TranslationKit
@@ -124,6 +125,28 @@ final class TranslationResultUXTests: XCTestCase {
             window.firstResponder is NSTextView,
             "TypedTranslationInputWindow should focus its TextEditor NSTextView on show, got \(String(describing: window.firstResponder))"
         )
+    }
+
+    func testLongFailureKeepsTranslationRecoveryActionsOutsideTheScroller() throws {
+        let window = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 164),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let failure = TranslationFailureView(
+            message: String(repeating: "LongPathComponent", count: 80), onRetry: {}, onSettings: {}
+        )
+        window.installContent(NSHostingView(rootView: failure))
+        window.orderFrontRegardless()
+        window.contentView?.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(window.contentView?.firstSubview(of: NSScrollView.self))
+        let frame = scroll.convert(scroll.bounds, to: nil)
+        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).bounds.height, frame.height)
+        XCTAssertGreaterThanOrEqual(frame.minY, 12 + 24 + 12)
+        XCTAssertGreaterThan(frame.height, 0)
+        XCTAssertLessThanOrEqual(frame.maxX, window.frame.width - 16)
     }
 
     func testAutoDismissWaitsUntilTranslationCompletes() {

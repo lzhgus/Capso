@@ -49,39 +49,39 @@ struct OCRWindowView: View {
     let image: CGImage
     let session: OCRSession
 
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        HStack(spacing: 0) {
-            OCRSourceImage(image: image, regions: session.regions)
-            Divider()
-            result
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.regularMaterial)
+        GeometryReader { proxy in
+            HStack(spacing: 0) {
+                OCRSourceImage(image: image, regions: session.regions)
+                    .frame(width: floor(proxy.size.width / 2))
+                Divider()
+                result(compact: proxy.size.width <= 670)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.regularMaterial)
+            }
         }
     }
 
-    @ViewBuilder private var result: some View {
+    @ViewBuilder private func result(compact: Bool) -> some View {
         switch session.state {
         case .recognizing:
             ProgressView("Recognizing text…")
         case .ready:
-            OCRTranscript(session: session)
+            OCRTranscript(session: session, compact: compact)
+                .background(PaperTextEditor.background(for: scheme))
         case .empty:
             ContentUnavailableView("No text detected", systemImage: "text.viewfinder")
         case .failed(let message):
             VStack(spacing: 16) {
                 Image(systemName: "exclamationmark.triangle")
-                    .font(.largeTitle)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 26))
+                    .foregroundStyle(Color(nsColor: .recoveryWarning))
                     .accessibilityHidden(true)
-                let detail = Text(verbatim: message)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                ViewThatFits(in: .vertical) {
-                    detail
-                    ScrollView { detail }
-                }
+                FailureReason(message: message, alignment: .center)
                 Button("Retry", action: session.retry)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(RecoveryButtonStyle())
             }
             .padding(24)
         }
@@ -122,6 +122,7 @@ private struct OCRSourceImage: View {
 
 private struct OCRTranscript: View {
     let session: OCRSession
+    let compact: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -132,13 +133,15 @@ private struct OCRTranscript: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            Divider()
-            OCRTextEditor(session: session)
+            PaperTextEditor(initialText: session.text, label: String(localized: "Recognized Text"), compact: compact) {
+                session.text = $0
+            }
+            .padding(.horizontal, compact ? 12 : 15)
+            .padding(.top, 1)
+            .padding(.bottom, compact ? 14 : 16)
             if !session.links.isEmpty {
-                Divider()
                 linkActions
             }
-            Divider()
             HStack(spacing: 10) {
                 Spacer()
                 Text(verbatim: "⌘↩")
@@ -191,50 +194,9 @@ private struct OCRTranscript: View {
                     .accessibilityValue(Text(verbatim: link.url.absoluteString))
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
         }
-        .frame(height: 46)
-    }
-}
-
-private struct OCRTextEditor: NSViewRepresentable {
-    let session: OCRSession
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = Editor.scrollableTextView()
-        let editor = scroll.documentView as! Editor
-        editor.font = .systemFont(ofSize: 14)
-        editor.textContainerInset = NSSize(width: 12, height: 14)
-        editor.isRichText = false
-        editor.importsGraphics = false
-        editor.allowsUndo = true
-        editor.isAutomaticLinkDetectionEnabled = false
-        editor.isAutomaticQuoteSubstitutionEnabled = false
-        editor.isAutomaticDashSubstitutionEnabled = false
-        editor.isAutomaticTextReplacementEnabled = false
-        editor.isAutomaticSpellingCorrectionEnabled = false
-        editor.string = session.text
-        editor.onEdit = { session.text = $0 }
-        editor.setAccessibilityLabel(String(localized: "Recognized Text"))
-        return scroll
-    }
-
-    // The editor owns subsequent changes, including selection, IME composition and undo.
-    func updateNSView(_ scroll: NSScrollView, context: Context) {}
-
-    private final class Editor: NSTextView {
-        var onEdit: ((String) -> Void)?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard let window else { return }
-            window.makeFirstResponder(self)
-            setSelectedRange(NSRange(location: string.utf16.count, length: 0))
-        }
-
-        override func didChangeText() {
-            super.didChangeText()
-            onEdit?(string)
-        }
+        .frame(height: 28)
+        .padding(.bottom, 10)
     }
 }

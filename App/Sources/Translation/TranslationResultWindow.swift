@@ -264,15 +264,8 @@ private struct TranslationRecognizingView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Button(action: onClose) {
-                    Circle()
-                        .fill(Color.red.opacity(0.9))
-                        .frame(width: 11, height: 11)
-                        .overlay(Circle().stroke(Color.black.opacity(0.2), lineWidth: 0.5))
-                }
-                .buttonStyle(.plain)
-                .help("Close")
                 Spacer()
+                FloatingCloseButton(action: onClose)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
