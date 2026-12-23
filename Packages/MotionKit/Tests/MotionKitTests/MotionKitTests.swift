@@ -1823,14 +1823,26 @@ struct MotionKitTests {
         #expect(await minimal.callCount == 5)
     }
 
-    @Test("HTMLMotionValidator inspects SVG foreign content titles/textareas and bounds RAWTEXT containers in O(N)")
+    @Test("HTMLMotionValidator distinguishes HTML RCDATA from SVG foreign content & integration points in O(N)")
     func validatorHandlesSVGIntegrationPointsAndBoundedRawtext() {
+        // Inert HTML RCDATA (outside SVG/MathML) must NOT false-positive on valid offline templates (ASTRA5-1).
+        #expect(HTMLMotionValidator.violations(in: #"<textarea readonly><script>fetch('/demo')</script></textarea>"#).isEmpty)
+        #expect(HTMLMotionValidator.violations(in: #"<title><img src="https://example.com/inert.png"></title>"#).isEmpty)
+
+        // All live WebKit foreign-content, split-construct, and RAWTEXT bypass payloads MUST be caught (NEON5-1 / ASTRA4-1).
         let payloads: [(String, String)] = [
             ("SVG title with img", #"<svg><title><img src="https://evil.com/a.png"></title></svg>"#),
             ("SVG title with script", #"<svg><title><script>fetch("https://evil.com")</script></title></svg>"#),
             ("SVG textarea with script", #"<svg><textarea><script>fetch("https://evil.com")</script></textarea></svg>"#),
             ("Self-closing SVG title before second titled SVG", #"<svg><title/><image xlink:href="https://evil.com/svg.png"/></svg><svg><title>label</title></svg>"#),
             ("Self-closing SVG title before closing title", #"<svg><title/><image xlink:href="https://evil.com/svg.png"/></title></svg>"#),
+            ("NEON5-1 #1: SVG title script containing </title>", #"<svg><title><script>var s = "</title>"; fetch("https://evil.com");</script></title></svg>"#),
+            ("NEON5-1 #2: SVG title img attr containing </title>", #"<svg><title><img alt="</title>" src="https://evil.com/a.png"></title></svg>"#),
+            ("NEON5-1 #3: SVG title style containing </title>", #"<svg><title><style>a{content:"</title>";background:url("https://evil.com/a.png")}</style></title></svg>"#),
+            ("NEON5-1 #4: Self-closing SVG title before img alt=</title>", #"<svg><title/><img alt="</title>" src="https://evil.com/a.png"/></svg>"#),
+            ("NEON5-1 #5: Earlier self-closing SVG title before script containing </title>", #"<svg><title/></svg><script>var s = "</title>"; fetch("https://evil.com");</script>"#),
+            ("NEON5-1 #6: SVG textarea image attr containing </textarea>", #"<svg><textarea><image alt="</textarea>" xlink:href="https://evil.com/a.png"/></textarea></svg>"#),
+            ("NEON5-1 #7: SVG title comment containing </title> before img", #"<svg><title><!--</title><script type="application/json">--><img src="https://evil.com/a.png"></title></svg>"#),
             ("Unclosed comment inside iframe", #"<iframe><!--</iframe><script>fetch("https://evil.com")</script>"#),
             ("Unclosed comment inside xmp", #"<xmp><!--</xmp><script>fetch("https://evil.com")</script>"#),
             ("Unclosed comment inside noembed", #"<noembed><!--</noembed><img src="https://evil.com/x.png">"#),
@@ -1843,10 +1855,11 @@ struct MotionKitTests {
             #expect(!found.isEmpty, "Expected violation for \(label)")
         }
 
-        // O(N) guard: 5,000 unclosed `<title>` tags must complete linearly without quadratic rescanning.
-        let pathological = String(repeating: "<title>", count: 5_000) + #"<img src="https://evil.com/end.png">"#
-        let pathologicalViolations = HTMLMotionValidator.violations(in: pathological)
-        #expect(!pathologicalViolations.isEmpty)
+        // O(N) guard: 20,000 unclosed `<title>` tags (HTML) & 5,000 self-closing `<title/>` tags (SVG) run linearly.
+        let pathologicalHTML = String(repeating: "<title>", count: 20_000)
+        #expect(HTMLMotionValidator.violations(in: pathologicalHTML).isEmpty)
+        let pathologicalSVG = "<svg>" + String(repeating: "<title/>", count: 5_000) + #"<img src="https://evil.com/end.png"></svg>"#
+        #expect(!HTMLMotionValidator.violations(in: pathologicalSVG).isEmpty)
     }
 
     // MARK: - Pixel Inspection Helpers
