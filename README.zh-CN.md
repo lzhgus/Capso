@@ -178,7 +178,7 @@ Capso 是我们送给 macOS 社区的礼物。也希望它能成为一个现代 
 
 ## 功能对比
 
-| | CleanShot X | Shottr | [Cap (cap.so)](https://cap.so) | **Capso** |
+| | CleanShot X | Shottr | Cap (cap.so) | **Capso** |
 |---|---|---|---|---|
 | 截图与滚动长图 | 完整 | 完整 | 基础 | **完整** |
 | All-in-One HUD 与 13×13 放大镜 | 有 | 仅放大镜 | 无 | **完整** |
@@ -192,7 +192,7 @@ Capso 是我们送给 macOS 社区的礼物。也希望它能成为一个现代 
 | 开源 | 否 | 否 | 部分 | **是（MIT）** |
 | 价格 | $29 | $8 | $58 | **免费** |
 
-Capso 是独立项目，与 [Cap (cap.so)](https://cap.so) 没有任何关联。
+Capso 是独立项目，与 Cap (cap.so) 没有任何关联。
 
 ---
 

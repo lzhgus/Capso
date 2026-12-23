@@ -160,7 +160,7 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 
 ## 비교
 
-| | CleanShot X | Shottr | [Cap (cap.so)](https://cap.so) | **Capso** |
+| | CleanShot X | Shottr | Cap (cap.so) | **Capso** |
 |---|---|---|---|---|
 | 스크린샷 & 스크롤 | Full | Full | Basic | **Full** |
 | 올인원 HUD & 13×13 돋보기 | Yes | 돋보기만 | No | **Yes** |
@@ -174,7 +174,7 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 | 오픈소스 | No | No | Partial | **Yes (MIT)** |
 | 가격 | $29 | $8 | $58 | **Free** |
 
-Capso는 독립적인 프로젝트이며 [Cap (cap.so)](https://cap.so)와 아무런 관련이 없습니다.
+Capso는 독립적인 프로젝트이며 Cap (cap.so)와 아무런 관련이 없습니다.
 
 ---
 

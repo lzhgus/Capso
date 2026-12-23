@@ -176,7 +176,7 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 
 ## Comparison
 
-| | CleanShot X | Shottr | [Cap (cap.so)](https://cap.so) | **Capso** |
+| | CleanShot X | Shottr | Cap (cap.so) | **Capso** |
 |---|---|---|---|---|
 | Screenshots & Scrolling | Full | Full | Basic | **Full** |
 | All-in-One HUD & 13×13 Magnifier | Yes | Magnifier only | No | **Yes** |
@@ -190,7 +190,7 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 | Open Source | No | No | Partial | **Yes (MIT)** |
 | Price | $29 | $8 | $58 | **Free** |
 
-Capso is an independent project and is not affiliated with [Cap (cap.so)](https://cap.so).
+Capso is an independent project and is not affiliated with Cap (cap.so).
 
 ---
 
