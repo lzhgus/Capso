@@ -705,20 +705,17 @@ final class CaptureAllInOneToolbarWindow {
                   let onUploadRendered = self.onUploadRendered else {
                 return
             }
-            let uploaded = await onUploadRendered(rendered, rect)
-            guard uploaded,
-                  self.annotationOverlay?.session === session,
-                  self.screenLocalSelectionRect == rect,
-                  !session.isExporting,
-                  !session.isEditingText,
-                  // A shape being drawn joins the document only on mouse up.
-                  NSEvent.pressedMouseButtons == 0 else { return }
-            guard await session.matchesRenderedOutput(rendered, for: .upload),
-                  self.annotationOverlay?.session === session,
-                  self.screenLocalSelectionRect == rect,
-                  !session.isExporting,
-                  !session.isEditingText,
-                  NSEvent.pressedMouseButtons == 0 else { return }
+            @MainActor func canDismissAfterUpload() -> Bool {
+                self.annotationOverlay?.session === session
+                    && self.screenLocalSelectionRect == rect
+                    && !session.isExporting
+                    && !session.isEditingText
+                    // A shape being drawn joins the document only on mouse up.
+                    && NSEvent.pressedMouseButtons == 0
+            }
+            guard await onUploadRendered(rendered, rect), canDismissAfterUpload(),
+                  await session.matchesRenderedOutput(rendered, for: .upload),
+                  canDismissAfterUpload() else { return }
             self.onUploadFinished?()
         }
     }

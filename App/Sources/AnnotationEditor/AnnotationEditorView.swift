@@ -1235,7 +1235,7 @@ struct AnnotationEditorView: View {
                 }
                 let uploaded = await onUpload(rendered)
                 isUploading = false
-                guard uploaded, !isEditingText, !isCropMode,
+                guard uploaded, !exportController.isInteractionLocked, !isEditingText, !isCropMode,
                       // A shape being drawn joins the document only on mouse up.
                       NSEvent.pressedMouseButtons == 0 else { return }
                 let latestSnapshot = makeRenderSnapshot()
