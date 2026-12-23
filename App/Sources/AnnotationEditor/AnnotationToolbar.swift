@@ -55,17 +55,18 @@ struct AnnotationToolbar: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             // Only the editing tools scroll. The actions stay pinned so
             // Save/Copy/Close never slide out of reach on a display too
             // narrow for the toolbar's full width (issue #236).
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+                HStack(spacing: 4) {
                     toolGroup
                     AnnotationToolbarDivider()
                     AnnotationColorControls(
                         currentColor: $currentColor,
                         swatchSize: 17,
+                        spacing: 1,
                         selectedRingColor: .white
                     )
                     AnnotationToolbarDivider()
