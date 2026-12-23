@@ -160,7 +160,7 @@ Capso は macOS コミュニティへの還元であり、Swift 6 ベースの�
 
 ## 比較
 
-| | CleanShot X | Shottr | [Cap (cap.so)](https://cap.so) | **Capso** |
+| | CleanShot X | Shottr | Cap (cap.so) | **Capso** |
 |---|---|---|---|---|
 | スクリーンショット＆スクロール | Full | Full | Basic | **Full** |
 | オールインワン HUD＆13×13 拡大鏡 | Yes | 拡大鏡のみ | No | **Yes** |
@@ -174,7 +174,7 @@ Capso は macOS コミュニティへの還元であり、Swift 6 ベースの�
 | オープンソース | No | No | Partial | **Yes (MIT)** |
 | 価格 | $29 | $8 | $58 | **Free** |
 
-Capso は独立したプロジェクトであり、[Cap (cap.so)](https://cap.so) とは一切関係ありません。
+Capso は独立したプロジェクトであり、Cap (cap.so) とは一切関係ありません。
 
 ---
 
