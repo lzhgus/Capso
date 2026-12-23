@@ -36,7 +36,7 @@ struct GeneralSettingsView: View {
                     SettingRow(label: "Interface Language") {
                         Picker("", selection: Binding(
                             get: { interfaceLanguage.selection },
-                            set: interfaceLanguage.select
+                            set: { interfaceLanguage.select($0) }
                         )) {
                             Text("System Default").tag(nil as String?)
                             ForEach(InterfaceLanguage.options, id: \.code) { language in
