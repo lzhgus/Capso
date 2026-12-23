@@ -12,8 +12,9 @@ import SharedKit
 /// - Amazon virtual-hosted vs custom path-style endpoints (scheme preserved)
 /// - R2 path-style on `<accountId>.r2.cloudflarestorage.com` with region `auto`
 ///
-/// Uploads hash the file in chunks using a single reused L2-resident POSIX read buffer,
-/// then use `URLSession.upload(fromFile:)` so recordings are not held as one `Data` buffer.
+/// Uploads open the file once via `ManagedFileDescriptor`, hash it in chunks using a single
+/// reused L2-resident POSIX read buffer, and stream the PUT body directly from that descriptor
+/// so recordings are neither re-opened (TOCTOU-free) nor held as one `Data` buffer.
 enum S3CompatibleHTTP {
     static let emptyPayloadHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     static let unsignedPayloadHash = "UNSIGNED-PAYLOAD"

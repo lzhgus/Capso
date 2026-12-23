@@ -454,17 +454,13 @@ public struct AVAudioTrackExtractor: AudioTrackExtracting, StreamingAudioTrackEx
             return 0
         }
         guard ptsSeconds <= maxLeadingSilenceSeconds else {
-            throw SpeechTranscriptionError.audioExtractionFailed(
-                "Invalid leading audio timestamp (\(ptsSeconds)s exceeds safe maximum)."
-            )
+            throw SpeechTranscriptionError.audioExtractionFailed("Invalid leading audio timestamp.")
         }
         let rawSamples = (ptsSeconds * sampleRate).rounded()
-        guard rawSamples.isFinite, rawSamples > 0, rawSamples <= Double(Int.max) else {
-            throw SpeechTranscriptionError.audioExtractionFailed(
-                "Invalid leading audio timestamp overflows sample count."
-            )
+        guard let samples = Int(exactly: rawSamples), samples >= 0 else {
+            throw SpeechTranscriptionError.audioExtractionFailed("Invalid leading audio timestamp.")
         }
-        return Int(rawSamples)
+        return samples
     }
 
     private static func streamSynchronously(
@@ -927,7 +923,10 @@ final class SpeechRecognitionCancellationCoordinator<Output: Sendable>: @uncheck
     }
 
     @discardableResult
-    func finish(throwing error: Error) -> Bool {
+    func finish(
+        throwing error: Error,
+        beforeResume: (() -> Void)? = nil
+    ) -> Bool {
         let (continuation, wasCancelled) = state.withLock { s -> (CheckedContinuation<Output, Error>?, Bool) in
             guard !s.isTerminated else { return (nil, s.isCancelled) }
             s.isTerminated = true
@@ -937,6 +936,7 @@ final class SpeechRecognitionCancellationCoordinator<Output: Sendable>: @uncheck
             return (cont, s.isCancelled)
         }
         guard let continuation else { return false }
+        beforeResume?()
         continuation.resume(throwing: wasCancelled ? SpeechTranscriptionError.cancelled : error)
         return true
     }
@@ -1190,9 +1190,13 @@ public struct AppleSpeechRecognitionEngine: SpeechRecognitionEngine, StreamingSp
                 }
             }
             let onError: @Sendable (Error) -> Void = { error in
-                feederState.terminateAndCancel()
-                endAudio()
-                coordinator.finish(throwing: error)
+                // Only tear down the feeder when this error actually wins termination;
+                // a late onError after an early onFinal must never clear the pending feeder
+                // task and bypass awaiting/propagating feeder completion or errors.
+                _ = coordinator.finish(throwing: error) {
+                    feederState.terminateAndCancel()
+                    endAudio()
+                }
             }
 
             let cancelRecognition = startRecognition(coordinator, durationBox, onFinal, onError)
@@ -1209,10 +1213,11 @@ public struct AppleSpeechRecognitionEngine: SpeechRecognitionEngine, StreamingSp
                     endAudio()
                     return result
                 } catch {
-                    endAudio()
                     // Deliver extraction errors (.noAudioTrack, .audioExtractionFailed) BEFORE
-                    // cancelling recognitionTask so "Request was canceled" never masks them.
+                    // calling endAudio() or cancelling recognitionTask so synchronous recognizer
+                    // error callbacks triggered by endAudio()/cancel() never mask them.
                     coordinator.finish(throwing: error)
+                    endAudio()
                     cancelRecognition()
                     throw error
                 }

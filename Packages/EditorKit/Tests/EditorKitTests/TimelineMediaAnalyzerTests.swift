@@ -483,4 +483,41 @@ struct TimelineMediaAnalyzerTests {
         #expect(recovered.waveforms.count == 2)
         #expect(recovered.waveforms[0].peaks.contains { $0 > 0.5 })
     }
+
+    @Test("ASTRA3-8: repointing a symlink to a different video target invalidates TimelineMediaAnalyzer cache")
+    func symlinkTargetReplacementInvalidatesCache() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-symlink-analyzer-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let targetA = try await makeSyntheticVideoURL(duration: 1.0)
+        let targetB = try await makeSyntheticVideoURL(duration: 2.5)
+        defer {
+            try? FileManager.default.removeItem(at: targetA)
+            try? FileManager.default.removeItem(at: targetB)
+        }
+
+        let symlinkURL = dir.appendingPathComponent("active-source.mov")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: targetA)
+
+        let analyzer = TimelineMediaAnalyzer()
+        let options = TimelineMediaAnalysisOptions(
+            extractThumbnails: false,
+            extractWaveforms: true
+        )
+
+        let first = try await analyzer.analyze(url: symlinkURL, options: options)
+        #expect(abs(first.duration - 1.0) < 0.15)
+        #expect(first.waveforms.count == 2)
+
+        // Atomically repoint symlink from targetA (1.0s) to targetB (2.5s) at the exact same URL.
+        try FileManager.default.removeItem(at: symlinkURL)
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: targetB)
+
+        let second = try await analyzer.analyze(url: symlinkURL, options: options)
+        #expect(abs(second.duration - 2.5) < 0.15,
+                "Expected cache miss returning targetB duration (~2.5s), got \(second.duration)s")
+        #expect(second.waveforms.count == 2)
+    }
 }

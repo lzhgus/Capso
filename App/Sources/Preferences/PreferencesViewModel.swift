@@ -468,20 +468,34 @@ final class PreferencesViewModel {
         try settings.setTranslationAPIKey(value)
     }
     func testTranslationProviderConnection() async throws {
+        let provider = settings.translationProvider
+        let config = TranslationProviderConfiguration(
+            apiKey: settings.translationAPIKey() ?? "",
+            endpoint: settings.translationProviderEndpoint,
+            model: settings.translationProviderModel
+        )
+        let target = settings.translationTargetLanguage
+        try await testTranslationProviderConnection(
+            provider: provider,
+            config: config,
+            targetLanguage: target
+        )
+    }
+
+    func testTranslationProviderConnection(
+        provider: TranslationProviderKind,
+        config: TranslationProviderConfiguration,
+        targetLanguage: String
+    ) async throws {
         guard !networkPolicy.isOffline else {
             throw ProviderTranslationError.offline
         }
-        let provider = settings.translationProvider
         guard provider != .apple else { return }
         let result = try await ProviderTranslationService.translate(
             text: "hello",
-            target: settings.translationTargetLanguage,
+            target: targetLanguage,
             provider: provider,
-            config: TranslationProviderConfiguration(
-                apiKey: settings.translationAPIKey() ?? "",
-                endpoint: settings.translationProviderEndpoint,
-                model: settings.translationProviderModel
-            ),
+            config: config,
             networkPolicy: networkPolicy
         )
         if result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

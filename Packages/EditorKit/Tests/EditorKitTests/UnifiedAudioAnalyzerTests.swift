@@ -294,6 +294,60 @@ struct UnifiedAudioAnalyzerTests {
         )
         #expect(openEndedTrailing.silenceRegions.isEmpty, "Open-ended [3.5, .indefinite) must not mark [0, 3.5) as silence: \(openEndedTrailing.silenceRegions)")
         #expect(openEndedTrailing.rmsEnvelopeDBFS.count >= 148 && openEndedTrailing.rmsEnvelopeDBFS.count <= 152)
+
+        // 6. ASTRA3-1 / NEON3-2: CMTime.zero has timescale 1; fractional durations (0.25s and 1.60s)
+        //    must preserve rational precision and NEVER quantize to 0s or 2s!
+        let shortQuarterSecond = CMTimeRange(
+            start: .zero,
+            duration: CMTime(seconds: 0.25, preferredTimescale: 600)
+        )
+        let quarterResult = try await UnifiedAudioAnalyzer.analyze(
+            url: movie.url,
+            options: UnifiedAudioAnalysisOptions(timeRange: shortQuarterSecond)
+        )
+        #expect(quarterResult.rmsEnvelopeDBFS.count >= 23 && quarterResult.rmsEnvelopeDBFS.count <= 27,
+                "0.25s range from CMTime.zero must decode ~25 envelope frames, got \(quarterResult.rmsEnvelopeDBFS.count)")
+        #expect(quarterResult.rmsEnvelopeDBFS[10] > -30.0)
+        #expect(quarterResult.normalizationPlan.peakLinear > 0.05)
+        #expect(quarterResult.normalizationPlan.activeRMSDecibels > -30.0)
+
+        let onePointSixRange = CMTimeRange(
+            start: .zero,
+            duration: CMTime(seconds: 1.60, preferredTimescale: 600)
+        )
+        let onePointSixResult = try await UnifiedAudioAnalyzer.analyze(
+            url: movie.url,
+            options: UnifiedAudioAnalysisOptions(timeRange: onePointSixRange)
+        )
+        #expect(onePointSixResult.rmsEnvelopeDBFS.count >= 158 && onePointSixResult.rmsEnvelopeDBFS.count <= 162,
+                "1.60s range from CMTime.zero must decode ~160 envelope frames (not quantized to 200), got \(onePointSixResult.rmsEnvelopeDBFS.count)")
+        #expect(onePointSixResult.rmsEnvelopeDBFS[50] > -30.0)
+        #expect(onePointSixResult.silenceRegions.isEmpty)
+
+        // 7. Multi-track reader also receives resolvedRange?.cmRange (preserving fractional 0.25s / 1.60s
+        //    and clamped negative start without drift).
+        let multiTrackMovie = try await ToneMovie(tracks: [[0...1.5, 3.5...5.0], [0...1.0]], duration: 5.0)
+        let multiQuarter = try await UnifiedAudioAnalyzer.analyze(
+            url: multiTrackMovie.url,
+            options: UnifiedAudioAnalysisOptions(timeRange: shortQuarterSecond)
+        )
+        #expect(multiQuarter.rmsEnvelopeDBFS.count >= 23 && multiQuarter.rmsEnvelopeDBFS.count <= 27)
+        #expect(multiQuarter.rmsEnvelopeDBFS[10] > -30.0)
+
+        let multiOnePointSix = try await UnifiedAudioAnalyzer.analyze(
+            url: multiTrackMovie.url,
+            options: UnifiedAudioAnalysisOptions(timeRange: onePointSixRange)
+        )
+        #expect(multiOnePointSix.rmsEnvelopeDBFS.count >= 158 && multiOnePointSix.rmsEnvelopeDBFS.count <= 162)
+        #expect(multiOnePointSix.rmsEnvelopeDBFS[50] > -30.0)
+
+        let multiNegStart = try await UnifiedAudioAnalyzer.analyze(
+            url: multiTrackMovie.url,
+            options: UnifiedAudioAnalysisOptions(timeRange: negativeStartRange)
+        )
+        #expect(multiNegStart.rmsEnvelopeDBFS.count >= 198 && multiNegStart.rmsEnvelopeDBFS.count <= 202)
+        #expect(multiNegStart.rmsEnvelopeDBFS[50] > -30.0)
+        #expect(multiNegStart.rmsEnvelopeDBFS[175] < -100.0)
     }
 
     @Test("Silence detection downmixes stereo via (L + R) * 0.5 before squaring")

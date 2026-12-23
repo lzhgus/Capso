@@ -212,12 +212,13 @@ public final class TimelineMediaAnalyzer: Sendable {
     ) async throws -> TimelineMediaAnalysis {
         try Task.checkCancellation()
 
-        let key = makeCacheKey(url: url, options: options)
+        let resolvedURL = Self.resolvedFileURL(url)
+        let key = makeCacheKey(resolvedURL: resolvedURL, options: options)
         if let cached = cachedAnalysis(for: key) {
             return cached
         }
 
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: resolvedURL)
         let loadedDuration = try await asset.load(.duration)
         try Task.checkCancellation()
 
@@ -262,7 +263,7 @@ public final class TimelineMediaAnalyzer: Sendable {
         bucketCount: Int = TimelineMediaAnalysisOptions.defaultWaveformBucketCount
     ) async throws -> [AudioWaveformTrack] {
         try Task.checkCancellation()
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: Self.resolvedFileURL(url))
         let loadedDuration = try await asset.load(.duration)
         try Task.checkCancellation()
         let durationSeconds = loadedDuration.seconds
@@ -599,12 +600,20 @@ public final class TimelineMediaAnalyzer: Sendable {
 
     // MARK: - Cache helpers
 
-    private func makeCacheKey(url: URL, options: TimelineMediaAnalysisOptions) -> CacheKey {
-        let standardized = url.standardizedFileURL
-        let values = try? standardized.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+    private static func resolvedFileURL(_ url: URL) -> URL {
+        var resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        resolved.removeAllCachedResourceValues()
+        return resolved
+    }
+
+    private func makeCacheKey(resolvedURL: URL, options: TimelineMediaAnalysisOptions) -> CacheKey {
+        var resolved = resolvedURL
+        resolved.removeAllCachedResourceValues()
+        let values = try? resolved.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let modTime = values?.contentModificationDate?.timeIntervalSinceReferenceDate
         return CacheKey(
-            standardizedPath: standardized.path,
-            modificationDate: values?.contentModificationDate?.timeIntervalSinceReferenceDate,
+            standardizedPath: resolved.path,
+            modificationDate: (modTime?.isFinite == true) ? modTime : nil,
             fileSize: values?.fileSize.map(Int64.init),
             options: options
         )

@@ -1229,7 +1229,7 @@ public final class CursorTelemetry: @unchecked Sendable {
             do {
                 let encoded = try CursorTelemetryCodec.encode(baseSnapshot)
                 try encoded.write(to: url, options: .atomic)
-                try? FileManager.default.removeItem(at: Self.journalURL(for: url))
+                Self.removeOrTruncateJournal(at: Self.journalURL(for: url))
                 stateLock.withLock {
                     journalBaseURL = url
                     journalGeneration = newGeneration
@@ -1599,9 +1599,24 @@ public final class CursorTelemetry: @unchecked Sendable {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let jsonData = try CursorTelemetryCodec.encode(data)
         try jsonData.write(to: url, options: .atomic)
-        let jURL = journalURL(for: url)
-        if Darwin.access(jURL.path, F_OK) == 0 {
-            try? FileManager.default.removeItem(at: jURL)
+        removeOrTruncateJournal(at: journalURL(for: url))
+    }
+
+    private static func removeOrTruncateJournal(at jURL: URL) {
+        let exists = jURL.withUnsafeFileSystemRepresentation { path -> Bool in
+            guard let path else { return false }
+            return Darwin.access(path, F_OK) == 0
+        }
+        guard exists else { return }
+        do {
+            try FileManager.default.removeItem(at: jURL)
+        } catch {
+            // If unlinking fails, truncate the obsolete journal to 0 bytes so stale records
+            // do not linger alongside subsequent generation deltas.
+            _ = jURL.withUnsafeFileSystemRepresentation { path in
+                guard let path else { return Int32(-1) }
+                return Darwin.truncate(path, 0)
+            }
         }
     }
 

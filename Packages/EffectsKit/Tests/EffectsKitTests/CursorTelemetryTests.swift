@@ -1520,4 +1520,83 @@ struct CursorTelemetryJournalTests {
         #expect(loaded2.keystrokes?.map(\.label) == ["b"])
         telemetry.stop()
     }
+
+    @Test("ASTRA3-4: gen-1 batch followed by gen-2 batch in same journal recovers ONLY gen-2 onto gen-2 base")
+    func mixedGenerationJournalRecoversMatchingBatchOnly() throws {
+        let baseGen2 = CursorTelemetryData(
+            recordingAreaWidth: 1920,
+            recordingAreaHeight: 1080,
+            events: [CursorEvent(timestamp: 1.0, x: 0.1, y: 0.1, type: .move)],
+            keystrokes: nil,
+            journalGeneration: 2
+        )
+        let mixedJournal = Data(
+            """
+            ["w",0,0,1]
+            ["e",1.5,0.2,0.2,"leftClick"]
+            ["k",1.5,"stale-gen1",false]
+            ["w",1,0,2]
+            ["e",2.5,0.4,0.4,"rightClick"]
+            ["k",2.5,"fresh-gen2",false]
+
+            """.utf8
+        )
+        let recovered = CursorTelemetryCodec.replayJournal(mixedJournal, onto: baseGen2)
+        #expect(recovered.events.map(\.timestamp) == [1.0, 2.5])
+        #expect(recovered.events.map(\.type) == [.move, .rightClick])
+        #expect(recovered.keystrokes?.map(\.label) == ["fresh-gen2"])
+        #expect(recovered.journalGeneration == 2)
+    }
+
+    @Test("ASTRA3-5: watermark-free and 2-field watermark stale journals do NOT replay onto generation-stamped base")
+    func unversionedJournalsDoNotReplayOntoGenerationStampedBase() throws {
+        let stampedBase = CursorTelemetryData(
+            recordingAreaWidth: 1920,
+            recordingAreaHeight: 1080,
+            events: [CursorEvent(timestamp: 1.0, x: 0.1, y: 0.1, type: .move)],
+            keystrokes: nil,
+            journalGeneration: 7
+        )
+
+        // 1. Watermark-free stale journal must be ignored completely.
+        let watermarkFree = Data(
+            """
+            ["e",2.0,0.2,0.2,"leftClick"]
+            ["k",2.0,"stale-unversioned",false]
+
+            """.utf8
+        )
+        let afterWatermarkFree = CursorTelemetryCodec.replayJournal(watermarkFree, onto: stampedBase)
+        #expect(afterWatermarkFree.events.map(\.timestamp) == [1.0])
+        #expect(afterWatermarkFree.keystrokes == nil)
+
+        // 2. Legacy 2-field watermark (no generation) must be ignored on a generation-stamped base.
+        let twoFieldWatermark = Data(
+            """
+            ["w",1,0]
+            ["e",3.0,0.3,0.3,"rightClick"]
+            ["k",3.0,"stale-2field",false]
+
+            """.utf8
+        )
+        let afterTwoField = CursorTelemetryCodec.replayJournal(twoFieldWatermark, onto: stampedBase)
+        #expect(afterTwoField.events.map(\.timestamp) == [1.0])
+        #expect(afterTwoField.keystrokes == nil)
+
+        // 3. Unversioned prefix followed by a matching gen-7 batch ignores prefix and recovers gen-7.
+        let unversionedThenGen7 = Data(
+            """
+            ["e",2.0,0.2,0.2,"leftClick"]
+            ["w",1,0]
+            ["e",3.0,0.3,0.3,"leftClick"]
+            ["w",1,0,7]
+            ["e",4.0,0.4,0.4,"rightClick"]
+            ["k",4.0,"valid-gen7",true]
+
+            """.utf8
+        )
+        let afterMixed = CursorTelemetryCodec.replayJournal(unversionedThenGen7, onto: stampedBase)
+        #expect(afterMixed.events.map(\.timestamp) == [1.0, 4.0])
+        #expect(afterMixed.keystrokes?.map(\.label) == ["valid-gen7"])
+    }
 }

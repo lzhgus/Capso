@@ -323,6 +323,30 @@ struct MotionKitTests {
                 "excessively nested iframe srcdoc exceeding max validation depth",
                 #"<iframe srcdoc="&lt;iframe srcdoc=&quot;&amp;lt;iframe srcdoc=&amp;quot;&amp;amp;lt;iframe srcdoc=&amp;amp;quot;&amp;amp;amp;lt;iframe srcdoc=&amp;amp;amp;quot;hi&amp;amp;amp;quot;&amp;amp;amp;gt;&amp;amp;quot;&amp;amp;gt;&amp;quot;&amp;gt;&quot;&gt;"></iframe>"#
             ),
+            (
+                "ASTRA3-3: duplicate meta refresh content attribute where first is external and second is benign",
+                #"<meta http-equiv="refresh" content="0;url=https://evil.com" content="0">"#
+            ),
+            (
+                "ASTRA3-3: RCDATA <textarea> containing <!-- must not enter HTML comment state",
+                #"<textarea><!--</textarea><script>fetch("https://evil.com")</script>"#
+            ),
+            (
+                "ASTRA3-3: RCDATA <title> containing <!-- must not enter HTML comment state",
+                #"<title><!--</title><script>fetch("https://evil.com")</script>"#
+            ),
+            (
+                "ASTRA3-3: self-closing SVG <title/> followed by external image",
+                #"<svg><title/><image xlink:href="https://evil.com/svg.png"/></svg>"#
+            ),
+            (
+                "ASTRA3-3: iframe srcdoc with &equals; named entity hiding external img src",
+                #"<iframe srcdoc="<img src&equals;'https://evil.com/a.png'>"></iframe>"#
+            ),
+            (
+                "ASTRA3-3: iframe srcdoc with HTML5 named syntax entities hiding fetch()",
+                #"<iframe srcdoc="&lt;script&gt;fetch&lpar;&apos;https&colon;&sol;&sol;evil.com&apos;&rpar;&semi;&lt;&sol;script&gt;"></iframe>"#
+            ),
         ]
 
         for payload in bypassPayloads {
@@ -332,6 +356,10 @@ struct MotionKitTests {
                 try HTMLMotionValidator.validate(html: payload.html)
             }
         }
+
+        // Unclosed `<!--` advances cleanly to EOF (HTML5 EOF comment state, O(N) not O(N^2)).
+        let unclosedComments = String(repeating: "<!--", count: 5_000)
+        #expect(HTMLMotionValidator.violations(in: unclosedComments).isEmpty)
 
         // Clean offline iframe srcdoc remains allowed.
         let cleanSrcdocHTML = #"<iframe srcdoc="&lt;div style=&quot;color:red&quot;&gt;Offline&lt;/div&gt;"></iframe>"#

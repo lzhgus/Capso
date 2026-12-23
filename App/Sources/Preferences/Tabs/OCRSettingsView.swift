@@ -103,6 +103,11 @@ struct TextAndTranslationSettingsView: View {
                                 TextField("", text: $viewModel.translationProviderEndpoint)
                                     .textFieldStyle(.roundedBorder)
                                     .frame(width: 260)
+                                    .onChange(of: viewModel.translationProviderEndpoint) { _, _ in
+                                        providerTestGeneration &+= 1
+                                        isTestingProvider = false
+                                        providerStatusMessage = nil
+                                    }
                             }
                         }
                         if viewModel.translationProvider.supportsModel {
@@ -110,6 +115,11 @@ struct TextAndTranslationSettingsView: View {
                                 TextField("", text: $viewModel.translationProviderModel)
                                     .textFieldStyle(.roundedBorder)
                                     .frame(width: 180)
+                                    .onChange(of: viewModel.translationProviderModel) { _, _ in
+                                        providerTestGeneration &+= 1
+                                        isTestingProvider = false
+                                        providerStatusMessage = nil
+                                    }
                             }
                         }
                         SettingRow(label: "Connection", sublabel: "Verify the current provider settings", showDivider: true) {
@@ -174,6 +184,8 @@ struct TextAndTranslationSettingsView: View {
             set: { newValue in
                 providerAPIKey = newValue
                 hasEditedAPIKey = true
+                providerTestGeneration &+= 1
+                isTestingProvider = false
                 if isLoadingAPIKey {
                     apiKeyLoadTask?.cancel()
                     apiKeyLoadTask = nil
@@ -241,30 +253,47 @@ struct TextAndTranslationSettingsView: View {
         guard !isLoadingAPIKey, !viewModel.isOfflineModeActive else { return }
         apiKeyLoadTask?.cancel()
         apiKeyLoadTask = nil
+        // Freeze the complete test request configuration synchronously before launching the
+        // async task so mid-flight edits to provider, endpoint, model, or key cannot mix fields.
         let capturedProvider = viewModel.translationProvider
-        let keyToPersist = providerAPIKey
+        let capturedAPIKey = providerAPIKey
+        let capturedEndpoint = viewModel.translationProviderEndpoint
+        let capturedModel = viewModel.translationProviderModel
+        let capturedTargetLanguage = viewModel.translationTargetLanguage
         if hasEditedAPIKey {
             // Persist edited credentials synchronously against the captured provider
             // BEFORE launching any async task so switching providers mid-test can never
             // write credentials to a newly selected provider.
             do {
-                try AppSettings.setTranslationAPIKey(keyToPersist, for: capturedProvider)
+                try AppSettings.setTranslationAPIKey(capturedAPIKey, for: capturedProvider)
                 hasEditedAPIKey = false
             } catch {
                 providerStatusMessage = "API key could not be saved"
                 return
             }
         }
+        let capturedConfig = TranslationProviderConfiguration(
+            apiKey: capturedAPIKey,
+            endpoint: capturedEndpoint,
+            model: capturedModel
+        )
         providerTestGeneration &+= 1
         let capturedGeneration = providerTestGeneration
         isTestingProvider = true
         providerStatusMessage = nil
         Task {
             do {
-                try await viewModel.testTranslationProviderConnection()
+                try await viewModel.testTranslationProviderConnection(
+                    provider: capturedProvider,
+                    config: capturedConfig,
+                    targetLanguage: capturedTargetLanguage
+                )
                 await MainActor.run {
                     guard providerTestGeneration == capturedGeneration,
                           viewModel.translationProvider == capturedProvider,
+                          viewModel.translationProviderEndpoint == capturedEndpoint,
+                          viewModel.translationProviderModel == capturedModel,
+                          providerAPIKey == capturedAPIKey,
                           !viewModel.isOfflineModeActive else { return }
                     providerStatusMessage = "Connection works"
                     isTestingProvider = false
@@ -273,6 +302,9 @@ struct TextAndTranslationSettingsView: View {
                 await MainActor.run {
                     guard providerTestGeneration == capturedGeneration,
                           viewModel.translationProvider == capturedProvider,
+                          viewModel.translationProviderEndpoint == capturedEndpoint,
+                          viewModel.translationProviderModel == capturedModel,
+                          providerAPIKey == capturedAPIKey,
                           !viewModel.isOfflineModeActive else { return }
                     providerStatusMessage = "Connection failed: \(error.localizedDescription)"
                     isTestingProvider = false

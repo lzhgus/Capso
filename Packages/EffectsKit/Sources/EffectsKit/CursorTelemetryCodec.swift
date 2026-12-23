@@ -209,7 +209,13 @@ internal enum CursorTelemetryCodec {
         var sawKeystrokes = base.keystrokes != nil
         var nextEventIndex: Int?
         var nextKeystrokeIndex: Int?
-        var skipStaleJournal = false
+        // Generation-stamped bases ONLY accept batches whose watermark carries the exact matching
+        // generation (skipping unversioned records, 2-field watermarks, and older-generation
+        // batches while still recovering any subsequent matching-generation batch appended after a
+        // failed journal unlink). Legacy bases (`journalGeneration == nil`) preserve full
+        // compatibility with watermark-free and 2-field watermark journals.
+        let requiredGeneration = base.journalGeneration
+        var acceptCurrentBatch = (requiredGeneration == nil)
 
         journalData.withUnsafeBytes { raw in
             guard let basePtr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
@@ -242,22 +248,30 @@ internal enum CursorTelemetryCodec {
                     if let record = parser.parseJournalRecord() {
                         switch record {
                         case .watermark(let evStart, let ksStart, let generation):
-                            // If a watermark carries a generation, it must match the base snapshot's
-                            // generation; otherwise the journal is stale (e.g. crash between atomic
-                            // base rewrite after `alignOrigin` or retroactive `pause` and unlinking
-                            // the old `.journal`) and must be skipped entirely.
-                            if let generation, base.journalGeneration != generation {
-                                skipStaleJournal = true
-                                return
+                            if let requiredGeneration {
+                                guard generation == requiredGeneration else {
+                                    acceptCurrentBatch = false
+                                    nextEventIndex = nil
+                                    nextKeystrokeIndex = nil
+                                    break
+                                }
+                            } else if generation != nil {
+                                // A generation-stamped batch does not belong to an unversioned legacy base.
+                                acceptCurrentBatch = false
+                                nextEventIndex = nil
+                                nextKeystrokeIndex = nil
+                                break
                             }
                             // Reject impossible forward gaps where a watermark starts beyond the
                             // currently known stream counts.
                             if evStart > events.count || ksStart > keystrokes.count {
                                 return
                             }
+                            acceptCurrentBatch = true
                             nextEventIndex = evStart
                             nextKeystrokeIndex = ksStart
                         case .event(let e):
+                            guard acceptCurrentBatch else { break }
                             if let idx = nextEventIndex {
                                 nextEventIndex = idx &+ 1
                                 if idx < events.count {
@@ -266,6 +280,7 @@ internal enum CursorTelemetryCodec {
                             }
                             events.append(e)
                         case .keystroke(let k):
+                            guard acceptCurrentBatch else { break }
                             if let idx = nextKeystrokeIndex {
                                 nextKeystrokeIndex = idx &+ 1
                                 if idx < keystrokes.count {
@@ -283,10 +298,6 @@ internal enum CursorTelemetryCodec {
 
                 lineStart = lineEnd + 1
             }
-        }
-
-        if skipStaleJournal {
-            return base
         }
 
         return CursorTelemetryData(

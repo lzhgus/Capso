@@ -2413,10 +2413,11 @@ final class EditorCoordinator {
               let fallbackLoader = services.waveformFallbackLoader else {
             return
         }
+        let resolvedURL = sourceFileVersion.sourceURL
         let videoDuration = duration
         waveformFallbackTask?.cancel()
         waveformFallbackTask = Task { [weak self] in
-            let media = await fallbackLoader(url, videoDuration)
+            let media = await fallbackLoader(resolvedURL, videoDuration)
             guard !Task.isCancelled, let self, !self.isShutDown else { return }
             self.waveformFallbackTask = nil
             guard SourceFileVersionKey(url: self.project.sourceVideoURL) == sourceFileVersion else { return }

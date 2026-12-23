@@ -640,12 +640,81 @@ struct UnifiedStreamingSpeechTests {
         }
     }
 
+    @Test("ASTRA3-6: recognition error triggered synchronously inside endAudio() never masks feeder extraction error")
+    func endAudioTriggeredRecognitionErrorDoesNotMaskExtractionError() async {
+        let expectedError = SpeechTranscriptionError.audioExtractionFailed("corrupt sample buffer")
+        let onErrorBox = OSAllocatedUnfairLock<(@Sendable (Error) -> Void)?>(initialState: nil)
+
+        do {
+            _ = try await AppleSpeechRecognitionEngine.runCoordinatedStreamRecognition(
+                stream: { _ in
+                    throw expectedError
+                },
+                estimatedDuration: 2.0,
+                awaitStreamCompletionForEnvelope: false,
+                appendBuffer: { _ in },
+                endAudio: {
+                    // Simulate SFSpeechRecognizer synchronously reporting an error when endAudio() is called.
+                    onErrorBox.withLock { $0 }?(SpeechTranscriptionError.recognitionFailed("No speech detected"))
+                },
+                startRecognition: { _, _, _, onError in
+                    onErrorBox.withLock { $0 = onError }
+                    return {}
+                }
+            )
+            Issue.record("Expected audioExtractionFailed to win over endAudio-triggered recognitionFailed")
+        } catch let error as SpeechTranscriptionError {
+            #expect(error == expectedError)
+        } catch {
+            Issue.record("Expected SpeechTranscriptionError, got \(error)")
+        }
+    }
+
+    @Test("ASTRA3-6: late onError after onFinal does not clear pending feeder or suppress feeder extraction error")
+    func lateOnErrorAfterOnFinalStillAwaitsAndPropagatesFeederError() async {
+        let gate = AsyncStream<Void>.makeStream()
+        let expectedError = SpeechTranscriptionError.audioExtractionFailed("late tail decode failure")
+
+        do {
+            _ = try await AppleSpeechRecognitionEngine.runCoordinatedStreamRecognition(
+                stream: { _ in
+                    for await _ in gate.stream { break }
+                    throw expectedError
+                },
+                estimatedDuration: 2.0,
+                awaitStreamCompletionForEnvelope: true,
+                appendBuffer: { _ in },
+                endAudio: {},
+                startRecognition: { _, _, onFinal, onError in
+                    Task {
+                        onFinal(SpeechRecognitionOutput(
+                            words: [TranscriptWord(text: "hi", startTime: 0.0, endTime: 0.2)],
+                            formattedText: "hi"
+                        ))
+                        // Late onError fires after onFinal already won termination.
+                        onError(SpeechTranscriptionError.recognitionFailed("stale late error"))
+                        gate.continuation.yield(())
+                        gate.continuation.finish()
+                    }
+                    return {}
+                }
+            )
+            Issue.record("Expected feeder extraction error to still propagate after late onError")
+        } catch let error as SpeechTranscriptionError {
+            #expect(error == expectedError)
+        } catch {
+            Issue.record("Expected SpeechTranscriptionError, got \(error)")
+        }
+    }
+
     @Test("Leading silence PTS conversion rejects corrupt huge timestamps without Int overflow trap")
     func leadingSilencePTSGuardRejectsHugeCorruptTimestamps() throws {
         #expect(try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(ptsSeconds: 0.0) == 0)
         #expect(try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(ptsSeconds: -1.5) == 0)
         #expect(try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(ptsSeconds: .nan) == 0)
         #expect(try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(ptsSeconds: .infinity) == 0)
+        // ASTRA3-2: tiny valid positive PTS (e.g. 1 sample at 48 kHz) rounds to 0 samples at 16 kHz cleanly.
+        #expect(try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(ptsSeconds: 1.0 / 48_000.0) == 0)
         #expect(try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(ptsSeconds: 1.0) == 16_000)
 
         #expect(throws: SpeechTranscriptionError.self) {
@@ -660,6 +729,9 @@ struct UnifiedStreamingSpeechTests {
         }
         #expect(throws: SpeechTranscriptionError.self) {
             _ = try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(ptsSeconds: 1e18)
+        }
+        #expect(throws: SpeechTranscriptionError.self) {
+            _ = try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(ptsSeconds: 1.0, sampleRate: 1e20)
         }
     }
 }

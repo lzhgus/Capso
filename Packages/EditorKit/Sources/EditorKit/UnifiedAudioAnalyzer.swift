@@ -575,26 +575,38 @@ public enum UnifiedAudioAnalyzer {
         let rawStart = tr.start.seconds
         guard rawStart.isFinite else { return nil }
 
-        let rawEnd: TimeInterval
+        let safeDuration = max(0, duration)
+        // Preserve rational CMTime precision (e.g. CMTime.zero has timescale 1; never quantize
+        // fractional durations like 0.25s or 1.60s to integer seconds).
+        let timescale: CMTimeScale = max(48_000, max(tr.start.timescale, tr.duration.timescale))
+        let zeroTime = CMTime(value: 0, timescale: timescale)
+        let assetEnd = CMTime(seconds: safeDuration, preferredTimescale: timescale)
+        let assetBounds = CMTimeRange(start: zeroTime, duration: assetEnd)
+
+        let intersectedRange: CMTimeRange
         if tr.duration.isIndefinite || tr.duration.isPositiveInfinity {
-            rawEnd = duration
+            let clampedStartTime = CMTimeMinimum(assetEnd, CMTimeMaximum(zeroTime, tr.start))
+            intersectedRange = CMTimeRange(start: clampedStartTime, end: assetEnd)
         } else if tr.duration.isNegativeInfinity {
-            rawEnd = rawStart
+            let clampedStartTime = CMTimeMinimum(assetEnd, CMTimeMaximum(zeroTime, tr.start))
+            intersectedRange = CMTimeRange(start: clampedStartTime, duration: zeroTime)
         } else {
-            let rawDuration = tr.duration.seconds
-            guard rawDuration.isFinite else { return nil }
-            rawEnd = rawStart + max(0, rawDuration)
+            guard tr.duration.seconds.isFinite else { return nil }
+            let nonNegativeDuration = CMTimeMaximum(zeroTime, tr.duration)
+            let normalized = CMTimeRange(start: tr.start, duration: nonNegativeDuration)
+            let intersection = normalized.intersection(assetBounds)
+            if intersection.isValid && !intersection.isEmpty {
+                intersectedRange = intersection
+            } else {
+                let clampedStartTime = CMTimeMinimum(assetEnd, CMTimeMaximum(zeroTime, tr.start))
+                intersectedRange = CMTimeRange(start: clampedStartTime, duration: zeroTime)
+            }
         }
 
-        let clampedStart = min(duration, max(0, rawStart))
-        let clampedEnd = min(duration, max(clampedStart, rawEnd))
-        let clampedDuration = max(0, clampedEnd - clampedStart)
-        let timescale: CMTimeScale = tr.start.timescale > 0 ? tr.start.timescale : 600
-        let cmRange = CMTimeRange(
-            start: CMTime(seconds: clampedStart, preferredTimescale: timescale),
-            duration: CMTime(seconds: clampedDuration, preferredTimescale: timescale)
-        )
-        return ResolvedTimeRange(cmRange: cmRange, start: clampedStart, end: clampedEnd)
+        let clampedStart = min(safeDuration, max(0, intersectedRange.start.seconds))
+        let clampedDuration = max(0, intersectedRange.duration.seconds)
+        let clampedEnd = min(safeDuration, max(clampedStart, clampedStart + clampedDuration))
+        return ResolvedTimeRange(cmRange: intersectedRange, start: clampedStart, end: clampedEnd)
     }
 
     private static func executeSinglePass(
@@ -723,7 +735,7 @@ public enum UnifiedAudioAnalyzer {
                 bucketsPerFrame: bucketsPerFrame,
                 needMixed: needMixed,
                 mixed: &mixed,
-                timeRange: options.timeRange,
+                timeRange: resolvedRange?.cmRange,
                 checkCancelled: checkCancelled
             )
         }

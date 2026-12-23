@@ -238,14 +238,32 @@ public enum SubtitleFileCodec {
         let startSlice = trimHorizontalWhitespace(line[..<arrowLower])
         guard let start = seconds(startSlice) else { return nil }
 
-        // Extract first non-whitespace token after "-->"
+        // Extract first non-whitespace token after "-->" (ASCII fast path + Unicode whitespace parity
+        // with `split(whereSeparator: \.isWhitespace)`, e.g. U+00A0 NBSP / U+3000 ideographic space).
         var endTokenStart = arrowUpper
-        while endTokenStart < endIdx && (utf8[endTokenStart] == 0x20 || utf8[endTokenStart] == 0x09) {
-            endTokenStart = utf8.index(after: endTokenStart)
+        while endTokenStart < endIdx {
+            let b = utf8[endTokenStart]
+            if b == 0x20 || b == 0x09 || (b >= 0x0A && b <= 0x0D) {
+                endTokenStart = utf8.index(after: endTokenStart)
+            } else if b >= 0x80 && line[endTokenStart].isWhitespace {
+                endTokenStart = line.index(after: endTokenStart)
+            } else {
+                break
+            }
         }
         var endTokenEnd = endTokenStart
-        while endTokenEnd < endIdx && utf8[endTokenEnd] != 0x20 && utf8[endTokenEnd] != 0x09 {
-            endTokenEnd = utf8.index(after: endTokenEnd)
+        while endTokenEnd < endIdx {
+            let b = utf8[endTokenEnd]
+            if b == 0x20 || b == 0x09 || (b >= 0x0A && b <= 0x0D) {
+                break
+            } else if b >= 0x80 {
+                if line[endTokenEnd].isWhitespace {
+                    break
+                }
+                endTokenEnd = line.index(after: endTokenEnd)
+            } else {
+                endTokenEnd = utf8.index(after: endTokenEnd)
+            }
         }
         guard endTokenStart < endTokenEnd,
               let end = seconds(line[endTokenStart..<endTokenEnd]) else { return nil }

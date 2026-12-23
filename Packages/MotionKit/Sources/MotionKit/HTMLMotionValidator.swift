@@ -118,6 +118,10 @@ public enum HTMLMotionValidator: Sendable {
     private static let scriptCloseNeedle: [UInt8] = Array("</script".utf8)
     private static let styleTagName: [UInt8] = Array("style".utf8)
     private static let styleCloseNeedle: [UInt8] = Array("</style".utf8)
+    private static let textareaTagName: [UInt8] = Array("textarea".utf8)
+    private static let textareaCloseNeedle: [UInt8] = Array("</textarea".utf8)
+    private static let titleTagName: [UInt8] = Array("title".utf8)
+    private static let titleCloseNeedle: [UInt8] = Array("</title".utf8)
     private static let metaTagName: [UInt8] = Array("meta".utf8)
     private static let refreshValue: [UInt8] = Array("refresh".utf8)
     private static let cssURLNeedle: [UInt8] = Array("url(".utf8)
@@ -228,8 +232,9 @@ public enum HTMLMotionValidator: Sendable {
                         j += 1
                     }
                     if !closed {
-                        // Unclosed `<!--`: stay conservative and continue scanning after `<!--`.
-                        i += 4
+                        // HTML5 EOF comment state: an unclosed `<!--` consumes to EOF
+                        // (matches browser tokenization and avoids O(N^2) rescanning).
+                        i = count
                     }
                     continue
                 }
@@ -258,11 +263,15 @@ public enum HTMLMotionValidator: Sendable {
                     && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: styleTagName)
                 let isMeta = !isScript && !isStyle && tagNameLen == metaTagName.count
                     && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: metaTagName)
+                let isTextarea = !isScript && !isStyle && !isMeta && tagNameLen == textareaTagName.count
+                    && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: textareaTagName)
+                let isTitle = !isScript && !isStyle && !isMeta && !isTextarea && tagNameLen == titleTagName.count
+                    && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: titleTagName)
 
                 var scriptTypeAttrCount = 0
                 var scriptTypeIsJSON = false
                 var isMetaRefresh = false
-                var metaContentRange: (start: Int, end: Int)?
+                var metaContentRanges: [(start: Int, end: Int)] = []
 
                 let tagEnd = parseOpenTagAttributes(buf, from: tagNameEnd, end: count) { nameStart, nameEnd, valStart, valEnd, hasValue in
                     let nameLen = nameEnd - nameStart
@@ -301,7 +310,7 @@ public enum HTMLMotionValidator: Sendable {
                         } else if nameLen == attrContent.count,
                                   matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrContent)
                         {
-                            metaContentRange = (valStart, valEnd)
+                            metaContentRanges.append((valStart, valEnd))
                         }
                     }
 
@@ -344,26 +353,29 @@ public enum HTMLMotionValidator: Sendable {
                     }
                 }
 
-                // 3. Check `<meta http-equiv="refresh" content="...">` collected from this tag.
-                if isMeta && isMetaRefresh, let contentRange = metaContentRange, contentRange.end > contentRange.start {
-                    let decodedContent = decodeEntitiesIfNeeded(buf, start: contentRange.start, end: contentRange.end)
-                    let normalized = normalizeMetaRefreshContent(decodedContent)
-                    if hasExternalScheme(decodedContent) || hasExternalScheme(normalized) {
-                        let snippetEnd = min(count, tagEnd < count ? tagEnd + 1 : count)
-                        let tagSnippet = String(decoding: buf[tagStart..<snippetEnd], as: UTF8.self)
-                        violations.append(
-                            HTMLMotionValidationViolation(
-                                kind: .externalMetaRefresh,
-                                detail: "External URL in meta refresh tag",
-                                matchedSnippet: String(tagSnippet.prefix(120))
+                // 3. Check EVERY `<meta http-equiv="refresh" content="...">` attribute collected from this tag.
+                if isMeta && isMetaRefresh {
+                    for contentRange in metaContentRanges where contentRange.end > contentRange.start {
+                        let decodedContent = decodeEntitiesIfNeeded(buf, start: contentRange.start, end: contentRange.end)
+                        let normalized = normalizeMetaRefreshContent(decodedContent)
+                        if hasExternalScheme(decodedContent) || hasExternalScheme(normalized) {
+                            let snippetEnd = min(count, tagEnd < count ? tagEnd + 1 : count)
+                            let tagSnippet = String(decoding: buf[tagStart..<snippetEnd], as: UTF8.self)
+                            violations.append(
+                                HTMLMotionValidationViolation(
+                                    kind: .externalMetaRefresh,
+                                    detail: "External URL in meta refresh tag",
+                                    matchedSnippet: String(tagSnippet.prefix(120))
+                                )
                             )
-                        )
+                            break
+                        }
                     }
                 }
 
                 guard tagEnd < count else { break }
 
-                // 4. Rawtext elements: `<script>` and `<style>`.
+                // 4. Rawtext (`<script>`, `<style>`) and RCDATA (`<textarea>`, `<title>`) elements.
                 if isScript {
                     let bodyStart = tagEnd + 1
                     let bodyEnd: Int
@@ -392,6 +404,24 @@ public enum HTMLMotionValidator: Sendable {
                     }
                     if bodyEnd > bodyStart {
                         scanCSSRawtextSlice(buf, start: bodyStart, end: bodyEnd, into: &violations)
+                    }
+                } else if isTextarea {
+                    // HTML5 RCDATA element: `<!--` inside `<textarea>` must NOT enter HTML comment state.
+                    let bodyStart = tagEnd + 1
+                    if let close = findRawtextClose(buf, from: bodyStart, closeNeedle: textareaCloseNeedle) {
+                        i = close.afterClose
+                    } else {
+                        i = count
+                    }
+                } else if isTitle {
+                    // HTML5 RCDATA element (self-closing `<title/>` in SVG falls through if no `</title>`).
+                    let bodyStart = tagEnd + 1
+                    if let close = findRawtextClose(buf, from: bodyStart, closeNeedle: titleCloseNeedle) {
+                        i = close.afterClose
+                    } else if tagEnd > tagNameEnd && buf[tagEnd - 1] == 0x2F {
+                        i = tagEnd + 1
+                    } else {
+                        i = count
                     }
                 } else {
                     i = tagEnd + 1
@@ -985,7 +1015,7 @@ public enum HTMLMotionValidator: Sendable {
 
             // Named character reference: `&name;` (plus legacy `&lt`, `&gt`, `&quot`, `&amp`).
             var j = i + 1
-            while j < end && isASCIIAlpha(buf[j]) && (j - (i + 1)) < 12 {
+            while j < end && isASCIIAlpha(buf[j]) && (j - (i + 1)) < 32 {
                 j += 1
             }
             let nameLen = j - (i + 1)
@@ -1005,6 +1035,8 @@ public enum HTMLMotionValidator: Sendable {
         return String(decoding: out, as: UTF8.self)
     }
 
+    /// Decodes all WHATWG HTML5 named character references that resolve to ASCII syntax/whitespace
+    /// bytes (`0x09..0x7E`), preventing entity-obfuscated tags, attributes, JS, CSS, or URLs.
     private static func decodeNamedEntity(
         _ buf: UnsafeBufferPointer<UInt8>,
         nameStart: Int,
@@ -1028,16 +1060,60 @@ public enum HTMLMotionValidator: Sendable {
             if eq("gt") { return 0x3E } // '>'
         case 3:
             if eq("amp") { return 0x26 } // '&'
-            if hasSemicolon && eq("sol") { return 0x2F } // '/'
-            if hasSemicolon && eq("tab") { return 0x09 } // '\t'
+            guard hasSemicolon else { return nil }
+            if eq("sol") { return 0x2F } // '/'
+            if eq("tab") { return 0x09 } // '\t'
+            if eq("num") { return 0x23 } // '#'
+            if eq("ast") { return 0x2A } // '*'
+            if eq("hat") { return 0x5E } // '^'
         case 4:
             if eq("quot") { return 0x22 } // '"'
-            if hasSemicolon && eq("apos") { return 0x27 } // '\''
-            if hasSemicolon && eq("nbsp") { return 0x20 } // ' '
+            guard hasSemicolon else { return nil }
+            if eq("apos") { return 0x27 } // '\''
+            if eq("nbsp") { return 0x20 } // ' '
+            if eq("lpar") { return 0x28 } // '('
+            if eq("rpar") { return 0x29 } // ')'
+            if eq("semi") { return 0x3B } // ';'
+            if eq("excl") { return 0x21 } // '!'
+            if eq("plus") { return 0x2B } // '+'
+            if eq("bsol") { return 0x5C } // '\\'
+            if eq("lsqb") { return 0x5B } // '['
+            if eq("rsqb") { return 0x5D } // ']'
+            if eq("lcub") { return 0x7B } // '{'
+            if eq("rcub") { return 0x7D } // '}'
+            if eq("vert") { return 0x7C } // '|'
         case 5:
-            if hasSemicolon && eq("colon") { return 0x3A } // ':'
+            guard hasSemicolon else { return nil }
+            if eq("colon") { return 0x3A } // ':'
+            if eq("quest") { return 0x3F } // '?'
+            if eq("comma") { return 0x2C } // ','
+            if eq("grave") { return 0x60 } // '`'
+        case 6:
+            guard hasSemicolon else { return nil }
+            if eq("equals") { return 0x3D } // '='
+            if eq("percnt") { return 0x25 } // '%'
+            if eq("commat") { return 0x40 } // '@'
+            if eq("dollar") { return 0x24 } // '$'
+            if eq("period") { return 0x2E } // '.'
+            if eq("midast") { return 0x2A } // '*'
+            if eq("lbrack") { return 0x5B } // '['
+            if eq("rbrack") { return 0x5D } // ']'
+            if eq("lbrace") { return 0x7B } // '{'
+            if eq("rbrace") { return 0x7D } // '}'
+            if eq("lowbar") { return 0x5F } // '_'
+            if eq("verbar") { return 0x7C } // '|'
         case 7:
-            if hasSemicolon && eq("newline") { return 0x0A } // '\n'
+            guard hasSemicolon else { return nil }
+            if eq("newline") { return 0x0A } // '\n'
+        case 8:
+            guard hasSemicolon else { return nil }
+            if eq("underbar") { return 0x5F } // '_'
+        case 12:
+            guard hasSemicolon else { return nil }
+            if eq("verticalline") { return 0x7C } // '|'
+        case 16:
+            guard hasSemicolon else { return nil }
+            if eq("diacriticalgrave") { return 0x60 } // '`'
         default:
             break
         }
