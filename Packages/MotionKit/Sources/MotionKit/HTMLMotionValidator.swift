@@ -160,8 +160,8 @@ public enum HTMLMotionValidator: Sendable {
         options: [.caseInsensitive]
     )
 
-    private static let metaContentAttrRegex = try! NSRegularExpression(
-        pattern: #"(?<![a-zA-Z0-9_-])content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#,
+    private static let anchoredExternalURLSchemeRegex = try! NSRegularExpression(
+        pattern: #"^(?:https?:|wss?:|ftp:)?//[^\s'",)]+"#,
         options: [.caseInsensitive]
     )
 
@@ -414,21 +414,12 @@ public enum HTMLMotionValidator: Sendable {
         for match in metaRefreshRegex.matches(in: cleaned, options: [], range: range) {
             let tag = nsCleaned.substring(with: match.range)
             var isExternal = hasExternalScheme(tag)
-            if !isExternal {
-                let nsTag = tag as NSString
-                let tagRange = NSRange(location: 0, length: nsTag.length)
-                for contentMatch in metaContentAttrRegex.matches(in: tag, options: [], range: tagRange) {
-                    guard let contentValue = firstNonEmptyCapture(in: nsTag, match: contentMatch) else { continue }
-                    let normalizedContent = contentValue
-                        .replacingOccurrences(of: "=", with: " ")
-                        .replacingOccurrences(of: ";", with: " ")
-                        .replacingOccurrences(of: "'", with: " ")
-                        .replacingOccurrences(of: "\"", with: " ")
-                    if hasExternalScheme(normalizedContent) {
-                        isExternal = true
-                        break
-                    }
-                }
+            if !isExternal,
+               let contentValue = extractFirstHTMLAttribute(named: "content", fromTag: tag),
+               let destination = extractMetaRefreshDestination(from: contentValue),
+               startsWithExternalScheme(destination)
+            {
+                isExternal = true
             }
             if isExternal {
                 violations.append(
@@ -614,6 +605,146 @@ public enum HTMLMotionValidator: Sendable {
         let nsValue = value as NSString
         let range = NSRange(location: 0, length: nsValue.length)
         return externalURLSchemeRegex.firstMatch(in: value, options: [], range: range) != nil
+    }
+
+    private static func startsWithExternalScheme(_ value: String) -> Bool {
+        let nsValue = value as NSString
+        let range = NSRange(location: 0, length: nsValue.length)
+        return anchoredExternalURLSchemeRegex.firstMatch(in: value, options: [], range: range) != nil
+    }
+
+    /// Parses real HTML attributes on a single opening tag (respecting quoted attribute values so
+    /// text like `data-note="content=//8A"` is never misidentified as a `content` attribute) and
+    /// returns the first matching attribute's value.
+    private static func extractFirstHTMLAttribute(named targetName: String, fromTag tag: String) -> String? {
+        let targetBytes = Array(targetName.utf8)
+        var copy = tag
+        return copy.withUTF8 { buf in
+            let count = buf.count
+            var i = 0
+            // Advance past `<tagName`.
+            while i < count && buf[i] != 0x3C { i += 1 }
+            guard i < count else { return nil }
+            i += 1
+            while i < count && !isHTMLASCIIWhitespace(buf[i]) && buf[i] != 0x3E && buf[i] != 0x2F {
+                i += 1
+            }
+
+            while i < count {
+                while i < count && (isHTMLASCIIWhitespace(buf[i]) || buf[i] == 0x2F) {
+                    i += 1
+                }
+                guard i < count, buf[i] != 0x3E else { return nil }
+
+                let nameStart = i
+                while i < count && !isHTMLASCIIWhitespace(buf[i]) && buf[i] != 0x3D && buf[i] != 0x3E && buf[i] != 0x2F {
+                    i += 1
+                }
+                let nameEnd = i
+
+                while i < count && isHTMLASCIIWhitespace(buf[i]) { i += 1 }
+
+                var valStart = i
+                var valEnd = i
+                var hasValue = false
+                if i < count && buf[i] == 0x3D { // '='
+                    i += 1
+                    while i < count && isHTMLASCIIWhitespace(buf[i]) { i += 1 }
+                    if i < count {
+                        let q = buf[i]
+                        if q == 0x22 || q == 0x27 {
+                            i += 1
+                            valStart = i
+                            while i < count && buf[i] != q { i += 1 }
+                            valEnd = i
+                            if i < count { i += 1 }
+                            hasValue = true
+                        } else if buf[i] != 0x3E {
+                            valStart = i
+                            while i < count && !isHTMLASCIIWhitespace(buf[i]) && buf[i] != 0x3E { i += 1 }
+                            valEnd = i
+                            hasValue = true
+                        }
+                    }
+                }
+
+                if hasValue && (nameEnd - nameStart) == targetBytes.count {
+                    var matched = true
+                    for k in 0..<targetBytes.count {
+                        if asciiLower(buf[nameStart + k]) != targetBytes[k] {
+                            matched = false
+                            break
+                        }
+                    }
+                    if matched {
+                        return String(decoding: buf[valStart..<valEnd], as: UTF8.self)
+                    }
+                }
+            }
+            return nil
+        }
+    }
+
+    /// Extracts the redirect URL destination from a `<meta http-equiv="refresh" content="...">`
+    /// value per WHATWG HTML5 §4.2.5.3 without mutating delimiters inside the destination URL.
+    private static func extractMetaRefreshDestination(from content: String) -> String? {
+        var copy = content
+        return copy.withUTF8 { buf in
+            let count = buf.count
+            var i = 0
+            while i < count && isHTMLASCIIWhitespace(buf[i]) { i += 1 }
+            // Skip optional numeric delay (digits and decimal point).
+            while i < count && ((buf[i] >= 0x30 && buf[i] <= 0x39) || buf[i] == 0x2E) {
+                i += 1
+            }
+            // Advance to `;`, `,`, or whitespace delimiter after delay; if none, there is no redirect URL.
+            while i < count && buf[i] != 0x3B && buf[i] != 0x2C && !isHTMLASCIIWhitespace(buf[i]) {
+                i += 1
+            }
+            guard i < count else { return nil }
+            while i < count && isHTMLASCIIWhitespace(buf[i]) { i += 1 }
+            if i < count && (buf[i] == 0x3B || buf[i] == 0x2C) {
+                i += 1
+                while i < count && isHTMLASCIIWhitespace(buf[i]) { i += 1 }
+            }
+            guard i < count else { return nil }
+
+            // Strip optional `url =` prefix (ASCII case-insensitive).
+            if i + 3 <= count
+                && asciiLower(buf[i]) == 0x75 // 'u'
+                && asciiLower(buf[i + 1]) == 0x72 // 'r'
+                && asciiLower(buf[i + 2]) == 0x6C // 'l'
+            {
+                var j = i + 3
+                while j < count && isHTMLASCIIWhitespace(buf[j]) { j += 1 }
+                if j < count && buf[j] == 0x3D { // '='
+                    j += 1
+                    while j < count && isHTMLASCIIWhitespace(buf[j]) { j += 1 }
+                    i = j
+                }
+            }
+            guard i < count else { return nil }
+
+            var end = count
+            if buf[i] == 0x22 || buf[i] == 0x27 {
+                let quote = buf[i]
+                i += 1
+                var closeIdx = i
+                while closeIdx < count && buf[closeIdx] != quote {
+                    closeIdx += 1
+                }
+                end = closeIdx
+            }
+            while i < end && isHTMLASCIIWhitespace(buf[i]) { i += 1 }
+            while end > i && isHTMLASCIIWhitespace(buf[end - 1]) { end -= 1 }
+            guard end > i else { return nil }
+            return String(decoding: buf[i..<end], as: UTF8.self)
+        }
+    }
+
+    @inline(__always)
+    private static func isHTMLASCIIWhitespace(_ b: UInt8) -> Bool {
+        b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0C
     }
 
     private static func firstNonEmptyCapture(in text: NSString, match: NSTextCheckingResult) -> String? {

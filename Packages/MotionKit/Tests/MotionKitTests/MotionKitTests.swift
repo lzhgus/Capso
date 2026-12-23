@@ -220,8 +220,12 @@ struct MotionKitTests {
                 "<img src=\"\u{000B}https://evil.com/vtab.png\">"
             ),
             (
-                "Meta refresh external redirect",
+                "Meta refresh external HTTPS redirect",
                 #"<meta http-equiv="refresh" content="0;url=https://evil.com/redirect">"#
+            ),
+            (
+                "Meta refresh external protocol-relative quoted redirect",
+                #"<meta http-equiv="refresh" content="0; URL='//evil.com/redirect'">"#
             ),
             (
                 "CSS inline style url() and style block @import",
@@ -245,10 +249,17 @@ struct MotionKitTests {
             }
         }
 
-        // Meta refresh without redirect URL must NOT false-positive on unrelated attributes containing "//" (C9-2).
-        let benignMetaRefresh = #"<meta http-equiv="refresh" content="60" data-token="//8A">"#
-        #expect(HTMLMotionValidator.violations(in: benignMetaRefresh).isEmpty)
-        try HTMLMotionValidator.validate(html: benignMetaRefresh)
+        // Benign meta refresh cases must NOT false-positive on unrelated attributes or fragment destinations (C9-2, C10-1).
+        let benignMetaRefreshCases = [
+            #"<meta http-equiv="refresh" content="60" data-token="//8A">"#,
+            #"<meta http-equiv="refresh" content="60" data-note="content=//8A">"#,
+            #"<meta http-equiv="refresh" content="0;url=#slide=//8A">"#,
+            #"<meta http-equiv="refresh" content="0;url=/local?next=//evil.com">"#,
+        ]
+        for benignMetaRefresh in benignMetaRefreshCases {
+            #expect(HTMLMotionValidator.violations(in: benignMetaRefresh).isEmpty, "Unexpected violation for \(benignMetaRefresh)")
+            try HTMLMotionValidator.validate(html: benignMetaRefresh)
+        }
 
         // Benign HTML with JSON params, SVG xmlns, comments, and Unicode text remains allowed.
         let benignHTML = """
