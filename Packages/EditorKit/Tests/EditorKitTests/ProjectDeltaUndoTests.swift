@@ -533,6 +533,139 @@ struct ProjectDeltaUndoTests {
         #expect(stack.canRedo)
     }
 
+    @Test("recordDelta ignores empty no-op deltas and preserves redo history")
+    func recordDeltaIgnoresEmptyNoOp() throws {
+        var current = makeBaseProject()
+        var stack = ProjectUndoStack(capacity: 10)
+
+        let p0 = current
+        current.backgroundStyle.padding = 44
+        stack.recordDelta(from: p0, to: current)
+        #expect(stack.undoCount == 1)
+
+        // Undo so redo history is populated
+        let rawUndone = stack.undo(current: current)
+        current = try #require(rawUndone)
+        #expect(!stack.canUndo)
+        #expect(stack.canRedo)
+
+        // No-op recordDelta(from:to:) and recordDelta(.empty, previousProject:) must not push or clear redo
+        stack.recordDelta(from: current, to: current)
+        stack.recordDelta(.empty, previousProject: current)
+        #expect(!stack.canUndo)
+        #expect(stack.undoCount == 0)
+        #expect(stack.canRedo)
+        #expect(stack.redoCount == 1)
+
+        let rawRedone = stack.redo(current: current)
+        current = try #require(rawRedone)
+        #expect(current.backgroundStyle.padding == 44)
+    }
+
+    @Test("Reconciling undo/redo prevents duplicate audioTracks after out-of-band async track load (1-edit, 2-edit, and mid-drag)")
+    func reconcilingUndoRedoPreservesAsyncLoadedAudioTracksWithoutDuplication() throws {
+        let loadedTracks = [
+            AudioTrackMix(id: 0, label: "System Audio", volume: 1.0, isMuted: false),
+            AudioTrackMix(id: 1, label: "Microphone", volume: 1.0, isMuted: false)
+        ]
+
+        // Helper mimicking EditorCoordinator.undo/redo audioTracks reconciliation
+        func undoReconciled(_ stack: inout ProjectUndoStack, current: RecordingProject) throws -> RecordingProject {
+            let tracks = current.audioTracks
+            let raw = stack.undo(current: current) { restored in
+                if restored.audioTracks.isEmpty { restored.audioTracks = tracks }
+            }
+            return try #require(raw)
+        }
+        func redoReconciled(_ stack: inout ProjectUndoStack, current: RecordingProject) throws -> RecordingProject {
+            let tracks = current.audioTracks
+            let raw = stack.redo(current: current) { restored in
+                if restored.audioTracks.isEmpty { restored.audioTracks = tracks }
+            }
+            return try #require(raw)
+        }
+
+        // 1. Single-edit sequence: recordBeforeMutation(empty tracks) -> async load -> undo -> redo -> undo -> redo
+        do {
+            var stack = ProjectUndoStack()
+            var current = makeBaseProject() // audioTracks == []
+            stack.recordBeforeMutation(current)
+            current.trimRegions = [TrimRegion(startTime: 5, endTime: 10)]
+
+            // Async loadSourceProperties populates audioTracks without recording undo
+            current.audioTracks = loadedTracks
+
+            current = try undoReconciled(&stack, current: current)
+            #expect(current.trimRegions.isEmpty)
+            #expect(current.audioTracks == loadedTracks)
+
+            current = try redoReconciled(&stack, current: current)
+            #expect(current.trimRegions.count == 1)
+            #expect(current.audioTracks == loadedTracks)
+
+            // Repeated undo/redo cycle must remain idempotent with zero duplication
+            current = try undoReconciled(&stack, current: current)
+            #expect(current.audioTracks == loadedTracks)
+            current = try redoReconciled(&stack, current: current)
+            #expect(current.audioTracks == loadedTracks)
+        }
+
+        // 2. Two-edit sequence: edit #1 before async load -> async load -> edit #2 -> 2x undo -> 2x redo
+        do {
+            var stack = ProjectUndoStack()
+            var current = makeBaseProject() // audioTracks == []
+            stack.recordBeforeMutation(current)
+            current.trimRegions = [TrimRegion(startTime: 5, endTime: 10)]
+
+            // Async loadSourceProperties populates audioTracks without recording undo
+            current.audioTracks = loadedTracks
+
+            // Edit #2 compacts pending snapshot (empty tracks) against current (populated tracks)
+            stack.recordBeforeMutation(current)
+            current.audioTracks[1].isMuted = true
+
+            // Undo edit #2 (unmute)
+            current = try undoReconciled(&stack, current: current)
+            #expect(current.audioTracks == loadedTracks)
+            #expect(current.trimRegions.count == 1)
+
+            // Undo edit #1 (remove cut) — reconcile preserves loadedTracks and rewrites redo delta
+            current = try undoReconciled(&stack, current: current)
+            #expect(current.trimRegions.isEmpty)
+            #expect(current.audioTracks == loadedTracks)
+            #expect(!stack.canUndo)
+
+            // Redo edit #1 — must NOT duplicate loadedTracks into [t0, t1, t0, t1]!
+            current = try redoReconciled(&stack, current: current)
+            #expect(current.trimRegions.count == 1)
+            #expect(current.audioTracks == loadedTracks)
+
+            // Redo edit #2 — restores mute cleanly
+            current = try redoReconciled(&stack, current: current)
+            #expect(current.audioTracks.count == 2)
+            #expect(current.audioTracks[0].isMuted == false)
+            #expect(current.audioTracks[1].isMuted == true)
+            #expect(!stack.canRedo)
+        }
+
+        // 3. Coalesced mid-drag edit across async track load -> undo -> redo
+        do {
+            var stack = ProjectUndoStack()
+            var current = makeBaseProject()
+            stack.beginCoalescedEdit(current)
+            current.backgroundStyle.padding = 48
+            current.audioTracks = loadedTracks
+
+            current = try undoReconciled(&stack, current: current)
+            #expect(current.backgroundStyle.padding == BackgroundStyle.default.padding)
+            #expect(current.audioTracks == loadedTracks)
+
+            current = try redoReconciled(&stack, current: current)
+            #expect(current.backgroundStyle.padding == 48)
+            #expect(current.audioTracks == loadedTracks)
+        }
+    }
+
     // MARK: - Honest BEFORE vs AFTER Benchmark
 
     /// Exact pre-refactor snapshot-based undo stack used as the honest BEFORE baseline.

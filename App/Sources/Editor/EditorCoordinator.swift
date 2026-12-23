@@ -923,12 +923,14 @@ final class EditorCoordinator {
         undoGroupBaseline = nil
         activeUndoGroupOwner = nil
         isImplicitOwnedUndoGroup = false
-        guard var previous = undoStack.undo(current: project) else {
+        let currentAudioTracks = project.audioTracks
+        guard let previous = undoStack.undo(current: project, reconciling: { restored in
+            if restored.audioTracks.isEmpty { restored.audioTracks = currentAudioTracks }
+        }) else {
             syncUndoRedoFlags()
             return
         }
         syncUndoRedoFlags()
-        if previous.audioTracks.isEmpty { previous.audioTracks = project.audioTracks }
         invalidateSnapTargetsCache()
         project = previous
         refreshProjectDirtySinceSave()
@@ -943,12 +945,14 @@ final class EditorCoordinator {
         undoGroupBaseline = nil
         activeUndoGroupOwner = nil
         isImplicitOwnedUndoGroup = false
-        guard var next = undoStack.redo(current: project) else {
+        let currentAudioTracks = project.audioTracks
+        guard let next = undoStack.redo(current: project, reconciling: { restored in
+            if restored.audioTracks.isEmpty { restored.audioTracks = currentAudioTracks }
+        }) else {
             syncUndoRedoFlags()
             return
         }
         syncUndoRedoFlags()
-        if next.audioTracks.isEmpty { next.audioTracks = project.audioTracks }
         invalidateSnapTargetsCache()
         project = next
         refreshProjectDirtySinceSave()

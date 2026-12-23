@@ -864,23 +864,24 @@ public struct ProjectUndoStack: Sendable {
     }
 
     /// Records a pre-computed `ProjectDelta` (`previous -> current`) directly with zero retained
-    /// full project snapshots. Ignored while a coalesced edit transaction is active.
+    /// full project snapshots. Ignored when no fields changed or while a coalesced edit is active.
     public mutating func recordDelta(from previousProject: RecordingProject, to currentProject: RecordingProject) {
         guard !isCoalescingEdit else { return }
+        let delta = ProjectDelta.diff(from: previousProject, to: currentProject)
+        guard !delta.isEmpty else { return }
         if let pending = pendingUndoSnapshot {
             pendingUndoSnapshot = nil
             appendUndoDelta(ProjectDelta.diff(from: pending, to: previousProject))
         }
-        let delta = ProjectDelta.diff(from: previousProject, to: currentProject)
         appendUndoDelta(delta)
         redoDeltas.removeAll()
     }
 
-    /// Records a pre-computed `ProjectDelta` directly when the caller has already verified no
-    /// pending pre-mutation snapshot precedes it (or passes `previousProject` to compact any
-    /// pending snapshot first).
+    /// Records a pre-computed `ProjectDelta` directly when non-empty, compacting any pending
+    /// pre-mutation snapshot against `previousProject` first. Ignored when `delta.isEmpty` or
+    /// while a coalesced edit transaction is active.
     public mutating func recordDelta(_ delta: ProjectDelta, previousProject: RecordingProject) {
-        guard !isCoalescingEdit else { return }
+        guard !isCoalescingEdit, !delta.isEmpty else { return }
         if let pending = pendingUndoSnapshot {
             pendingUndoSnapshot = nil
             appendUndoDelta(ProjectDelta.diff(from: pending, to: previousProject))
@@ -954,34 +955,76 @@ public struct ProjectUndoStack: Sendable {
         undoWithDelta(current: currentProject)?.project
     }
 
+    /// Steps backward one edit, invoking `reconcile` on the restored project *before* recording
+    /// the inverse redo delta so out-of-band state adjustments (such as asynchronously loaded
+    /// `audioTracks`) never drift from the stored redo patch.
+    @discardableResult
+    public mutating func undo(
+        current currentProject: RecordingProject,
+        reconciling reconcile: (inout RecordingProject) -> Void
+    ) -> RecordingProject? {
+        undoWithDelta(current: currentProject, reconciling: reconcile)?.project
+    }
+
     /// Steps backward one edit and returns both the restored project and the `ProjectDelta`
     /// (`restored -> currentProject`) that was undone.
     @discardableResult
     public mutating func undoWithDelta(
         current currentProject: RecordingProject
     ) -> (project: RecordingProject, delta: ProjectDelta)? {
+        undoWithDeltaImpl(current: currentProject, hasReconciler: false, reconcile: { _ in })
+    }
+
+    /// Steps backward one edit, reconciling `restored` before recording the inverse redo delta,
+    /// and returns both the reconciled project and the effective `ProjectDelta`.
+    @discardableResult
+    public mutating func undoWithDelta(
+        current currentProject: RecordingProject,
+        reconciling reconcile: (inout RecordingProject) -> Void
+    ) -> (project: RecordingProject, delta: ProjectDelta)? {
+        undoWithDeltaImpl(current: currentProject, hasReconciler: true, reconcile: reconcile)
+    }
+
+    private mutating func undoWithDeltaImpl(
+        current currentProject: RecordingProject,
+        hasReconciler: Bool,
+        reconcile: (inout RecordingProject) -> Void
+    ) -> (project: RecordingProject, delta: ProjectDelta)? {
         if isCoalescingEdit {
             isCoalescingEdit = false
             let baseline = coalescingBaseline
             coalescingBaseline = nil
             if let baseline {
-                let delta = ProjectDelta.diff(from: baseline, to: currentProject)
+                var restored = baseline
+                if hasReconciler { reconcile(&restored) }
+                let delta = ProjectDelta.diff(from: restored, to: currentProject)
                 if !delta.isEmpty {
                     redoDeltas = [delta]
-                    return (baseline, delta)
+                    return (restored, delta)
                 }
             }
         }
         if let pending = pendingUndoSnapshot {
             pendingUndoSnapshot = nil
-            let delta = ProjectDelta.diff(from: pending, to: currentProject)
+            var restored = pending
+            if hasReconciler { reconcile(&restored) }
+            let delta = ProjectDelta.diff(from: restored, to: currentProject)
             redoDeltas.append(delta)
-            return (pending, delta)
+            return (restored, delta)
         }
         guard let delta = undoDeltas.popLast() else {
             return nil
         }
-        let restored = delta.applyingBackward(to: currentProject)
+        let rawRestored = delta.applyingBackward(to: currentProject)
+        var restored = rawRestored
+        if hasReconciler {
+            reconcile(&restored)
+            let redoDelta = ProjectDelta.isIdentical(rawRestored, restored)
+                ? delta
+                : ProjectDelta.diff(from: restored, to: currentProject)
+            redoDeltas.append(redoDelta)
+            return (restored, redoDelta)
+        }
         redoDeltas.append(delta)
         return (restored, delta)
     }
@@ -993,11 +1036,39 @@ public struct ProjectUndoStack: Sendable {
         redoWithDelta(current: currentProject)?.project
     }
 
+    /// Steps forward one edit, invoking `reconcile` on the restored project *before* recording
+    /// the undo delta so out-of-band state adjustments stay consistent with stored deltas.
+    @discardableResult
+    public mutating func redo(
+        current currentProject: RecordingProject,
+        reconciling reconcile: (inout RecordingProject) -> Void
+    ) -> RecordingProject? {
+        redoWithDelta(current: currentProject, reconciling: reconcile)?.project
+    }
+
     /// Steps forward one edit and returns both the restored project and the `ProjectDelta`
     /// (`currentProject -> restored`) that was re-applied.
     @discardableResult
     public mutating func redoWithDelta(
         current currentProject: RecordingProject
+    ) -> (project: RecordingProject, delta: ProjectDelta)? {
+        redoWithDeltaImpl(current: currentProject, hasReconciler: false, reconcile: { _ in })
+    }
+
+    /// Steps forward one edit, reconciling `restored` before recording the undo delta,
+    /// and returns both the reconciled project and the effective `ProjectDelta`.
+    @discardableResult
+    public mutating func redoWithDelta(
+        current currentProject: RecordingProject,
+        reconciling reconcile: (inout RecordingProject) -> Void
+    ) -> (project: RecordingProject, delta: ProjectDelta)? {
+        redoWithDeltaImpl(current: currentProject, hasReconciler: true, reconcile: reconcile)
+    }
+
+    private mutating func redoWithDeltaImpl(
+        current currentProject: RecordingProject,
+        hasReconciler: Bool,
+        reconcile: (inout RecordingProject) -> Void
     ) -> (project: RecordingProject, delta: ProjectDelta)? {
         if isCoalescingEdit {
             _ = cancelCoalescedEdit()
@@ -1005,7 +1076,16 @@ public struct ProjectUndoStack: Sendable {
         guard let delta = redoDeltas.popLast() else {
             return nil
         }
-        let restored = delta.applyingForward(to: currentProject)
+        let rawRestored = delta.applyingForward(to: currentProject)
+        var restored = rawRestored
+        if hasReconciler {
+            reconcile(&restored)
+            let undoDelta = ProjectDelta.isIdentical(rawRestored, restored)
+                ? delta
+                : ProjectDelta.diff(from: currentProject, to: restored)
+            appendUndoDelta(undoDelta)
+            return (restored, undoDelta)
+        }
         appendUndoDelta(delta)
         return (restored, delta)
     }
