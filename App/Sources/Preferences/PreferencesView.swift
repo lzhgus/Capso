@@ -13,7 +13,7 @@ enum PreferencesTab: String, CaseIterable, Sendable {
     case ocr
     case shortcuts
 
-    var title: LocalizedStringKey {
+    var title: String {
         switch self {
         case .general: "General"
         case .permissions: "Permissions"
@@ -44,6 +44,12 @@ enum PreferencesTab: String, CaseIterable, Sendable {
 
 struct PreferencesView: View {
     @State private var selectedTab: PreferencesTab
+    @State private var query = ""
+    @State private var searchFocused = false
+    @State private var results: [SettingsSearch.Entry] = []
+    @State private var selection = 0
+    @State private var target: SettingsSearch.Entry?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let viewModel: PreferencesViewModel
     let updateManager: UpdateManager?
 
@@ -59,20 +65,82 @@ struct PreferencesView: View {
             Divider()
                 .background(Color.white.opacity(0.06))
             content
+                .opacity(isSearching ? 0 : 1)
+                .disabled(isSearching)
+                .allowsHitTesting(!isSearching)
+                .accessibilityHidden(isSearching)
+                .overlay {
+                    if isSearching {
+                        SettingsSearchResults(results: results, selection: selection, open: open)
+                    }
+                }
         }
         .frame(width: 680, height: 480)
         .onReceive(NotificationCenter.default.publisher(for: .openScreenshotSettings)) { notification in
-            if let tab = notification.object as? PreferencesTab {
-                selectedTab = tab
-            } else {
-                selectedTab = .screenshots
-            }
+            show(notification.object as? PreferencesTab ?? .screenshots)
         }
         .onReceive(NotificationCenter.default.publisher(for: .preferencesSwitchTab)) { notification in
             if let tab = notification.object as? PreferencesTab {
-                selectedTab = tab
+                show(tab)
             }
         }
+    }
+
+    private var isSearching: Bool {
+        query.contains { !$0.isWhitespace }
+    }
+
+    private func search(_ text: String) {
+        query = text
+        selection = 0
+        target = nil
+        results = SettingsSearch.matches(text, includeUpdates: updateManager != nil)
+    }
+
+    private func show(_ tab: PreferencesTab) {
+        search("")
+        selectedTab = tab
+    }
+
+    private func open(_ entry: SettingsSearch.Entry) {
+        show(entry.tab)
+        target = entry
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            SettingsSearchField(query: query, isFocused: $searchFocused, search: search) { offset in
+                selection = max(0, min(selection + offset, results.count - 1))
+            } submit: {
+                if results.indices.contains(selection) { open(results[selection]) }
+            }
+            if query.isEmpty {
+                Text(verbatim: "⌘K")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            } else {
+                Button {
+                    search("")
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 30)
+        .preferencesGlassCard()
+        .overlay {
+            if searchFocused {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
+        }
+        .padding(.bottom, 6)
     }
 
     @ViewBuilder
@@ -92,9 +160,10 @@ struct PreferencesView: View {
 
     private var sidebarContent: some View {
         VStack(spacing: 2) {
+            searchBar
             ForEach(PreferencesTab.allCases, id: \.self) { tab in
                 SidebarButton(tab: tab, isSelected: selectedTab == tab) {
-                    selectedTab = tab
+                    show(tab)
                 }
             }
             Spacer()
@@ -121,6 +190,24 @@ struct PreferencesView: View {
     }
 
     private var scrollContent: some View {
+        ScrollViewReader { proxy in
+            tabContent
+                .environment(\.settingsSearchTarget, target)
+                .task(id: target) {
+                    guard target != nil else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo(SettingHighlight.scrollID, anchor: .center)
+                    try? await Task.sleep(for: .milliseconds(1200))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.3)) {
+                        target = nil
+                    }
+                }
+        }
+    }
+
+    private var tabContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 switch selectedTab {
@@ -164,7 +251,7 @@ private struct SidebarButton: View {
                     .frame(width: 20)
                     .font(.system(size: 14))
                     .opacity(isSelected ? 1 : 0.7)
-                Text(tab.title)
+                Text(LocalizedStringKey(tab.title))
                     .font(.system(size: 13))
                 Spacer()
             }

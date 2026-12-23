@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SettingRow<Control: View>: View {
+    @Environment(\.settingsSearchTarget) private var target
     let label: LocalizedStringKey
     var sublabel: LocalizedStringKey? = nil
     var showDivider: Bool = false
@@ -29,6 +30,11 @@ struct SettingRow<Control: View>: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .frame(minHeight: 40)
+            .background {
+                if let target, !target.targetsGroup, LocalizedStringKey(target.label) == label {
+                    SettingHighlight()
+                }
+            }
         }
     }
 }

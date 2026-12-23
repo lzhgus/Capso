@@ -4,6 +4,7 @@ import SharedKit
 import ShareKit
 
 struct CloudShareSettingsView: View {
+    @Environment(\.settingsSearchTarget) private var target
     @Bindable var viewModel: PreferencesViewModel
     @State private var showWizard = false
     @State private var testing = false
@@ -14,6 +15,11 @@ struct CloudShareSettingsView: View {
         VStack(alignment: .leading, spacing: 20) {
             Text("Cloud Share")
                 .font(.system(size: 20, weight: .bold))
+                .background {
+                    if target?.tab == .cloudShare {
+                        SettingHighlight().padding(-4)
+                    }
+                }
 
             if viewModel.isOfflineModeActive {
                 offlineNoticeBanner
