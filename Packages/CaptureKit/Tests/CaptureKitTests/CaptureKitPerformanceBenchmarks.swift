@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import CoreVideo
 import Foundation
@@ -529,6 +530,145 @@ struct CaptureKitPerformanceBenchmarks {
         print(String(
             format: "[BENCH][CaptureKit][P2] Magnifier samplePixel (2560x1600 P3): BEFORE(static)=%.3f us/call | AFTER(Sampler)=%.4f us/call | speedup=%.1fx",
             beforeUs, afterUs, beforeUs / max(afterUs, 1e-9)
+        ))
+    }
+
+    @Test("Benchmark: Phase 3 Magnifier Display P3 BEFORE (reused 1x1 CGContext like old CaptureOverlayView) vs AFTER (CaptureMagnifierSampler)")
+    func benchMagnifierP3OverlayBeforeVsAfter() throws {
+        let width = 2560
+        let height = 1600
+        let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let sRGB = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: p3,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ))
+        ctx.setFillColor(red: 0.25, green: 0.55, blue: 0.85, alpha: 1.0)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try #require(ctx.makeImage())
+
+        // Reproduces old CaptureOverlayView.MagnifierPixelSampler Display P3 fallback (reused 1x1 CGContext).
+        let reusedCtx = try #require(CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        reusedCtx.setBlendMode(.copy)
+        reusedCtx.interpolationQuality = .none
+        let rawBytes = try #require(reusedCtx.data).assumingMemoryBound(to: UInt8.self)
+
+        let sampler = CaptureMagnifierSampler(image: image)
+        _ = sampler.samplePixel(x: 100, y: 100)
+
+        let iterations = 4000
+        let clock = ContinuousClock()
+        var beforeSum = 0
+        let beforeElapsed = clock.measure {
+            for i in 0..<iterations {
+                let x = (i * 37) % width
+                let y = (i * 53) % height
+                if let px = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) {
+                    reusedCtx.draw(px, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                    beforeSum &+= Int(rawBytes[0]) &+ Int(rawBytes[1]) &+ Int(rawBytes[2])
+                }
+            }
+        }
+        var afterSum = 0
+        let afterElapsed = clock.measure {
+            for i in 0..<iterations {
+                let x = (i * 37) % width
+                let y = (i * 53) % height
+                if let s = sampler.samplePixel(x: x, y: y) {
+                    afterSum &+= s.r &+ s.g &+ s.b
+                }
+            }
+        }
+        #expect(beforeSum > 0 && afterSum > 0)
+        let beforeUs = (Double(beforeElapsed.components.seconds) * 1e6 + Double(beforeElapsed.components.attoseconds) / 1e12) / Double(iterations)
+        let afterUs = (Double(afterElapsed.components.seconds) * 1e6 + Double(afterElapsed.components.attoseconds) / 1e12) / Double(iterations)
+        print(String(
+            format: "[BENCH][CaptureKit][P3] Magnifier P3 Overlay (2560x1600): BEFORE(reused-1x1-CGContext)=%.3f us/call | AFTER(CaptureMagnifierSampler)=%.4f us/call | speedup=%.1fx",
+            beforeUs, afterUs, beforeUs / max(afterUs, 1e-9)
+        ))
+    }
+
+    @Test("Benchmark: Phase 3 WindowInfo NSRunningApplication Metadata Cache (real live PIDs across 50 snapshots)")
+    func benchWindowInfoMetadataCacheLivePIDs() {
+        let liveList = (CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]]) ?? []
+
+        // Build a deterministic 200-window snapshot using real running process PIDs from this machine
+        // so BEFORE measures real NSRunningApplication(processIdentifier:) AppKit/LaunchServices cost.
+        let runningApps = NSWorkspace.shared.runningApplications
+        let sampleApps = Array(runningApps.prefix(25))
+        let entries: [[String: Any]]
+        if !liveList.isEmpty && liveList.count >= 20 {
+            entries = liveList
+        } else {
+            var synthetic: [[String: Any]] = []
+            synthetic.reserveCapacity(100)
+            for i in 0..<100 {
+                let app = sampleApps[i % max(1, sampleApps.count)]
+                synthetic.append([
+                    kCGWindowNumber as String: NSNumber(value: UInt32(i + 1)),
+                    kCGWindowName as String: "Window \(i)",
+                    kCGWindowOwnerName as String: app.localizedName ?? "App",
+                    kCGWindowOwnerPID as String: NSNumber(value: app.processIdentifier),
+                    kCGWindowBounds as String: CGRect(x: 100, y: 100, width: 900, height: 600).dictionaryRepresentation,
+                    kCGWindowLayer as String: NSNumber(value: 0),
+                    kCGWindowAlpha as String: NSNumber(value: 1.0),
+                    kCGWindowIsOnscreen as String: NSNumber(value: true),
+                    kCGWindowSharingState as String: NSNumber(value: CGWindowSharingType.readOnly.rawValue),
+                ])
+            }
+            entries = synthetic
+        }
+
+        let liveLookup: @Sendable (pid_t) -> ContentEnumerator.RunningApplicationMetadata? = { pid in
+            guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else { return nil }
+            return ContentEnumerator.RunningApplicationMetadata(
+                bundleIdentifier: app.bundleIdentifier,
+                localizedName: app.localizedName,
+                activationPolicyRawValue: app.activationPolicy.rawValue
+            )
+        }
+        let cache = ContentEnumerator.RunningApplicationMetadataCache(
+            ttl: 5.0,
+            negativeTTL: 2.0,
+            maxEntries: 256,
+            lookup: liveLookup
+        )
+
+        // Warmup 1 pass
+        _ = ContentEnumerator.windows(from: entries, runningAppForPID: liveLookup)
+        _ = ContentEnumerator.windows(from: entries, runningAppCache: cache)
+
+        let snapshots = 50
+        let clock = ContinuousClock()
+        var beforeCount = 0
+        let beforeElapsed = clock.measure {
+            for _ in 0..<snapshots {
+                beforeCount &+= ContentEnumerator.windows(from: entries, runningAppForPID: liveLookup).count
+            }
+        }
+        var afterCount = 0
+        let afterElapsed = clock.measure {
+            for _ in 0..<snapshots {
+                afterCount &+= ContentEnumerator.windows(from: entries, runningAppCache: cache).count
+            }
+        }
+        #expect(beforeCount == afterCount)
+        let beforeUs = (Double(beforeElapsed.components.seconds) * 1e6 + Double(beforeElapsed.components.attoseconds) / 1e12) / Double(snapshots)
+        let afterUs = (Double(afterElapsed.components.seconds) * 1e6 + Double(afterElapsed.components.attoseconds) / 1e12) / Double(snapshots)
+        print(String(
+            format: "[BENCH][CaptureKit][P3] ContentEnumerator.windows (%d entries, real NSRunningApplication): BEFORE(uncached)=%.1f us/snapshot | AFTER(PID cache)=%.1f us/snapshot | speedup=%.2fx (hits=%d, misses=%d)",
+            entries.count, beforeUs, afterUs, beforeUs / max(afterUs, 1e-6), cache.stats.hits, cache.stats.misses
         ))
     }
 }

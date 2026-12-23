@@ -331,9 +331,17 @@ struct ScrollCapturePipelineTests {
     private final class MockPixelBufferStream: ScrollCaptureController.PixelBufferStreamSource, @unchecked Sendable {
         let mailbox = ScrollCaptureController.StreamFrameMailbox()
         let stopped = Mutex(false)
+        private let scriptedEvents: Mutex<[ScrollCaptureController.StreamEvent]>
+
+        init(scriptedEvents: [ScrollCaptureController.StreamEvent] = []) {
+            self.scriptedEvents = Mutex(scriptedEvents)
+        }
 
         func nextEvent() async -> ScrollCaptureController.StreamEvent {
-            await mailbox.nextEvent()
+            if let next = scriptedEvents.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) {
+                return next
+            }
+            return await mailbox.nextEvent()
         }
 
         func stop() async {
@@ -403,7 +411,10 @@ struct ScrollCapturePipelineTests {
         let pbUp = try pixelBufferFrame(scrolledTo: 180)
         let pb3 = try pixelBufferFrame(scrolledTo: 390)
 
-        let stream = MockPixelBufferStream()
+        let stream = MockPixelBufferStream(scriptedEvents: [
+            .frame(pb0), .frame(pbStaticDup), .frame(pbAnim),
+            .frame(pb1), .frame(pb2), .frame(pbUp), .frame(pb3),
+        ])
         let config = ScrollCaptureConfig(
             captureRect: CGRect(x: 0, y: 0, width: width, height: header + viewport + footer),
             displayID: 1
@@ -426,12 +437,6 @@ struct ScrollCapturePipelineTests {
             }
         } onComplete: { image in
             output.withLock { $0 = image }
-        }
-
-        // Feed frames sequentially with short yields so each one is processed cleanly.
-        for pb in [pb0, pbStaticDup, pbAnim, pb1, pb2, pbUp, pb3] {
-            stream.mailbox.deliver(pb)
-            try await Task.sleep(for: .milliseconds(25))
         }
 
         let timeout = Task {
@@ -533,7 +538,9 @@ struct ScrollCapturePipelineTests {
         let pb0 = try pixelBufferFrame(scrolledTo: 0)
         let pb1 = try pixelBufferFrame(scrolledTo: 130)
         let cg2 = frame(scrolledTo: 260)
-        let stream2 = MockPixelBufferStream()
+        let stream2 = MockPixelBufferStream(scriptedEvents: [
+            .frame(pb0), .frame(pb1), .streamEnded(hadError: true),
+        ])
         let pollFrames2 = Mutex([cg2])
         let out2 = Mutex<CGImage?>(nil)
         let controller2 = ScrollCaptureController(
@@ -546,17 +553,99 @@ struct ScrollCapturePipelineTests {
         } onComplete: { img in
             out2.withLock { $0 = img }
         }
-        stream2.mailbox.deliver(pb0)
-        try await Task.sleep(for: .milliseconds(25))
-        stream2.mailbox.deliver(pb1)
-        try await Task.sleep(for: .milliseconds(25))
-        stream2.mailbox.markStreamEnded(hadError: true)
 
         let timeout2 = Task { try await Task.sleep(for: .seconds(5)); worker2.cancel() }
         await worker2.value
         timeout2.cancel()
         #expect(!worker2.isCancelled)
         #expect(controller2.didFallbackToPollingForTesting)
+        #expect(controller2.activeTransport == .polling)
         #expect(out2.withLock { $0 }?.height == cg0.height + 260)
+
+        // Case 3: clean stream end before any frame arrives -> falls back to polling
+        let stream3 = MockPixelBufferStream()
+        let pollFrames3 = Mutex([cg0, cg1])
+        let out3 = Mutex<CGImage?>(nil)
+        let controller3 = ScrollCaptureController(
+            config: config,
+            pixelBufferStreamProvider: { stream3 },
+            fallbackFrameProvider: { pollFrames3.withLock { $0.isEmpty ? nil : $0.removeFirst() } }
+        )
+        let worker3 = controller3.start { progress in
+            if progress.frameCount == 2 { controller3.stop() }
+        } onComplete: { img in
+            out3.withLock { $0 = img }
+        }
+        stream3.mailbox.markStreamEnded(hadError: false)
+        let timeout3 = Task { try await Task.sleep(for: .seconds(5)); worker3.cancel() }
+        await worker3.value
+        timeout3.cancel()
+        #expect(!worker3.isCancelled)
+        #expect(controller3.didFallbackToPollingForTesting)
+        #expect(out3.withLock { $0 }?.height == cg0.height + 130)
+    }
+
+    @Test("Default ScrollCaptureController prefers live SCStream while mock frameProvider uses polling, and live stream throttles preview snapshots")
+    func liveStreamDefaultAndPreviewThrottling() async throws {
+        let config = ScrollCaptureConfig(
+            captureRect: CGRect(x: 0, y: 0, width: width, height: header + viewport + footer),
+            displayID: 1
+        )
+        let defaultController = ScrollCaptureController(config: config)
+        #expect(defaultController.prefersLiveStream == true)
+
+        let pollingController = ScrollCaptureController(config: config, frameProvider: { nil })
+        #expect(pollingController.prefersLiveStream == false)
+
+        // Pre-build frames and deliver each next frame deterministically from onProgress
+        // (zero sleep flakiness, zero mailbox drop under Debug load).
+        final class FrameQueue: @unchecked Sendable {
+            var remaining: [CVPixelBuffer]
+            init(_ frames: [CVPixelBuffer]) { self.remaining = frames }
+            func pop() -> CVPixelBuffer? { remaining.isEmpty ? nil : remaining.removeFirst() }
+        }
+        let pb0 = try pixelBufferFrame(scrolledTo: 0)
+        let queue = FrameQueue([
+            try pixelBufferFrame(scrolledTo: 100),
+            try pixelBufferFrame(scrolledTo: 200),
+            try pixelBufferFrame(scrolledTo: 300),
+        ])
+
+        let stream = MockPixelBufferStream()
+        let previews = Mutex<[Bool]>([])
+        let heights = Mutex<[Int]>([])
+        let transportObserved = Mutex<ScrollCaptureController.CaptureTransport?>(nil)
+        let controller = ScrollCaptureController(
+            config: config,
+            pixelBufferStreamProvider: { stream },
+            fallbackFrameProvider: nil,
+            livePreviewMinInterval: .seconds(10)
+        )
+        #expect(controller.prefersLiveStream == true)
+
+        let worker = controller.start { progress in
+            transportObserved.withLock { $0 = controller.activeTransport }
+            previews.withLock { $0.append(progress.previewImage != nil) }
+            heights.withLock { $0.append(progress.currentHeight) }
+            if let next = queue.pop() {
+                stream.mailbox.deliver(next)
+            } else {
+                controller.stop()
+            }
+        } onComplete: { _ in }
+
+        stream.mailbox.deliver(pb0)
+
+        let timeout = Task { try await Task.sleep(for: .seconds(5)); worker.cancel() }
+        await worker.value
+        timeout.cancel()
+
+        #expect(!worker.isCancelled)
+        #expect(transportObserved.withLock { $0 } == .liveStream)
+        let recordedPreviews = previews.withLock { $0 }
+        let recordedHeights = heights.withLock { $0 }
+        #expect(recordedPreviews == [true, false, false, false])
+        #expect(recordedHeights.count == 4)
+        #expect(recordedHeights.last == header + viewport + footer + 300)
     }
 }

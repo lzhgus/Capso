@@ -96,10 +96,11 @@ final class CaptureOverlayView: NSView {
     /// it; here it is the pixel source for the magnifier.
     var frozenBackground: CGImage? {
         didSet {
-            // Invalidate lazily — MagnifierPixelSampler is only constructed on
+            // Invalidate lazily — CaptureMagnifierSampler is only constructed on
             // first magnifier pixel sample for this display (avoids eager
             // CGDataProviderCopyData on non-hovered displays or when disabled).
             magnifierPixelSampler = nil
+            cachedMagnifierSample = nil
             cachedMagnifierPixelKey = nil
             if layersConfigured && window?.isVisible == true {
                 syncLayers()
@@ -339,7 +340,8 @@ final class CaptureOverlayView: NSView {
     }
     private static var magnifierCheckerboardCache: [CGFloat: CGImage] = [:]
     private static var magnifierGridLinesCache: [CGFloat: CGImage] = [:]
-    private var magnifierPixelSampler: MagnifierPixelSampler?
+    private var magnifierPixelSampler: CaptureMagnifierSampler?
+    private var cachedMagnifierSample: (x: Int, y: Int, sample: MagnifierPixelSample)?
     private var cachedMagnifierPixelKey: MagnifierPixelCacheKey?
     private var cachedMagnifierCardSize: CGSize?
     private var cachedMagnifierIsDragging: Bool?
@@ -2256,14 +2258,24 @@ final class CaptureOverlayView: NSView {
                   viewBounds: bounds,
                   imageSize: CGSize(width: image.width, height: image.height)
               ) else { return nil }
-        if magnifierPixelSampler == nil {
-            magnifierPixelSampler = MagnifierPixelSampler(image: image)
+        if let cached = cachedMagnifierSample, cached.x == pixel.x, cached.y == pixel.y {
+            return cached
         }
-        guard let sample = magnifierPixelSampler?.sample(x: pixel.x, y: pixel.y)
+        let sampler: CaptureMagnifierSampler
+        if let existing = magnifierPixelSampler {
+            sampler = existing
+        } else {
+            let created = CaptureMagnifierSampler(image: image)
+            magnifierPixelSampler = created
+            sampler = created
+        }
+        guard let sample = sampler.samplePixel(x: pixel.x, y: pixel.y)
                 ?? CaptureMagnifier.samplePixel(in: image, x: pixel.x, y: pixel.y) else {
             return nil
         }
-        return (pixel.x, pixel.y, sample)
+        let result = (pixel.x, pixel.y, sample)
+        cachedMagnifierSample = result
+        return result
     }
 
     /// Tab switches the color format and ⌘C (or ⇧⌘C) copies the color under
@@ -3222,190 +3234,6 @@ final class CaptureOverlayView: NSView {
 private extension MagnifierPixelSample {
     var color: NSColor {
         NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
-    }
-}
-
-/// O(1) pixel sampler bound to a single frozen `CGImage`:
-/// - Direct byte read (~5 ns) for standard 8-bpc 32-bpp sRGB images
-/// - Single reused 1×1 sRGB `CGContext` (zero per-move allocations) for Display P3 / wide-gamut images
-/// - Last-pixel cache (0 ns) for repeated queries at the same pixel coordinate
-@MainActor
-private final class MagnifierPixelSampler {
-    private enum DirectPixelLayout {
-        case rgba(premultiplied: Bool)
-        case bgra(premultiplied: Bool)
-        case argb(premultiplied: Bool)
-        case abgr(premultiplied: Bool)
-        case rgbx
-        case bgrx
-        case xrgb
-        case xbgr
-    }
-
-    private static let sRGBSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-
-    private let image: CGImage
-    private let width: Int
-    private let height: Int
-    private let directData: CFData?
-    private let directBytesPerRow: Int
-    private let directLayout: DirectPixelLayout?
-
-    private var singlePixelContext: CGContext?
-
-    private var lastX: Int = -1
-    private var lastY: Int = -1
-    private var lastSample: MagnifierPixelSample?
-
-    init(image: CGImage) {
-        self.image = image
-        self.width = image.width
-        self.height = image.height
-
-        if let layout = Self.directLayout(for: image),
-           let data = image.dataProvider?.data,
-           let expectedLength = image.bytesPerRow.multipliedReportingOverflow(by: image.height).overflow
-               ? nil
-               : (image.bytesPerRow * image.height),
-           CFDataGetLength(data) == expectedLength {
-            self.directData = data
-            self.directBytesPerRow = image.bytesPerRow
-            self.directLayout = layout
-        } else {
-            self.directData = nil
-            self.directBytesPerRow = 0
-            self.directLayout = nil
-        }
-    }
-
-    func sample(x: Int, y: Int) -> MagnifierPixelSample? {
-        guard x >= 0, y >= 0, x < width, y < height else { return nil }
-        if x == lastX, y == lastY, let lastSample {
-            return lastSample
-        }
-
-        let result: MagnifierPixelSample?
-        if let directData, let directLayout, let basePtr = CFDataGetBytePtr(directData) {
-            result = Self.readDirectPixel(
-                basePtr: basePtr,
-                offset: y * directBytesPerRow + x * 4,
-                layout: directLayout
-            )
-        } else {
-            result = sampleViaReusedContext(x: x, y: y)
-        }
-
-        if let result {
-            lastX = x
-            lastY = y
-            lastSample = result
-        }
-        return result
-    }
-
-    private func sampleViaReusedContext(x: Int, y: Int) -> MagnifierPixelSample? {
-        guard let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) else {
-            return nil
-        }
-        if singlePixelContext == nil {
-            let ctx = CGContext(
-                data: nil,
-                width: 1,
-                height: 1,
-                bitsPerComponent: 8,
-                bytesPerRow: 4,
-                space: Self.sRGBSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            )
-            ctx?.setBlendMode(.copy)
-            ctx?.interpolationQuality = .none
-            singlePixelContext = ctx
-        }
-        guard let context = singlePixelContext else { return nil }
-        context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        guard let rawData = context.data else { return nil }
-        let bytes = rawData.assumingMemoryBound(to: UInt8.self)
-        let alpha = Int(bytes[3])
-        func unpremultiply(_ index: Int) -> Int {
-            alpha == 0 ? 0 : (Int(bytes[index]) * 255 + alpha / 2) / alpha
-        }
-        return MagnifierPixelSample(
-            r: unpremultiply(0),
-            g: unpremultiply(1),
-            b: unpremultiply(2)
-        )
-    }
-
-    private static func directLayout(for image: CGImage) -> DirectPixelLayout? {
-        guard image.bitsPerComponent == 8,
-              image.bitsPerPixel == 32,
-              image.colorSpace?.name == CGColorSpace.sRGB else {
-            return nil
-        }
-        let byteOrder = image.bitmapInfo.intersection(.byteOrderMask)
-        let isLittle = byteOrder == .byteOrder32Little
-        let isBig = byteOrder == .byteOrder32Big || byteOrder == .byteOrderDefault
-        guard isLittle || isBig else { return nil }
-
-        switch image.alphaInfo {
-        case .premultipliedLast:
-            return isBig ? .rgba(premultiplied: true) : .abgr(premultiplied: true)
-        case .last:
-            return isBig ? .rgba(premultiplied: false) : .abgr(premultiplied: false)
-        case .noneSkipLast:
-            return isBig ? .rgbx : .xbgr
-        case .premultipliedFirst:
-            return isBig ? .argb(premultiplied: true) : .bgra(premultiplied: true)
-        case .first:
-            return isBig ? .argb(premultiplied: false) : .bgra(premultiplied: false)
-        case .noneSkipFirst:
-            return isBig ? .xrgb : .bgrx
-        default:
-            return nil
-        }
-    }
-
-    private static func readDirectPixel(
-        basePtr: UnsafePointer<UInt8>,
-        offset: Int,
-        layout: DirectPixelLayout
-    ) -> MagnifierPixelSample {
-        let b0 = Int(basePtr[offset])
-        let b1 = Int(basePtr[offset + 1])
-        let b2 = Int(basePtr[offset + 2])
-        let b3 = Int(basePtr[offset + 3])
-
-        @inline(__always)
-        func unpremul(_ c: Int, _ a: Int) -> Int {
-            a == 0 ? 0 : (c * 255 + a / 2) / a
-        }
-
-        switch layout {
-        case .rgba(let premul):
-            return premul
-                ? MagnifierPixelSample(r: unpremul(b0, b3), g: unpremul(b1, b3), b: unpremul(b2, b3))
-                : MagnifierPixelSample(r: b0, g: b1, b: b2)
-        case .bgra(let premul):
-            return premul
-                ? MagnifierPixelSample(r: unpremul(b2, b3), g: unpremul(b1, b3), b: unpremul(b0, b3))
-                : MagnifierPixelSample(r: b2, g: b1, b: b0)
-        case .argb(let premul):
-            return premul
-                ? MagnifierPixelSample(r: unpremul(b1, b0), g: unpremul(b2, b0), b: unpremul(b3, b0))
-                : MagnifierPixelSample(r: b1, g: b2, b: b3)
-        case .abgr(let premul):
-            return premul
-                ? MagnifierPixelSample(r: unpremul(b3, b0), g: unpremul(b2, b0), b: unpremul(b1, b0))
-                : MagnifierPixelSample(r: b3, g: b2, b: b1)
-        case .rgbx:
-            return MagnifierPixelSample(r: b0, g: b1, b: b2)
-        case .bgrx:
-            return MagnifierPixelSample(r: b2, g: b1, b: b0)
-        case .xrgb:
-            return MagnifierPixelSample(r: b1, g: b2, b: b3)
-        case .xbgr:
-            return MagnifierPixelSample(r: b3, g: b2, b: b1)
-        }
     }
 }
 

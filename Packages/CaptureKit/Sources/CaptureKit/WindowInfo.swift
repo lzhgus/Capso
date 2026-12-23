@@ -1,6 +1,7 @@
 import AppKit
-import Foundation
 import CoreGraphics
+import Foundation
+import os
 
 public struct WindowInfo: Identifiable, Sendable {
     public let id: CGWindowID
@@ -26,13 +27,179 @@ public struct WindowInfo: Identifiable, Sendable {
 }
 
 public enum ContentEnumerator {
-    struct RunningApplicationMetadata: Sendable {
+    struct RunningApplicationMetadata: Equatable, Sendable {
         let bundleIdentifier: String?
         let localizedName: String?
+        let activationPolicyRawValue: Int?
+
+        init(
+            bundleIdentifier: String?,
+            localizedName: String?,
+            activationPolicyRawValue: Int? = nil
+        ) {
+            self.bundleIdentifier = bundleIdentifier
+            self.localizedName = localizedName
+            self.activationPolicyRawValue = activationPolicyRawValue
+        }
+    }
+
+    /// Cross-snapshot PID -> `NSRunningApplication` metadata cache with short monotonic TTL,
+    /// `NSWorkspace` launch/terminate invalidation, and `kCGWindowOwnerName` PID-reuse guard.
+    final class RunningApplicationMetadataCache: @unchecked Sendable {
+        private struct Entry: Sendable {
+            let metadata: RunningApplicationMetadata?
+            let observedOwnerName: String?
+            let expiresAt: TimeInterval
+        }
+
+        private struct State: Sendable {
+            var entries: [pid_t: Entry] = [:]
+            var hits = 0
+            var misses = 0
+        }
+
+        static let shared = RunningApplicationMetadataCache(
+            ttl: 5.0,
+            negativeTTL: 2.0,
+            maxEntries: 256,
+            now: { ProcessInfo.processInfo.systemUptime },
+            lookup: { pid in
+                guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else {
+                    return nil
+                }
+                return RunningApplicationMetadata(
+                    bundleIdentifier: app.bundleIdentifier,
+                    localizedName: app.localizedName,
+                    activationPolicyRawValue: app.activationPolicy.rawValue
+                )
+            },
+            notificationCenter: NSWorkspace.shared.notificationCenter
+        )
+
+        private let ttl: TimeInterval
+        private let negativeTTL: TimeInterval
+        private let maxEntries: Int
+        private let now: @Sendable () -> TimeInterval
+        private let lookup: @Sendable (pid_t) -> RunningApplicationMetadata?
+        private let state = OSAllocatedUnfairLock<State>(initialState: State())
+        private let notificationCenter: NotificationCenter?
+        private var observers: [NSObjectProtocol] = []
+
+        var stats: (hits: Int, misses: Int, count: Int) {
+            state.withLock { ($0.hits, $0.misses, $0.entries.count) }
+        }
+
+        init(
+            ttl: TimeInterval = 5.0,
+            negativeTTL: TimeInterval = 2.0,
+            maxEntries: Int = 256,
+            now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+            lookup: @escaping @Sendable (pid_t) -> RunningApplicationMetadata?,
+            notificationCenter: NotificationCenter? = nil
+        ) {
+            self.ttl = max(0, ttl)
+            self.negativeTTL = max(0, negativeTTL)
+            self.maxEntries = max(1, maxEntries)
+            self.now = now
+            self.lookup = lookup
+            self.notificationCenter = notificationCenter
+
+            if let notificationCenter {
+                let names: [Notification.Name] = [
+                    NSWorkspace.didLaunchApplicationNotification,
+                    NSWorkspace.didTerminateApplicationNotification,
+                ]
+                observers = names.map { name in
+                    notificationCenter.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
+                        guard let self else { return }
+                        if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                            self.invalidate(pid: app.processIdentifier)
+                        } else if let pidNumber = note.userInfo?["pid"] as? NSNumber {
+                            self.invalidate(pid: pid_t(pidNumber.int32Value))
+                        } else {
+                            self.invalidateAll()
+                        }
+                    }
+                }
+            }
+        }
+
+        deinit {
+            if let notificationCenter {
+                for observer in observers {
+                    notificationCenter.removeObserver(observer)
+                }
+            }
+        }
+
+        func metadata(for pid: pid_t, observedOwnerName: String? = nil) -> RunningApplicationMetadata? {
+            let currentTime = now()
+            let normalizedOwner: String? = {
+                guard let observedOwnerName, !observedOwnerName.isEmpty else { return nil }
+                return observedOwnerName
+            }()
+
+            let cached: (hit: Bool, value: RunningApplicationMetadata?) = state.withLock { s in
+                guard let entry = s.entries[pid] else {
+                    return (false, nil)
+                }
+                if entry.expiresAt <= currentTime {
+                    s.entries.removeValue(forKey: pid)
+                    return (false, nil)
+                }
+                // Guard against fast PID reuse before NSWorkspace delivers terminate/launch notifications:
+                // if WindowServer reports a different owner name for this PID, force an immediate refresh.
+                if let normalizedOwner,
+                   let cachedOwner = entry.observedOwnerName,
+                   cachedOwner != normalizedOwner {
+                    s.entries.removeValue(forKey: pid)
+                    return (false, nil)
+                }
+                s.hits &+= 1
+                return (true, entry.metadata)
+            }
+            if cached.hit {
+                return cached.value
+            }
+
+            // Perform AppKit / LaunchServices lookup outside the lock.
+            let resolved = lookup(pid)
+            let expiry = currentTime + (resolved != nil ? ttl : negativeTTL)
+            let recordedOwner = normalizedOwner ?? resolved?.localizedName
+
+            state.withLock { s in
+                s.misses &+= 1
+                if s.entries.count >= maxEntries {
+                    // Opportunistically sweep expired entries first; if still full, clear to stay bounded.
+                    s.entries = s.entries.filter { $0.value.expiresAt > currentTime }
+                    if s.entries.count >= maxEntries {
+                        s.entries.removeAll(keepingCapacity: true)
+                    }
+                }
+                s.entries[pid] = Entry(
+                    metadata: resolved,
+                    observedOwnerName: recordedOwner,
+                    expiresAt: expiry
+                )
+            }
+            return resolved
+        }
+
+        func invalidate(pid: pid_t) {
+            state.withLock { s in
+                _ = s.entries.removeValue(forKey: pid)
+            }
+        }
+
+        func invalidateAll() {
+            state.withLock { s in
+                s.entries.removeAll(keepingCapacity: true)
+            }
+        }
     }
 
     /// Fast (~1-3ms) front-to-back window discovery backed directly by
-    /// `CGWindowListCopyWindowInfo` + `NSRunningApplication`, avoiding the
+    /// `CGWindowListCopyWindowInfo` + cached `NSRunningApplication` metadata, avoiding the
     /// 150-500ms+ `SCShareableContent` XPC round-trip during hover/focus.
     /// `SCShareableContent` is reserved for actual capture after selection.
     public static func windowsSnapshot() -> [WindowInfo] {
@@ -44,13 +211,7 @@ public enum ContentEnumerator {
         }
         return windows(
             from: list,
-            runningAppForPID: { pid in
-                guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
-                return RunningApplicationMetadata(
-                    bundleIdentifier: app.bundleIdentifier,
-                    localizedName: app.localizedName
-                )
-            },
+            runningAppCache: .shared,
             ownBundleIdentifier: Bundle.main.bundleIdentifier,
             ownPID: ProcessInfo.processInfo.processIdentifier
         )
@@ -87,12 +248,47 @@ public enum ContentEnumerator {
 
     static func windows(
         from windowList: [[String: Any]],
+        runningAppCache: RunningApplicationMetadataCache,
+        ownBundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        ownPID: pid_t? = ProcessInfo.processInfo.processIdentifier
+    ) -> [WindowInfo] {
+        windows(
+            from: windowList,
+            lookupRunningApp: { pid, ownerName in
+                runningAppCache.metadata(for: pid, observedOwnerName: ownerName)
+            },
+            usePerCallCache: false,
+            ownBundleIdentifier: ownBundleIdentifier,
+            ownPID: ownPID
+        )
+    }
+
+    static func windows(
+        from windowList: [[String: Any]],
         runningAppForPID: (pid_t) -> RunningApplicationMetadata?,
         ownBundleIdentifier: String? = Bundle.main.bundleIdentifier,
         ownPID: pid_t? = ProcessInfo.processInfo.processIdentifier
     ) -> [WindowInfo] {
+        windows(
+            from: windowList,
+            lookupRunningApp: { pid, _ in runningAppForPID(pid) },
+            usePerCallCache: true,
+            ownBundleIdentifier: ownBundleIdentifier,
+            ownPID: ownPID
+        )
+    }
+
+    private static func windows(
+        from windowList: [[String: Any]],
+        lookupRunningApp: (pid_t, String) -> RunningApplicationMetadata?,
+        usePerCallCache: Bool,
+        ownBundleIdentifier: String?,
+        ownPID: pid_t?
+    ) -> [WindowInfo] {
         var runningAppCache: [pid_t: RunningApplicationMetadata?] = [:]
-        runningAppCache.reserveCapacity(min(windowList.count, 32))
+        if usePerCallCache {
+            runningAppCache.reserveCapacity(min(windowList.count, 32))
+        }
 
         var results: [WindowInfo] = []
         results.reserveCapacity(min(windowList.count, 64))
@@ -124,15 +320,20 @@ public enum ContentEnumerator {
                 continue
             }
 
+            let rawOwnerName = trimmed(entry[keyWindowOwnerName] as? String)
             let pid = (entry[keyWindowOwnerPID] as? NSNumber)?.int32Value
             let appMeta: RunningApplicationMetadata?
             if let pid {
-                if let cached = runningAppCache[pid] {
-                    appMeta = cached
+                if usePerCallCache {
+                    if let cached = runningAppCache[pid] {
+                        appMeta = cached
+                    } else {
+                        let resolved = lookupRunningApp(pid, rawOwnerName)
+                        runningAppCache[pid] = resolved
+                        appMeta = resolved
+                    }
                 } else {
-                    let resolved = runningAppForPID(pid)
-                    runningAppCache[pid] = resolved
-                    appMeta = resolved
+                    appMeta = lookupRunningApp(pid, rawOwnerName)
                 }
             } else {
                 appMeta = nil
@@ -144,7 +345,6 @@ public enum ContentEnumerator {
             }
 
             let trimmedTitle = trimmed(entry[keyWindowName] as? String)
-            let rawOwnerName = trimmed(entry[keyWindowOwnerName] as? String)
 
             let hasOwningApplication = appMeta != nil
             let appName: String

@@ -27,6 +27,7 @@ final class LongCaptureModel {
     @ObservationIgnored var onDone: (() -> Void)?
     @ObservationIgnored var onCancel: (() -> Void)?
     @ObservationIgnored var onPresentationChange: (() -> Void)?
+    @ObservationIgnored var onPreviewVisibilityChanged: ((Bool) -> Void)?
 
     init(subtitles: SubtitleCaptureWindow? = nil) {
         self.subtitles = subtitles
@@ -66,15 +67,18 @@ final class LongCaptureModel {
         return "\(currentHeight) px · \(frame)"
     }
 
-    func updatePreview(image: CGImage, height: Int, frameCount: Int) {
+    func updatePreview(image: CGImage?, height: Int, frameCount: Int) {
         guard phase == .capturing else { return }
-        previewImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        if let image {
+            previewImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        }
         currentHeight = height
         self.frameCount = frameCount
     }
 
     func togglePreview() {
         previewVisible.toggle()
+        onPreviewVisibilityChanged?(previewVisible)
         onPresentationChange?()
     }
 
@@ -172,6 +176,7 @@ final class LongCaptureModel {
 
     func close() {
         onPresentationChange = nil
+        onPreviewVisibilityChanged = nil
         onStart = nil
         onDone = nil
         onCancel = nil

@@ -5,6 +5,7 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Observation
+import os
 import Synchronization
 import VideoToolbox
 import enum SharedKit.RecordingResolution
@@ -1276,13 +1277,301 @@ final class RecordingWriter: @unchecked Sendable {
         return retimed
     }
 
+    /// Bounded, unfair-lock-protected reusable backing-buffer pool for 48 kHz audio `CMBlockBuffer`s.
+    ///
+    /// Uses one page-aligned custom `CFAllocator` per power-of-2 size bucket (`customBlockSource: nil`)
+    /// so backing pointers stay naturally page/cacheline-aligned with zero inline header overhead,
+    /// zero per-chunk `malloc`/`free` churn, and strict CoreMedia ownership lifetimes.
+    final class AudioBlockBufferPool: @unchecked Sendable {
+        static let shared = AudioBlockBufferPool()
+
+        /// Power-of-2 bucket sizes covering typical 48 kHz mono/stereo chunks (4 KB .. 64 KB).
+        static let bucketSizes: [Int] = [4_096, 8_192, 16_384, 32_768, 65_536]
+        static let maxPoolableBytes = 65_536
+
+        private final class BucketContext: @unchecked Sendable {
+            let core: PoolCore
+            /// `0..<bucketSizes.count` for pooled buckets, `-1` for oversized non-pooled blocks.
+            let bucketIndex: Int
+
+            init(core: PoolCore, bucketIndex: Int) {
+                self.core = core
+                self.bucketIndex = bucketIndex
+            }
+        }
+
+        private final class PoolCore: @unchecked Sendable {
+            private let lockPtr: UnsafeMutablePointer<os_unfair_lock_s>
+            private let maxSlotsPerBucket: Int
+            private let maxTotalPooledBytes: Int
+            private let bucketStorage: UnsafeMutablePointer<UnsafeMutableRawPointer?>
+            private var bucketCounts: (Int, Int, Int, Int, Int) = (0, 0, 0, 0, 0)
+            private var pooledBytes = 0
+            private var hits = 0
+            private var misses = 0
+            private var inFlightCount = 0
+            private var oversizedCount = 0
+            var onDeinitForTesting: (@Sendable () -> Void)?
+
+            init(maxSlotsPerBucket: Int, maxTotalPooledBytes: Int) {
+                self.maxSlotsPerBucket = maxSlotsPerBucket
+                self.maxTotalPooledBytes = maxTotalPooledBytes
+                self.lockPtr = UnsafeMutablePointer<os_unfair_lock_s>.allocate(capacity: 1)
+                self.lockPtr.initialize(to: os_unfair_lock_s())
+                let totalSlots = AudioBlockBufferPool.bucketSizes.count * maxSlotsPerBucket
+                self.bucketStorage = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: totalSlots)
+                self.bucketStorage.initialize(repeating: nil, count: totalSlots)
+            }
+
+            deinit {
+                os_unfair_lock_lock(lockPtr)
+                let totalSlots = AudioBlockBufferPool.bucketSizes.count * maxSlotsPerBucket
+                for idx in 0..<AudioBlockBufferPool.bucketSizes.count {
+                    let count = bucketCount(idx)
+                    let base = idx * maxSlotsPerBucket
+                    for j in 0..<count {
+                        if let raw = bucketStorage[base + j] {
+                            free(raw)
+                            bucketStorage[base + j] = nil
+                        }
+                    }
+                    setBucketCount(idx, 0)
+                }
+                pooledBytes = 0
+                os_unfair_lock_unlock(lockPtr)
+
+                bucketStorage.deinitialize(count: totalSlots)
+                bucketStorage.deallocate()
+                lockPtr.deinitialize(count: 1)
+                lockPtr.deallocate()
+                onDeinitForTesting?()
+            }
+
+            @inline(__always)
+            private func bucketCount(_ index: Int) -> Int {
+                switch index {
+                case 0: return bucketCounts.0
+                case 1: return bucketCounts.1
+                case 2: return bucketCounts.2
+                case 3: return bucketCounts.3
+                default: return bucketCounts.4
+                }
+            }
+
+            @inline(__always)
+            private func setBucketCount(_ index: Int, _ value: Int) {
+                switch index {
+                case 0: bucketCounts.0 = value
+                case 1: bucketCounts.1 = value
+                case 2: bucketCounts.2 = value
+                case 3: bucketCounts.3 = value
+                default: bucketCounts.4 = value
+                }
+            }
+
+            @inline(__always)
+            static func bucketIndex(for size: Int) -> Int? {
+                if size <= 4_096 { return 0 }
+                if size <= 8_192 { return 1 }
+                if size <= 16_384 { return 2 }
+                if size <= 32_768 { return 3 }
+                if size <= 65_536 { return 4 }
+                return nil
+            }
+
+            var stats: (hits: Int, misses: Int, inFlightCount: Int, pooledCount: Int, pooledBytes: Int, oversizedCount: Int) {
+                os_unfair_lock_lock(lockPtr)
+                let count = bucketCounts.0 + bucketCounts.1 + bucketCounts.2 + bucketCounts.3 + bucketCounts.4
+                let result = (hits, misses, inFlightCount, count, pooledBytes, oversizedCount)
+                os_unfair_lock_unlock(lockPtr)
+                return result
+            }
+
+            func drain() {
+                var toFree: [UnsafeMutableRawPointer] = []
+                os_unfair_lock_lock(lockPtr)
+                for idx in 0..<AudioBlockBufferPool.bucketSizes.count {
+                    let count = bucketCount(idx)
+                    let base = idx * maxSlotsPerBucket
+                    for j in 0..<count {
+                        if let raw = bucketStorage[base + j] {
+                            toFree.append(raw)
+                            bucketStorage[base + j] = nil
+                        }
+                    }
+                    setBucketCount(idx, 0)
+                }
+                pooledBytes = 0
+                os_unfair_lock_unlock(lockPtr)
+                for ptr in toFree {
+                    free(ptr)
+                }
+            }
+
+            @inline(__always)
+            func acquire(dataLength: Int) -> (pointer: UnsafeMutableRawPointer, capacity: Int, bucketIndex: Int)? {
+                if let bucketIdx = Self.bucketIndex(for: dataLength) {
+                    let capacity = AudioBlockBufferPool.bucketSizes[bucketIdx]
+                    os_unfair_lock_lock(lockPtr)
+                    inFlightCount &+= 1
+                    let count = bucketCount(bucketIdx)
+                    if count > 0 {
+                        let newCount = count - 1
+                        let slotIdx = bucketIdx * maxSlotsPerBucket + newCount
+                        let ptr = bucketStorage[slotIdx]!
+                        bucketStorage[slotIdx] = nil
+                        setBucketCount(bucketIdx, newCount)
+                        pooledBytes -= capacity
+                        hits &+= 1
+                        os_unfair_lock_unlock(lockPtr)
+                        return (ptr, capacity, bucketIdx)
+                    }
+                    misses &+= 1
+                    os_unfair_lock_unlock(lockPtr)
+
+                    guard let allocated = malloc(capacity) else {
+                        os_unfair_lock_lock(lockPtr)
+                        inFlightCount -= 1
+                        os_unfair_lock_unlock(lockPtr)
+                        return nil
+                    }
+                    return (allocated, capacity, bucketIdx)
+                }
+
+                os_unfair_lock_lock(lockPtr)
+                inFlightCount &+= 1
+                oversizedCount &+= 1
+                os_unfair_lock_unlock(lockPtr)
+                guard let allocated = malloc(dataLength) else {
+                    os_unfair_lock_lock(lockPtr)
+                    inFlightCount -= 1
+                    os_unfair_lock_unlock(lockPtr)
+                    return nil
+                }
+                return (allocated, dataLength, -1)
+            }
+
+            @inline(__always)
+            func recycle(pointer: UnsafeMutableRawPointer, bucketIndex: Int) {
+                var shouldFree = true
+                os_unfair_lock_lock(lockPtr)
+                inFlightCount -= 1
+                if bucketIndex >= 0 {
+                    let capacity = AudioBlockBufferPool.bucketSizes[bucketIndex]
+                    let count = bucketCount(bucketIndex)
+                    if count < maxSlotsPerBucket && pooledBytes + capacity <= maxTotalPooledBytes {
+                        bucketStorage[bucketIndex * maxSlotsPerBucket + count] = pointer
+                        setBucketCount(bucketIndex, count + 1)
+                        pooledBytes += capacity
+                        shouldFree = false
+                    }
+                }
+                os_unfair_lock_unlock(lockPtr)
+
+                if shouldFree {
+                    free(pointer)
+                }
+            }
+        }
+
+        private let core: PoolCore
+        private let bucketAllocators: [CFAllocator]
+        private let oversizedAllocator: CFAllocator
+
+        private static func makeBucketAllocator(core: PoolCore, bucketIndex: Int) -> CFAllocator {
+            let ctxObj = BucketContext(core: core, bucketIndex: bucketIndex)
+            var context = CFAllocatorContext(
+                version: 0,
+                info: Unmanaged.passUnretained(ctxObj).toOpaque(),
+                retain: { info in
+                    guard let info else { return nil }
+                    _ = Unmanaged<BucketContext>.fromOpaque(info).retain()
+                    return UnsafeRawPointer(info)
+                },
+                release: { info in
+                    guard let info else { return }
+                    Unmanaged<BucketContext>.fromOpaque(info).release()
+                },
+                copyDescription: nil,
+                allocate: { allocSize, _, _ in
+                    malloc(max(1, allocSize))
+                },
+                reallocate: nil,
+                deallocate: { ptr, info in
+                    guard let ptr else { return }
+                    guard let info else {
+                        free(ptr)
+                        return
+                    }
+                    let ctx = Unmanaged<BucketContext>.fromOpaque(info).takeUnretainedValue()
+                    ctx.core.recycle(pointer: ptr, bucketIndex: ctx.bucketIndex)
+                },
+                preferredSize: nil
+            )
+            return CFAllocatorCreate(kCFAllocatorDefault, &context).takeRetainedValue()
+        }
+
+        init(
+            maxSlotsPerBucket: Int = 16,
+            maxTotalPooledBytes: Int = 512 * 1024,
+            onCoreDeinitForTesting: (@Sendable () -> Void)? = nil
+        ) {
+            let slots = max(1, maxSlotsPerBucket)
+            let maxBytes = max(Self.bucketSizes[0], maxTotalPooledBytes)
+            let core = PoolCore(maxSlotsPerBucket: slots, maxTotalPooledBytes: maxBytes)
+            core.onDeinitForTesting = onCoreDeinitForTesting
+            self.core = core
+            self.bucketAllocators = (0..<Self.bucketSizes.count).map {
+                Self.makeBucketAllocator(core: core, bucketIndex: $0)
+            }
+            self.oversizedAllocator = Self.makeBucketAllocator(core: core, bucketIndex: -1)
+        }
+
+        var stats: (hits: Int, misses: Int, inFlightCount: Int, pooledCount: Int, pooledBytes: Int, oversizedCount: Int) {
+            core.stats
+        }
+
+        func drain() {
+            core.drain()
+        }
+
+        func makeBlockBuffer(dataLength: Int) -> (blockBuffer: CMBlockBuffer, pointer: UnsafeMutablePointer<CChar>)? {
+            guard dataLength > 0, let (ptr, capacity, bucketIdx) = core.acquire(dataLength: dataLength) else {
+                return nil
+            }
+
+            let allocator = bucketIdx >= 0 ? bucketAllocators[bucketIdx] : oversizedAllocator
+            var block: CMBlockBuffer?
+            let status = CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault,
+                memoryBlock: ptr,
+                blockLength: capacity,
+                blockAllocator: allocator,
+                customBlockSource: nil,
+                offsetToData: 0,
+                dataLength: dataLength,
+                flags: 0,
+                blockBufferOut: &block
+            )
+
+            guard status == noErr, let block else {
+                // CoreMedia did not take ownership on failure: recycle/free immediately.
+                core.recycle(pointer: ptr, bucketIndex: bucketIdx)
+                return nil
+            }
+
+            return (block, ptr.assumingMemoryBound(to: CChar.self))
+        }
+    }
+
     /// Creates a clean CMSampleBuffer holding `segment` of the SCStream audio data,
     /// preserving the channel layout.
     static func createCleanAudioBuffer(
         _ buf: CMSampleBuffer,
         segment: PauseTimeline.AudioSegment,
         formatDesc: CMFormatDescription,
-        asbd: AudioStreamBasicDescription
+        asbd: AudioStreamBasicDescription,
+        pool: AudioBlockBufferPool = .shared
     ) -> CMSampleBuffer? {
         guard let source = CMSampleBufferGetDataBuffer(buf) else { return nil }
 
@@ -1297,19 +1586,9 @@ final class RecordingWriter: @unchecked Sendable {
         guard segment.sampleRange.upperBound * bytesPerFrame <= sourceStride else { return nil }
         let totalCopyBytes = planeLength * planes
 
-        var block: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: nil, memoryBlock: nil, blockLength: totalCopyBytes,
-            blockAllocator: nil, customBlockSource: nil,
-            offsetToData: 0, dataLength: totalCopyBytes,
-            flags: kCMBlockBufferAssureMemoryNowFlag,
-            blockBufferOut: &block
-        ) == noErr, let block else { return nil }
-
-        var destination: UnsafeMutablePointer<CChar>?
-        guard CMBlockBufferGetDataPointer(
-            block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: nil, dataPointerOut: &destination
-        ) == noErr, let destination else { return nil }
+        guard let (block, destination) = pool.makeBlockBuffer(dataLength: totalCopyBytes) else {
+            return nil
+        }
 
         // Fast path: direct `memcpy` when source CMBlockBuffer is contiguous in memory.
         var srcLengthAtOffset = 0
@@ -1367,7 +1646,8 @@ final class RecordingWriter: @unchecked Sendable {
     static func createCleanAudioBuffer(
         _ buf: CMSampleBuffer,
         presentationTimeStamp: CMTime? = nil,
-        logFormatAs label: String? = nil
+        logFormatAs label: String? = nil,
+        pool: AudioBlockBufferPool = .shared
     ) -> CMSampleBuffer? {
         guard let formatDesc = CMSampleBufferGetFormatDescription(buf),
               let srcASBD = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc) else { return nil }
@@ -1379,24 +1659,22 @@ final class RecordingWriter: @unchecked Sendable {
         let dataLength = CMBlockBufferGetDataLength(dataBuffer)
         guard dataLength > 0 else { return nil }
 
-        var newBlockBuf: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: nil, memoryBlock: nil, blockLength: dataLength,
-            blockAllocator: nil, customBlockSource: nil,
-            offsetToData: 0, dataLength: dataLength,
-            flags: kCMBlockBufferAssureMemoryNowFlag,
-            blockBufferOut: &newBlockBuf
-        ) == noErr, let nb = newBlockBuf else { return nil }
+        guard let (nb, dstPtr) = pool.makeBlockBuffer(dataLength: dataLength) else {
+            return nil
+        }
 
-        var dstPointer: UnsafeMutablePointer<CChar>?
-        guard CMBlockBufferGetDataPointer(
-            nb, atOffset: 0, lengthAtOffsetOut: nil,
-            totalLengthOut: nil, dataPointerOut: &dstPointer
-        ) == noErr, let dstPtr = dstPointer else { return nil }
-
-        guard CMBlockBufferCopyDataBytes(
-            dataBuffer, atOffset: 0, dataLength: dataLength, destination: dstPtr
-        ) == noErr else { return nil }
+        var srcLengthAtOffset = 0
+        var srcPointer: UnsafeMutablePointer<CChar>?
+        if CMBlockBufferGetDataPointer(
+            dataBuffer, atOffset: 0, lengthAtOffsetOut: &srcLengthAtOffset,
+            totalLengthOut: nil, dataPointerOut: &srcPointer
+        ) == noErr, let srcPointer, srcLengthAtOffset >= dataLength {
+            memcpy(dstPtr, srcPointer, dataLength)
+        } else {
+            guard CMBlockBufferCopyDataBytes(
+                dataBuffer, atOffset: 0, dataLength: dataLength, destination: dstPtr
+            ) == noErr else { return nil }
+        }
 
         let pts = presentationTimeStamp ?? CMSampleBufferGetPresentationTimeStamp(buf)
         var srcTiming = CMSampleTimingInfo()

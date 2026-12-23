@@ -51,14 +51,24 @@ public struct ScrollCaptureProgress: Sendable {
 }
 
 public final class ScrollCaptureController: @unchecked Sendable {
+    public enum CaptureTransport: Equatable, Sendable {
+        case liveStream
+        case polling
+    }
+
+    private static let defaultLivePreviewMinInterval: Duration = .milliseconds(66)
+
     private let config: ScrollCaptureConfig
     private let stitcher: ScrollStitcher
     private enum StopRequest { case finish, discard }
     private let stopRequest = Mutex<StopRequest?>(nil)
     private let frameProvider: (@Sendable () async -> CGImage?)?
     private let pixelBufferStreamProvider: (@Sendable () async -> (any PixelBufferStreamSource)?)?
+    private let livePreviewMinInterval: Duration
     private let activeStreamMailbox = OSAllocatedUnfairLock<StreamFrameMailbox?>(initialState: nil)
+    private let activeTransportLock = OSAllocatedUnfairLock<CaptureTransport>(initialState: .polling)
     private var frameCount = 0
+    private var lastLivePreviewInstant: ContinuousClock.Instant?
 
     /// A/B frame model. `shotA` is the last frame that was stitched (polling path).
     private var shotA: CGImage?
@@ -74,6 +84,11 @@ public final class ScrollCaptureController: @unchecked Sendable {
     private var cachedCapture: (filter: SCContentFilter, configuration: SCStreamConfiguration)?
 
     public var currentPreviewImage: CGImage? { stitcher.previewImage }
+    /// Whether this controller attempts the live 60 Hz `SCStream` zero-copy `CVPixelBuffer`
+    /// path by default (before falling back to `SCScreenshotManager` polling if unavailable).
+    public var prefersLiveStream: Bool { (pixelBufferStreamProvider != nil) || (frameProvider == nil) }
+    /// The transport currently active (or most recently used) by this controller.
+    public var activeTransport: CaptureTransport { activeTransportLock.withLock { $0 } }
     internal var lockedFixedRegionsForTesting: FixedRegions? { fixedRegions }
     internal private(set) var didFallbackToPollingForTesting = false
 
@@ -86,12 +101,14 @@ public final class ScrollCaptureController: @unchecked Sendable {
         )
         self.frameProvider = frameProvider
         self.pixelBufferStreamProvider = nil
+        self.livePreviewMinInterval = Self.defaultLivePreviewMinInterval
     }
 
     internal init(
         config: ScrollCaptureConfig,
         pixelBufferStreamProvider: (@Sendable () async -> (any PixelBufferStreamSource)?)?,
-        fallbackFrameProvider: (@Sendable () async -> CGImage?)? = nil
+        fallbackFrameProvider: (@Sendable () async -> CGImage?)? = nil,
+        livePreviewMinInterval: Duration = defaultLivePreviewMinInterval
     ) {
         self.config = config
         self.stitcher = ScrollStitcher(
@@ -101,6 +118,7 @@ public final class ScrollCaptureController: @unchecked Sendable {
         )
         self.frameProvider = fallbackFrameProvider
         self.pixelBufferStreamProvider = pixelBufferStreamProvider
+        self.livePreviewMinInterval = livePreviewMinInterval
     }
 
     @discardableResult
@@ -143,9 +161,9 @@ public final class ScrollCaptureController: @unchecked Sendable {
     ) async -> CGImage? {
         // When a custom CGImage frameProvider is injected without a stream provider,
         // stay on the deterministic polling path (used by mock/unit tests).
-        let shouldAttemptStream = (pixelBufferStreamProvider != nil) || (frameProvider == nil)
-        if shouldAttemptStream, !isStopped {
+        if prefersLiveStream, !isStopped {
             if let stream = await startPixelBufferStream() {
+                activeTransportLock.withLock { $0 = .liveStream }
                 activeStreamMailbox.withLock { $0 = stream.mailbox }
                 defer {
                     activeStreamMailbox.withLock {
@@ -166,6 +184,7 @@ public final class ScrollCaptureController: @unchecked Sendable {
             }
         }
 
+        activeTransportLock.withLock { $0 = .polling }
         return await runPollingLoop(onProgress: onProgress)
     }
 
@@ -186,7 +205,7 @@ public final class ScrollCaptureController: @unchecked Sendable {
             case .stopped:
                 return .completed
             case .streamEnded(let hadError):
-                return (hadError && !isStopped) ? .fallbackToPolling : .completed
+                return ((hadError || frameCount == 0) && !isStopped) ? .fallbackToPolling : .completed
             case .frame(let pixelBuffer):
                 let step = processStreamingPixelBuffer(pixelBuffer)
                 switch step {
@@ -251,6 +270,7 @@ public final class ScrollCaptureController: @unchecked Sendable {
             shotARaw = rawFrame
             shotAStrips = nil
             frameCount = 1
+            lastLivePreviewInstant = ContinuousClock.now
             return .progress(ScrollCaptureProgress(
                 currentHeight: stitcher.totalHeight,
                 maxHeight: stitcher.effectiveMaxHeight,
@@ -368,11 +388,25 @@ public final class ScrollCaptureController: @unchecked Sendable {
             shotARaw.update(from: pbBase, width: pbWidth, height: pbHeight, srcBytesPerRow: pbBPR, colorSpace: shotARaw.colorSpace)
             shotAStrips = (fixedRegions != nil) ? stripsB : nil
             frameCount += 1
+            let now = ContinuousClock.now
+            let shouldSnapshotPreview: Bool
+            if let last = lastLivePreviewInstant {
+                shouldSnapshotPreview = (now - last) >= livePreviewMinInterval
+            } else {
+                shouldSnapshotPreview = true
+            }
+            let preview: CGImage?
+            if shouldSnapshotPreview {
+                lastLivePreviewInstant = now
+                preview = stitcher.previewImage
+            } else {
+                preview = nil
+            }
             return .progress(ScrollCaptureProgress(
                 currentHeight: stitcher.totalHeight,
                 maxHeight: stitcher.effectiveMaxHeight,
                 frameCount: frameCount,
-                previewImage: stitcher.previewImage
+                previewImage: preview
             ))
         case .limitReached:
             return .limitReached
@@ -1519,14 +1553,34 @@ extension ScrollCaptureController {
             return live
         }
 
+        /// Immortal retained CFString pointer for `SCStreamFrameInfo.status.rawValue`
+        /// so `CFDictionaryGetValue` runs without bridging or ARC traffic at 60 Hz.
+        private nonisolated(unsafe) static let frameStatusKey: UnsafeRawPointer =
+            UnsafeRawPointer(Unmanaged.passRetained(SCStreamFrameInfo.status.rawValue as CFString).toOpaque())
+
+        @inline(__always)
+        private static func isCompleteFrame(_ sampleBuffer: CMSampleBuffer) -> Bool {
+            guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false),
+                  CFArrayGetCount(attachments) > 0,
+                  let rawDict = CFArrayGetValueAtIndex(attachments, 0) else {
+                return true
+            }
+            let dict = unsafeBitCast(rawDict, to: CFDictionary.self)
+            guard let rawValue = CFDictionaryGetValue(dict, frameStatusKey) else {
+                return true
+            }
+            var statusValue: Int = -1
+            let cfNum = unsafeBitCast(rawValue, to: CFNumber.self)
+            guard CFGetTypeID(cfNum) == CFNumberGetTypeID(),
+                  CFNumberGetValue(cfNum, .nsIntegerType, &statusValue) else {
+                return true
+            }
+            return statusValue == SCFrameStatus.complete.rawValue
+        }
+
         func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
             guard type == .screen else { return }
-            if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
-               let statusRaw = attachments.first?[.status] as? Int,
-               let status = SCFrameStatus(rawValue: statusRaw),
-               status != .complete {
-                return
-            }
+            guard Self.isCompleteFrame(sampleBuffer) else { return }
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
             mailbox.deliver(pixelBuffer)
         }

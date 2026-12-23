@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import Testing
@@ -169,5 +170,102 @@ struct WindowCaptureCandidateTests {
         #expect(windows[3].title == "Pinned")
         // PID 20 appeared 3 times (id=3 was skipped by alpha==0 before lookup, id=4 and id=5 share one lookup).
         #expect(lookupCounts[20] == 1)
+    }
+
+    @Test("RunningApplicationMetadataCache reuses entries across snapshots, honors TTL, invalidates on workspace notifications, and guards against PID reuse")
+    func metadataCacheLifecycleAndPIDReuseSafety() {
+        func makeEntry(id: CGWindowID, owner: String, pid: pid_t) -> [String: Any] {
+            [
+                kCGWindowNumber as String: NSNumber(value: id),
+                kCGWindowName as String: "Window \(id)",
+                kCGWindowOwnerName as String: owner,
+                kCGWindowOwnerPID as String: NSNumber(value: pid),
+                kCGWindowBounds as String: CGRect(x: 100, y: 100, width: 800, height: 600).dictionaryRepresentation,
+                kCGWindowLayer as String: NSNumber(value: 0),
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+                kCGWindowIsOnscreen as String: NSNumber(value: true),
+                kCGWindowSharingState as String: NSNumber(value: CGWindowSharingType.readOnly.rawValue),
+            ]
+        }
+
+        final class ClockBox: @unchecked Sendable {
+            var now: TimeInterval = 100.0
+        }
+        final class LookupState: @unchecked Sendable {
+            var counts: [pid_t: Int] = [:]
+            var table: [pid_t: ContentEnumerator.RunningApplicationMetadata] = [
+                20: .init(bundleIdentifier: "com.apple.Safari", localizedName: "Safari", activationPolicyRawValue: 0),
+                30: .init(bundleIdentifier: "com.apple.finder", localizedName: "Finder", activationPolicyRawValue: 0),
+            ]
+        }
+
+        let clock = ClockBox()
+        let lookupState = LookupState()
+        let nc = NotificationCenter()
+        let cache = ContentEnumerator.RunningApplicationMetadataCache(
+            ttl: 5.0,
+            negativeTTL: 2.0,
+            maxEntries: 8,
+            now: { clock.now },
+            lookup: { pid in
+                lookupState.counts[pid, default: 0] += 1
+                return lookupState.table[pid]
+            },
+            notificationCenter: nc
+        )
+
+        let snapshot1 = [
+            makeEntry(id: 1, owner: "Safari", pid: 20),
+            makeEntry(id: 2, owner: "Safari", pid: 20),
+            makeEntry(id: 3, owner: "Finder", pid: 30),
+            makeEntry(id: 4, owner: "Window Server", pid: 99), // nil metadata (negative cache)
+        ]
+
+        // Snapshot 1 populates the cache once per unique PID.
+        let w1 = ContentEnumerator.windows(from: snapshot1, runningAppCache: cache, ownBundleIdentifier: "com.capso.app", ownPID: 1)
+        #expect(w1.map(\.id) == [1, 2, 3])
+        #expect(lookupState.counts[20] == 1)
+        #expect(lookupState.counts[30] == 1)
+        #expect(lookupState.counts[99] == 1)
+
+        // Snapshot 2 within TTL hits cache with zero new lookups.
+        clock.now = 101.0
+        let w2 = ContentEnumerator.windows(from: snapshot1, runningAppCache: cache, ownBundleIdentifier: "com.capso.app", ownPID: 1)
+        #expect(w2.map(\.id) == [1, 2, 3])
+        #expect(lookupState.counts[20] == 1)
+        #expect(lookupState.counts[30] == 1)
+        #expect(lookupState.counts[99] == 1)
+
+        // After negativeTTL (2s) but before positive TTL (5s), only nil entry (pid 99) refreshes.
+        clock.now = 102.5
+        _ = ContentEnumerator.windows(from: snapshot1, runningAppCache: cache, ownBundleIdentifier: "com.capso.app", ownPID: 1)
+        #expect(lookupState.counts[20] == 1)
+        #expect(lookupState.counts[30] == 1)
+        #expect(lookupState.counts[99] == 2)
+
+        // PID reuse guard: PID 20 recycled by Terminal BEFORE TTL or workspace notification arrives!
+        lookupState.table[20] = .init(bundleIdentifier: "com.apple.Terminal", localizedName: "Terminal", activationPolicyRawValue: 0)
+        let recycledSnapshot = [makeEntry(id: 10, owner: "Terminal", pid: 20)]
+        let wRecycled = ContentEnumerator.windows(from: recycledSnapshot, runningAppCache: cache, ownBundleIdentifier: "com.capso.app", ownPID: 1)
+        #expect(wRecycled.count == 1)
+        #expect(wRecycled[0].appName == "Terminal")
+        #expect(wRecycled[0].appBundleIdentifier == "com.apple.Terminal")
+        #expect(lookupState.counts[20] == 2)
+
+        // Workspace terminate notification invalidates target PID immediately.
+        nc.post(name: NSWorkspace.didTerminateApplicationNotification, object: nil, userInfo: ["pid": NSNumber(value: 30)])
+        _ = ContentEnumerator.windows(from: [makeEntry(id: 11, owner: "Finder", pid: 30)], runningAppCache: cache, ownBundleIdentifier: "com.capso.app", ownPID: 1)
+        #expect(lookupState.counts[30] == 2)
+
+        // Positive TTL expiration refreshes entries.
+        clock.now = 110.0
+        _ = ContentEnumerator.windows(from: recycledSnapshot, runningAppCache: cache, ownBundleIdentifier: "com.capso.app", ownPID: 1)
+        #expect(lookupState.counts[20] == 3)
+
+        // Bounded maxEntries prevents unbounded growth.
+        for pid in pid_t(1000)..<pid_t(1030) {
+            _ = cache.metadata(for: pid, observedOwnerName: "App\(pid)")
+        }
+        #expect(cache.stats.count <= 8)
     }
 }
