@@ -43,7 +43,7 @@ struct GeneralSettingsView: View {
                                 Text(verbatim: language.name).tag(language.code)
                             }
                         }
-                        .frame(width: 220)
+                        .frame(width: 220, alignment: .trailing)
                     }
                     if interfaceLanguage.requiresRelaunch {
                         relaunchBanner
