@@ -22,7 +22,7 @@ final class SettingsSearchTests: XCTestCase {
     }
 
     func testScrollingCaptureAliasesInEnglish() {
-        for query in ["滚动", "滚动截图", "长截图", "长图", "gundong", "scroll", "long screenshot", "full page"] {
+        for query in ["滚动", "滚动截图", "长截图", "长图", "長截圖", "長圖", "gundong", "scroll", "long screenshot", "full page"] {
             XCTAssertEqual(labels(query).first, "Scrolling Capture", query)
         }
     }
