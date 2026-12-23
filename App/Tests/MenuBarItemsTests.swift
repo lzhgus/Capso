@@ -40,14 +40,22 @@ final class MenuBarItemsTests: XCTestCase {
         content.canReopen = true
         XCTAssertEqual(rows, [
             "captureAllInOne", "|",
-            "captureArea", "captureFullscreen", "captureWindow", "pinFromClipboard", "togglePins",
+            "captureArea", "captureFullscreen", "captureWindow", "captureScrolling", "pinFromClipboard", "togglePins",
             "saveAllQuickAccess", "closeAllQuickAccess", "reopenQuickAccess",
             "editClipboardImage", "openImageFile", "openProject", "|",
             "captureText", "captureAndTranslate", "translateSelectedText", "translateTypedText",
-            "captureScrolling", "captureSelfTimer", "|",
+            "captureSelfTimer", "|",
             "recordArea", "recordFullscreen", "cameraPiP", "|",
             "openHistory", "toggleDesktopIcons", "|",
         ] + footer)
+    }
+
+    func testOldToolsOrderKeepsScrollingOnlyInScreenshots() throws {
+        defaults.set("scrollingCapture,captureText,selfTimer", forKey: MenuBarGroup.tools.orderKey)
+        let actions = rows
+        XCTAssertEqual(actions.filter { $0 == "captureScrolling" }.count, 1)
+        let window = try XCTUnwrap(actions.firstIndex(of: "captureWindow"))
+        XCTAssertEqual(actions.firstIndex(of: "captureScrolling"), window + 1)
     }
 
     func testChangesApplyOnNextUpdateAndStayInsideGroup() {
