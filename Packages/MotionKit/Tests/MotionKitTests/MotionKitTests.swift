@@ -239,6 +239,90 @@ struct MotionKitTests {
                 "fake json script open tag inside preceding div attribute",
                 #"<div title="<script type='application/json'>"><script>fetch("https://evil.com")</script>"#
             ),
+            (
+                "comment markers inside quoted attribute values must not strip real attributes",
+                #"<img alt="<!--" src="https://evil.com/x.png" title="-->">"#
+            ),
+            (
+                "comment markers inside script rawtext must not hide JS network call",
+                #"<script>const a="<!--"; fetch("https://evil.com"); const b="-->";</script>"#
+            ),
+            (
+                "comment markers inside style rawtext must not hide external CSS url()",
+                #"<style>/* <!-- */ .x { background: url(https://evil.com/bg.png); } /* --> */</style>"#
+            ),
+            (
+                "HTML5 slash-delimited script end tag </script/x> before executable script",
+                #"<script>const ok = 1;</script/x><script>fetch("https://evil.com/slash")</script>"#
+            ),
+            (
+                "HTML5 slash-delimited script end tag </script/x> closing malicious script",
+                #"<script>fetch("https://evil.com/slash-close")</script/x>"#
+            ),
+            (
+                "HTML5 attribute-bearing script end tag </script foo> before external img",
+                #"<script>const ok = 1;</script foo><img src="https://evil.com/after-script-foo.png">"#
+            ),
+            (
+                "HTML5 slash-delimited style end tag </style/x> closing malicious style",
+                #"<style>body { background: url(https://evil.com/style-slash.png); }</style/x>"#
+            ),
+            (
+                "HTML5 slash-delimited style end tag </style/x> before external img",
+                #"<style>body{margin:0;}</style/x><img src="https://evil.com/after-style.png">"#
+            ),
+            (
+                "whitespace-bearing style end tag </style >",
+                #"<style>body { background: url(https://evil.com/style-ws.png); }</style   >"#
+            ),
+            (
+                "unclosed <style> through EOF",
+                #"<style>body { background: url(https://evil.com/unclosed-style.png); }"#
+            ),
+            (
+                "unquoted inline style attribute with external url()",
+                #"<div style=background:url(https://evil.com/a.png)></div>"#
+            ),
+            (
+                "gt inside quoted attribute before inline style attribute",
+                #"<div title="a>b" style="background:url(https://evil.com/quoted-gt.png)"></div>"#
+            ),
+            (
+                "gt inside quoted attribute before meta refresh http-equiv",
+                #"<meta title="a>b" http-equiv="refresh" content="0;url=https://evil.com/redirect">"#
+            ),
+            (
+                "meta refresh with content attribute before http-equiv",
+                #"<meta content="0;url=https://evil.com/reversed" http-equiv="refresh">"#
+            ),
+            (
+                "valueless type attribute before type=application/json on script",
+                #"<script type type="application/json">fetch("https://evil.com/valueless-type")</script>"#
+            ),
+            (
+                "duplicate type attribute where application/json comes first and text/javascript second",
+                #"<script type="application/json" type="text/javascript">fetch("https://evil.com/dup-type")</script>"#
+            ),
+            (
+                "iframe srcdoc with named HTML entities hiding external img",
+                #"<iframe srcdoc="&lt;img src=&quot;https://evil.com/srcdoc.png&quot;&gt;"></iframe>"#
+            ),
+            (
+                "iframe srcdoc with decimal numeric entities hiding fetch()",
+                #"<iframe srcdoc="&#60;script&#62;fetch(&#39;https://evil.com/dec&#39;)&#60;/script&#62;"></iframe>"#
+            ),
+            (
+                "iframe srcdoc with hex numeric entities hiding external script",
+                #"<iframe srcdoc="&#x3C;script src=&#x22;https://evil.com/hex.js&#x22;&#x3E;&#x3C;/script&#x3E;"></iframe>"#
+            ),
+            (
+                "nested iframe srcdoc (2 levels deep)",
+                #"<iframe srcdoc="&lt;iframe srcdoc=&quot;&amp;lt;img src=&amp;quot;https://evil.com/nested.png&amp;quot;&amp;gt;&quot;&gt;&lt;/iframe&gt;"></iframe>"#
+            ),
+            (
+                "excessively nested iframe srcdoc exceeding max validation depth",
+                #"<iframe srcdoc="&lt;iframe srcdoc=&quot;&amp;lt;iframe srcdoc=&amp;quot;&amp;amp;lt;iframe srcdoc=&amp;amp;quot;&amp;amp;amp;lt;iframe srcdoc=&amp;amp;amp;quot;hi&amp;amp;amp;quot;&amp;amp;amp;gt;&amp;amp;quot;&amp;amp;gt;&amp;quot;&amp;gt;&quot;&gt;"></iframe>"#
+            ),
         ]
 
         for payload in bypassPayloads {
@@ -248,6 +332,11 @@ struct MotionKitTests {
                 try HTMLMotionValidator.validate(html: payload.html)
             }
         }
+
+        // Clean offline iframe srcdoc remains allowed.
+        let cleanSrcdocHTML = #"<iframe srcdoc="&lt;div style=&quot;color:red&quot;&gt;Offline&lt;/div&gt;"></iframe>"#
+        #expect(HTMLMotionValidator.violations(in: cleanSrcdocHTML).isEmpty)
+        try HTMLMotionValidator.validate(html: cleanSrcdocHTML)
 
         // Legitimate JSON data script and quoted '>' inside non-URL attributes remain allowed.
         let benignHTML = """
@@ -1320,24 +1409,46 @@ struct MotionKitTests {
         }
     }
 
-    @Test("batch renderFrames supports mid-strip cancellation cleanly and releases pooled slot")
-    func batchRenderFramesSupportsCancellation() async throws {
-        let firstSnapshotState = OSAllocatedUnfairLock<(fired: Bool, continuation: CheckedContinuation<Void, Never>?)>(
+    private final class OneShotSignal: @unchecked Sendable {
+        private let state = OSAllocatedUnfairLock<(fired: Bool, continuation: CheckedContinuation<Void, Never>?)>(
             initialState: (false, nil)
         )
+
+        func signal() {
+            let cont = state.withLock { s -> CheckedContinuation<Void, Never>? in
+                guard !s.fired else { return nil }
+                s.fired = true
+                let c = s.continuation
+                s.continuation = nil
+                return c
+            }
+            cont?.resume()
+        }
+
+        func wait() async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let alreadyFired = state.withLock { s -> Bool in
+                    if s.fired { return true }
+                    s.continuation = continuation
+                    return false
+                }
+                if alreadyFired {
+                    continuation.resume()
+                }
+            }
+        }
+    }
+
+    @Test("batch renderFrames supports mid-strip cancellation cleanly and releases pooled slot")
+    func batchRenderFramesSupportsCancellation() async throws {
+        let firstFrameOrExit = OneShotSignal()
         let rasterizer = HTMLMotionRasterizer(
             maxCacheEntries: 32,
             quantizationFPS: 60.0,
             maxPoolSize: 1,
             onStripFrameCaptured: { completedCount in
                 guard completedCount == 1 else { return }
-                let cont = firstSnapshotState.withLock { state -> CheckedContinuation<Void, Never>? in
-                    state.fired = true
-                    let c = state.continuation
-                    state.continuation = nil
-                    return c
-                }
-                cont?.resume()
+                firstFrameOrExit.signal()
             }
         )
         let slowHTML = """
@@ -1365,7 +1476,8 @@ struct MotionKitTests {
         let times = (0..<20).map { Double($0) * 0.2 }
 
         let batchTask = Task {
-            try await rasterizer.renderFrames(
+            defer { firstFrameOrExit.signal() }
+            return try await rasterizer.renderFrames(
                 payload: payload,
                 localTimes: times,
                 duration: 5.0,
@@ -1373,16 +1485,7 @@ struct MotionKitTests {
             )
         }
 
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let alreadyFired = firstSnapshotState.withLock { state -> Bool in
-                if state.fired { return true }
-                state.continuation = continuation
-                return false
-            }
-            if alreadyFired {
-                continuation.resume()
-            }
-        }
+        await firstFrameOrExit.wait()
         batchTask.cancel()
 
         await #expect(throws: CancellationError.self) {
@@ -1404,6 +1507,65 @@ struct MotionKitTests {
             canvasSize: canvasSize
         )
         #expect(Int(followUp.extent.width) == 160)
+
+        await rasterizer.shutdown()
+    }
+
+    @Test("batch renderFrames pre-first-frame failure wakes continuation promptly and surfaces error")
+    func batchRenderFramesPreFirstFrameFailureSurfacesErrorPromptly() async throws {
+        let firstFrameOrExit = OneShotSignal()
+        let capturedCount = OSAllocatedUnfairLock(initialState: 0)
+        let rasterizer = HTMLMotionRasterizer(
+            maxCacheEntries: 32,
+            quantizationFPS: 60.0,
+            maxPoolSize: 1,
+            onStripFrameCaptured: { completedCount in
+                capturedCount.withLock { $0 = completedCount }
+                if completedCount == 1 {
+                    firstFrameOrExit.signal()
+                }
+            }
+        )
+        let failingHTML = """
+        <!DOCTYPE html>
+        <html>
+        <head><style>html,body{margin:0;background:transparent;}</style></head>
+        <body>
+          <script>
+            window.capso = {
+              applyParams: function() { throw new Error('pre-first-frame applyParams failure'); },
+              seek: function() {}
+            };
+          </script>
+        </body>
+        </html>
+        """
+        let payload = HTMLOverlayPayload(
+            templateID: "failing-before-first-frame",
+            customHTMLContent: failingHTML,
+            rect: .fullFrame
+        )
+        let canvasSize = CGSize(width: 160, height: 90)
+        let times = [0.0, 0.5, 1.0]
+
+        let batchTask = Task {
+            defer { firstFrameOrExit.signal() }
+            return try await rasterizer.renderFrames(
+                payload: payload,
+                localTimes: times,
+                duration: 2.0,
+                canvasSize: canvasSize
+            )
+        }
+
+        // Must wake immediately when batchTask fails before capturing any frame (never hang).
+        await firstFrameOrExit.wait()
+
+        await #expect(throws: HTMLMotionRasterizerError.self) {
+            _ = try await batchTask.value
+        }
+        #expect(capturedCount.withLock { $0 } == 0)
+        #expect(await rasterizer.pendingSlotWaiterCountForTesting() == 0)
 
         await rasterizer.shutdown()
     }

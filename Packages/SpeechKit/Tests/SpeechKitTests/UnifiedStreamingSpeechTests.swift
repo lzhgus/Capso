@@ -584,22 +584,82 @@ struct UnifiedStreamingSpeechTests {
 
     @Test("StreamingFeederState cancels late-registered task immediately after termination")
     func streamingFeederStateCancelsLateRegistration() async {
-        let state = StreamingFeederState()
+        let state = StreamingFeederState<Void>()
         state.terminateAndCancel()
 
         let cancelled = AsyncStream<Bool>.makeStream()
-        let lateTask = Task {
+        let lateTask = Task<Void, Error> {
             let wasCancelled = Task.isCancelled
             cancelled.continuation.yield(wasCancelled)
             cancelled.continuation.finish()
         }
         state.register(lateTask)
-        await lateTask.value
+        _ = try? await lateTask.value
 
         var observed = false
         for await flag in cancelled.stream {
             observed = flag
         }
         #expect(lateTask.isCancelled || observed)
+    }
+
+    @Test("Early isFinal followed by deterministic extraction error propagates feeder error when awaiting envelope completion")
+    func earlyIsFinalFollowedByExtractionErrorPropagatesError() async {
+        let isFinalFired = AsyncStream<Void>.makeStream()
+        let expectedError = SpeechTranscriptionError.audioExtractionFailed("simulated mid-stream decode failure")
+
+        do {
+            _ = try await AppleSpeechRecognitionEngine.runCoordinatedStreamRecognition(
+                stream: { _ in
+                    // Wait deterministically until recognition has already fired early isFinal,
+                    // then fail extraction so the coordinator is already terminated.
+                    for await _ in isFinalFired.stream { break }
+                    throw expectedError
+                },
+                estimatedDuration: 2.0,
+                awaitStreamCompletionForEnvelope: true,
+                appendBuffer: { _ in },
+                endAudio: {},
+                startRecognition: { _, _, onFinal, _ in
+                    Task {
+                        onFinal(SpeechRecognitionOutput(
+                            words: [TranscriptWord(text: "hello", startTime: 0.0, endTime: 0.4)],
+                            formattedText: "hello"
+                        ))
+                        isFinalFired.continuation.yield(())
+                        isFinalFired.continuation.finish()
+                    }
+                    return {}
+                }
+            )
+            Issue.record("Expected extraction error to propagate after early isFinal when awaiting envelope completion")
+        } catch let error as SpeechTranscriptionError {
+            #expect(error == expectedError)
+        } catch {
+            Issue.record("Expected SpeechTranscriptionError, got \(error)")
+        }
+    }
+
+    @Test("Leading silence PTS conversion rejects corrupt huge timestamps without Int overflow trap")
+    func leadingSilencePTSGuardRejectsHugeCorruptTimestamps() throws {
+        #expect(try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(ptsSeconds: 0.0) == 0)
+        #expect(try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(ptsSeconds: -1.5) == 0)
+        #expect(try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(ptsSeconds: .nan) == 0)
+        #expect(try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(ptsSeconds: .infinity) == 0)
+        #expect(try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(ptsSeconds: 1.0) == 16_000)
+
+        #expect(throws: SpeechTranscriptionError.self) {
+            _ = try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(
+                ptsSeconds: AVAudioTrackExtractor.maxLeadingSilenceSeconds + 1.0
+            )
+        }
+        #expect(throws: SpeechTranscriptionError.self) {
+            _ = try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(
+                ptsSeconds: Double.greatestFiniteMagnitude
+            )
+        }
+        #expect(throws: SpeechTranscriptionError.self) {
+            _ = try AVAudioTrackExtractor.validatedLeadingSilenceSampleCount(ptsSeconds: 1e18)
+        }
     }
 }

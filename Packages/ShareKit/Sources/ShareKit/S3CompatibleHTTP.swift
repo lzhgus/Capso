@@ -163,7 +163,15 @@ enum S3CompatibleHTTP {
         )
 
         do {
-            let (body, response) = try await session.upload(for: request, fromFile: file)
+            // Stream directly from the already-opened ManagedFileDescriptor to avoid TOCTOU
+            // path re-opening between fstat/SHA-256 hashing and the HTTP PUT body transfer.
+            let (body, response) = try await streamUploadPart(
+                request: request,
+                managedFD: managedFD,
+                offset: 0,
+                length: fileSize,
+                session: session
+            )
             try validate(response: response, body: body)
         } catch is CancellationError {
             throw CancellationError()

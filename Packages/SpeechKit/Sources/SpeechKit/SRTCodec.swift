@@ -51,12 +51,32 @@ public struct SRTImportOptions: Sendable, Equatable {
 public enum SRTCodec: Sendable {
     private static let utf8BOMBytes: [UInt8] = [0xEF, 0xBB, 0xBF]
 
+    /// Maximum supported hours component (`999_999:59:59,999`).
+    /// Guarantees millisecond conversion fits cleanly in exact IEEE-754 `Double` and 64-bit `Int`
+    /// so parsing, serialization, and formatting can never overflow.
+    public static let maxSupportedHours: Int = 999_999
+    private static let maxSupportedSeconds: TimeInterval = Double(maxSupportedHours) * 3600.0 + 3599.999
+    private static let maxSupportedMilliseconds: Int = maxSupportedHours * 3_600_000 + 3_599_999
+
+    @inline(__always)
+    private static func clampedMilliseconds(from seconds: TimeInterval) -> Int {
+        guard seconds.isFinite, seconds > 0 else { return 0 }
+        if seconds >= maxSupportedSeconds {
+            return maxSupportedMilliseconds
+        }
+        let scaled = (seconds * 1000.0).rounded()
+        guard scaled.isFinite, scaled > 0 else { return 0 }
+        if scaled >= Double(maxSupportedMilliseconds) {
+            return maxSupportedMilliseconds
+        }
+        return Int(scaled)
+    }
+
     // MARK: - Timestamp Formatting & Parsing
 
     /// Formats a non-negative timestamp in seconds as canonical SRT `HH:MM:SS,mmm`.
     public static func formatTimestamp(_ seconds: TimeInterval) -> String {
-        let clamped = max(0, seconds.isFinite ? seconds : 0)
-        let totalMilliseconds = Int((clamped * 1000.0).rounded())
+        let totalMilliseconds = clampedMilliseconds(from: seconds)
         let milliseconds = totalMilliseconds % 1000
         let totalSeconds = totalMilliseconds / 1000
         let secs = totalSeconds % 60
@@ -115,8 +135,7 @@ public enum SRTCodec: Sendable {
 
     @inline(__always)
     private static func appendTimestamp(_ seconds: TimeInterval, to out: inout [UInt8]) {
-        let clamped = max(0, seconds.isFinite ? seconds : 0)
-        let totalMilliseconds = Int((clamped * 1000.0).rounded())
+        let totalMilliseconds = clampedMilliseconds(from: seconds)
         let milliseconds = totalMilliseconds % 1000
         let totalSeconds = totalMilliseconds / 1000
         let secs = totalSeconds % 60
@@ -266,7 +285,7 @@ public enum SRTCodec: Sendable {
         }
         guard i < end else { return nil }
 
-        // Parse hours (1+ ASCII digits).
+        // Parse hours (1+ ASCII digits, bounded to maxSupportedHours so millisecond conversion cannot overflow).
         let hStart = i
         var hours = 0
         while i < end {
@@ -274,7 +293,7 @@ public enum SRTCodec: Sendable {
             guard b >= 0x30 && b <= 0x39 else { break }
             let (m, mo) = hours.multipliedReportingOverflow(by: 10)
             let (a, ao) = m.addingReportingOverflow(Int(b &- 0x30))
-            if mo || ao { return nil }
+            if mo || ao || a > maxSupportedHours { return nil }
             hours = a
             i &+= 1
         }
@@ -328,7 +347,8 @@ public enum SRTCodec: Sendable {
         }
 
         let total = Double(hours) * 3600.0 + Double(minutes * 60 + seconds) + Double(ms) / 1000.0
-        return total.isFinite ? total : nil
+        guard total.isFinite, total <= maxSupportedSeconds else { return nil }
+        return total
     }
 
     // MARK: - Serialization

@@ -248,6 +248,52 @@ struct UnifiedAudioAnalyzerTests {
         #expect(straddle.rmsEnvelopeDBFS[20] > -30.0)
         #expect(straddle.rmsEnvelopeDBFS[150] < -100.0)
         #expect(straddle.rmsEnvelopeDBFS[275] > -30.0)
+
+        // 4. Negative-start range [-2.0, 2.0) (start = -2s, duration = 4s) intersects with [0, 5.0) -> [0.0, 2.0):
+        //    Must produce ~200 envelope frames (NOT 400!) and NO silence cuts (the silent tail [1.5, 2.0] is 0.5s < default 0.8s minDuration).
+        let negativeStartRange = CMTimeRange(
+            start: CMTime(seconds: -2.0, preferredTimescale: 600),
+            duration: CMTime(seconds: 4.0, preferredTimescale: 600)
+        )
+        let negativeStart = try await UnifiedAudioAnalyzer.analyze(
+            url: movie.url,
+            options: UnifiedAudioAnalysisOptions(timeRange: negativeStartRange)
+        )
+        #expect(negativeStart.silenceRegions.isEmpty, "Intersected [0, 2) must not extend into [2, 4) silence: \(negativeStart.silenceRegions)")
+        #expect(negativeStart.rmsEnvelopeDBFS.count >= 198 && negativeStart.rmsEnvelopeDBFS.count <= 202)
+        #expect(negativeStart.rmsEnvelopeDBFS[50] > -30.0)
+        #expect(negativeStart.rmsEnvelopeDBFS[175] < -100.0)
+
+        // 5. Open-ended range [2.0, .indefinite) intersects with [0, 5.0) -> [2.0, 5.0):
+        //    Must scope silence detection and envelope strictly to [2.0, 5.0) (~300 frames, silence starts >= 2.0, NOT at 0.0).
+        let openEndedRange = CMTimeRange(
+            start: CMTime(seconds: 2.0, preferredTimescale: 600),
+            duration: .indefinite
+        )
+        let openEnded = try await UnifiedAudioAnalyzer.analyze(
+            url: movie.url,
+            options: UnifiedAudioAnalysisOptions(timeRange: openEndedRange)
+        )
+        #expect(openEnded.rmsEnvelopeDBFS.count >= 298 && openEnded.rmsEnvelopeDBFS.count <= 302)
+        #expect(openEnded.rmsEnvelopeDBFS[50] < -100.0)  // t = 2.5s (silent)
+        #expect(openEnded.rmsEnvelopeDBFS[200] > -30.0)  // t = 4.0s (loud)
+        #expect(openEnded.silenceRegions.count == 1)
+        if let region = openEnded.silenceRegions.first {
+            #expect(region.startTime >= 1.99 && region.startTime <= 2.25)
+            #expect(abs(region.endTime - 3.35) <= 0.08)
+        }
+
+        // Open-ended range covering ONLY trailing loud audio [3.5, .indefinite) -> [3.5, 5.0): ZERO silences.
+        let openEndedTrailingRange = CMTimeRange(
+            start: CMTime(seconds: 3.5, preferredTimescale: 600),
+            duration: .indefinite
+        )
+        let openEndedTrailing = try await UnifiedAudioAnalyzer.analyze(
+            url: movie.url,
+            options: UnifiedAudioAnalysisOptions(timeRange: openEndedTrailingRange)
+        )
+        #expect(openEndedTrailing.silenceRegions.isEmpty, "Open-ended [3.5, .indefinite) must not mark [0, 3.5) as silence: \(openEndedTrailing.silenceRegions)")
+        #expect(openEndedTrailing.rmsEnvelopeDBFS.count >= 148 && openEndedTrailing.rmsEnvelopeDBFS.count <= 152)
     }
 
     @Test("Silence detection downmixes stereo via (L + R) * 0.5 before squaring")

@@ -442,6 +442,31 @@ public struct AVAudioTrackExtractor: AudioTrackExtracting, StreamingAudioTrackEx
         }
     }
 
+    static let maxLeadingSilenceSeconds: TimeInterval = 24.0 * 3600.0
+
+    /// Validates and converts a positive leading PTS into a safe 16 kHz silence frame count,
+    /// throwing `audioExtractionFailed` instead of trapping on corrupt huge timestamps.
+    static func validatedLeadingSilenceSampleCount(
+        ptsSeconds: TimeInterval,
+        sampleRate: Double = sampleRate
+    ) throws -> Int {
+        guard ptsSeconds.isFinite, ptsSeconds > 0, sampleRate.isFinite, sampleRate > 0 else {
+            return 0
+        }
+        guard ptsSeconds <= maxLeadingSilenceSeconds else {
+            throw SpeechTranscriptionError.audioExtractionFailed(
+                "Invalid leading audio timestamp (\(ptsSeconds)s exceeds safe maximum)."
+            )
+        }
+        let rawSamples = (ptsSeconds * sampleRate).rounded()
+        guard rawSamples.isFinite, rawSamples > 0, rawSamples <= Double(Int.max) else {
+            throw SpeechTranscriptionError.audioExtractionFailed(
+                "Invalid leading audio timestamp overflows sample count."
+            )
+        }
+        return Int(rawSamples)
+    }
+
     private static func streamSynchronously(
         context: SendableExtractionContext,
         captureEnvelope: Bool,
@@ -539,27 +564,28 @@ public struct AVAudioTrackExtractor: AudioTrackExtracting, StreamingAudioTrackEx
                     let firstPTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
                     if firstPTS.isValid && firstPTS.isNumeric {
                         let ptsSeconds = CMTimeGetSeconds(firstPTS)
-                        if ptsSeconds.isFinite && ptsSeconds > 0 {
-                            let leadingSamples = Int((ptsSeconds * Self.sampleRate).rounded())
-                            if leadingSamples > 0 {
-                                let silenceChunkFrames = 4096
-                                var remainingSilence = leadingSamples
-                                while remainingSilence > 0 {
-                                    try cancellationFlag.checkCancellation()
-                                    let frames = min(silenceChunkFrames, remainingSilence)
-                                    guard let silenceBuffer = AVAudioPCMBuffer(
-                                        pcmFormat: processingFormat,
-                                        frameCapacity: AVAudioFrameCount(frames)
-                                    ), let silenceChannel = silenceBuffer.floatChannelData else {
-                                        break
-                                    }
-                                    silenceBuffer.frameLength = AVAudioFrameCount(frames)
-                                    memset(silenceChannel[0], 0, frames * MemoryLayout<Float>.size)
-                                    totalSamplesRead &+= frames
-                                    envelopeAccumulator?.append(silenceChannel[0], count: frames)
-                                    onBuffer(silenceBuffer)
-                                    remainingSilence -= frames
+                        let leadingSamples = try Self.validatedLeadingSilenceSampleCount(
+                            ptsSeconds: ptsSeconds,
+                            sampleRate: Self.sampleRate
+                        )
+                        if leadingSamples > 0 {
+                            let silenceChunkFrames = 4096
+                            var remainingSilence = leadingSamples
+                            while remainingSilence > 0 {
+                                try cancellationFlag.checkCancellation()
+                                let frames = min(silenceChunkFrames, remainingSilence)
+                                guard let silenceBuffer = AVAudioPCMBuffer(
+                                    pcmFormat: processingFormat,
+                                    frameCapacity: AVAudioFrameCount(frames)
+                                ), let silenceChannel = silenceBuffer.floatChannelData else {
+                                    break
                                 }
+                                silenceBuffer.frameLength = AVAudioFrameCount(frames)
+                                memset(silenceChannel[0], 0, frames * MemoryLayout<Float>.size)
+                                totalSamplesRead &+= frames
+                                envelopeAccumulator?.append(silenceChannel[0], count: frames)
+                                onBuffer(silenceBuffer)
+                                remainingSilence -= frames
                             }
                         }
                     }
@@ -987,17 +1013,17 @@ final class SerializedAudioBufferRequest: @unchecked Sendable {
     }
 }
 
-/// Synchronizes lifecycle of a streaming audio feeder task against early recognition completion,
-/// errors, and cancellation so a feeder registered after termination is cancelled immediately.
-final class StreamingFeederState: @unchecked Sendable {
+/// Synchronizes lifecycle of a throwing streaming audio feeder task against early recognition
+/// completion, errors, and cancellation so a feeder registered after termination is cancelled immediately.
+final class StreamingFeederState<Success: Sendable>: @unchecked Sendable {
     private struct State {
-        var task: Task<Void, Never>?
+        var task: Task<Success, Error>?
         var terminated = false
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    func register(_ task: Task<Void, Never>) {
+    func register(_ task: Task<Success, Error>) {
         let shouldCancel = state.withLock { s -> Bool in
             if s.terminated {
                 return true
@@ -1011,7 +1037,7 @@ final class StreamingFeederState: @unchecked Sendable {
     }
 
     func terminateAndCancel() {
-        let task = state.withLock { s -> Task<Void, Never>? in
+        let task = state.withLock { s -> Task<Success, Error>? in
             s.terminated = true
             let current = s.task
             s.task = nil
@@ -1020,7 +1046,7 @@ final class StreamingFeederState: @unchecked Sendable {
         task?.cancel()
     }
 
-    func takeTask() -> Task<Void, Never>? {
+    func takeTask() -> Task<Success, Error>? {
         state.withLock { s in
             let current = s.task
             s.task = nil
@@ -1088,15 +1114,14 @@ public struct AppleSpeechRecognitionEngine: SpeechRecognitionEngine, StreamingSp
         request.shouldReportPartialResults = (progress != nil)
 
         let audioRequest = SerializedAudioBufferRequest(request)
-        let initialDuration = (estimatedDuration.isFinite && estimatedDuration > 0) ? estimatedDuration : 0.0
-        let durationBox = OSAllocatedUnfairLock(initialState: initialDuration)
-        let decodeBox = OSAllocatedUnfairLock<StreamingPCMDecodeResult?>(initialState: nil)
-        let feederState = StreamingFeederState()
-        defer {
-            feederState.terminateAndCancel()
-        }
-
-        let output = try await SpeechRecognitionCancellationCoordinator<SpeechRecognitionOutput>.run { coordinator in
+        return try await Self.runCoordinatedStreamRecognition(
+            stream: stream,
+            estimatedDuration: estimatedDuration,
+            awaitStreamCompletionForEnvelope: awaitStreamCompletionForEnvelope,
+            progress: progress,
+            appendBuffer: { buffer in audioRequest.append(buffer) },
+            endAudio: { audioRequest.endAudio() }
+        ) { coordinator, durationBox, onFinal, onError in
             let recognitionTask = recognizer.recognitionTask(with: request) { result, error in
                 if let result {
                     guard coordinator.isActive else { return }
@@ -1109,68 +1134,115 @@ public struct AppleSpeechRecognitionEngine: SpeechRecognitionEngine, StreamingSp
 
                     if result.isFinal {
                         let output = Self.extractOutput(from: result.bestTranscription)
-                        coordinator.finish(returning: output) {
-                            // Stop appending further PCM buffers to the finished request atomically.
-                            audioRequest.endAudio()
-                            // When capturing the acoustic RMS envelope, let feederTask finish draining
-                            // the AVAssetReader so the full envelope is preserved; otherwise cancel now.
-                            if !awaitStreamCompletionForEnvelope {
-                                feederState.terminateAndCancel()
-                            }
-                            progress?(1.0)
-                        }
+                        onFinal(output)
                     }
                     return
                 }
 
                 if let error {
-                    feederState.terminateAndCancel()
-                    audioRequest.endAudio()
-                    coordinator.finish(
-                        throwing: SpeechTranscriptionError.recognitionFailed(error.localizedDescription)
-                    )
+                    onError(SpeechTranscriptionError.recognitionFailed(error.localizedDescription))
                 }
             }
 
-            let feederTask = Task {
+            return {
+                recognitionTask.cancel()
+            }
+        }
+    }
+
+    /// Coordinates a throwing streaming audio feeder task alongside a callback-driven recognition
+    /// task. Preserves feeder errors independently via `Task<StreamingPCMDecodeResult, Error>` so
+    /// an extraction failure after an early `isFinal` still propagates when `awaitStreamCompletionForEnvelope`
+    /// is enabled.
+    static func runCoordinatedStreamRecognition(
+        stream: @escaping @Sendable (@escaping @Sendable (AVAudioPCMBuffer) -> Void) async throws -> StreamingPCMDecodeResult,
+        estimatedDuration: TimeInterval,
+        awaitStreamCompletionForEnvelope: Bool,
+        progress: (@Sendable (Double) -> Void)? = nil,
+        appendBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
+        endAudio: @escaping @Sendable () -> Void,
+        startRecognition: (
+            _ coordinator: SpeechRecognitionCancellationCoordinator<SpeechRecognitionOutput>,
+            _ durationBox: OSAllocatedUnfairLock<TimeInterval>,
+            _ onFinal: @escaping @Sendable (SpeechRecognitionOutput) -> Void,
+            _ onError: @escaping @Sendable (Error) -> Void
+        ) -> (@Sendable () -> Void)
+    ) async throws -> (output: SpeechRecognitionOutput, decodeResult: StreamingPCMDecodeResult) {
+        let initialDuration = (estimatedDuration.isFinite && estimatedDuration > 0) ? estimatedDuration : 0.0
+        let durationBox = OSAllocatedUnfairLock(initialState: initialDuration)
+        let decodeBox = OSAllocatedUnfairLock<StreamingPCMDecodeResult?>(initialState: nil)
+        let feederState = StreamingFeederState<StreamingPCMDecodeResult>()
+        defer {
+            feederState.terminateAndCancel()
+        }
+
+        let output = try await SpeechRecognitionCancellationCoordinator<SpeechRecognitionOutput>.run { coordinator in
+            let onFinal: @Sendable (SpeechRecognitionOutput) -> Void = { output in
+                coordinator.finish(returning: output) {
+                    // Stop appending further PCM buffers to the finished request atomically.
+                    endAudio()
+                    // When capturing the acoustic RMS envelope, let feederTask finish draining
+                    // the AVAssetReader so the full envelope is preserved; otherwise cancel now.
+                    if !awaitStreamCompletionForEnvelope {
+                        feederState.terminateAndCancel()
+                    }
+                    progress?(1.0)
+                }
+            }
+            let onError: @Sendable (Error) -> Void = { error in
+                feederState.terminateAndCancel()
+                endAudio()
+                coordinator.finish(throwing: error)
+            }
+
+            let cancelRecognition = startRecognition(coordinator, durationBox, onFinal, onError)
+
+            let feederTask = Task<StreamingPCMDecodeResult, Error> {
                 do {
                     let result = try await stream { buffer in
-                        audioRequest.append(buffer)
+                        appendBuffer(buffer)
                     }
                     decodeBox.withLock { $0 = result }
                     if result.totalDuration > 0 {
                         durationBox.withLock { $0 = result.totalDuration }
                     }
-                    audioRequest.endAudio()
+                    endAudio()
+                    return result
                 } catch {
-                    audioRequest.endAudio()
+                    endAudio()
                     // Deliver extraction errors (.noAudioTrack, .audioExtractionFailed) BEFORE
                     // cancelling recognitionTask so "Request was canceled" never masks them.
                     coordinator.finish(throwing: error)
-                    recognitionTask.cancel()
+                    cancelRecognition()
+                    throw error
                 }
             }
             feederState.register(feederTask)
 
             return {
                 feederState.terminateAndCancel()
-                audioRequest.endAudio()
-                recognitionTask.cancel()
+                endAudio()
+                cancelRecognition()
             }
         }
 
+        var finalDecodeResult: StreamingPCMDecodeResult?
         if awaitStreamCompletionForEnvelope, let pendingFeeder = feederState.takeTask() {
-            await withTaskCancellationHandler {
-                await pendingFeeder.value
-            } onCancel: {
-                pendingFeeder.cancel()
+            do {
+                finalDecodeResult = try await withTaskCancellationHandler {
+                    try await pendingFeeder.value
+                } onCancel: {
+                    pendingFeeder.cancel()
+                }
+            } catch is CancellationError {
+                throw SpeechTranscriptionError.cancelled
             }
             if Task.isCancelled {
                 throw SpeechTranscriptionError.cancelled
             }
         }
 
-        let decodeResult = decodeBox.withLock { $0 } ?? StreamingPCMDecodeResult(
+        let decodeResult = finalDecodeResult ?? decodeBox.withLock { $0 } ?? StreamingPCMDecodeResult(
             envelopeDBFS: [],
             frameDuration: 0.01,
             totalDuration: durationBox.withLock { $0 },

@@ -5,6 +5,7 @@ import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
+import os
 import Testing
 @testable import EditorKit
 
@@ -436,5 +437,50 @@ struct TimelineMediaAnalyzerTests {
         await #expect(throws: (any Error).self) {
             _ = try await analyzer.extractWaveforms(url: url, bucketCount: 200)
         }
+    }
+
+    @Test("canAdd(output) failure throws instead of fabricating or caching silent waveforms")
+    func readerCanAddFailureThrowsAndNeverCachesSilentWaveforms() async throws {
+        let url = try await makeSyntheticVideoURL(duration: 1.5)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        // 1. Real AVAssetReader.canAdd(output) == false (track belonging to a different AVAsset) throws.
+        let otherURL = try await makeSyntheticVideoURL(duration: 1.0)
+        defer { try? FileManager.default.removeItem(at: otherURL) }
+        let asset = AVURLAsset(url: url)
+        let foreignAsset = AVURLAsset(url: otherURL)
+        let foreignTracks = try await foreignAsset.loadTracks(withMediaType: .audio)
+        let foreignTrack = try #require(foreignTracks.first)
+        #expect(throws: (any Error).self) {
+            _ = try TimelineMediaAnalyzer.extractMultiTrackWaveformsForTesting(
+                asset: asset,
+                tracks: [foreignTrack],
+                duration: 1.5,
+                bucketCount: 200
+            )
+        }
+
+        // 2. End-to-end analyze(url:) throws when canAdd(output) rejects a track and does NOT poison cache
+        //    with silent waveforms; once canAdd succeeds, real non-zero waveform peaks are extracted.
+        let shouldReject = OSAllocatedUnfairLock(initialState: true)
+        let analyzer = TimelineMediaAnalyzer(
+            maxCacheEntries: 8,
+            canAddOutput: { reader, output in
+                if shouldReject.withLock({ $0 }) {
+                    return false
+                }
+                return reader.canAdd(output)
+            }
+        )
+        let options = TimelineMediaAnalysisOptions(extractThumbnails: false, extractWaveforms: true)
+
+        await #expect(throws: (any Error).self) {
+            _ = try await analyzer.analyze(url: url, options: options)
+        }
+
+        shouldReject.withLock { $0 = false }
+        let recovered = try await analyzer.analyze(url: url, options: options)
+        #expect(recovered.waveforms.count == 2)
+        #expect(recovered.waveforms[0].peaks.contains { $0 > 0.5 })
     }
 }

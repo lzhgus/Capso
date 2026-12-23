@@ -1576,7 +1576,9 @@ final class EditorCoordinator {
            let rate = try? await track.load(.nominalFrameRate), rate > 0 {
             sourceFPS = Double(rate)
         }
-        if let tracks = try? await asset.loadTracks(withMediaType: .audio) {
+        do {
+            let tracks = try await asset.loadTracks(withMediaType: .audio)
+            guard !Task.isCancelled else { return }
             hasAudio = !tracks.isEmpty
             var mixes: [AudioTrackMix] = []
             for (index, track) in tracks.enumerated() {
@@ -1600,6 +1602,15 @@ final class EditorCoordinator {
                 startUnifiedAudioAnalysis()
             } else {
                 refreshAudioNormalization()
+            }
+        } catch {
+            guard !Task.isCancelled, !isShutDown else { return }
+            NSLog("[Capso] Failed to load audio tracks: %@", String(describing: error))
+            let sourceURL = project.sourceVideoURL
+            let sourceVersion = SourceFileVersionKey(url: sourceURL)
+            startWaveformFallbackLoadIfNeeded(url: sourceURL, sourceFileVersion: sourceVersion)
+            if project.normalizeAudio, normalizationTask == nil, unifiedAudioTask == nil {
+                isAnalyzingNormalization = false
             }
         }
     }
@@ -2163,11 +2174,11 @@ final class EditorCoordinator {
         let fileSize: Int64?
 
         init(url: URL) {
-            var standardized = url.standardizedFileURL
-            standardized.removeAllCachedResourceValues()
-            let values = try? standardized.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            var resolved = url.resolvingSymlinksInPath().standardizedFileURL
+            resolved.removeAllCachedResourceValues()
+            let values = try? resolved.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
             let modTime = values?.contentModificationDate?.timeIntervalSinceReferenceDate
-            self.sourceURL = standardized
+            self.sourceURL = resolved
             self.modificationDate = (modTime?.isFinite == true) ? modTime : nil
             self.fileSize = values?.fileSize.map(Int64.init)
         }
@@ -2348,6 +2359,14 @@ final class EditorCoordinator {
                 self.inFlightUnifiedNormKey = nil
                 self.inFlightUnifiedSilenceKey = nil
                 self.unifiedAudioTask = nil
+
+                let currentSourceVersion = SourceFileVersionKey(url: self.project.sourceVideoURL)
+                guard currentSourceVersion == normKey.sourceFile else {
+                    if self.normalizationTask == nil {
+                        self.isAnalyzingNormalization = false
+                    }
+                    return
+                }
                 self.waveformData = result.waveform
 
                 let latestNormKey = Self.makeNormalizationCacheKey(for: self.project)
@@ -2359,6 +2378,8 @@ final class EditorCoordinator {
                         self.isAnalyzingNormalization = false
                         self.applyAudioMixToPlayer()
                     }
+                } else if self.normalizationTask == nil {
+                    self.isAnalyzingNormalization = false
                 }
                 let latestSilenceKey = Self.makeSilenceCacheKey(for: self.project)
                 if latestSilenceKey == silenceKey {
@@ -2492,7 +2513,8 @@ final class EditorCoordinator {
             self.inFlightNormalizationKey = nil
             self.normalizationTask = nil
 
-            if let wf = resultWaveform, !wf.isEmpty {
+            let currentSourceVersion = SourceFileVersionKey(url: self.project.sourceVideoURL)
+            if let wf = resultWaveform, !wf.isEmpty, currentSourceVersion == targetKey.sourceFile {
                 self.waveformData = wf
             }
             if Self.makeNormalizationCacheKey(for: self.project) == targetKey {

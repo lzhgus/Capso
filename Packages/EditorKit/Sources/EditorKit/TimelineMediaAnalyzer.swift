@@ -140,10 +140,19 @@ public final class TimelineMediaAnalyzer: Sendable {
 
     private let maxCacheEntries: Int
     private let cache: OSAllocatedUnfairLock<CacheState>
+    private let canAddOutput: @Sendable (AVAssetReader, AVAssetReaderTrackOutput) -> Bool
 
-    public init(maxCacheEntries: Int = 16) {
+    public convenience init(maxCacheEntries: Int = 16) {
+        self.init(maxCacheEntries: maxCacheEntries, canAddOutput: { $0.canAdd($1) })
+    }
+
+    internal init(
+        maxCacheEntries: Int = 16,
+        canAddOutput: @escaping @Sendable (AVAssetReader, AVAssetReaderTrackOutput) -> Bool
+    ) {
         self.maxCacheEntries = max(1, maxCacheEntries)
         self.cache = OSAllocatedUnfairLock(initialState: CacheState())
+        self.canAddOutput = canAddOutput
     }
 
     /// Recommends a thumbnail count within `12...30` scaled to clip duration.
@@ -339,20 +348,38 @@ public final class TimelineMediaAnalyzer: Sendable {
         guard !audioTracks.isEmpty else { return [] }
 
         let context = SendableWaveformContext(asset: asset, tracks: audioTracks)
+        let canAddOutput = self.canAddOutput
         return try await PCMReader.runOnQueue { checkCancelled in
             try Self.extractMultiTrackWaveformsSinglePass(
                 context: context,
                 duration: duration,
                 bucketCount: bucketCount,
+                canAddOutput: canAddOutput,
                 checkCancelled: checkCancelled
             )
         }
+    }
+
+    internal static func extractMultiTrackWaveformsForTesting(
+        asset: AVAsset,
+        tracks: [AVAssetTrack],
+        duration: TimeInterval,
+        bucketCount: Int
+    ) throws -> [AudioWaveformTrack] {
+        try extractMultiTrackWaveformsSinglePass(
+            context: SendableWaveformContext(asset: asset, tracks: tracks),
+            duration: duration,
+            bucketCount: bucketCount,
+            canAddOutput: { $0.canAdd($1) },
+            checkCancelled: {}
+        )
     }
 
     private static func extractMultiTrackWaveformsSinglePass(
         context: SendableWaveformContext,
         duration: TimeInterval,
         bucketCount: Int,
+        canAddOutput: (AVAssetReader, AVAssetReaderTrackOutput) -> Bool,
         checkCancelled: () throws -> Void
     ) throws -> [AudioWaveformTrack] {
         try checkCancelled()
@@ -369,7 +396,7 @@ public final class TimelineMediaAnalyzer: Sendable {
         struct TrackAccumulator {
             let trackID: CMPersistentTrackID
             let trackIndex: Int
-            let output: AVAssetReaderTrackOutput?
+            let output: AVAssetReaderTrackOutput
             var bucketPeaks: [Float]
             var bucketSumSquares: [Double]
             var bucketSampleCounts: [Int]
@@ -379,167 +406,149 @@ public final class TimelineMediaAnalyzer: Sendable {
 
         var accumulators: [TrackAccumulator] = []
         accumulators.reserveCapacity(tracks.count)
-        var attachedCount = 0
 
         for (trackIndex, track) in tracks.enumerated() {
             let output = AVAssetReaderTrackOutput(track: track, outputSettings: outputSettings)
             output.alwaysCopiesSampleData = false
-            if reader.canAdd(output) {
-                reader.add(output)
-                attachedCount += 1
-                accumulators.append(
-                    TrackAccumulator(
-                        trackID: track.trackID,
-                        trackIndex: trackIndex,
-                        output: output,
-                        bucketPeaks: [Float](repeating: 0, count: bucketCount),
-                        bucketSumSquares: [Double](repeating: 0, count: bucketCount),
-                        bucketSampleCounts: [Int](repeating: 0, count: bucketCount),
-                        isFinished: false
-                    )
+            guard canAddOutput(reader, output) else {
+                throw reader.error ?? CocoaError(.fileReadUnsupportedScheme)
+            }
+            reader.add(output)
+            accumulators.append(
+                TrackAccumulator(
+                    trackID: track.trackID,
+                    trackIndex: trackIndex,
+                    output: output,
+                    bucketPeaks: [Float](repeating: 0, count: bucketCount),
+                    bucketSumSquares: [Double](repeating: 0, count: bucketCount),
+                    bucketSampleCounts: [Int](repeating: 0, count: bucketCount),
+                    isFinished: false
                 )
-            } else {
-                accumulators.append(
-                    TrackAccumulator(
-                        trackID: track.trackID,
-                        trackIndex: trackIndex,
-                        output: nil,
-                        bucketPeaks: [Float](repeating: 0, count: bucketCount),
-                        bucketSumSquares: [Double](repeating: 0, count: bucketCount),
-                        bucketSampleCounts: [Int](repeating: 0, count: bucketCount),
-                        isFinished: true
-                    )
-                )
+            )
+        }
+
+        try checkCancelled()
+        guard reader.startReading() else {
+            throw reader.error ?? CocoaError(.fileReadUnknown)
+        }
+        defer {
+            if reader.status == .reading {
+                reader.cancelReading()
             }
         }
 
-        if attachedCount > 0 {
+        var scratchFloats: [Float] = []
+        let bucketDuration = duration / Double(bucketCount)
+
+        while reader.status == .reading {
             try checkCancelled()
-            guard reader.startReading() else {
-                throw reader.error ?? CocoaError(.fileReadUnknown)
-            }
-            defer {
-                if reader.status == .reading {
-                    reader.cancelReading()
-                }
-            }
 
-            var scratchFloats: [Float] = []
-            let bucketDuration = duration / Double(bucketCount)
+            var anyActive = false
+            for idx in accumulators.indices where !accumulators[idx].isFinished {
+                let output = accumulators[idx].output
 
-            while reader.status == .reading {
-                try checkCancelled()
-
-                var anyActive = false
-                for idx in accumulators.indices where !accumulators[idx].isFinished {
-                    guard let output = accumulators[idx].output else {
-                        accumulators[idx].isFinished = true
-                        continue
+                let hasMore: Bool = try autoreleasepool {
+                    guard let sampleBuffer = output.copyNextSampleBuffer() else {
+                        return false
                     }
 
-                    let hasMore: Bool = try autoreleasepool {
-                        guard let sampleBuffer = output.copyNextSampleBuffer() else {
-                            return false
-                        }
-
-                        let numFrames = CMSampleBufferGetNumSamples(sampleBuffer)
-                        guard numFrames > 0, let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
-                            return true
-                        }
-
-                        let byteLength = CMBlockBufferGetDataLength(blockBuffer)
-                        let floatCount = byteLength / MemoryLayout<Float>.size
-                        guard floatCount > 0 else { return true }
-
-                        var sampleRate = 48_000.0
-                        var channelCount = max(1, floatCount / numFrames)
-                        if let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
-                           let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)?.pointee {
-                            if asbd.mSampleRate > 0 {
-                                sampleRate = asbd.mSampleRate
-                            }
-                            if asbd.mChannelsPerFrame > 0 {
-                                channelCount = Int(asbd.mChannelsPerFrame)
-                            }
-                        }
-
-                        let usableFrameCount = min(numFrames, floatCount / max(1, channelCount))
-                        guard usableFrameCount > 0 else { return true }
-
-                        let usableFloatCount = usableFrameCount * channelCount
-
-                        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-                        let bufferStart: TimeInterval
-                        if pts.isValid, pts.seconds.isFinite {
-                            bufferStart = pts.seconds
-                        } else {
-                            bufferStart = accumulators[idx].fallbackCursorSeconds
-                        }
-                        let bufferDuration = Double(usableFrameCount) / sampleRate
-                        let bufferEnd = bufferStart + bufferDuration
-                        accumulators[idx].fallbackCursorSeconds = max(accumulators[idx].fallbackCursorSeconds, bufferEnd)
-
-                        // Skip sample buffers completely outside [0, duration].
-                        guard bufferEnd > 0, bufferStart < duration else { return true }
-
-                        let firstBucket = max(0, min(bucketCount - 1, Int((max(0, bufferStart) / bucketDuration).rounded(.down))))
-                        let lastBucket = max(0, min(bucketCount - 1, Int((min(duration, bufferEnd) / bucketDuration).rounded(.down))))
-
-                        _ = try PCMReader.withFloatSamples(
-                            from: blockBuffer,
-                            maxFloatCount: usableFloatCount,
-                            scratch: &scratchFloats
-                        ) { bufferPointer in
-                            guard let base = bufferPointer.baseAddress else { return }
-
-                            for bucket in firstBucket...lastBucket {
-                                let bStart = Double(bucket) * bucketDuration
-                                let bEnd = Double(bucket + 1) * bucketDuration
-
-                                let overlapStart = max(bufferStart, bStart)
-                                let overlapEnd = min(bufferEnd, bEnd)
-                                guard overlapEnd > overlapStart else { continue }
-
-                                let startFrame = max(0, min(usableFrameCount, Int(((overlapStart - bufferStart) * sampleRate).rounded(.down))))
-                                let endFrame = max(startFrame + 1, min(usableFrameCount, Int(((overlapEnd - bufferStart) * sampleRate).rounded(.up))))
-                                let frameSpan = endFrame - startFrame
-                                guard frameSpan > 0 else { continue }
-
-                                let startOffset = startFrame * channelCount
-                                let countFloats = min(usableFloatCount - startOffset, frameSpan * channelCount)
-                                guard countFloats > 0 else { continue }
-
-                                var peak: Float = 0
-                                vDSP_maxmgv(base.advanced(by: startOffset), 1, &peak, vDSP_Length(countFloats))
-                                if peak.isFinite && peak > accumulators[idx].bucketPeaks[bucket] {
-                                    accumulators[idx].bucketPeaks[bucket] = peak
-                                }
-
-                                var sumSq: Float = 0
-                                vDSP_svesq(base.advanced(by: startOffset), 1, &sumSq, vDSP_Length(countFloats))
-                                if sumSq.isFinite && sumSq >= 0 {
-                                    accumulators[idx].bucketSumSquares[bucket] += Double(sumSq)
-                                    accumulators[idx].bucketSampleCounts[bucket] += countFloats
-                                }
-                            }
-                        }
+                    let numFrames = CMSampleBufferGetNumSamples(sampleBuffer)
+                    guard numFrames > 0, let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
                         return true
                     }
 
-                    if hasMore {
-                        anyActive = true
-                    } else {
-                        accumulators[idx].isFinished = true
+                    let byteLength = CMBlockBufferGetDataLength(blockBuffer)
+                    let floatCount = byteLength / MemoryLayout<Float>.size
+                    guard floatCount > 0 else { return true }
+
+                    var sampleRate = 48_000.0
+                    var channelCount = max(1, floatCount / numFrames)
+                    if let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+                       let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)?.pointee {
+                        if asbd.mSampleRate > 0 {
+                            sampleRate = asbd.mSampleRate
+                        }
+                        if asbd.mChannelsPerFrame > 0 {
+                            channelCount = Int(asbd.mChannelsPerFrame)
+                        }
                     }
+
+                    let usableFrameCount = min(numFrames, floatCount / max(1, channelCount))
+                    guard usableFrameCount > 0 else { return true }
+
+                    let usableFloatCount = usableFrameCount * channelCount
+
+                    let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                    let bufferStart: TimeInterval
+                    if pts.isValid, pts.seconds.isFinite {
+                        bufferStart = pts.seconds
+                    } else {
+                        bufferStart = accumulators[idx].fallbackCursorSeconds
+                    }
+                    let bufferDuration = Double(usableFrameCount) / sampleRate
+                    let bufferEnd = bufferStart + bufferDuration
+                    accumulators[idx].fallbackCursorSeconds = max(accumulators[idx].fallbackCursorSeconds, bufferEnd)
+
+                    // Skip sample buffers completely outside [0, duration].
+                    guard bufferEnd > 0, bufferStart < duration else { return true }
+
+                    let firstBucket = max(0, min(bucketCount - 1, Int((max(0, bufferStart) / bucketDuration).rounded(.down))))
+                    let lastBucket = max(0, min(bucketCount - 1, Int((min(duration, bufferEnd) / bucketDuration).rounded(.down))))
+
+                    _ = try PCMReader.withFloatSamples(
+                        from: blockBuffer,
+                        maxFloatCount: usableFloatCount,
+                        scratch: &scratchFloats
+                    ) { bufferPointer in
+                        guard let base = bufferPointer.baseAddress else { return }
+
+                        for bucket in firstBucket...lastBucket {
+                            let bStart = Double(bucket) * bucketDuration
+                            let bEnd = Double(bucket + 1) * bucketDuration
+
+                            let overlapStart = max(bufferStart, bStart)
+                            let overlapEnd = min(bufferEnd, bEnd)
+                            guard overlapEnd > overlapStart else { continue }
+
+                            let startFrame = max(0, min(usableFrameCount, Int(((overlapStart - bufferStart) * sampleRate).rounded(.down))))
+                            let endFrame = max(startFrame + 1, min(usableFrameCount, Int(((overlapEnd - bufferStart) * sampleRate).rounded(.up))))
+                            let frameSpan = endFrame - startFrame
+                            guard frameSpan > 0 else { continue }
+
+                            let startOffset = startFrame * channelCount
+                            let countFloats = min(usableFloatCount - startOffset, frameSpan * channelCount)
+                            guard countFloats > 0 else { continue }
+
+                            var peak: Float = 0
+                            vDSP_maxmgv(base.advanced(by: startOffset), 1, &peak, vDSP_Length(countFloats))
+                            if peak.isFinite && peak > accumulators[idx].bucketPeaks[bucket] {
+                                accumulators[idx].bucketPeaks[bucket] = peak
+                            }
+
+                            var sumSq: Float = 0
+                            vDSP_svesq(base.advanced(by: startOffset), 1, &sumSq, vDSP_Length(countFloats))
+                            if sumSq.isFinite && sumSq >= 0 {
+                                accumulators[idx].bucketSumSquares[bucket] += Double(sumSq)
+                                accumulators[idx].bucketSampleCounts[bucket] += countFloats
+                            }
+                        }
+                    }
+                    return true
                 }
 
-                if !anyActive { break }
+                if hasMore {
+                    anyActive = true
+                } else {
+                    accumulators[idx].isFinished = true
+                }
             }
 
-            try checkCancelled()
-            if reader.status == .failed {
-                throw reader.error ?? CocoaError(.fileReadUnknown)
-            }
+            if !anyActive { break }
+        }
+
+        try checkCancelled()
+        if reader.status == .failed {
+            throw reader.error ?? CocoaError(.fileReadUnknown)
         }
 
         var results: [AudioWaveformTrack] = []

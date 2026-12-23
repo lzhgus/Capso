@@ -50,6 +50,9 @@ public enum HTMLMotionValidator: Sendable {
     /// Identifier used when storing the compiled offline content rule list.
     public static let offlineContentRuleListIdentifier = "com.capso.motionkit.offline-network-block.v1"
 
+    /// Maximum recursive validation depth for nested `<iframe srcdoc="...">` documents.
+    private static let maxSrcdocDepth = 4
+
     /// WebKit content-blocker rule list JSON blocking all remote network schemes.
     public static let offlineContentRuleListJSON: String = """
     [
@@ -92,54 +95,8 @@ public enum HTMLMotionValidator: Sendable {
     /// Scans `html` and returns all detected offline-security violations.
     public static func violations(in html: String) -> [HTMLMotionValidationViolation] {
         guard !html.isEmpty else { return [] }
-
-        // Strip HTML comments ONCE (zero-copy fast path when no "<!--" is present).
-        let cleaned = stripHTMLComments(from: html)
-        var utf8View = cleaned
-
         var found: [HTMLMotionValidationViolation] = []
-        utf8View.withUTF8 { buf in
-            let count = buf.count
-            guard count > 0 else { return }
-
-            let hasDoubleSlash = containsDoubleSlash(buf)
-            let hasScriptTag = containsASCIICaseInsensitive(buf, needle: scriptOpenNeedle)
-
-            if hasDoubleSlash {
-                // 1. Inspect external URL references in HTML attributes (src, href, srcset, poster, data, action, etc.).
-                //    SVG namespace attributes (`xmlns="http://www.w3.org/2000/svg"`) are explicitly ignored.
-                scanExternalAttributes(in: buf, into: &found)
-
-                // 2. Inspect <meta http-equiv="refresh" content="...url=https://...">
-                if containsASCIICaseInsensitive(buf, needle: metaOpenNeedle)
-                    && containsASCIICaseInsensitive(buf, needle: refreshNeedle) {
-                    scanMetaRefresh(in: cleaned, into: &found)
-                }
-
-                // 3. Inspect CSS url(...) and @import rules across <style> blocks and inline style="..." attributes.
-                let hasCSSURL = containsASCIICaseInsensitive(buf, needle: cssURLNeedle)
-                let hasCSSImport = containsASCIICaseInsensitive(buf, needle: cssImportNeedle)
-                if hasCSSURL || hasCSSImport {
-                    scanCSSExternalResources(
-                        in: cleaned,
-                        buf: buf,
-                        checkURL: hasCSSURL,
-                        checkImport: hasCSSImport,
-                        into: &found
-                    )
-                }
-            }
-
-            // 4. Inspect executable <script> blocks (excluding JSON data scripts like capso-params).
-            if hasScriptTag {
-                scanExecutableScripts(
-                    buf: buf,
-                    checkExternalURLs: hasDoubleSlash,
-                    into: &found
-                )
-            }
-        }
-
+        scanDocument(html, depth: 0, into: &found)
         return found
     }
 
@@ -155,17 +112,14 @@ public enum HTMLMotionValidator: Sendable {
         }
     }
 
-    // MARK: - Private ASCII Needles & Compiled Fallbacks
+    // MARK: - Private ASCII Needles & Compiled Regexes
 
-    private static let scriptOpenNeedle: [UInt8] = Array("<script".utf8)
-    private static let scriptCloseNeedle: [UInt8] = Array("</script".utf8)
     private static let scriptTagName: [UInt8] = Array("script".utf8)
+    private static let scriptCloseNeedle: [UInt8] = Array("</script".utf8)
     private static let styleTagName: [UInt8] = Array("style".utf8)
     private static let styleCloseNeedle: [UInt8] = Array("</style".utf8)
-    private static let metaOpenNeedle: [UInt8] = Array("<meta".utf8)
-    private static let refreshNeedle: [UInt8] = Array("refresh".utf8)
-    private static let styleOpenNeedle: [UInt8] = Array("<style".utf8)
-    private static let styleAttrNeedle: [UInt8] = Array("style".utf8)
+    private static let metaTagName: [UInt8] = Array("meta".utf8)
+    private static let refreshValue: [UInt8] = Array("refresh".utf8)
     private static let cssURLNeedle: [UInt8] = Array("url(".utf8)
     private static let cssImportNeedle: [UInt8] = Array("@import".utf8)
 
@@ -181,6 +135,10 @@ public enum HTMLMotionValidator: Sendable {
     private static let attrManifest: [UInt8] = Array("manifest".utf8)
     private static let attrXlinkHref: [UInt8] = Array("xlink:href".utf8)
     private static let attrType: [UInt8] = Array("type".utf8)
+    private static let attrStyle: [UInt8] = Array("style".utf8)
+    private static let attrSrcdoc: [UInt8] = Array("srcdoc".utf8)
+    private static let attrHTTPEquiv: [UInt8] = Array("http-equiv".utf8)
+    private static let attrContent: [UInt8] = Array("content".utf8)
     private static let appJSONNeedle: [UInt8] = Array("application/json".utf8)
     private static let appLDJSONNeedle: [UInt8] = Array("application/ld+json".utf8)
 
@@ -196,18 +154,13 @@ public enum HTMLMotionValidator: Sendable {
         options: [.caseInsensitive]
     )
 
-    private static let metaRefreshRegex = try! NSRegularExpression(
-        pattern: #"<meta\b[^>]*http-equiv\s*=\s*(?:"refresh"|'refresh'|refresh)[^>]*>"#,
-        options: [.caseInsensitive]
-    )
-
     private static let cssURLRegex = try! NSRegularExpression(
         pattern: #"url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)"#,
         options: [.caseInsensitive]
     )
 
     private static let cssImportRegex = try! NSRegularExpression(
-        pattern: #"@import\s+(?:url\(\s*)?(?:"([^"]*)"|'([^']*)'|([^\s;)]+))"# ,
+        pattern: #"@import\s+(?:url\(\s*)?(?:"([^"]*)"|'([^']*)'|([^\s;)]+))"#,
         options: [.caseInsensitive]
     )
 
@@ -221,17 +174,436 @@ public enum HTMLMotionValidator: Sendable {
         options: [.caseInsensitive]
     )
 
-    private static let styleBlockRegex = try! NSRegularExpression(
-        pattern: #"<style\b[^>]*>([\s\S]*?)</style>"#,
-        options: [.caseInsensitive]
-    )
+    // MARK: - Unified HTML5-Aware Single-Pass Scanner
 
-    private static let inlineStyleAttrRegex = try! NSRegularExpression(
-        pattern: #"\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')"#,
-        options: [.caseInsensitive]
-    )
+    private static func scanDocument(
+        _ html: String,
+        depth: Int,
+        into violations: inout [HTMLMotionValidationViolation]
+    ) {
+        guard !html.isEmpty else { return }
+        var utf8View = html
+        utf8View.withUTF8 { buf in
+            let count = buf.count
+            guard count > 0 else { return }
 
-    // MARK: - Zero-Copy UTF-8 Helpers
+            var i = 0
+            while i < count {
+                guard buf[i] == 0x3C else { // '<'
+                    i += 1
+                    continue
+                }
+
+                // 1. HTML comment in HTML data state ONLY (never inside quoted attributes or rawtext).
+                if i + 3 < count
+                    && buf[i + 1] == 0x21 // '!'
+                    && buf[i + 2] == 0x2D // '-'
+                    && buf[i + 3] == 0x2D // '-'
+                {
+                    // HTML5 abbreviated empty comments: `<!-->` and `<!--->`
+                    if i + 4 < count && buf[i + 4] == 0x3E {
+                        i += 5
+                        continue
+                    }
+                    if i + 5 < count && buf[i + 4] == 0x2D && buf[i + 5] == 0x3E {
+                        i += 6
+                        continue
+                    }
+
+                    var j = i + 4
+                    var closed = false
+                    while j + 2 < count {
+                        if buf[j] == 0x2D && buf[j + 1] == 0x2D {
+                            if buf[j + 2] == 0x3E { // `-->`
+                                i = j + 3
+                                closed = true
+                                break
+                            }
+                            if buf[j + 2] == 0x21 && j + 3 < count && buf[j + 3] == 0x3E { // `--!>`
+                                i = j + 4
+                                closed = true
+                                break
+                            }
+                        }
+                        j += 1
+                    }
+                    if !closed {
+                        // Unclosed `<!--`: stay conservative and continue scanning after `<!--`.
+                        i += 4
+                    }
+                    continue
+                }
+
+                // 2. Open tag: `<[A-Za-z]...`
+                guard i + 1 < count, isASCIIAlpha(buf[i + 1]) else {
+                    i += 1
+                    continue
+                }
+
+                let tagStart = i
+                let tagNameStart = i + 1
+                var tagNameEnd = tagNameStart + 1
+                while tagNameEnd < count
+                    && !isASCIIWhitespace(buf[tagNameEnd])
+                    && buf[tagNameEnd] != 0x3E // '>'
+                    && buf[tagNameEnd] != 0x2F // '/'
+                {
+                    tagNameEnd += 1
+                }
+
+                let tagNameLen = tagNameEnd - tagNameStart
+                let isScript = tagNameLen == scriptTagName.count
+                    && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: scriptTagName)
+                let isStyle = !isScript && tagNameLen == styleTagName.count
+                    && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: styleTagName)
+                let isMeta = !isScript && !isStyle && tagNameLen == metaTagName.count
+                    && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: metaTagName)
+
+                var scriptTypeAttrCount = 0
+                var scriptTypeIsJSON = false
+                var isMetaRefresh = false
+                var metaContentRange: (start: Int, end: Int)?
+
+                let tagEnd = parseOpenTagAttributes(buf, from: tagNameEnd, end: count) { nameStart, nameEnd, valStart, valEnd, hasValue in
+                    let nameLen = nameEnd - nameStart
+
+                    if isScript,
+                       nameLen == attrType.count,
+                       matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrType)
+                    {
+                        scriptTypeAttrCount += 1
+                        if scriptTypeAttrCount == 1 && hasValue {
+                            var sStart = valStart
+                            var sEnd = valEnd
+                            while sStart < sEnd && isASCIIWhitespace(buf[sStart]) { sStart += 1 }
+                            while sEnd > sStart && isASCIIWhitespace(buf[sEnd - 1]) { sEnd -= 1 }
+                            let trimmedLen = sEnd - sStart
+                            if (trimmedLen == appJSONNeedle.count
+                                && matchesASCIICaseInsensitive(buf, at: sStart, needle: appJSONNeedle))
+                                || (trimmedLen == appLDJSONNeedle.count
+                                    && matchesASCIICaseInsensitive(buf, at: sStart, needle: appLDJSONNeedle))
+                            {
+                                scriptTypeIsJSON = true
+                            }
+                        } else {
+                            // Multiple or valueless `type` attributes: treat conservatively as executable.
+                            scriptTypeIsJSON = false
+                        }
+                    }
+
+                    if isMeta, hasValue {
+                        if nameLen == attrHTTPEquiv.count,
+                           matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrHTTPEquiv)
+                        {
+                            if matchesRefreshHTTPEquiv(buf, valStart: valStart, valEnd: valEnd) {
+                                isMetaRefresh = true
+                            }
+                        } else if nameLen == attrContent.count,
+                                  matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrContent)
+                        {
+                            metaContentRange = (valStart, valEnd)
+                        }
+                    }
+
+                    guard hasValue, valEnd > valStart else { return }
+
+                    // 2a. External URL attributes (src, href, srcset, poster, action, formaction, data, background, ping, manifest, xlink:href).
+                    if matchesExactURLAttribute(buf, nameStart: nameStart, nameEnd: nameEnd) {
+                        inspectExternalURLAttribute(buf, valStart: valStart, valEnd: valEnd, into: &violations)
+                        return
+                    }
+
+                    // 2b. Inline `style` attribute (quoted OR unquoted).
+                    if nameLen == attrStyle.count,
+                       matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrStyle)
+                    {
+                        let rawStyle = decodeEntitiesIfNeeded(buf, start: valStart, end: valEnd)
+                        scanCSSChunk(rawStyle, into: &violations)
+                        return
+                    }
+
+                    // 2c. `<iframe srcdoc="...">` (entity-decoded and recursively validated with bounded depth).
+                    if nameLen == attrSrcdoc.count,
+                       matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrSrcdoc)
+                    {
+                        if depth >= maxSrcdocDepth {
+                            violations.append(
+                                HTMLMotionValidationViolation(
+                                    kind: .externalAttributeURL,
+                                    detail: "Nested srcdoc attribute exceeds maximum validation depth",
+                                    matchedSnippet: String(
+                                        String(decoding: buf[valStart..<min(valEnd, valStart + 120)], as: UTF8.self)
+                                            .prefix(120)
+                                    )
+                                )
+                            )
+                        } else {
+                            let decodedDoc = decodeEntitiesIfNeeded(buf, start: valStart, end: valEnd)
+                            scanDocument(decodedDoc, depth: depth + 1, into: &violations)
+                        }
+                    }
+                }
+
+                // 3. Check `<meta http-equiv="refresh" content="...">` collected from this tag.
+                if isMeta && isMetaRefresh, let contentRange = metaContentRange, contentRange.end > contentRange.start {
+                    let decodedContent = decodeEntitiesIfNeeded(buf, start: contentRange.start, end: contentRange.end)
+                    let normalized = normalizeMetaRefreshContent(decodedContent)
+                    if hasExternalScheme(decodedContent) || hasExternalScheme(normalized) {
+                        let snippetEnd = min(count, tagEnd < count ? tagEnd + 1 : count)
+                        let tagSnippet = String(decoding: buf[tagStart..<snippetEnd], as: UTF8.self)
+                        violations.append(
+                            HTMLMotionValidationViolation(
+                                kind: .externalMetaRefresh,
+                                detail: "External URL in meta refresh tag",
+                                matchedSnippet: String(tagSnippet.prefix(120))
+                            )
+                        )
+                    }
+                }
+
+                guard tagEnd < count else { break }
+
+                // 4. Rawtext elements: `<script>` and `<style>`.
+                if isScript {
+                    let bodyStart = tagEnd + 1
+                    let bodyEnd: Int
+                    if let close = findRawtextClose(buf, from: bodyStart, closeNeedle: scriptCloseNeedle) {
+                        bodyEnd = close.closeStart
+                        i = close.afterClose
+                    } else {
+                        // Unclosed `<script>`: HTML5 treats the remainder of the document as script rawtext.
+                        bodyEnd = count
+                        i = count
+                    }
+                    let isUnambiguouslyJSON = (scriptTypeAttrCount == 1 && scriptTypeIsJSON)
+                    if bodyEnd > bodyStart && !isUnambiguouslyJSON {
+                        scanExecutableScriptBody(buf, start: bodyStart, end: bodyEnd, into: &violations)
+                    }
+                } else if isStyle {
+                    let bodyStart = tagEnd + 1
+                    let bodyEnd: Int
+                    if let close = findRawtextClose(buf, from: bodyStart, closeNeedle: styleCloseNeedle) {
+                        bodyEnd = close.closeStart
+                        i = close.afterClose
+                    } else {
+                        // Unclosed `<style>`: HTML5 treats the remainder of the document as style rawtext.
+                        bodyEnd = count
+                        i = count
+                    }
+                    if bodyEnd > bodyStart {
+                        scanCSSRawtextSlice(buf, start: bodyStart, end: bodyEnd, into: &violations)
+                    }
+                } else {
+                    i = tagEnd + 1
+                }
+            }
+        }
+    }
+
+    // MARK: - Sub-Scanners (Attributes, CSS, Executable Script)
+
+    private static func inspectExternalURLAttribute(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        valStart: Int,
+        valEnd: Int,
+        into violations: inout [HTMLMotionValidationViolation]
+    ) {
+        if hasExternalScheme(buf, start: valStart, end: valEnd) {
+            let rawValue = String(decoding: buf[valStart..<valEnd], as: UTF8.self)
+            let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                violations.append(
+                    HTMLMotionValidationViolation(
+                        kind: .externalAttributeURL,
+                        detail: "External URL in HTML attribute",
+                        matchedSnippet: String(trimmed.prefix(120))
+                    )
+                )
+            }
+            return
+        }
+
+        // If the attribute value contains '&', decode HTML entities (e.g. `https&#58;//evil.com`) and re-check.
+        if containsByte(buf, start: valStart, end: valEnd, byte: 0x26) {
+            let decoded = decodeEntitiesIfNeeded(buf, start: valStart, end: valEnd)
+            let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && hasExternalScheme(trimmed) {
+                violations.append(
+                    HTMLMotionValidationViolation(
+                        kind: .externalAttributeURL,
+                        detail: "External URL in HTML attribute",
+                        matchedSnippet: String(trimmed.prefix(120))
+                    )
+                )
+            }
+        }
+    }
+
+    private static func matchesRefreshHTTPEquiv(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        valStart: Int,
+        valEnd: Int
+    ) -> Bool {
+        var sStart = valStart
+        var sEnd = valEnd
+        while sStart < sEnd && isASCIIWhitespace(buf[sStart]) { sStart += 1 }
+        while sEnd > sStart && isASCIIWhitespace(buf[sEnd - 1]) { sEnd -= 1 }
+        if sEnd - sStart == refreshValue.count
+            && matchesASCIICaseInsensitive(buf, at: sStart, needle: refreshValue)
+        {
+            return true
+        }
+        if containsByte(buf, start: sStart, end: sEnd, byte: 0x26) {
+            let decoded = decodeEntitiesIfNeeded(buf, start: sStart, end: sEnd)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            return decoded == "refresh"
+        }
+        return false
+    }
+
+    private static func normalizeMetaRefreshContent(_ content: String) -> String {
+        var out = String()
+        out.reserveCapacity(content.count)
+        for ch in content {
+            switch ch {
+            case "=", ";", "'", "\"":
+                out.append(" ")
+            default:
+                out.append(ch)
+            }
+        }
+        return out
+    }
+
+    private static func scanCSSRawtextSlice(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        start: Int,
+        end: Int,
+        into violations: inout [HTMLMotionValidationViolation]
+    ) {
+        guard containsDoubleSlash(buf, start: start, end: end) else { return }
+        let hasU = containsASCIICaseInsensitive(buf, start: start, end: end, needle: cssURLNeedle)
+        let hasImp = containsASCIICaseInsensitive(buf, start: start, end: end, needle: cssImportNeedle)
+        guard hasU || hasImp else { return }
+        let css = String(decoding: buf[start..<end], as: UTF8.self)
+        scanCSSString(css, checkURL: hasU, checkImport: hasImp, into: &violations)
+    }
+
+    private static func scanCSSChunk(
+        _ css: String,
+        into violations: inout [HTMLMotionValidationViolation]
+    ) {
+        var copy = css
+        let (hasDS, hasU, hasImp): (Bool, Bool, Bool) = copy.withUTF8 { cssBuf in
+            guard containsDoubleSlash(cssBuf, start: 0, end: cssBuf.count) else {
+                return (false, false, false)
+            }
+            return (
+                true,
+                containsASCIICaseInsensitive(cssBuf, start: 0, end: cssBuf.count, needle: cssURLNeedle),
+                containsASCIICaseInsensitive(cssBuf, start: 0, end: cssBuf.count, needle: cssImportNeedle)
+            )
+        }
+        guard hasDS && (hasU || hasImp) else { return }
+        scanCSSString(css, checkURL: hasU, checkImport: hasImp, into: &violations)
+    }
+
+    private static func scanCSSString(
+        _ css: String,
+        checkURL: Bool,
+        checkImport: Bool,
+        into violations: inout [HTMLMotionValidationViolation]
+    ) {
+        let nsCSS = css as NSString
+        let cssRange = NSRange(location: 0, length: nsCSS.length)
+
+        if checkURL {
+            for match in cssURLRegex.matches(in: css, options: [], range: cssRange) {
+                if let urlValue = firstNonEmptyCapture(in: nsCSS, match: match),
+                   hasExternalScheme(urlValue.trimmingCharacters(in: .whitespacesAndNewlines))
+                {
+                    violations.append(
+                        HTMLMotionValidationViolation(
+                            kind: .externalCSSResource,
+                            detail: "External URL in CSS url()",
+                            matchedSnippet: String(urlValue.prefix(120))
+                        )
+                    )
+                }
+            }
+        }
+
+        if checkImport {
+            for match in cssImportRegex.matches(in: css, options: [], range: cssRange) {
+                if let importValue = firstNonEmptyCapture(in: nsCSS, match: match),
+                   hasExternalScheme(importValue.trimmingCharacters(in: .whitespacesAndNewlines))
+                {
+                    violations.append(
+                        HTMLMotionValidationViolation(
+                            kind: .externalCSSResource,
+                            detail: "External URL in CSS @import",
+                            matchedSnippet: String(importValue.prefix(120))
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private static func scanExecutableScriptBody(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        start: Int,
+        end: Int,
+        into violations: inout [HTMLMotionValidationViolation]
+    ) {
+        let mayHaveNetworkCall =
+            containsASCIIExact(buf, start: start, end: end, needle: jsFetchNeedle)
+            || containsASCIIExact(buf, start: start, end: end, needle: jsXHRNeedle)
+            || containsASCIIExact(buf, start: start, end: end, needle: jsWSNeedle)
+            || containsASCIIExact(buf, start: start, end: end, needle: jsESNeedle)
+            || containsASCIIExact(buf, start: start, end: end, needle: jsBeaconNeedle)
+            || containsASCIIExact(buf, start: start, end: end, needle: jsImportScriptsNeedle)
+
+        let mayHaveExternalURL = containsColonDoubleSlash(buf, start: start, end: end)
+        guard mayHaveNetworkCall || mayHaveExternalURL else { return }
+
+        let body = String(decoding: buf[start..<end], as: UTF8.self)
+        let nsBody = body as NSString
+        let bodyRange = NSRange(location: 0, length: nsBody.length)
+
+        if mayHaveNetworkCall {
+            for callMatch in jsNetworkCallRegex.matches(in: body, options: [], range: bodyRange) {
+                let snippet = nsBody.substring(with: callMatch.range)
+                violations.append(
+                    HTMLMotionValidationViolation(
+                        kind: .externalScriptNetworkCall,
+                        detail: "Network API call disallowed in offline HTML motion script",
+                        matchedSnippet: snippet
+                    )
+                )
+            }
+        }
+
+        if mayHaveExternalURL {
+            for urlMatch in jsExternalURLRegex.matches(in: body, options: [], range: bodyRange) {
+                let snippet = nsBody.substring(with: urlMatch.range)
+                // Allow standard XML/SVG namespace URI strings inside DOM helpers if present.
+                if snippet.lowercased().hasPrefix("http://www.w3.org/") {
+                    continue
+                }
+                violations.append(
+                    HTMLMotionValidationViolation(
+                        kind: .externalScriptURL,
+                        detail: "External URL inside executable script",
+                        matchedSnippet: String(snippet.prefix(120))
+                    )
+                )
+            }
+        }
+    }
+
+    // MARK: - Zero-Copy UTF-8 HTML5 Tokenizer & Entity Decoding Helpers
 
     @inline(__always)
     private static func asciiLower(_ b: UInt8) -> UInt8 {
@@ -248,20 +620,29 @@ public enum HTMLMotionValidator: Sendable {
         (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A)
     }
 
-    @inline(__always)
-    private static func isAttrNameIdentChar(_ b: UInt8) -> Bool {
-        (b >= 0x61 && b <= 0x7A)
-            || (b >= 0x41 && b <= 0x5A)
-            || (b >= 0x30 && b <= 0x39)
-            || b == 0x5F // '_'
-            || b == 0x2D // '-'
+    private static func containsByte(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        start: Int,
+        end: Int,
+        byte: UInt8
+    ) -> Bool {
+        var i = start
+        while i < end {
+            if buf[i] == byte { return true }
+            i += 1
+        }
+        return false
     }
 
-    private static func containsDoubleSlash(_ buf: UnsafeBufferPointer<UInt8>) -> Bool {
-        let count = buf.count
-        guard count >= 2 else { return false }
-        var i = 0
-        while i < count - 1 {
+    private static func containsDoubleSlash(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        start: Int,
+        end: Int
+    ) -> Bool {
+        guard end - start >= 2 else { return false }
+        var i = start
+        let limit = end - 1
+        while i < limit {
             if buf[i] == 0x2F && buf[i + 1] == 0x2F {
                 return true
             }
@@ -270,7 +651,11 @@ public enum HTMLMotionValidator: Sendable {
         return false
     }
 
-    private static func containsColonDoubleSlash(_ buf: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Bool {
+    private static func containsColonDoubleSlash(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        start: Int,
+        end: Int
+    ) -> Bool {
         guard end - start >= 3 else { return false }
         var i = start
         let limit = end - 2
@@ -285,14 +670,15 @@ public enum HTMLMotionValidator: Sendable {
 
     private static func containsASCIICaseInsensitive(
         _ buf: UnsafeBufferPointer<UInt8>,
+        start: Int,
+        end: Int,
         needle: [UInt8]
     ) -> Bool {
         let nCount = needle.count
-        let bCount = buf.count
-        guard nCount > 0, bCount >= nCount else { return false }
+        guard nCount > 0, end - start >= nCount else { return false }
         let first = needle[0]
-        let limit = bCount - nCount
-        var i = 0
+        let limit = end - nCount
+        var i = start
         while i <= limit {
             if asciiLower(buf[i]) == first {
                 var matched = true
@@ -394,14 +780,20 @@ public enum HTMLMotionValidator: Sendable {
         }
     }
 
-    /// Parses attributes inside an HTML open tag starting right after the tag name up to its
-    /// closing `>` (respecting single- and double-quoted attribute values).
-    /// Returns the index of the closing `>` byte, or `end` if the open tag is unclosed.
+    /// Parses attributes inside an HTML open or end tag starting right after the tag name up to its
+    /// closing `>` (respecting single- and double-quoted attribute values and reporting valueless attributes).
+    /// Returns the index of the closing `>` byte, or `end` if the tag is unclosed.
     private static func parseOpenTagAttributes(
         _ buf: UnsafeBufferPointer<UInt8>,
         from start: Int,
         end: Int,
-        onAttribute: (_ nameStart: Int, _ nameEnd: Int, _ valStart: Int, _ valEnd: Int) -> Void
+        onAttribute: (
+            _ nameStart: Int,
+            _ nameEnd: Int,
+            _ valStart: Int,
+            _ valEnd: Int,
+            _ hasValue: Bool
+        ) -> Void
     ) -> Int {
         var pos = start
         while pos < end {
@@ -446,7 +838,7 @@ public enum HTMLMotionValidator: Sendable {
                             pos += 1 // consume closing quote
                         }
                         if attrNameEnd > attrNameStart {
-                            onAttribute(attrNameStart, attrNameEnd, valStart, valEnd)
+                            onAttribute(attrNameStart, attrNameEnd, valStart, valEnd, true)
                         }
                     } else if buf[pos] != 0x3E {
                         let valStart = pos
@@ -455,16 +847,25 @@ public enum HTMLMotionValidator: Sendable {
                         }
                         let valEnd = pos
                         if attrNameEnd > attrNameStart {
-                            onAttribute(attrNameStart, attrNameEnd, valStart, valEnd)
+                            onAttribute(attrNameStart, attrNameEnd, valStart, valEnd, true)
                         }
+                    } else if attrNameEnd > attrNameStart {
+                        // `attr=>` has an explicit `=` with empty value.
+                        onAttribute(attrNameStart, attrNameEnd, pos, pos, true)
                     }
+                } else if attrNameEnd > attrNameStart {
+                    onAttribute(attrNameStart, attrNameEnd, pos, pos, true)
                 }
+            } else if attrNameEnd > attrNameStart {
+                // Valueless attribute (e.g. `<script type type="application/json">`).
+                onAttribute(attrNameStart, attrNameEnd, attrNameEnd, attrNameEnd, false)
             }
         }
         return end
     }
 
-    /// Finds a rawtext end tag matching `<closeNeedle>\s*>` (e.g. `</script\s*>` or `</style\s*>`).
+    /// Finds an HTML5 rawtext end tag (`</script` or `</style` followed by `>`, `/`, or ASCII whitespace),
+    /// advancing through any trailing end-tag attributes to the closing `>`.
     private static func findRawtextClose(
         _ buf: UnsafeBufferPointer<UInt8>,
         from start: Int,
@@ -475,13 +876,20 @@ public enum HTMLMotionValidator: Sendable {
         var p = start
         while p + needleLen < count {
             if buf[p] == 0x3C && buf[p + 1] == 0x2F
-                && matchesASCIICaseInsensitive(buf, at: p, needle: closeNeedle) {
-                var end = p + needleLen
-                while end < count && isASCIIWhitespace(buf[end]) {
-                    end += 1
+                && matchesASCIICaseInsensitive(buf, at: p, needle: closeNeedle)
+            {
+                let delimPos = p + needleLen
+                let delim = buf[delimPos]
+                if delim == 0x3E { // '>'
+                    return (p, delimPos + 1)
                 }
-                if end < count && buf[end] == 0x3E {
-                    return (p, end + 1)
+                if delim == 0x2F || isASCIIWhitespace(delim) { // '/' or ASCII whitespace
+                    let tagEnd = parseOpenTagAttributes(buf, from: delimPos, end: count) { _, _, _, _, _ in }
+                    if tagEnd < count {
+                        return (p, tagEnd + 1)
+                    }
+                    // Unclosed end tag reached EOF: fail-safe by treating remainder as rawtext.
+                    return nil
                 }
             }
             p += 1
@@ -489,384 +897,151 @@ public enum HTMLMotionValidator: Sendable {
         return nil
     }
 
-    private static func stripHTMLComments(from html: String) -> String {
-        var copy = html
-        let hasComment: Bool = copy.withUTF8 { buf in
-            let count = buf.count
-            guard count >= 4 else { return false }
-            var i = 0
-            while i < count - 3 {
-                if buf[i] == 0x3C && buf[i + 1] == 0x21 && buf[i + 2] == 0x2D && buf[i + 3] == 0x2D {
-                    return true
-                }
-                i += 1
-            }
-            return false
+    /// Decodes HTML character references (`&lt;`, `&gt;`, `&quot;`, `&apos;`, `&amp;`, `&colon;`,
+    /// `&sol;`, `&nbsp;`, `&tab;`, `&newline;`, plus decimal `&#...;` and hex `&#x...;`)
+    /// in a single pass when `&` is present.
+    private static func decodeEntitiesIfNeeded(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        start: Int,
+        end: Int
+    ) -> String {
+        guard containsByte(buf, start: start, end: end, byte: 0x26) else {
+            return String(decoding: buf[start..<end], as: UTF8.self)
         }
-        guard hasComment else { return html }
 
-        return copy.withUTF8 { buf in
-            let count = buf.count
-            var out: [UInt8] = []
-            out.reserveCapacity(count)
-            var i = 0
-            while i < count {
-                if i + 3 < count
-                    && buf[i] == 0x3C && buf[i + 1] == 0x21
-                    && buf[i + 2] == 0x2D && buf[i + 3] == 0x2D {
-                    // HTML5 abbreviated empty comments: `<!-->` and `<!--->`
-                    if i + 4 < count && buf[i + 4] == 0x3E {
-                        i += 5
-                        continue
-                    }
-                    if i + 5 < count && buf[i + 4] == 0x2D && buf[i + 5] == 0x3E {
-                        i += 6
-                        continue
-                    }
+        var out: [UInt8] = []
+        out.reserveCapacity(end - start)
+        var i = start
+        while i < end {
+            if buf[i] != 0x26 { // '&'
+                out.append(buf[i])
+                i += 1
+                continue
+            }
 
-                    var j = i + 4
-                    var closed = false
-                    while j + 2 < count {
-                        if buf[j] == 0x2D && buf[j + 1] == 0x2D {
-                            if buf[j + 2] == 0x3E { // `-->`
-                                i = j + 3
-                                closed = true
-                                break
-                            }
-                            if buf[j + 2] == 0x21 && j + 3 < count && buf[j + 3] == 0x3E { // `--!>`
-                                i = j + 4
-                                closed = true
-                                break
+            // Numeric character reference: `&#...;` or `&#x...;`
+            if i + 2 < end && buf[i + 1] == 0x23 { // '#'
+                let isHex = (buf[i + 2] == 0x78 || buf[i + 2] == 0x58) // 'x' / 'X'
+                var j = isHex ? (i + 3) : (i + 2)
+                let digitStart = j
+                var codePoint: UInt32 = 0
+                var overflowed = false
+
+                if isHex {
+                    while j < end {
+                        let b = buf[j]
+                        let digit: UInt32
+                        if b >= 0x30 && b <= 0x39 {
+                            digit = UInt32(b - 0x30)
+                        } else if b >= 0x41 && b <= 0x46 {
+                            digit = UInt32(b - 0x41 + 10)
+                        } else if b >= 0x61 && b <= 0x66 {
+                            digit = UInt32(b - 0x61 + 10)
+                        } else {
+                            break
+                        }
+                        if !overflowed {
+                            let next = codePoint &* 16 &+ digit
+                            if codePoint > 0x10FFFF / 16 || next > 0x10FFFF {
+                                overflowed = true
+                            } else {
+                                codePoint = next
                             }
                         }
                         j += 1
                     }
-                    if !closed {
-                        out.append(contentsOf: buf[i..<count])
-                        break
-                    }
                 } else {
-                    out.append(buf[i])
-                    i += 1
-                }
-            }
-            return String(decoding: out, as: UTF8.self)
-        }
-    }
-
-    // MARK: - Single-Pass Zero-Copy UTF-8 Scanners
-
-    private static func scanExternalAttributes(
-        in buf: UnsafeBufferPointer<UInt8>,
-        into violations: inout [HTMLMotionValidationViolation]
-    ) {
-        let count = buf.count
-        var i = 0
-
-        while i < count {
-            guard buf[i] == 0x3C, i + 1 < count, isASCIIAlpha(buf[i + 1]) else {
-                i += 1
-                continue
-            }
-
-            let tagNameStart = i + 1
-            var tagNameEnd = tagNameStart + 1
-            while tagNameEnd < count
-                && !isASCIIWhitespace(buf[tagNameEnd])
-                && buf[tagNameEnd] != 0x3E
-                && buf[tagNameEnd] != 0x2F
-            {
-                tagNameEnd += 1
-            }
-
-            let tagNameLen = tagNameEnd - tagNameStart
-            let isScript = tagNameLen == scriptTagName.count
-                && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: scriptTagName)
-            let isStyle = !isScript && tagNameLen == styleTagName.count
-                && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: styleTagName)
-
-            let tagEnd = parseOpenTagAttributes(buf, from: tagNameEnd, end: count) { nameStart, nameEnd, valStart, valEnd in
-                guard valEnd > valStart,
-                      matchesExactURLAttribute(buf, nameStart: nameStart, nameEnd: nameEnd),
-                      hasExternalScheme(buf, start: valStart, end: valEnd)
-                else {
-                    return
-                }
-                let rawValue = String(decoding: buf[valStart..<valEnd], as: UTF8.self)
-                let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    violations.append(
-                        HTMLMotionValidationViolation(
-                            kind: .externalAttributeURL,
-                            detail: "External URL in HTML attribute",
-                            matchedSnippet: String(trimmed.prefix(120))
-                        )
-                    )
-                }
-            }
-
-            guard tagEnd < count else { break }
-
-            if isScript {
-                if let close = findRawtextClose(buf, from: tagEnd + 1, closeNeedle: scriptCloseNeedle) {
-                    i = close.afterClose
-                } else {
-                    break
-                }
-            } else if isStyle {
-                if let close = findRawtextClose(buf, from: tagEnd + 1, closeNeedle: styleCloseNeedle) {
-                    i = close.afterClose
-                } else {
-                    break
-                }
-            } else {
-                i = tagEnd + 1
-            }
-        }
-    }
-
-    private static func scanMetaRefresh(
-        in cleaned: String,
-        into violations: inout [HTMLMotionValidationViolation]
-    ) {
-        let nsCleaned = cleaned as NSString
-        let range = NSRange(location: 0, length: nsCleaned.length)
-
-        for match in metaRefreshRegex.matches(in: cleaned, options: [], range: range) {
-            let tag = nsCleaned.substring(with: match.range)
-            if hasExternalScheme(tag) || hasExternalScheme(tag.replacingOccurrences(of: "=", with: " ")) {
-                violations.append(
-                    HTMLMotionValidationViolation(
-                        kind: .externalMetaRefresh,
-                        detail: "External URL in meta refresh tag",
-                        matchedSnippet: String(tag.prefix(120))
-                    )
-                )
-            }
-        }
-    }
-
-    private static func scanCSSExternalResources(
-        in cleaned: String,
-        buf: UnsafeBufferPointer<UInt8>,
-        checkURL: Bool,
-        checkImport: Bool,
-        into violations: inout [HTMLMotionValidationViolation]
-    ) {
-        let hasStyleBlock = containsASCIICaseInsensitive(buf, needle: styleOpenNeedle)
-        let hasInlineStyle = containsASCIICaseInsensitive(buf, needle: styleAttrNeedle)
-        guard hasStyleBlock || hasInlineStyle else { return }
-
-        let nsCleaned = cleaned as NSString
-        let fullRange = NSRange(location: 0, length: nsCleaned.length)
-
-        var cssChunks: [String] = []
-        if hasStyleBlock {
-            for match in styleBlockRegex.matches(in: cleaned, options: [], range: fullRange) {
-                if match.numberOfRanges > 1 {
-                    cssChunks.append(nsCleaned.substring(with: match.range(at: 1)))
-                }
-            }
-        }
-        if hasInlineStyle {
-            for match in inlineStyleAttrRegex.matches(in: cleaned, options: [], range: fullRange) {
-                if let value = firstNonEmptyCapture(in: nsCleaned, match: match) {
-                    cssChunks.append(value)
-                }
-            }
-        }
-
-        for var css in cssChunks {
-            let (hasDS, hasU, hasImp): (Bool, Bool, Bool) = css.withUTF8 { cssBuf in
-                guard containsDoubleSlash(cssBuf) else { return (false, false, false) }
-                return (
-                    true,
-                    checkURL && containsASCIICaseInsensitive(cssBuf, needle: cssURLNeedle),
-                    checkImport && containsASCIICaseInsensitive(cssBuf, needle: cssImportNeedle)
-                )
-            }
-            guard hasDS && (hasU || hasImp) else { continue }
-            let nsCSS = css as NSString
-            let cssRange = NSRange(location: 0, length: nsCSS.length)
-
-            if hasU {
-                for match in cssURLRegex.matches(in: css, options: [], range: cssRange) {
-                    if let urlValue = firstNonEmptyCapture(in: nsCSS, match: match),
-                       hasExternalScheme(urlValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                        violations.append(
-                            HTMLMotionValidationViolation(
-                                kind: .externalCSSResource,
-                                detail: "External URL in CSS url()",
-                                matchedSnippet: String(urlValue.prefix(120))
-                            )
-                        )
+                    while j < end {
+                        let b = buf[j]
+                        guard b >= 0x30 && b <= 0x39 else { break }
+                        let digit = UInt32(b - 0x30)
+                        if !overflowed {
+                            let next = codePoint &* 10 &+ digit
+                            if codePoint > 0x10FFFF / 10 || next > 0x10FFFF {
+                                overflowed = true
+                            } else {
+                                codePoint = next
+                            }
+                        }
+                        j += 1
                     }
                 }
-            }
 
-            if hasImp {
-                for match in cssImportRegex.matches(in: css, options: [], range: cssRange) {
-                    if let importValue = firstNonEmptyCapture(in: nsCSS, match: match),
-                       hasExternalScheme(importValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                        violations.append(
-                            HTMLMotionValidationViolation(
-                                kind: .externalCSSResource,
-                                detail: "External URL in CSS @import",
-                                matchedSnippet: String(importValue.prefix(120))
-                            )
-                        )
+                if j > digitStart {
+                    if j < end && buf[j] == 0x3B { // optional ';'
+                        j += 1
                     }
-                }
-            }
-        }
-    }
-
-    private static func scanExecutableScripts(
-        buf: UnsafeBufferPointer<UInt8>,
-        checkExternalURLs: Bool,
-        into violations: inout [HTMLMotionValidationViolation]
-    ) {
-        let count = buf.count
-        var i = 0
-
-        while i < count {
-            guard buf[i] == 0x3C, i + 1 < count, isASCIIAlpha(buf[i + 1]) else {
-                i += 1
-                continue
-            }
-
-            let tagNameStart = i + 1
-            var tagNameEnd = tagNameStart + 1
-            while tagNameEnd < count
-                && !isASCIIWhitespace(buf[tagNameEnd])
-                && buf[tagNameEnd] != 0x3E
-                && buf[tagNameEnd] != 0x2F
-            {
-                tagNameEnd += 1
-            }
-
-            let tagNameLen = tagNameEnd - tagNameStart
-            let isScript = tagNameLen == scriptTagName.count
-                && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: scriptTagName)
-            let isStyle = !isScript && tagNameLen == styleTagName.count
-                && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: styleTagName)
-
-            let tagEnd = parseOpenTagAttributes(buf, from: tagNameEnd, end: count) { _, _, _, _ in }
-            guard tagEnd < count else { break }
-
-            if !isScript {
-                if isStyle {
-                    if let close = findRawtextClose(buf, from: tagEnd + 1, closeNeedle: styleCloseNeedle) {
-                        i = close.afterClose
+                    if !overflowed && codePoint != 0, let scalar = Unicode.Scalar(codePoint) {
+                        for u in scalar.utf8 {
+                            out.append(u)
+                        }
                     } else {
-                        break
+                        out.append(contentsOf: buf[i..<j])
                     }
-                } else {
-                    i = tagEnd + 1
-                }
-                continue
-            }
-
-            let bodyStart = tagEnd + 1
-            let bodyEnd: Int
-            if let close = findRawtextClose(buf, from: bodyStart, closeNeedle: scriptCloseNeedle) {
-                bodyEnd = close.closeStart
-                i = close.afterClose
-            } else {
-                // Unclosed `<script>`: HTML5 treats the remainder of the document as script rawtext.
-                // Scan through `count` rather than aborting early.
-                bodyEnd = count
-                i = count
-            }
-
-            guard bodyEnd > bodyStart else { continue }
-
-            // Zero-allocation quote-aware UTF-8 check for type="application/json" / "application/ld+json".
-            if isJSONScriptType(buf, attrStart: tagNameEnd, attrEnd: tagEnd) {
-                continue
-            }
-
-            let mayHaveNetworkCall =
-                containsASCIIExact(buf, start: bodyStart, end: bodyEnd, needle: jsFetchNeedle)
-                || containsASCIIExact(buf, start: bodyStart, end: bodyEnd, needle: jsXHRNeedle)
-                || containsASCIIExact(buf, start: bodyStart, end: bodyEnd, needle: jsWSNeedle)
-                || containsASCIIExact(buf, start: bodyStart, end: bodyEnd, needle: jsESNeedle)
-                || containsASCIIExact(buf, start: bodyStart, end: bodyEnd, needle: jsBeaconNeedle)
-                || containsASCIIExact(buf, start: bodyStart, end: bodyEnd, needle: jsImportScriptsNeedle)
-
-            let mayHaveExternalURL = checkExternalURLs && containsColonDoubleSlash(buf, start: bodyStart, end: bodyEnd)
-
-            guard mayHaveNetworkCall || mayHaveExternalURL else { continue }
-
-            let body = String(decoding: buf[bodyStart..<bodyEnd], as: UTF8.self)
-            let nsBody = body as NSString
-            let bodyRange = NSRange(location: 0, length: nsBody.length)
-
-            if mayHaveNetworkCall {
-                for callMatch in jsNetworkCallRegex.matches(in: body, options: [], range: bodyRange) {
-                    let snippet = nsBody.substring(with: callMatch.range)
-                    violations.append(
-                        HTMLMotionValidationViolation(
-                            kind: .externalScriptNetworkCall,
-                            detail: "Network API call disallowed in offline HTML motion script",
-                            matchedSnippet: snippet
-                        )
-                    )
+                    i = j
+                    continue
                 }
             }
 
-            if mayHaveExternalURL {
-                for urlMatch in jsExternalURLRegex.matches(in: body, options: [], range: bodyRange) {
-                    let snippet = nsBody.substring(with: urlMatch.range)
-                    // Allow standard XML/SVG namespace URI strings inside DOM helpers if present.
-                    if snippet.lowercased().hasPrefix("http://www.w3.org/") {
-                        continue
-                    }
-                    violations.append(
-                        HTMLMotionValidationViolation(
-                            kind: .externalScriptURL,
-                            detail: "External URL inside executable script",
-                            matchedSnippet: String(snippet.prefix(120))
-                        )
-                    )
+            // Named character reference: `&name;` (plus legacy `&lt`, `&gt`, `&quot`, `&amp`).
+            var j = i + 1
+            while j < end && isASCIIAlpha(buf[j]) && (j - (i + 1)) < 12 {
+                j += 1
+            }
+            let nameLen = j - (i + 1)
+            let hasSemi = (j < end && buf[j] == 0x3B)
+            if nameLen >= 2 {
+                if let replacement = decodeNamedEntity(buf, nameStart: i + 1, nameLen: nameLen, hasSemicolon: hasSemi) {
+                    out.append(replacement)
+                    i = hasSemi ? (j + 1) : j
+                    continue
                 }
             }
+
+            out.append(buf[i])
+            i += 1
         }
+
+        return String(decoding: out, as: UTF8.self)
     }
 
-    /// Zero-allocation quote-aware UTF-8 check for `type="application/json"` or `type="application/ld+json"`.
-    /// Parses real attribute name/value pairs so spoofed substrings inside other attributes
-    /// (e.g. `data-note="type='application/json'"`) cannot bypass script scanning.
-    private static func isJSONScriptType(
+    private static func decodeNamedEntity(
         _ buf: UnsafeBufferPointer<UInt8>,
-        attrStart: Int,
-        attrEnd: Int
-    ) -> Bool {
-        guard attrEnd - attrStart >= 10 else { return false }
-        var sawTypeAttr = false
-        var isJSON = false
-        _ = parseOpenTagAttributes(buf, from: attrStart, end: attrEnd) { nameStart, nameEnd, valStart, valEnd in
-            guard !sawTypeAttr else { return }
-            guard nameEnd - nameStart == attrType.count,
-                  matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrType)
-            else {
-                return
-            }
-            sawTypeAttr = true
-            var sStart = valStart
-            var sEnd = valEnd
-            while sStart < sEnd && isASCIIWhitespace(buf[sStart]) { sStart += 1 }
-            while sEnd > sStart && isASCIIWhitespace(buf[sEnd - 1]) { sEnd -= 1 }
-            let len = sEnd - sStart
-            if len == appJSONNeedle.count
-                && matchesASCIICaseInsensitive(buf, at: sStart, needle: appJSONNeedle) {
-                isJSON = true
-            } else if len == appLDJSONNeedle.count
-                && matchesASCIICaseInsensitive(buf, at: sStart, needle: appLDJSONNeedle) {
-                isJSON = true
+        nameStart: Int,
+        nameLen: Int,
+        hasSemicolon: Bool
+    ) -> UInt8? {
+        @inline(__always)
+        func eq(_ literal: StaticString) -> Bool {
+            guard nameLen == literal.utf8CodeUnitCount else { return false }
+            return literal.withUTF8Buffer { lit in
+                for k in 0..<nameLen {
+                    if asciiLower(buf[nameStart + k]) != lit[k] { return false }
+                }
+                return true
             }
         }
-        return isJSON
+
+        switch nameLen {
+        case 2:
+            if eq("lt") { return 0x3C } // '<'
+            if eq("gt") { return 0x3E } // '>'
+        case 3:
+            if eq("amp") { return 0x26 } // '&'
+            if hasSemicolon && eq("sol") { return 0x2F } // '/'
+            if hasSemicolon && eq("tab") { return 0x09 } // '\t'
+        case 4:
+            if eq("quot") { return 0x22 } // '"'
+            if hasSemicolon && eq("apos") { return 0x27 } // '\''
+            if hasSemicolon && eq("nbsp") { return 0x20 } // ' '
+        case 5:
+            if hasSemicolon && eq("colon") { return 0x3A } // ':'
+        case 7:
+            if hasSemicolon && eq("newline") { return 0x0A } // '\n'
+        default:
+            break
+        }
+        return nil
     }
 
     /// Pure UTF-8 check matching `(?:^|[\s,])(?:https?:|wss?:|ftp:)?//[^\s'",)]+` (case-insensitive).

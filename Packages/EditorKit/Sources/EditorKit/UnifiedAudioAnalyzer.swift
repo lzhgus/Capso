@@ -230,6 +230,7 @@ public enum UnifiedAudioAnalyzer {
         init(
             duration: TimeInterval,
             options: UnifiedAudioAnalysisOptions,
+            resolvedRange: ResolvedTimeRange?,
             wantNorm: Bool,
             wantSilence: Bool,
             wantEnvelope: Bool
@@ -243,18 +244,12 @@ public enum UnifiedAudioAnalyzer {
             let totalFrames = Int((duration * sampleRate).rounded(.up))
             self.normFramesPerWindow = AudioNormalizer.framesPerWindow
 
-            if let tr = options.timeRange, tr.isValid, !tr.isIndefinite {
-                let rawStart = tr.start.seconds.isFinite ? max(0, tr.start.seconds) : 0
-                let clampedStart = min(duration, rawStart)
-                let rawDuration = tr.duration.seconds.isFinite
-                    ? max(0, tr.duration.seconds)
-                    : max(0, duration - clampedStart)
-                let clampedEnd = min(duration, clampedStart + rawDuration)
+            if let resolved = resolvedRange {
                 self.hasExplicitTimeRange = true
-                self.analysisStart = clampedStart
-                self.analysisDuration = max(0, clampedEnd - clampedStart)
-                self.analysisStartFrame = Int((clampedStart * sampleRate).rounded())
-                self.analysisEndFrame = Int((clampedEnd * sampleRate).rounded())
+                self.analysisStart = resolved.start
+                self.analysisDuration = resolved.duration
+                self.analysisStartFrame = Int((resolved.start * sampleRate).rounded())
+                self.analysisEndFrame = Int((resolved.end * sampleRate).rounded())
             } else {
                 self.hasExplicitTimeRange = false
                 self.analysisStart = 0
@@ -559,6 +554,49 @@ public enum UnifiedAudioAnalyzer {
         }
     }
 
+    private struct ResolvedTimeRange {
+        let cmRange: CMTimeRange
+        let start: TimeInterval
+        let end: TimeInterval
+        var duration: TimeInterval { max(0, end - start) }
+    }
+
+    /// Intersects an optional caller-supplied `CMTimeRange` with `[0, duration)` once so
+    /// `AVAssetReader.timeRange` and `MixedAccumulators` share the exact same bounds.
+    /// Correctly clamps negative starts (`[-2, 2)` -> `[0, 2)`) and resolves open-ended
+    /// ranges (`[2, .indefinite)` -> `[2, duration)`).
+    private static func resolveTimeRange(
+        _ timeRange: CMTimeRange?,
+        assetDuration duration: TimeInterval
+    ) -> ResolvedTimeRange? {
+        guard let tr = timeRange, tr.isValid, !tr.start.isIndefinite else {
+            return nil
+        }
+        let rawStart = tr.start.seconds
+        guard rawStart.isFinite else { return nil }
+
+        let rawEnd: TimeInterval
+        if tr.duration.isIndefinite || tr.duration.isPositiveInfinity {
+            rawEnd = duration
+        } else if tr.duration.isNegativeInfinity {
+            rawEnd = rawStart
+        } else {
+            let rawDuration = tr.duration.seconds
+            guard rawDuration.isFinite else { return nil }
+            rawEnd = rawStart + max(0, rawDuration)
+        }
+
+        let clampedStart = min(duration, max(0, rawStart))
+        let clampedEnd = min(duration, max(clampedStart, rawEnd))
+        let clampedDuration = max(0, clampedEnd - clampedStart)
+        let timescale: CMTimeScale = tr.start.timescale > 0 ? tr.start.timescale : 600
+        let cmRange = CMTimeRange(
+            start: CMTime(seconds: clampedStart, preferredTimescale: timescale),
+            duration: CMTime(seconds: clampedDuration, preferredTimescale: timescale)
+        )
+        return ResolvedTimeRange(cmRange: cmRange, start: clampedStart, end: clampedEnd)
+    }
+
     private static func executeSinglePass(
         context: SendableAssetContext,
         duration: TimeInterval,
@@ -581,6 +619,18 @@ public enum UnifiedAudioAnalyzer {
             ? (0..<trackCount).map { _ in [Float](repeating: 0, count: bucketCount) }
             : []
 
+        let resolvedRange = resolveTimeRange(options.timeRange, assetDuration: duration)
+        if let resolvedRange, resolvedRange.duration <= 0 {
+            return UnifiedAudioAnalysisResult(
+                duration: duration,
+                waveform: wantWaveform ? AudioWaveformData(bucketCount: bucketCount, duration: duration, trackPeaks: trackPeaks) : .empty,
+                normalizationPlan: .identity,
+                silenceRegions: [],
+                rmsEnvelopeDBFS: [],
+                envelopeFrameDuration: options.envelopeFrameDuration
+            )
+        }
+
         let neededIndices: [Int] = context.tracks.indices.filter { idx in
             wantWaveform || (volumes[idx] > 0 && (wantNorm || wantSilence || wantEnvelope))
         }
@@ -596,8 +646,8 @@ public enum UnifiedAudioAnalyzer {
         }
 
         let reader = try AVAssetReader(asset: context.asset)
-        if let timeRange = options.timeRange {
-            reader.timeRange = timeRange
+        if let resolvedRange {
+            reader.timeRange = resolvedRange.cmRange
         }
 
         let outputSettings = PCMReader.outputSettings(channels: channels)
@@ -623,6 +673,7 @@ public enum UnifiedAudioAnalyzer {
         var mixed = MixedAccumulators(
             duration: duration,
             options: options,
+            resolvedRange: resolvedRange,
             wantNorm: wantNorm,
             wantSilence: wantSilence,
             wantEnvelope: wantEnvelope

@@ -994,7 +994,22 @@ struct S3MultipartUploadTests {
             try S3CompatibleHTTP.validateCompleteMultipartUploadResponse(response: ok200, body: Data())
         }
 
-        // 5. End-to-end loopback checks: namespaced <Error xmlns=...>, truncated XML, and empty 200 all trigger AbortMultipartUpload.
+        // 4b. Wrapped non-root <Other><CompleteMultipartUploadResult/></Other> must be rejected.
+        let wrappedRoot = Data("<Other><CompleteMultipartUploadResult><ETag>\"spoof\"</ETag></CompleteMultipartUploadResult></Other>".utf8)
+        #expect(throws: ShareError.self) {
+            try S3CompatibleHTTP.validateCompleteMultipartUploadResponse(response: ok200, body: wrappedRoot)
+        }
+
+        // 4c. CDATA-wrapped <Error><Code> and nested <Detail><Code> respect exact <Error> depth.
+        let cdataError = Data("<Error><Detail><Code>NestedIgnored</Code></Detail><Code><![CDATA[AccessDenied]]></Code><Message><![CDATA[Denied via CDATA]]></Message></Error>".utf8)
+        do {
+            try S3CompatibleHTTP.validateCompleteMultipartUploadResponse(response: ok200, body: cdataError)
+            Issue.record("Expected CDATA <Error> rejection")
+        } catch let error as ShareError {
+            #expect(error == .invalidCredentials)
+        }
+
+        // 5. End-to-end loopback checks: namespaced <Error xmlns=...>, truncated XML, wrapped root, and empty 200 all trigger AbortMultipartUpload.
         let (file, _) = try Self.makeTempFile(size: 512 * 1024)
         defer { try? FileManager.default.removeItem(at: file) }
         let options = S3UploadOptions(
@@ -1005,6 +1020,7 @@ struct S3MultipartUploadTests {
 
         for (label, badBody) in [
             ("namespaced-error", namespacedErrorWithCode),
+            ("wrapped-root", wrappedRoot),
             ("truncated-xml", truncatedXML),
             ("empty-200", Data()),
         ] {

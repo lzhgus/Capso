@@ -151,11 +151,12 @@ enum SpeechCaptionGenerator {
         @Sendable func finish(_ result: Result<[Word], Error>) {
             let (continuation, feeder) = state.withLockUnchecked { state -> (CheckedContinuation<[Word], Error>?, Task<Void, Never>?) in
                 state.isFinished = true
-                defer {
-                    state.continuation = nil
-                    state.feederTask = nil
-                }
-                return (state.continuation, state.feederTask)
+                let cont = state.continuation
+                let feederTask = state.feederTask
+                state.continuation = nil
+                state.feederTask = nil
+                state.task = nil
+                return (cont, feederTask)
             }
             feeder?.cancel()
             audioRequest.endAudio()
@@ -207,19 +208,15 @@ enum SpeechCaptionGenerator {
                         }
                         audioRequest.endAudio()
                     } catch SpeechTranscriptionError.noAudioTrack {
-                        audioRequest.endAudio()
                         finish(.failure(SpeechCaptionError.noAudio))
                         task.cancel()
                     } catch SpeechTranscriptionError.cancelled {
-                        audioRequest.endAudio()
                         finish(.failure(CancellationError()))
                         task.cancel()
                     } catch is CancellationError {
-                        audioRequest.endAudio()
                         finish(.failure(CancellationError()))
                         task.cancel()
                     } catch {
-                        audioRequest.endAudio()
                         finish(.failure(error))
                         task.cancel()
                     }
@@ -240,12 +237,10 @@ enum SpeechCaptionGenerator {
                 }
             }
         } onCancel: {
-            let (task, feeder) = state.withLockUnchecked { state -> (SFSpeechRecognitionTask?, Task<Void, Never>?) in
+            let task = state.withLockUnchecked { state -> SFSpeechRecognitionTask? in
                 state.isCancelled = true
-                return (state.task, state.feederTask)
+                return state.task
             }
-            feeder?.cancel()
-            audioRequest.endAudio()
             finish(.failure(CancellationError()))
             task?.cancel()
         }

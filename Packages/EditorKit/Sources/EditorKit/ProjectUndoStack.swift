@@ -1018,8 +1018,10 @@ public struct ProjectUndoStack: Sendable {
             var restored = pending
             if hasReconciler { reconcile(&restored) }
             let delta = ProjectDelta.diff(from: restored, to: currentProject)
-            redoDeltas.append(delta)
-            return (restored, delta)
+            if !delta.isEmpty {
+                redoDeltas.append(delta)
+                return (restored, delta)
+            }
         }
         guard let delta = undoDeltas.popLast() else {
             return nil
@@ -1079,10 +1081,10 @@ public struct ProjectUndoStack: Sendable {
         hasReconciler: Bool,
         reconcile: (inout RecordingProject) -> Void
     ) -> (project: RecordingProject, delta: ProjectDelta)? {
-        let coalescedBaseline: RecordingProject? = isCoalescingEdit ? cancelCoalescedEdit() : nil
         guard let delta = redoDeltas.popLast() else {
             return nil
         }
+        let coalescedBaseline: RecordingProject? = isCoalescingEdit ? cancelCoalescedEdit() : nil
         let baseProject = coalescedBaseline ?? currentProject
         let rawRestored = delta.applyingForward(to: baseProject)
         var restored = rawRestored
@@ -1090,30 +1092,19 @@ public struct ProjectUndoStack: Sendable {
             reconcile(&restored)
         }
 
+        let storedUndoDelta: ProjectDelta = (!hasReconciler || ProjectDelta.isIdentical(rawRestored, restored))
+            ? delta
+            : ProjectDelta.diff(from: baseProject, to: restored)
+        if !storedUndoDelta.isEmpty {
+            appendUndoDelta(storedUndoDelta)
+        }
+
         let divergedFromBaseline = coalescedBaseline != nil
             && !ProjectDelta.isIdentical(baseProject, currentProject)
-
-        // When redo interrupts a diverged coalesced drag, re-anchor the previous undo delta
-        // from `baseProject` to `currentProject` so subsequent undos telescope cleanly through
-        // `restored -> currentProject -> prevProject` without leaking partial drag edits.
-        if divergedFromBaseline, let lastUndo = undoDeltas.popLast() {
-            let prevProject = lastUndo.applyingBackward(to: baseProject)
-            let bridged = ProjectDelta.diff(from: prevProject, to: currentProject)
-            if !bridged.isEmpty {
-                undoDeltas.append(bridged)
-            }
-        }
-
-        let undoDelta: ProjectDelta
-        if !divergedFromBaseline && (!hasReconciler || ProjectDelta.isIdentical(rawRestored, restored)) {
-            undoDelta = delta
-        } else {
-            undoDelta = ProjectDelta.diff(from: currentProject, to: restored)
-        }
-        if !undoDelta.isEmpty {
-            appendUndoDelta(undoDelta)
-        }
-        return (restored, undoDelta)
+        let transitionDelta: ProjectDelta = divergedFromBaseline
+            ? ProjectDelta.diff(from: currentProject, to: restored)
+            : storedUndoDelta
+        return (restored, transitionDelta)
     }
 
     // MARK: - Private Stack Management

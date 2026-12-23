@@ -610,13 +610,19 @@ extension S3CompatibleHTTP {
     // MARK: - CompleteMultipartUpload XML Validation
 
     private final class CompleteMultipartXMLValidator: NSObject, XMLParserDelegate {
+        var rootLocalName: String?
         var sawErrorElement = false
-        var sawCompleteResultElement = false
         var errorCode: String?
         var errorMessage: String?
         var parseError: Error?
 
+        private var depth = 0
+        private var errorDepth: Int?
         private var currentText = ""
+
+        var hasCompleteResultRoot: Bool {
+            rootLocalName == "CompleteMultipartUploadResult"
+        }
 
         private static func localName(_ elementName: String) -> String {
             if let colon = elementName.lastIndex(of: ":") {
@@ -633,16 +639,25 @@ extension S3CompatibleHTTP {
             attributes attributeDict: [String: String] = [:]
         ) {
             let local = Self.localName(elementName)
-            currentText = ""
-            if local == "Error" {
-                sawErrorElement = true
-            } else if local == "CompleteMultipartUploadResult" {
-                sawCompleteResultElement = true
+            if depth == 0 && rootLocalName == nil {
+                rootLocalName = local
             }
+            if local == "Error" && errorDepth == nil {
+                sawErrorElement = true
+                errorDepth = depth
+            }
+            depth += 1
+            currentText = ""
         }
 
         func parser(_ parser: XMLParser, foundCharacters string: String) {
             currentText += string
+        }
+
+        func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
+            if let text = String(data: CDATABlock, encoding: .utf8) {
+                currentText += text
+            }
         }
 
         func parser(
@@ -651,13 +666,19 @@ extension S3CompatibleHTTP {
             namespaceURI: String?,
             qualifiedName qName: String?
         ) {
+            depth = max(0, depth - 1)
             let local = Self.localName(elementName)
             let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if sawErrorElement && !trimmed.isEmpty {
-                if local == "Code" && errorCode == nil {
-                    errorCode = trimmed
-                } else if local == "Message" && errorMessage == nil {
-                    errorMessage = trimmed
+            if let errDepth = errorDepth {
+                if depth == errDepth + 1 && !trimmed.isEmpty {
+                    if local == "Code" && errorCode == nil {
+                        errorCode = trimmed
+                    } else if local == "Message" && errorMessage == nil {
+                        errorMessage = trimmed
+                    }
+                }
+                if depth == errDepth && local == "Error" {
+                    errorDepth = nil
                 }
             }
             currentText = ""
@@ -702,8 +723,8 @@ extension S3CompatibleHTTP {
             throw ShareError.network(underlying: "Invalid or truncated CompleteMultipartUpload XML response (HTTP \(statusCode))")
         }
 
-        guard validator.sawCompleteResultElement else {
-            throw ShareError.network(underlying: "Missing CompleteMultipartUploadResult in response (HTTP \(statusCode))")
+        guard validator.hasCompleteResultRoot else {
+            throw ShareError.network(underlying: "Unexpected CompleteMultipartUpload root element (HTTP \(statusCode))")
         }
     }
 
