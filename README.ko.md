@@ -50,7 +50,7 @@ brew install --cask capso
 
 ## 왜 오픈소스인가요?
 
-쓸 만한 macOS 스크린샷 도구는 대부분 유료입니다. CleanShot X는 $29, Cap은 $58입니다. 둘 다 훌륭한 앱이지만, 이런 핵심 생산성 기능이 꼭 유료여야 할 이유는 없다고 생각했습니다.
+쓸 만한 macOS 스크린샷 도구는 대부분 유료입니다. CleanShot X는 $29, Cap (cap.so)은 $58입니다. 둘 다 훌륭한 앱이지만, 이런 핵심 생산성 기능이 꼭 유료여야 할 이유는 없다고 생각했습니다.
 
 Capso는 그에 대한 우리의 답입니다. **완전한 네이티브 경험과 풍부한 기능을 제공하는 무료 대안**이며, 공개적으로 개발됩니다. CaptureKit, AnnotationKit, OCRKit 같은 핵심 기능은 독립적인 SPM 패키지로 구성되어 있어 여러분의 앱에도 그대로 가져다 쓸 수 있습니다.
 
@@ -160,7 +160,7 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 
 ## 비교
 
-| | CleanShot X | Shottr | Cap | **Capso** |
+| | CleanShot X | Shottr | [Cap (cap.so)](https://cap.so) | **Capso** |
 |---|---|---|---|---|
 | 스크린샷 & 스크롤 | Full | Full | Basic | **Full** |
 | 올인원 HUD & 13×13 돋보기 | Yes | 돋보기만 | No | **Yes** |
@@ -173,6 +173,8 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 | 네이티브 Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6 + Metal)** |
 | 오픈소스 | No | No | Partial | **Yes (MIT)** |
 | 가격 | $29 | $8 | $58 | **Free** |
+
+Capso는 독립적인 프로젝트이며 [Cap (cap.so)](https://cap.so)와 아무런 관련이 없습니다.
 
 ---
 
