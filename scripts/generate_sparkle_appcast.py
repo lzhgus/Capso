@@ -21,6 +21,8 @@ MORE_APPS = [
      "Photo viewer that shrinks images with no visible difference"),
     ("Daydreamer", "https://lzhgus.com/app/daydreamer",
      "Open-source eye-care breaks and screen softening for macOS"),
+    ("MacWard", "https://macward.lzhgus.com/",
+     "Open-source app that shows what AI coding tools can do on your Mac"),
     ("lzhgus.com", "https://lzhgus.com/",
      "Explore all native macOS apps by the author"),
 ]

@@ -9,6 +9,12 @@ final class SettingsSearchTests: XCTestCase {
         SettingsSearch.matches(query, includeUpdates: true, localize: { $0 }).map(\.label)
     }
 
+    func testInterfaceLanguageInEnglishAndChinese() {
+        for query in ["language", "语言", "語言"] {
+            XCTAssertEqual(labels(query).first, "Interface Language", query)
+        }
+    }
+
     func testScrollingCaptureInChineseAndEnglish() throws {
         let path = try XCTUnwrap(Bundle.main.path(forResource: "zh-Hans", ofType: "lproj"))
         let chinese = try XCTUnwrap(Bundle(path: path))

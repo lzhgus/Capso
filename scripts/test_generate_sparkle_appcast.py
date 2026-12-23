@@ -89,6 +89,10 @@ class AppcastTests(unittest.TestCase):
         body = gen.release_body(NOTES)
         self.assertEqual(gen.release_body(body), body)
         self.assertIn("Full Changelog", body)
+        self.assertIn("- **[MacWard](https://macward.lzhgus.com/)**: "
+                      "Open-source app that shows what AI coding tools can do on your Mac", body)
+        self.assertLess(body.index("[Daydreamer]"), body.index("[MacWard]"))
+        self.assertLess(body.index("[MacWard]"), body.index("[lzhgus.com]"))
         description = self.generate(body).findtext("description")
         self.assertNotIn(gen.MORE_APPS_HEADING, description)
         for name, url, _ in gen.MORE_APPS:
