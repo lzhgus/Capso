@@ -224,7 +224,13 @@ public enum FrostedBackdropRenderer {
         ctx.interpolationQuality = .high
         ctx.draw(image, in: CGRect(x: tx, y: ty, width: drawnW, height: drawnH))
 
-        let needsColorAdjust = abs(saturation - 1.0) > 1e-4 || abs(contrast - 1.0) > 1e-4
+        let needsContrast = abs(contrast - 1.0) > 1e-4
+        let needsColorAdjust = abs(saturation - 1.0) > 1e-4 || needsContrast
+        let sourceAlpha = image.alphaInfo
+        let sourceIsOpaque = sourceAlpha == .none
+            || sourceAlpha == .noneSkipFirst
+            || sourceAlpha == .noneSkipLast
+        let bufferIsGuaranteedOpaque = overshoot >= 1.0 && tx <= 0 && ty <= 0 && sourceIsOpaque
         let procSigma = workSigma / extraDownsample
         let boxKernel = gaussianBoxKernelWidth(sigma: procSigma)
         let needsBlur = boxKernel >= 3
@@ -267,10 +273,23 @@ public enum FrostedBackdropRenderer {
                 let bias = Int32((0.5 * (1.0 - c) * 255.0 * scale).rounded())
                 let postBias: [Int32] = [bias, bias, bias, 0]
 
-                if vImageMatrixMultiply_ARGB8888(
-                    &bufA, &bufB, matrix, divisor, nil, postBias, vImage_Flags(kvImageNoFlags)
-                ) == kvImageNoError {
-                    currentIsA = false
+                if !needsContrast || bufferIsGuaranteedOpaque {
+                    if vImageMatrixMultiply_ARGB8888(
+                        &bufA, &bufB, matrix, divisor, nil, postBias, vImage_Flags(kvImageNoFlags)
+                    ) == kvImageNoError {
+                        currentIsA = false
+                    }
+                } else {
+                    // Contrast adds a non-zero RGB bias; applying it directly to premultiplied
+                    // RGBA corrupts transparent/translucent pixels (producing RGB > A). Unpremultiply
+                    // to straight RGBA, apply the matrix + bias, then re-premultiply.
+                    if vImageUnpremultiplyData_RGBA8888(&bufA, &bufB, vImage_Flags(kvImageNoFlags)) == kvImageNoError,
+                       vImageMatrixMultiply_ARGB8888(
+                           &bufB, &bufA, matrix, divisor, nil, postBias, vImage_Flags(kvImageNoFlags)
+                       ) == kvImageNoError,
+                       vImagePremultiplyData_RGBA8888(&bufA, &bufB, vImage_Flags(kvImageNoFlags)) == kvImageNoError {
+                        currentIsA = false
+                    }
                 }
             }
 

@@ -238,7 +238,7 @@ public enum CursorShapeDetector {
 
     /// Direct 2×2 or 4×4 box downsample into `scratchBuffer` (16×16 premultiplied RGBA) for
     /// standard 32×32 and 64×64 8-bpc 32-bpp cursor bitmaps, bypassing `CGContext.draw`.
-    private static func downsampleDirectToScratch(_ image: CGImage) -> Bool {
+    internal static func downsampleDirectToScratch(_ image: CGImage) -> Bool {
         let w = image.width
         let h = image.height
         guard (w == 32 && h == 32) || (w == 64 && h == 64) || (w == 16 && h == 16),
@@ -258,8 +258,11 @@ public enum CursorShapeDetector {
         guard isRGBA || isBGRA else { return false }
 
         // Only bypass CGContext color conversion for DeviceRGB / sRGB images.
-        if let cs = image.colorSpace, let name = cs.name, name != CGColorSpace.sRGB {
-            return false
+        // Unnamed ICC / calibrated display profiles (`cs.name == nil`) and wide-gamut
+        // spaces must fall back to `CGContext.draw` unless the space is literally DeviceRGB.
+        guard let cs = image.colorSpace else { return false }
+        if cs != CGColorSpaceCreateDeviceRGB() {
+            guard let name = cs.name, name == CGColorSpace.sRGB else { return false }
         }
 
         guard let cfData = image.dataProvider?.data,

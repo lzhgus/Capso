@@ -2395,7 +2395,7 @@ final class RecordingCoordinator {
         cursorTelemetry?.stop()
         cursorTelemetry = nil
         if let inProgressTelemetryURL {
-            try? FileManager.default.removeItem(at: inProgressTelemetryURL)
+            CursorTelemetry.removeTelemetryFiles(at: inProgressTelemetryURL)
         }
         inProgressTelemetryURL = nil
     }
@@ -2405,7 +2405,7 @@ final class RecordingCoordinator {
         let snapshot = telemetry.stopAndExportData()
         cursorTelemetry = nil
         if let inProgressTelemetryURL {
-            try? FileManager.default.removeItem(at: inProgressTelemetryURL)
+            CursorTelemetry.removeTelemetryFiles(at: inProgressTelemetryURL)
         }
         inProgressTelemetryURL = nil
         return snapshot

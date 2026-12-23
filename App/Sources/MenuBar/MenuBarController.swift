@@ -1,5 +1,6 @@
 // App/Sources/MenuBar/MenuBarController.swift
 import AppKit
+import Carbon.HIToolbox
 import SharedKit
 import KeyboardShortcuts
 
@@ -43,6 +44,7 @@ final class MenuBarController: NSObject {
     private var shortcutDefaultsGeneration: UInt64 = 1
     private var syncedMenuShortcutGenerations: [ObjectIdentifier: UInt64] = [:]
     private nonisolated(unsafe) var shortcutDefaultsObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var inputSourceObserver: NSObjectProtocol?
 
     init(settings: AppSettings, captureCoordinator: CaptureCoordinator, recordingCoordinator: RecordingCoordinator, ocrCoordinator: OCRCoordinator, translationCoordinator: TranslationCoordinator, desktopIconsCover: DesktopIconsCover, onShowPreferences: @escaping () -> Void) {
         self.settings = settings
@@ -68,7 +70,7 @@ final class MenuBarController: NSObject {
         )
         shortcutDefaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
-            object: UserDefaults.standard,
+            object: nil,
             queue: nil
         ) { [weak self] _ in
             if Thread.isMainThread {
@@ -81,6 +83,21 @@ final class MenuBarController: NSObject {
                 }
             }
         }
+        inputSourceObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.invalidateShortcutGlyphCache()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.invalidateShortcutGlyphCache()
+                }
+            }
+        }
     }
 
     deinit {
@@ -88,6 +105,14 @@ final class MenuBarController: NSObject {
         if let shortcutDefaultsObserver {
             NotificationCenter.default.removeObserver(shortcutDefaultsObserver)
         }
+        if let inputSourceObserver {
+            DistributedNotificationCenter.default().removeObserver(inputSourceObserver)
+        }
+    }
+
+    private func invalidateShortcutGlyphCache() {
+        cachedShortcutRawValues.removeAll(keepingCapacity: true)
+        shortcutDefaultsGeneration &+= 1
     }
 
     @objc private func handleVisibilityChange() {
@@ -210,6 +235,7 @@ final class MenuBarController: NSObject {
         // populated lazily in `menuWillOpen(_:)` (wired on the root menu and each
         // submenu), avoiding 12 eager UserDefaults + JSON + Carbon keyboard-layout
         // lookups during cold launch.
+        cachedShortcutRawValues.removeAll(keepingCapacity: true)
         let menu = NSMenu()
         menu.delegate = self
         syncedMenuShortcutGenerations.removeValue(forKey: ObjectIdentifier(menu))

@@ -30,10 +30,8 @@ public struct ToolbarItemLayout<Item: RawRepresentable & Hashable> where Item.Ra
                 result.append(item)
             }
         }
-        if result.count < defaultOrder.count {
-            for item in defaultOrder where !seen.contains(item) {
-                result.append(item)
-            }
+        for item in defaultOrder where !seen.contains(item) {
+            result.append(item)
         }
         return result
     }

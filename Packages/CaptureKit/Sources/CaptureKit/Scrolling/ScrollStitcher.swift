@@ -57,7 +57,7 @@ public final class ScrollStitcher: @unchecked Sendable {
     private var colorSpace: CGColorSpace = CGColorSpaceCreateDeviceRGB()
     private var lastFrame: CGImage?
     private var footerBytes: UnsafeMutableRawPointer?
-    private var footerCapacityRows = 0
+    private var footerCapacityBytes = 0
     private var hasRawFooterBytes = false
     private var _totalHeight = 0
 
@@ -256,7 +256,7 @@ public final class ScrollStitcher: @unchecked Sendable {
             lastFrame = nil
             free(footerBytes)
             footerBytes = nil
-            footerCapacityRows = 0
+            footerCapacityBytes = 0
             hasRawFooterBytes = false
             isFinished = true
 
@@ -541,6 +541,10 @@ public final class ScrollStitcher: @unchecked Sendable {
         previewBytes = nil
         previewCapacityRows = 0
         cachedPreviewImage = nil
+        free(footerBytes)
+        footerBytes = nil
+        footerCapacityBytes = 0
+        footerHeight = 0
         hasRawFooterBytes = false
 
         let (bpr, bprOverflow) = frameWidth.multipliedReportingOverflow(by: 4)
@@ -666,14 +670,14 @@ public final class ScrollStitcher: @unchecked Sendable {
 
     private func ensureFooterCapacityLocked(rows requiredRows: Int) -> Bool {
         guard requiredRows > 0, bytesPerRow > 0 else { return false }
-        if footerBytes != nil, footerCapacityRows >= requiredRows {
-            return true
-        }
         let (byteCount, overflow) = requiredRows.multipliedReportingOverflow(by: bytesPerRow)
         guard !overflow, byteCount > 0 else { return false }
+        if footerBytes != nil, footerCapacityBytes >= byteCount {
+            return true
+        }
         guard let resized = realloc(footerBytes, byteCount) else { return false }
         footerBytes = resized
-        footerCapacityRows = requiredRows
+        footerCapacityBytes = byteCount
         return true
     }
 
@@ -687,6 +691,10 @@ public final class ScrollStitcher: @unchecked Sendable {
         previewBytes = nil
         previewCapacityRows = 0
         cachedPreviewImage = nil
+        free(footerBytes)
+        footerBytes = nil
+        footerCapacityBytes = 0
+        footerHeight = 0
         hasRawFooterBytes = false
 
         let (bpr, bprOverflow) = frame.width.multipliedReportingOverflow(by: 4)

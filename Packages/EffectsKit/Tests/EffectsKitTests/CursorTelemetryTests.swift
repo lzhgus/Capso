@@ -1316,4 +1316,83 @@ struct CursorTelemetryJournalTests {
             #expect(recovered.events[i].type == expected.events[i].type)
         }
     }
+
+    @Test("Journal compaction is crash-idempotent if old .journal survives after atomic base rewrite")
+    func crashIdempotentCompactionWithSurvivingJournal() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-journal-idempotent-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("idempotent.cursor.json")
+        let jURL = CursorTelemetry.journalURL(for: url)
+
+        let telemetry = CursorTelemetry(recordingRect: rect, moveThrottleInterval: 0, fallbackHooks: nil, initialStartTime: 10.0)
+        telemetry.applyTapHealthUpdate(isHealthy: true)
+
+        // Base file written with 1 initial event + 1 keystroke.
+        telemetry.addEvent(timestamp: 10.5, globalPoint: CGPoint(x: 100, y: 100), type: .move)
+        telemetry.addKeystroke(timestamp: 10.6, label: "a", isCommand: false)
+        #expect(telemetry.saveIfChanged(to: url))
+
+        // Delta batch 1
+        telemetry.addEvent(timestamp: 11.0, globalPoint: CGPoint(x: 200, y: 200), type: .leftClick)
+        telemetry.addKeystroke(timestamp: 11.1, label: "⌘S", isCommand: true)
+        #expect(telemetry.saveIfChanged(to: url))
+
+        // Delta batch 2
+        telemetry.addEvent(timestamp: 12.0, globalPoint: CGPoint(x: 300, y: 300), type: .mouseUp)
+        telemetry.addKeystroke(timestamp: 12.1, label: "b", isCommand: false)
+        #expect(telemetry.saveIfChanged(to: url))
+
+        let savedJournal = try Data(contentsOf: jURL)
+        let expected = telemetry.exportData()
+        #expect(expected.events.count == 3)
+        #expect(expected.keystrokes?.count == 3)
+
+        // Compact base + journal into canonical base file.
+        try CursorTelemetry.compactJournal(at: url)
+        #expect(!FileManager.default.fileExists(atPath: jURL.path))
+
+        // Simulate crash / removeItem failure right after atomic base write: restore old .journal intact!
+        try savedJournal.write(to: jURL)
+
+        let loadedAfterCrash = try CursorTelemetry.load(from: url)
+        #expect(loadedAfterCrash.events.count == expected.events.count)
+        #expect(loadedAfterCrash.keystrokes == expected.keystrokes)
+        for i in expected.events.indices {
+            #expect(abs(loadedAfterCrash.events[i].timestamp - expected.events[i].timestamp) < 1e-9)
+            #expect(loadedAfterCrash.events[i].type == expected.events[i].type)
+        }
+
+        // Repeating compactJournal again with the surviving journal also remains idempotent.
+        try CursorTelemetry.compactJournal(at: url)
+        #expect(!FileManager.default.fileExists(atPath: jURL.path))
+        let loadedFinal = try CursorTelemetry.load(from: url)
+        #expect(loadedFinal.events.count == expected.events.count)
+        #expect(loadedFinal.keystrokes == expected.keystrokes)
+    }
+
+    @Test("removeTelemetryFiles removes both canonical .cursor.json and .journal sidecar")
+    func removeTelemetryFilesDeletesPair() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-journal-cleanup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("session.cursor.json")
+        let jURL = CursorTelemetry.journalURL(for: url)
+
+        let telemetry = CursorTelemetry(recordingRect: rect, moveThrottleInterval: 0, fallbackHooks: nil, initialStartTime: 0.0)
+        #expect(telemetry.saveIfChanged(to: url))
+        telemetry.addKeystroke(timestamp: 1.0, label: "secret", isCommand: false)
+        #expect(telemetry.saveIfChanged(to: url))
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        #expect(FileManager.default.fileExists(atPath: jURL.path))
+
+        CursorTelemetry.removeTelemetryFiles(at: url)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(!FileManager.default.fileExists(atPath: jURL.path))
+
+        // Calling again when neither file exists is a safe no-op.
+        CursorTelemetry.removeTelemetryFiles(at: url)
+    }
 }

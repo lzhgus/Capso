@@ -84,14 +84,26 @@ internal enum CursorTelemetryCodec {
     // MARK: - Incremental NDJSON Journal Encode / Replay
 
     /// Encodes a delta batch of cursor events and keystrokes into newline-delimited
-    /// compact JSON records (`["e",ts,x,y,"type"(,"shape")]\n` and `["k",ts,"label",isCmd]\n`)
-    /// suitable for single-`write()` `O_APPEND` flushing.
+    /// compact JSON records preceded by a 0-based exported-count watermark
+    /// (`["w",eventStartIndex,keystrokeStartIndex]\n`, `["e",ts,x,y,"type"(,"shape")]\n`,
+    /// `["k",ts,"label",isCmd]\n`) suitable for single-`write()` `O_APPEND` flushing.
+    /// The watermark makes replay crash-idempotent if compaction commits the base file
+    /// atomically and crashes before removing the `.journal` sidecar.
     static func encodeJournalDelta(
         events: [CursorEvent],
-        keystrokes: [KeystrokeEvent]
+        keystrokes: [KeystrokeEvent],
+        eventStartIndex: Int = 0,
+        keystrokeStartIndex: Int = 0
     ) throws -> [UInt8] {
+        guard !events.isEmpty || !keystrokes.isEmpty else { return [] }
         var out: [UInt8] = []
-        out.reserveCapacity(events.count * 48 + keystrokes.count * 36)
+        out.reserveCapacity(24 + events.count * 48 + keystrokes.count * 36)
+
+        appendLiteral("[\"w\",", to: &out)
+        appendInt64(Int64(max(0, eventStartIndex)), to: &out)
+        out.append(0x2C) // ','
+        appendInt64(Int64(max(0, keystrokeStartIndex)), to: &out)
+        appendLiteral("]\n", to: &out)
 
         for e in events {
             guard e.timestamp.isFinite, e.x.isFinite, e.y.isFinite else {
@@ -184,6 +196,8 @@ internal enum CursorTelemetryCodec {
         var events = base.events
         var keystrokes = base.keystrokes ?? []
         var sawKeystrokes = base.keystrokes != nil
+        var nextEventIndex: Int?
+        var nextKeystrokeIndex: Int?
 
         journalData.withUnsafeBytes { raw in
             guard let basePtr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
@@ -215,9 +229,24 @@ internal enum CursorTelemetryCodec {
                     var parser = FastParser(ptr: basePtr.advanced(by: lineStart), count: lineLength)
                     if let record = parser.parseJournalRecord() {
                         switch record {
+                        case .watermark(let evStart, let ksStart):
+                            nextEventIndex = evStart
+                            nextKeystrokeIndex = ksStart
                         case .event(let e):
+                            if let idx = nextEventIndex {
+                                nextEventIndex = idx &+ 1
+                                if idx < events.count {
+                                    break
+                                }
+                            }
                             events.append(e)
                         case .keystroke(let k):
+                            if let idx = nextKeystrokeIndex {
+                                nextKeystrokeIndex = idx &+ 1
+                                if idx < keystrokes.count {
+                                    break
+                                }
+                            }
                             keystrokes.append(k)
                             sawKeystrokes = true
                         }
@@ -856,8 +885,31 @@ internal enum CursorTelemetryCodec {
         }
 
         enum JournalRecord {
+            case watermark(eventIndex: Int, keystrokeIndex: Int)
             case event(CursorEvent)
             case keystroke(KeystrokeEvent)
+        }
+
+        mutating func parseNonNegativeInt() -> Int? {
+            skipWS()
+            guard pos < count else { return nil }
+            let first = ptr[pos]
+            guard first >= 0x30 && first <= 0x39 else { return nil }
+            if first == 0x30 && pos + 1 < count {
+                let next = ptr[pos + 1]
+                if next >= 0x30 && next <= 0x39 { return nil }
+            }
+            var value = 0
+            while pos < count {
+                let b = ptr[pos]
+                guard b >= 0x30 && b <= 0x39 else { break }
+                let (m, o1) = value.multipliedReportingOverflow(by: 10)
+                let (s, o2) = m.addingReportingOverflow(Int(b &- 0x30))
+                guard !o1 && !o2 else { return nil }
+                value = s
+                pos &+= 1
+            }
+            return value
         }
 
         /// Parses a JSON string including full RFC 8259 escape sequences (used for keystroke labels).
@@ -897,7 +949,16 @@ internal enum CursorTelemetryCodec {
             guard expect(0x5B) else { return nil } // '['
             guard let kind = parseSimpleStringSpan(), kind.length == 1 else { return nil }
             let tag = ptr[kind.start]
-            if tag == 0x65 { // 'e' -> CursorEvent
+            if tag == 0x77 { // 'w' -> watermark [eventStartIndex, keystrokeStartIndex]
+                guard expect(0x2C), let evStart = parseNonNegativeInt(),
+                      expect(0x2C), let ksStart = parseNonNegativeInt(),
+                      expect(0x5D) else {
+                    return nil
+                }
+                skipWS()
+                guard pos == count else { return nil }
+                return .watermark(eventIndex: evStart, keystrokeIndex: ksStart)
+            } else if tag == 0x65 { // 'e' -> CursorEvent
                 guard expect(0x2C), let ts = parseDouble(),
                       expect(0x2C), let x = parseDouble(),
                       expect(0x2C), let y = parseDouble(),

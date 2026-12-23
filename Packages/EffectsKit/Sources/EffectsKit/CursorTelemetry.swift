@@ -169,6 +169,8 @@ public final class CursorTelemetry: @unchecked Sendable {
     private var journalBaseURL: URL?
     private var flushedEventCount = 0
     private var flushedKeystrokeCount = 0
+    private var flushedExportedEventCount = 0
+    private var flushedExportedKeystrokeCount = 0
     private var flushedOrigin: TimeInterval = 0
     private var flushedSkippedShape: CursorShape?
     private var flushedMaxEventTimestamp: TimeInterval = -Double.infinity
@@ -1084,6 +1086,14 @@ public final class CursorTelemetry: @unchecked Sendable {
         URL(fileURLWithPath: url.path + ".journal")
     }
 
+    /// Removes both the canonical `.cursor.json` file at `url` and its associated `.journal`
+    /// sidecar (if present) so incremental journals containing keystroke labels are never orphaned.
+    public static func removeTelemetryFiles(at url: URL) {
+        let fm = FileManager.default
+        try? fm.removeItem(at: url)
+        try? fm.removeItem(at: journalURL(for: url))
+    }
+
     func startIncrementalSave(to url: URL, interval: TimeInterval = incrementalSaveInterval) {
         let timer = DispatchSource.makeTimerSource(queue: saveQueue)
         timer.schedule(deadline: .now(), repeating: interval)
@@ -1129,6 +1139,8 @@ public final class CursorTelemetry: @unchecked Sendable {
                 deltaKeystrokes: [KeystrokeEvent],
                 newEventEnd: Int,
                 newKeystrokeEnd: Int,
+                eventStartIndex: Int,
+                keystrokeStartIndex: Int,
                 pauses: [(start: TimeInterval, end: TimeInterval?)],
                 origin: TimeInterval,
                 initialSkippedShape: CursorShape?
@@ -1160,6 +1172,8 @@ public final class CursorTelemetry: @unchecked Sendable {
                 deltaKeystrokes: deltaKeystrokes,
                 newEventEnd: events.count,
                 newKeystrokeEnd: keystrokes.count,
+                eventStartIndex: flushedExportedEventCount,
+                keystrokeStartIndex: flushedExportedKeystrokeCount,
                 pauses: pauses,
                 origin: origin,
                 initialSkippedShape: flushedSkippedShape
@@ -1189,6 +1203,8 @@ public final class CursorTelemetry: @unchecked Sendable {
                     if origin == snapOrigin && !pausesChanged {
                         flushedEventCount = snapEvents.count
                         flushedKeystrokeCount = snapKeystrokes.count
+                        flushedExportedEventCount = built.data.events.count
+                        flushedExportedKeystrokeCount = built.data.keystrokes?.count ?? 0
                         flushedOrigin = snapOrigin
                         flushedSkippedShape = built.trailingSkippedShape
                         flushedMaxEventTimestamp = built.maxRawEventTimestamp
@@ -1215,6 +1231,8 @@ public final class CursorTelemetry: @unchecked Sendable {
             let deltaKeystrokes,
             let newEventEnd,
             let newKeystrokeEnd,
+            let eventStartIndex,
+            let keystrokeStartIndex,
             let snapPauses,
             let snapOrigin,
             let initialSkippedShape
@@ -1233,7 +1251,9 @@ public final class CursorTelemetry: @unchecked Sendable {
                 if !exportedEvents.isEmpty || !exportedKeystrokes.isEmpty {
                     let bytes = try CursorTelemetryCodec.encodeJournalDelta(
                         events: exportedEvents,
-                        keystrokes: exportedKeystrokes
+                        keystrokes: exportedKeystrokes,
+                        eventStartIndex: eventStartIndex,
+                        keystrokeStartIndex: keystrokeStartIndex
                     )
                     try CursorTelemetryCodec.appendBytes(bytes, to: Self.journalURL(for: url))
                 }
@@ -1242,6 +1262,8 @@ public final class CursorTelemetry: @unchecked Sendable {
                     if journalBaseURL == url && !needsBaseRewrite && origin == snapOrigin && !pausesChanged {
                         flushedEventCount = newEventEnd
                         flushedKeystrokeCount = newKeystrokeEnd
+                        flushedExportedEventCount = eventStartIndex + exportedEvents.count
+                        flushedExportedKeystrokeCount = keystrokeStartIndex + exportedKeystrokes.count
                         flushedSkippedShape = built.trailingSkippedShape
                         if built.maxRawEventTimestamp > flushedMaxEventTimestamp {
                             flushedMaxEventTimestamp = built.maxRawEventTimestamp
@@ -1292,6 +1314,8 @@ public final class CursorTelemetry: @unchecked Sendable {
                 stateLock.withLock {
                     flushedEventCount = events.count
                     flushedKeystrokeCount = keystrokes.count
+                    flushedExportedEventCount = snapshot.events.count
+                    flushedExportedKeystrokeCount = snapshot.keystrokes?.count ?? 0
                     flushedOrigin = origin
                     needsBaseRewrite = false
                     hasWrittenJournalEntries = false

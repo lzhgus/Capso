@@ -312,4 +312,75 @@ struct WindowCaptureCandidateTests {
         #expect(secondResult?.bundleIdentifier == "com.example.NewApp")
         #expect(race.callCount == 2)
     }
+
+    @Test("Non-positive PID in terminate notification invalidates entire cache and owner-mismatch eviction bumps epoch")
+    func nonPositiveTerminatePIDAndOwnerMismatchEpochRace() {
+        let nc = NotificationCenter()
+        final class LookupTracker: @unchecked Sendable {
+            var calls: [pid_t: Int] = [:]
+        }
+        let tracker = LookupTracker()
+        let cache = ContentEnumerator.RunningApplicationMetadataCache(
+            ttl: 5.0,
+            negativeTTL: 2.0,
+            now: { 100.0 },
+            lookup: { pid in
+                tracker.calls[pid, default: 0] += 1
+                return .init(bundleIdentifier: "com.example.App\(pid)", localizedName: "App\(pid)")
+            },
+            notificationCenter: nc
+        )
+
+        _ = cache.metadata(for: 101, observedOwnerName: "App101")
+        _ = cache.metadata(for: 102, observedOwnerName: "App102")
+        #expect(cache.stats.count == 2)
+
+        // Terminated app reporting processIdentifier == -1 (or 0) must call invalidateAll().
+        nc.post(name: NSWorkspace.didTerminateApplicationNotification, object: nil, userInfo: ["pid": NSNumber(value: -1)])
+        #expect(cache.stats.count == 0)
+
+        _ = cache.metadata(for: 101, observedOwnerName: "App101")
+        #expect(cache.stats.count == 1)
+        nc.post(name: NSWorkspace.didTerminateApplicationNotification, object: nil, userInfo: ["pid": NSNumber(value: 0)])
+        #expect(cache.stats.count == 0)
+
+        // Concurrent PID reuse eviction race:
+        // Lookup #1 for OldApp is in flight (captured epoch 0). While it is in flight,
+        // OldApp gets cached (call #2) and then evicted by a NewApp owner-mismatch (call #3),
+        // which bumps invalidationEpoch to 1 and writes NewApp. When lookup #1 returns OldApp,
+        // its stale epoch (0 != 1) must prevent overwriting NewApp!
+        final class OwnerRaceState: @unchecked Sendable {
+            var cache: ContentEnumerator.RunningApplicationMetadataCache?
+            var step = 0
+        }
+        let ownerRace = OwnerRaceState()
+        let ownerRaceCache = ContentEnumerator.RunningApplicationMetadataCache(
+            ttl: 5.0,
+            negativeTTL: 2.0,
+            now: { 300.0 },
+            lookup: { pid in
+                ownerRace.step += 1
+                switch ownerRace.step {
+                case 1:
+                    // Seed OldApp via nested call #2, then trigger owner-mismatch eviction via nested call #3.
+                    _ = ownerRace.cache?.metadata(for: pid, observedOwnerName: "OldApp")
+                    _ = ownerRace.cache?.metadata(for: pid, observedOwnerName: "NewApp")
+                    // Now return stale OldApp from call #1 (captured pre-eviction epoch).
+                    return .init(bundleIdentifier: "com.example.OldApp", localizedName: "OldApp")
+                case 2:
+                    return .init(bundleIdentifier: "com.example.OldApp", localizedName: "OldApp")
+                default:
+                    return .init(bundleIdentifier: "com.example.NewApp", localizedName: "NewApp")
+                }
+            }
+        )
+        ownerRace.cache = ownerRaceCache
+
+        _ = ownerRaceCache.metadata(for: 888, observedOwnerName: "OldApp")
+        #expect(ownerRace.step == 3)
+        // Cache must hold NewApp (NOT stale OldApp) and serve it as a cache hit without another lookup.
+        let cachedAfterRace = ownerRaceCache.metadata(for: 888, observedOwnerName: "NewApp")
+        #expect(cachedAfterRace?.bundleIdentifier == "com.example.NewApp")
+        #expect(ownerRace.step == 3)
+    }
 }

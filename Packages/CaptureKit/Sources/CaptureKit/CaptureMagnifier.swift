@@ -255,6 +255,10 @@ public final class CaptureMagnifierSampler: @unchecked Sendable {
             buffer: CVPixelBuffer,
             transform: ColorTransform
         )
+        case pixelBufferFallback(
+            buffer: CVPixelBuffer,
+            colorSpace: CGColorSpace
+        )
         case cgImageFallback(image: CGImage)
     }
 
@@ -343,7 +347,7 @@ public final class CaptureMagnifierSampler: @unchecked Sendable {
         let h = CVPixelBufferGetHeight(pixelBuffer)
         guard w > 0, h > 0 else { return nil }
 
-        let resolvedSpace: CGColorSpace?
+        let resolvedSpace: CGColorSpace
         if let colorSpace {
             resolvedSpace = colorSpace
         } else if let attachment = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferCGColorSpaceKey, nil),
@@ -353,10 +357,13 @@ public final class CaptureMagnifierSampler: @unchecked Sendable {
             resolvedSpace = Self.sRGBColorSpace
         }
 
-        let transform = Self.colorTransform(for: resolvedSpace) ?? .sRGB
         self.width = w
         self.height = h
-        self.backing = .directPixelBuffer(buffer: pixelBuffer, transform: transform)
+        if let transform = Self.colorTransform(for: resolvedSpace) {
+            self.backing = .directPixelBuffer(buffer: pixelBuffer, transform: transform)
+        } else {
+            self.backing = .pixelBufferFallback(buffer: pixelBuffer, colorSpace: resolvedSpace)
+        }
     }
 
     /// Reads one pixel at top-left coordinate `(x, y)` as sRGB without copying the image.
@@ -387,6 +394,8 @@ public final class CaptureMagnifierSampler: @unchecked Sendable {
                 layout: .bgra(premultiplied: true),
                 transform: transform
             )
+        case .pixelBufferFallback(let buffer, let colorSpace):
+            return samplePixelBufferViaFallback(buffer: buffer, colorSpace: colorSpace, x: x, y: y)
         case .cgImageFallback(let image):
             return sampleViaFallback(image: image, x: x, y: y)
         }
@@ -398,10 +407,60 @@ public final class CaptureMagnifierSampler: @unchecked Sendable {
         samplePixel(x: x, y: y)
     }
 
+    private func samplePixelBufferViaFallback(
+        buffer: CVPixelBuffer,
+        colorSpace: CGColorSpace,
+        x: Int,
+        y: Int
+    ) -> MagnifierPixelSample? {
+        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
+            return nil
+        }
+        let pixelBytes: [UInt8]?
+        if let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) {
+            let bpr = CVPixelBufferGetBytesPerRow(buffer)
+            let offset = y * bpr + x * 4
+            pixelBytes = [base[offset], base[offset + 1], base[offset + 2], base[offset + 3]]
+        } else {
+            pixelBytes = nil
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, .readOnly)
+
+        guard let bytes = pixelBytes,
+              let cfData = CFDataCreate(nil, bytes, 4),
+              let provider = CGDataProvider(data: cfData) else {
+            return nil
+        }
+        let effectiveSpace = colorSpace.numberOfComponents == 3 ? colorSpace : Self.sRGBColorSpace
+        let bitmapInfo = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        )
+        guard let pixelImage = CGImage(
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: 4,
+            space: effectiveSpace,
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ) else {
+            return nil
+        }
+        return drawSinglePixelThroughFallback(pixelImage)
+    }
+
     private func sampleViaFallback(image: CGImage, x: Int, y: Int) -> MagnifierPixelSample? {
         guard let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) else {
             return nil
         }
+        return drawSinglePixelThroughFallback(pixel)
+    }
+
+    private func drawSinglePixelThroughFallback(_ pixel: CGImage) -> MagnifierPixelSample? {
         let rgba: (UInt8, UInt8, UInt8, UInt8)? = fallbackLock.withLock { ctx in
             if ctx == nil {
                 ctx = FallbackContext()
@@ -430,13 +489,21 @@ public final class CaptureMagnifierSampler: @unchecked Sendable {
         let sample: MagnifierPixelSample
         switch layout {
         case .rgba(let premul):
-            sample = premul ? unpremultiply(r: c0, g: c1, b: c2, alpha: c3) : MagnifierPixelSample(r: c0, g: c1, b: c2)
+            sample = premul
+                ? unpremultiply(r: c0, g: c1, b: c2, alpha: c3)
+                : (c3 == 0 ? MagnifierPixelSample(r: 0, g: 0, b: 0) : MagnifierPixelSample(r: c0, g: c1, b: c2))
         case .bgra(let premul):
-            sample = premul ? unpremultiply(r: c2, g: c1, b: c0, alpha: c3) : MagnifierPixelSample(r: c2, g: c1, b: c0)
+            sample = premul
+                ? unpremultiply(r: c2, g: c1, b: c0, alpha: c3)
+                : (c3 == 0 ? MagnifierPixelSample(r: 0, g: 0, b: 0) : MagnifierPixelSample(r: c2, g: c1, b: c0))
         case .argb(let premul):
-            sample = premul ? unpremultiply(r: c1, g: c2, b: c3, alpha: c0) : MagnifierPixelSample(r: c1, g: c2, b: c3)
+            sample = premul
+                ? unpremultiply(r: c1, g: c2, b: c3, alpha: c0)
+                : (c0 == 0 ? MagnifierPixelSample(r: 0, g: 0, b: 0) : MagnifierPixelSample(r: c1, g: c2, b: c3))
         case .abgr(let premul):
-            sample = premul ? unpremultiply(r: c3, g: c2, b: c1, alpha: c0) : MagnifierPixelSample(r: c3, g: c2, b: c1)
+            sample = premul
+                ? unpremultiply(r: c3, g: c2, b: c1, alpha: c0)
+                : (c0 == 0 ? MagnifierPixelSample(r: 0, g: 0, b: 0) : MagnifierPixelSample(r: c3, g: c2, b: c1))
         case .rgbx:
             sample = MagnifierPixelSample(r: c0, g: c1, b: c2)
         case .bgrx:

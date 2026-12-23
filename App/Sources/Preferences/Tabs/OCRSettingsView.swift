@@ -8,6 +8,8 @@ struct TextAndTranslationSettingsView: View {
     @State private var translationLanguages: [(code: String, name: String)] = LanguagePreference.sortedLanguages()
     @State private var providerAPIKey: String = ""
     @State private var apiKeyLoadTask: Task<Void, Never>?
+    @State private var isLoadingAPIKey = false
+    @State private var hasEditedAPIKey = false
     @State private var providerStatusMessage: LocalizedStringKey?
     @State private var isTestingProvider = false
 
@@ -69,7 +71,7 @@ struct TextAndTranslationSettingsView: View {
                     if !viewModel.isOfflineModeActive && viewModel.translationProvider.requiresAPIKey {
                         SettingRow(label: "API Key", sublabel: "Stored in Keychain", showDivider: true) {
                             HStack(spacing: 8) {
-                                SecureField("API Key", text: $providerAPIKey)
+                                SecureField("API Key", text: providerAPIKeyBinding)
                                     .textFieldStyle(.roundedBorder)
                                     .frame(width: 180)
                                     .onSubmit(saveProviderAPIKey)
@@ -78,6 +80,7 @@ struct TextAndTranslationSettingsView: View {
                                 }
                                 .buttonStyle(.borderless)
                                 .help("Save API key")
+                                .disabled(isLoadingAPIKey)
                             }
                         }
                         if viewModel.translationProvider.supportsEndpoint {
@@ -104,7 +107,7 @@ struct TextAndTranslationSettingsView: View {
                                     Label("Test Connection", systemImage: "network")
                                 }
                                 .controlSize(.small)
-                                .disabled(isTestingProvider)
+                                .disabled(isTestingProvider || isLoadingAPIKey)
                             }
                         }
                     }
@@ -143,7 +146,24 @@ struct TextAndTranslationSettingsView: View {
         }
         .onDisappear {
             apiKeyLoadTask?.cancel()
+            apiKeyLoadTask = nil
+            isLoadingAPIKey = false
         }
+    }
+
+    private var providerAPIKeyBinding: Binding<String> {
+        Binding(
+            get: { providerAPIKey },
+            set: { newValue in
+                providerAPIKey = newValue
+                hasEditedAPIKey = true
+                if isLoadingAPIKey {
+                    apiKeyLoadTask?.cancel()
+                    apiKeyLoadTask = nil
+                    isLoadingAPIKey = false
+                }
+            }
+        )
     }
 
     private func loadProviderAPIKey() {
@@ -152,32 +172,44 @@ struct TextAndTranslationSettingsView: View {
         // Clear synchronously before async Keychain read so switching providers
         // never exposes or persists the previous provider's key.
         providerAPIKey = ""
+        hasEditedAPIKey = false
         providerStatusMessage = nil
         guard !viewModel.isOfflineModeActive else {
+            isLoadingAPIKey = false
             return
         }
         let provider = viewModel.translationProvider
         guard provider.requiresAPIKey else {
+            isLoadingAPIKey = false
             return
         }
+        isLoadingAPIKey = true
         apiKeyLoadTask = Task {
             let key = await Task.detached(priority: .userInitiated) {
                 (try? KeychainHelper(service: "com.awesomemacapps.capso.translation")
                     .get(account: provider.rawValue)) ?? ""
             }.value
             guard !Task.isCancelled,
-                  viewModel.translationProvider == provider,
-                  providerAPIKey.isEmpty else { return }
+                  viewModel.translationProvider == provider else { return }
+            isLoadingAPIKey = false
+            guard !hasEditedAPIKey else { return }
             providerAPIKey = key
         }
     }
 
     private func saveProviderAPIKey() {
+        guard !isLoadingAPIKey else { return }
         apiKeyLoadTask?.cancel()
         apiKeyLoadTask = nil
+        let trimmed = providerAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Never overwrite/delete Keychain credentials with an empty string unless the user explicitly edited the field.
+        if trimmed.isEmpty && !hasEditedAPIKey {
+            return
+        }
         do {
             try viewModel.setTranslationAPIKey(providerAPIKey)
-            providerStatusMessage = providerAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            hasEditedAPIKey = false
+            providerStatusMessage = trimmed.isEmpty
                 ? "API key cleared"
                 : "API key saved"
         } catch {
@@ -186,13 +218,23 @@ struct TextAndTranslationSettingsView: View {
     }
 
     private func testProviderConnection() {
+        guard !isLoadingAPIKey else { return }
         apiKeyLoadTask?.cancel()
         apiKeyLoadTask = nil
+        let shouldPersistAPIKey = hasEditedAPIKey
+        let keyToPersist = providerAPIKey
         isTestingProvider = true
         providerStatusMessage = nil
         Task {
             do {
-                try viewModel.setTranslationAPIKey(providerAPIKey)
+                if shouldPersistAPIKey {
+                    try viewModel.setTranslationAPIKey(keyToPersist)
+                    await MainActor.run {
+                        if providerAPIKey == keyToPersist {
+                            hasEditedAPIKey = false
+                        }
+                    }
+                }
                 try await viewModel.testTranslationProviderConnection()
                 await MainActor.run {
                     providerStatusMessage = "Connection works"

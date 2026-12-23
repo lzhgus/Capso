@@ -114,9 +114,19 @@ public enum ContentEnumerator {
                     notificationCenter.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
                         guard let self else { return }
                         if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
-                            self.invalidate(pid: app.processIdentifier)
+                            let pid = app.processIdentifier
+                            if pid > 0 {
+                                self.invalidate(pid: pid)
+                            } else {
+                                self.invalidateAll()
+                            }
                         } else if let pidNumber = note.userInfo?["pid"] as? NSNumber {
-                            self.invalidate(pid: pid_t(pidNumber.int32Value))
+                            let pid = pid_t(pidNumber.int32Value)
+                            if pid > 0 {
+                                self.invalidate(pid: pid)
+                            } else {
+                                self.invalidateAll()
+                            }
                         } else {
                             self.invalidateAll()
                         }
@@ -150,9 +160,11 @@ public enum ContentEnumerator {
                 }
                 // Guard against fast PID reuse before NSWorkspace delivers terminate/launch notifications:
                 // if WindowServer reports a different owner name for this PID (including when a previously
-                // ownerless negative entry now has a real owner name), force an immediate refresh.
+                // ownerless negative entry now has a real owner name), force an immediate refresh and bump
+                // invalidationEpoch so any concurrent in-flight lookup for the old PID cannot write stale data back.
                 if let normalizedOwner, entry.observedOwnerName != normalizedOwner {
                     s.entries.removeValue(forKey: pid)
+                    s.invalidationEpoch &+= 1
                     return (false, nil, s.invalidationEpoch)
                 }
                 s.hits &+= 1

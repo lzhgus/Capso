@@ -4,11 +4,35 @@ import SharedKit
 import ShareKit
 
 struct CloudShareSettingsView: View {
+    private struct CloudShareConfigSnapshot: Equatable {
+        let provider: ShareProvider
+        let urlPrefix: String
+        let bucket: String
+        let accountID: String?
+        let region: String?
+        let endpoint: String?
+        let pathPrefix: String?
+    }
+
     @Bindable var viewModel: PreferencesViewModel
     @State private var showWizard = false
     @State private var testing = false
     @State private var testResult: TestResultAlert?
     @State private var showingAutoUploadConfirmation = false
+    @State private var configGeneration: UInt64 = 0
+    @State private var testRunID: UInt64 = 0
+
+    private var configFingerprint: [String?] {
+        [
+            viewModel.cloudShareProvider,
+            viewModel.cloudShareURLPrefix,
+            viewModel.cloudShareBucket,
+            viewModel.cloudShareAccountID,
+            viewModel.cloudShareRegion,
+            viewModel.cloudShareEndpoint,
+            viewModel.cloudSharePathPrefix,
+        ]
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -27,8 +51,16 @@ struct CloudShareSettingsView: View {
         }
         .sheet(isPresented: $showWizard) {
             CloudShareWizardView(viewModel: viewModel, onComplete: {
+                configGeneration &+= 1
+                testing = false
                 showWizard = false
             })
+        }
+        .onChange(of: configFingerprint) { _, _ in
+            configGeneration &+= 1
+        }
+        .onChange(of: viewModel.isOfflineModeActive) { _, _ in
+            configGeneration &+= 1
         }
         .alert(item: $testResult) { result in
             Alert(
@@ -240,16 +272,41 @@ struct CloudShareSettingsView: View {
             return
         }
 
+        // Freeze the entire configuration and generation BEFORE awaiting Keychain
+        // so concurrent wizard changes or resets cannot mix fields across providers
+        // or surface stale results.
+        let snapshot = CloudShareConfigSnapshot(
+            provider: provider,
+            urlPrefix: urlPrefix,
+            bucket: bucket,
+            accountID: viewModel.cloudShareAccountID,
+            region: viewModel.cloudShareRegion,
+            endpoint: viewModel.cloudShareEndpoint,
+            pathPrefix: viewModel.cloudSharePathPrefix
+        )
+        let capturedGeneration = configGeneration
+        testRunID &+= 1
+        let currentRunID = testRunID
+
         testing = true
         let (accessKey, secretKey): (String, String) = await Task.detached(priority: .userInitiated) {
-            let keychain = KeychainHelper(service: "com.awesomemacapps.capso.share.\(provider.rawValue)")
+            let keychain = KeychainHelper(service: "com.awesomemacapps.capso.share.\(snapshot.provider.rawValue)")
             let access = (try? keychain.get(account: "accessKey")) ?? ""
             let secret = (try? keychain.get(account: "secretKey")) ?? ""
             return (access, secret)
         }.value
 
+        guard configGeneration == capturedGeneration, !viewModel.isOfflineModeActive else {
+            if testRunID == currentRunID {
+                testing = false
+            }
+            return
+        }
+
         guard !accessKey.isEmpty, !secretKey.isEmpty else {
-            testing = false
+            if testRunID == currentRunID {
+                testing = false
+            }
             testResult = TestResultAlert(
                 title: String(localized: "Credentials missing"),
                 message: String(localized: "Couldn't read the Access Key or Secret Access Key from Keychain. Re-run the wizard to re-enter them.")
@@ -257,27 +314,36 @@ struct CloudShareSettingsView: View {
             return
         }
         var fields: [String: String] = [:]
-        if let accountID = viewModel.cloudShareAccountID {
+        if let accountID = snapshot.accountID {
             fields["accountID"] = accountID
         }
-        if let region = viewModel.cloudShareRegion {
+        if let region = snapshot.region {
             fields["region"] = region
         }
-        if let endpoint = viewModel.cloudShareEndpoint {
+        if let endpoint = snapshot.endpoint {
             fields["endpoint"] = endpoint
         }
-        if let pathPrefix = viewModel.cloudSharePathPrefix {
+        if let pathPrefix = snapshot.pathPrefix {
             fields["pathPrefix"] = pathPrefix
         }
         let result = await CloudShareTester.runTest(
-            provider: provider,
-            urlPrefix: urlPrefix,
-            bucket: bucket,
+            provider: snapshot.provider,
+            urlPrefix: snapshot.urlPrefix,
+            bucket: snapshot.bucket,
             fields: fields,
             accessKey: accessKey,
             secretKey: secretKey
         )
-        testing = false
+
+        guard configGeneration == capturedGeneration else {
+            if testRunID == currentRunID {
+                testing = false
+            }
+            return
+        }
+        if testRunID == currentRunID {
+            testing = false
+        }
 
         switch result {
         case .success(let dt):
@@ -294,6 +360,9 @@ struct CloudShareSettingsView: View {
     }
 
     private func resetConfig() {
+        configGeneration &+= 1
+        testing = false
+
         // 1. Clear AppSettings via viewModel for proper @Observable mutations.
         viewModel.cloudShareAutoUploadEnabled = false
         viewModel.cloudShareProvider = nil
