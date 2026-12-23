@@ -16,6 +16,7 @@ import SharedKit
 /// then use `URLSession.upload(fromFile:)` so recordings are not held as one `Data` buffer.
 enum S3CompatibleHTTP {
     static let emptyPayloadHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    static let unsignedPayloadHash = "UNSIGNED-PAYLOAD"
 
     private struct SigningKeyCacheKey: Hashable {
         let dateStamp: String
@@ -94,19 +95,56 @@ enum S3CompatibleHTTP {
         secretAccessKey: String,
         contentType: String,
         session: URLSession = ShareHTTP.defaultSession,
-        networkPolicy: NetworkPolicy = .process
+        networkPolicy: NetworkPolicy = .process,
+        options: S3UploadOptions = .default
     ) async throws {
         try Task.checkCancellation()
         guard !networkPolicy.isOffline else {
             throw ShareError.offline
         }
-        let (payloadHash, contentLength): (String, Int)
+        if options.unsignedPayloadOverHTTPS && target.scheme.lowercased() != "https" {
+            throw ShareError.unknown("UNSIGNED-PAYLOAD is only permitted over HTTPS endpoints")
+        }
+
+        let fileSize: Int
         do {
-            (payloadHash, contentLength) = try sha256File(file)
+            fileSize = try regularFileSize(of: file)
         } catch is CancellationError {
             throw CancellationError()
+        } catch let error as ShareError {
+            throw error
         } catch {
             throw ShareError.unknown("Couldn't read file for upload: \(error.localizedDescription)")
+        }
+
+        if fileSize >= options.multipartThresholdBytes && fileSize > 0 {
+            try await putObjectMultipart(
+                file: file,
+                fileSize: fileSize,
+                target: target,
+                region: region,
+                accessKeyId: accessKeyId,
+                secretAccessKey: secretAccessKey,
+                contentType: contentType,
+                session: session,
+                options: options
+            )
+            return
+        }
+
+        let payloadHash: String
+        let contentLength: Int
+        if options.unsignedPayloadOverHTTPS {
+            payloadHash = unsignedPayloadHash
+            contentLength = fileSize
+        } else {
+            do {
+                (payloadHash, contentLength) = try sha256File(file)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw ShareError.unknown("Couldn't read file for upload: \(error.localizedDescription)")
+            }
         }
 
         try Task.checkCancellation()
@@ -376,6 +414,7 @@ enum S3CompatibleHTTP {
     static func signedRequest(
         method: String,
         target: Target,
+        queryItems: [(name: String, value: String)] = [],
         region: String,
         accessKeyId: String,
         secretAccessKey: String,
@@ -384,7 +423,27 @@ enum S3CompatibleHTTP {
         contentLength: Int?,
         now: Date = Date()
     ) throws -> URLRequest {
-        guard let url = URL(string: target.requestURLString) else {
+        if contentSHA256 == unsignedPayloadHash && target.scheme.lowercased() != "https" {
+            throw ShareError.unknown("UNSIGNED-PAYLOAD is only permitted over HTTPS endpoints")
+        }
+
+        let canonicalQueryString: String
+        let requestURLString: String
+        if queryItems.isEmpty {
+            canonicalQueryString = ""
+            requestURLString = target.requestURLString
+        } else {
+            let encoded = queryItems.map { ($0.name.sharePercentEncoded(), $0.value.sharePercentEncoded()) }
+                .sorted { lhs, rhs in
+                    if lhs.0 != rhs.0 { return lhs.0 < rhs.0 }
+                    return lhs.1 < rhs.1
+                }
+            canonicalQueryString = encoded.map { "\($0.0)=\($0.1)" }.joined(separator: "&")
+            let wireQuery = encoded.map { $0.1.isEmpty ? $0.0 : "\($0.0)=\($0.1)" }.joined(separator: "&")
+            requestURLString = "\(target.requestURLString)?\(wireQuery)"
+        }
+
+        guard let url = URL(string: requestURLString) else {
             throw ShareError.unknown("Invalid S3 endpoint URL")
         }
 
@@ -403,14 +462,16 @@ enum S3CompatibleHTTP {
         feed(method)
         feed("\n")
         feed(target.canonicalURI)
+        feed("\n")
+        feed(canonicalQueryString)
         if let contentType {
             signedHeaders = "content-type;host;x-amz-content-sha256;x-amz-date"
-            feed("\n\ncontent-type:")
+            feed("\ncontent-type:")
             feed(contentType)
             feed("\nhost:")
         } else {
             signedHeaders = "host;x-amz-content-sha256;x-amz-date"
-            feed("\n\nhost:")
+            feed("\nhost:")
         }
         feed(host)
         feed("\nx-amz-content-sha256:")
@@ -461,7 +522,7 @@ enum S3CompatibleHTTP {
         return request
     }
 
-    private static func validate(response: URLResponse, body: Data) throws {
+    static func validate(response: URLResponse, body: Data) throws {
         guard let http = response as? HTTPURLResponse else {
             throw ShareError.network(underlying: "Missing HTTP response")
         }
@@ -517,12 +578,12 @@ enum S3CompatibleHTTP {
         return (ShareSigning.hex(hasher.finalize()), size)
     }
 
-    private static func sha256Hex(_ data: Data) -> String {
+    static func sha256Hex(_ data: Data) -> String {
         if data.isEmpty { return emptyPayloadHash }
         return ShareSigning.hex(SHA256.hash(data: data))
     }
 
-    private static func xmlTag(_ xml: String, _ tag: String) -> String? {
+    static func xmlTag(_ xml: String, _ tag: String) -> String? {
         guard let start = xml.range(of: "<\(tag)>"),
               let end = xml.range(of: "</\(tag)>"),
               start.upperBound <= end.lowerBound else {

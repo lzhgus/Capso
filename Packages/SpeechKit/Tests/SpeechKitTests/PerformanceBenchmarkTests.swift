@@ -2,6 +2,7 @@ import AVFoundation
 import EditorKit
 import Foundation
 import Testing
+import TranslationKit
 @testable import SpeechKit
 
 @Suite("SpeechKit Performance Benchmarks", .serialized)
@@ -291,5 +292,61 @@ struct SpeechKitPerformanceBenchmarkTests {
         #expect(parsed.count == 2)
         #expect(parsed[0].primaryText == "Hello CR")
         #expect(parsed[1].primaryText == "Second CR")
+    }
+
+    @Test("Benchmark BEFORE vs AFTER: SubtitleTranslator sequential vs deduplicated concurrent batching")
+    func benchmarkSubtitleTranslatorBeforeVsAfter() async throws {
+        struct BenchSession: TranslationSessioning {
+            let perBatchDelayNs: UInt64
+            func translate(_ sources: [String], from: String?, to target: String) async throws -> TranslationSessionResult {
+                try await Task.sleep(nanoseconds: perBatchDelayNs)
+                return TranslationSessionResult(
+                    translations: sources.map { "[\(target)] \($0)" },
+                    detectedSource: "en"
+                )
+            }
+            func status(from: String, to: String) async -> LanguagePairStatus { .installed }
+        }
+
+        // 360 cues (~15 min video): ~50% repeated conversational phrases, 50% unique lines.
+        let repeatedPhrases = [
+            "Okay.", "Thank you.", "[Music]", "Right.", "Yeah.",
+            "Got it.", "Let's go.", "Sounds good.", "One second.", "Thanks!",
+        ]
+        var cues: [SubtitleCue] = []
+        cues.reserveCapacity(360)
+        for i in 0..<360 {
+            let text = (i % 2 == 0)
+                ? repeatedPhrases[(i / 2) % repeatedPhrases.count]
+                : "Unique narrated subtitle cue number \(i) explaining the workflow."
+            cues.append(SubtitleCue(startTime: Double(i) * 2.5, endTime: Double(i) * 2.5 + 2.0, primaryText: text))
+        }
+
+        let session = BenchSession(perBatchDelayNs: 15_000_000) // 15 ms per batch call
+        let translator = SubtitleTranslator(session: session, batchSize: 30)
+        let clock = ContinuousClock()
+
+        let tBefore = clock.now
+        let beforeRes = try await translator.translate(
+            cues: cues,
+            from: "en",
+            to: "zh-Hans"
+        )
+        let beforeElapsed = clock.now - tBefore
+        let beforeMs = Double(beforeElapsed.components.seconds) * 1000.0 + Double(beforeElapsed.components.attoseconds) / 1e15
+
+        let tAfter = clock.now
+        let afterRes = try await translator.translate(
+            cues: cues,
+            from: "en",
+            to: "zh-Hans",
+            options: .highThroughput
+        )
+        let afterElapsed = clock.now - tAfter
+        let afterMs = Double(afterElapsed.components.seconds) * 1000.0 + Double(afterElapsed.components.attoseconds) / 1e15
+        let speedup = beforeMs / max(afterMs, 1e-6)
+
+        print(String(format: "[BENCH][SpeechKit] SubtitleTranslator(360 cues, 15ms/batch) BEFORE seq: %.2f ms | AFTER dedup+concurrent(4): %.2f ms | speedup: %.2fx", beforeMs, afterMs, speedup))
+        #expect(afterRes == beforeRes)
     }
 }

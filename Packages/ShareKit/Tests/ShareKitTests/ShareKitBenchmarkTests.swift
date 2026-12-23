@@ -129,4 +129,143 @@ struct ShareKitBenchmarkTests {
         =======================================
         """)
     }
+
+    @Test("Benchmark BEFORE vs AFTER: S3 32 MiB multipart parallel upload & zero pre-hash UNSIGNED-PAYLOAD")
+    func benchmarkMultipartAndUnsignedPayload() async throws {
+        // Create a 32 MiB recording fixture.
+        let fileSize = 32 * 1024 * 1024
+        let tmpFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-bench-mp-32mb-\(UUID().uuidString).bin")
+        let chunk = Data(repeating: 0x3C, count: 1024 * 1024)
+        FileManager.default.createFile(atPath: tmpFile.path, contents: nil)
+        let fh = try FileHandle(forWritingTo: tmpFile)
+        for _ in 0..<32 { try fh.write(contentsOf: chunk) }
+        try fh.close()
+        defer { try? FileManager.default.removeItem(at: tmpFile) }
+
+        // 1. Pre-upload signing preparation on 32 MiB HTTPS file:
+        //    BEFORE: full-file sha256File + signedPutRequest
+        //    AFTER:  regularFileSize + UNSIGNED-PAYLOAD signedPutRequest (HTTPS)
+        let httpsTarget = S3CompatibleHTTP.amazonS3Target(
+            bucket: "capso-media",
+            objectKey: "recordings/demo-32mb.mp4",
+            region: "us-west-2",
+            endpoint: nil
+        )
+        let fixedDate = Date(timeIntervalSince1970: 1_785_412_800)
+
+        let beforePreHashUS = try Self.measureMedianMicroseconds(warmup: 1, iterations: 7) {
+            let (hash, size) = try S3CompatibleHTTP.sha256File(tmpFile)
+            let req = try S3CompatibleHTTP.signedPutRequest(
+                target: httpsTarget,
+                region: "us-west-2",
+                accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+                secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+                payloadHash: hash,
+                contentLength: size,
+                contentType: "video/mp4",
+                now: fixedDate
+            )
+            Self.blackBox(req)
+        }
+
+        let afterUnsignedUS = try Self.measureMedianMicroseconds(warmup: 2, iterations: 15) {
+            let size = try S3CompatibleHTTP.regularFileSize(of: tmpFile)
+            let req = try S3CompatibleHTTP.signedPutRequest(
+                target: httpsTarget,
+                region: "us-west-2",
+                accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+                secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+                payloadHash: S3CompatibleHTTP.unsignedPayloadHash,
+                contentLength: size,
+                contentType: "video/mp4",
+                now: fixedDate
+            )
+            Self.blackBox(req)
+        }
+        let preHashSpeedup = beforePreHashUS / max(afterUnsignedUS, 0.001)
+        print(String(format: "[BENCH][ShareKit] 32 MiB HTTPS pre-upload prep BEFORE (sha256File): %.1f µs | AFTER (UNSIGNED-PAYLOAD): %.1f µs | speedup: %.1fx", beforePreHashUS, afterUnsignedUS, preHashSpeedup))
+
+        // 2. End-to-end 32 MiB loopback upload: Single PUT vs 4-stream Multipart (8 MiB parts)
+        let server = try await MockS3LoopbackServer()
+        defer { server.stop() }
+        let session = ShareHTTP.makeSession()
+        defer { session.invalidateAndCancel() }
+        let target = S3CompatibleHTTP.amazonS3Target(
+            bucket: "capso",
+            objectKey: "recordings/demo-32mb.mp4",
+            region: "us-east-1",
+            endpoint: "http://127.0.0.1:\(server.port)"
+        )
+
+        let singlePutOptions = S3UploadOptions(
+            multipartThresholdBytes: 64 * 1024 * 1024,
+            multipartPartSizeBytes: 8 * 1024 * 1024,
+            maxConcurrentPartUploads: 1,
+            unsignedPayloadOverHTTPS: false
+        )
+        let multipartOptions = S3UploadOptions(
+            multipartThresholdBytes: 16 * 1024 * 1024,
+            multipartPartSizeBytes: 8 * 1024 * 1024,
+            maxConcurrentPartUploads: 4,
+            unsignedPayloadOverHTTPS: false
+        )
+
+        // Warmup
+        try await S3CompatibleHTTP.putObject(
+            file: tmpFile,
+            target: target,
+            region: "us-east-1",
+            accessKeyId: "AKID",
+            secretAccessKey: "SECRET",
+            contentType: "video/mp4",
+            session: session,
+            options: singlePutOptions
+        )
+
+        let clock = ContinuousClock()
+        let runs = 3
+        var singleSamplesMs: [Double] = []
+        var multipartSamplesMs: [Double] = []
+
+        for _ in 0..<runs {
+            let t0 = clock.now
+            try await S3CompatibleHTTP.putObject(
+                file: tmpFile,
+                target: target,
+                region: "us-east-1",
+                accessKeyId: "AKID",
+                secretAccessKey: "SECRET",
+                contentType: "video/mp4",
+                session: session,
+                options: singlePutOptions
+            )
+            let d0 = clock.now - t0
+            singleSamplesMs.append(Double(d0.components.seconds) * 1000.0 + Double(d0.components.attoseconds) / 1e15)
+
+            let t1 = clock.now
+            try await S3CompatibleHTTP.putObject(
+                file: tmpFile,
+                target: target,
+                region: "us-east-1",
+                accessKeyId: "AKID",
+                secretAccessKey: "SECRET",
+                contentType: "video/mp4",
+                session: session,
+                options: multipartOptions
+            )
+            let d1 = clock.now - t1
+            multipartSamplesMs.append(Double(d1.components.seconds) * 1000.0 + Double(d1.components.attoseconds) / 1e15)
+        }
+
+        singleSamplesMs.sort()
+        multipartSamplesMs.sort()
+        let singleMedMs = singleSamplesMs[runs / 2]
+        let mpMedMs = multipartSamplesMs[runs / 2]
+        let singleMiBs = 32.0 / (singleMedMs / 1000.0)
+        let mpMiBs = 32.0 / (mpMedMs / 1000.0)
+        print(String(format: "[BENCH][ShareKit] 32 MiB loopback upload BEFORE (single PUT): %.2f ms (%.1f MiB/s) | AFTER (4-part parallel multipart): %.2f ms (%.1f MiB/s) | speedup: %.2fx", singleMedMs, singleMiBs, mpMedMs, mpMiBs, singleMedMs / max(mpMedMs, 1e-6)))
+        #expect(server.snapshot.completedObject?.count == fileSize)
+        #expect(server.snapshot.sha256Mismatches == 0)
+    }
 }

@@ -15,7 +15,7 @@ public struct TranslationProviderConfiguration: Sendable {
     }
 }
 
-public struct ProviderTranslationResult: Sendable {
+public struct ProviderTranslationResult: Sendable, Equatable {
     public let text: String
     public let detectedSource: String?
 
@@ -496,12 +496,29 @@ public enum ProviderTranslationService {
         return URLSession(configuration: configuration)
     }()
 
+    /// Computes the canonical cache key `(provider, resolvedModel, targetLanguage, normalizedTextHash)`
+    /// for use with ``TranslationResponseCache``.
+    public static func cacheKey(
+        text: String,
+        target: String,
+        provider: TranslationProviderKind,
+        config: TranslationProviderConfiguration
+    ) -> TranslationCacheKey {
+        TranslationCacheKey(
+            provider: provider,
+            model: resolvedModel(provider: provider, config: config),
+            targetLanguage: target,
+            text: text
+        )
+    }
+
     public static func translationUpdates(
         text: String,
         target: String,
         provider: TranslationProviderKind,
         config: TranslationProviderConfiguration,
-        networkPolicy: NetworkPolicy = .process
+        networkPolicy: NetworkPolicy = .process,
+        cache: TranslationResponseCache? = nil
     ) -> AsyncThrowingStream<ProviderTranslationResult, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -509,13 +526,22 @@ public enum ProviderTranslationService {
                     guard !networkPolicy.isOffline else {
                         throw ProviderTranslationError.offline
                     }
+                    let key = cache.map { _ in
+                        cacheKey(text: text, target: target, provider: provider, config: config)
+                    }
+                    if let cache, let key, let cached = cache.get(key) {
+                        continuation.yield(cached)
+                        continuation.finish()
+                        return
+                    }
                     guard provider.supportsStreaming else {
                         continuation.yield(try await translate(
                             text: text,
                             target: target,
                             provider: provider,
                             config: config,
-                            networkPolicy: networkPolicy
+                            networkPolicy: networkPolicy,
+                            cache: cache
                         ))
                         continuation.finish()
                         return
@@ -549,13 +575,18 @@ public enum ProviderTranslationService {
                     }
 
                     let finalText = accumulator.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let finalResult = ProviderTranslationResult(
+                        text: finalText,
+                        detectedSource: detectedSource
+                    )
                     let rawCount = accumulator.text.utf8.count
-                    if !finalText.isEmpty,
-                       rawCount != lastPublishedUTF8Count || finalText.utf8.count != rawCount {
-                        continuation.yield(ProviderTranslationResult(
-                            text: finalText,
-                            detectedSource: detectedSource
-                        ))
+                    if !finalText.isEmpty {
+                        if let cache, let key {
+                            cache.set(finalResult, for: key)
+                        }
+                        if rawCount != lastPublishedUTF8Count || finalText.utf8.count != rawCount {
+                            continuation.yield(finalResult)
+                        }
                     }
                     continuation.finish()
                 } catch {
@@ -571,11 +602,164 @@ public enum ProviderTranslationService {
         target: String,
         provider: TranslationProviderKind,
         config: TranslationProviderConfiguration,
-        networkPolicy: NetworkPolicy = .process
+        networkPolicy: NetworkPolicy = .process,
+        cache: TranslationResponseCache? = nil
     ) async throws -> ProviderTranslationResult {
         guard !networkPolicy.isOffline else {
             throw ProviderTranslationError.offline
         }
+        let key: TranslationCacheKey?
+        if let cache {
+            let computed = cacheKey(text: text, target: target, provider: provider, config: config)
+            if let cached = cache.get(computed) {
+                return cached
+            }
+            key = computed
+        } else {
+            key = nil
+        }
+
+        let result = try await translateUncached(
+            text: text,
+            target: target,
+            provider: provider,
+            config: config
+        )
+        if let cache, let key {
+            cache.set(result, for: key)
+        }
+        return result
+    }
+
+    /// Translates multiple text regions in input order, coalescing identical normalized strings
+    /// into a single provider call, reusing opt-in LRU cache hits, and executing unique misses
+    /// with bounded concurrency.
+    public static func translateBatch(
+        _ texts: [String],
+        target: String,
+        provider: TranslationProviderKind,
+        config: TranslationProviderConfiguration,
+        maxConcurrency: Int = 4,
+        cache: TranslationResponseCache? = nil,
+        networkPolicy: NetworkPolicy = .process
+    ) async throws -> [ProviderTranslationResult] {
+        guard !networkPolicy.isOffline else {
+            throw ProviderTranslationError.offline
+        }
+        guard !texts.isEmpty else { return [] }
+
+        let model = resolvedModel(provider: provider, config: config)
+        let concurrency = max(1, maxConcurrency)
+
+        struct UniqueWork: Sendable {
+            let key: TranslationCacheKey
+            let text: String
+            var indices: [Int]
+        }
+
+        var results = [ProviderTranslationResult?](repeating: nil, count: texts.count)
+        var uniqueWork: [UniqueWork] = []
+        var workIndexByKey: [TranslationCacheKey: Int] = [:]
+        uniqueWork.reserveCapacity(texts.count)
+        workIndexByKey.reserveCapacity(texts.count)
+
+        for idx in texts.indices {
+            let text = texts[idx]
+            let key = TranslationCacheKey(
+                provider: provider,
+                model: model,
+                targetLanguage: target,
+                text: text
+            )
+            if let cache, let cached = cache.get(key) {
+                results[idx] = cached
+                continue
+            }
+            if let workIdx = workIndexByKey[key] {
+                uniqueWork[workIdx].indices.append(idx)
+            } else {
+                workIndexByKey[key] = uniqueWork.count
+                uniqueWork.append(UniqueWork(key: key, text: text, indices: [idx]))
+            }
+        }
+
+        if !uniqueWork.isEmpty {
+            if concurrency == 1 || uniqueWork.count == 1 {
+                for work in uniqueWork {
+                    try Task.checkCancellation()
+                    let translated = try await translateUncached(
+                        text: work.text,
+                        target: target,
+                        provider: provider,
+                        config: config
+                    )
+                    cache?.set(translated, for: work.key)
+                    for idx in work.indices {
+                        results[idx] = translated
+                    }
+                }
+            } else {
+                let frozenWork = uniqueWork
+                try await withThrowingTaskGroup(of: (Int, ProviderTranslationResult).self) { group in
+                    var nextSubmit = 0
+                    let initialWindow = min(concurrency, frozenWork.count)
+                    while nextSubmit < initialWindow {
+                        let workIdx = nextSubmit
+                        let workText = frozenWork[workIdx].text
+                        nextSubmit += 1
+                        group.addTask {
+                            try Task.checkCancellation()
+                            let translated = try await translateUncached(
+                                text: workText,
+                                target: target,
+                                provider: provider,
+                                config: config
+                            )
+                            return (workIdx, translated)
+                        }
+                    }
+
+                    do {
+                        for try await (workIdx, translated) in group {
+                            let work = frozenWork[workIdx]
+                            cache?.set(translated, for: work.key)
+                            for idx in work.indices {
+                                results[idx] = translated
+                            }
+                            if nextSubmit < frozenWork.count {
+                                try Task.checkCancellation()
+                                let submitIdx = nextSubmit
+                                let submitText = frozenWork[submitIdx].text
+                                nextSubmit += 1
+                                group.addTask {
+                                    try Task.checkCancellation()
+                                    let nextTranslated = try await translateUncached(
+                                        text: submitText,
+                                        target: target,
+                                        provider: provider,
+                                        config: config
+                                    )
+                                    return (submitIdx, nextTranslated)
+                                }
+                            }
+                        }
+                    } catch {
+                        group.cancelAll()
+                        throw error
+                    }
+                }
+            }
+        }
+
+        return results.map { $0 ?? ProviderTranslationResult(text: "", detectedSource: nil) }
+    }
+
+    private static func translateUncached(
+        text: String,
+        target: String,
+        provider: TranslationProviderKind,
+        config: TranslationProviderConfiguration
+    ) async throws -> ProviderTranslationResult {
         let request = try makeRequest(text: text, target: target, provider: provider, config: config)
         let (data, response) = try await loadBoundedResponse(for: request)
         guard let http = response as? HTTPURLResponse else {

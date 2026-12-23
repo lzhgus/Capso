@@ -8,13 +8,15 @@ public actor S3Destination: ShareDestination {
     private let secretKey: String
     private let session: URLSession
     private let networkPolicy: NetworkPolicy
+    private let uploadOptions: S3UploadOptions
 
     public init(
         config: ShareConfig,
         accessKey: String,
         secretKey: String,
         session: URLSession? = nil,
-        networkPolicy: NetworkPolicy = .process
+        networkPolicy: NetworkPolicy = .process,
+        uploadOptions: S3UploadOptions = .default
     ) {
         self.config = config
         self.parsedEndpoint = config.endpoint.flatMap { S3CompatibleHTTP.parseEndpoint($0) }
@@ -22,6 +24,7 @@ public actor S3Destination: ShareDestination {
         self.secretKey = secretKey
         self.session = session ?? ShareHTTP.defaultSession
         self.networkPolicy = networkPolicy
+        self.uploadOptions = uploadOptions
     }
 
     public nonisolated func publicURL(for key: String) -> URL {
@@ -44,7 +47,8 @@ public actor S3Destination: ShareDestination {
             secretAccessKey: secretKey,
             contentType: contentType,
             session: session,
-            networkPolicy: networkPolicy
+            networkPolicy: networkPolicy,
+            options: uploadOptions
         )
         return config.publicURL(forObjectKey: objectKey)
     }
