@@ -214,9 +214,12 @@ enum SinglePassMP4Pipeline {
             ?? (timeline.hasSpeedChanges ? video.steadyFPS : video.fps)
 
         // Direct decoupled Metal + NV12 + CVPixelBufferPool fast path for composited MP4 exports
-        // (falls back automatically to AVMutableVideoComposition for rotated/non-Metal clips).
+        // (falls back automatically to AVMutableVideoComposition for rotated/retimed/non-Metal clips).
         if let effects,
-           DirectMetalCompositedExporter.canUseDirectPipeline(preferredTransform: video.preferredTransform) {
+           DirectMetalCompositedExporter.canUseDirectPipeline(
+               videoTrack: videoTrack,
+               preferredTransform: video.preferredTransform
+           ) {
             let normGain: Float? = normalizeAudio
                 ? try await normalizationGain(
                     for: workingAsset,

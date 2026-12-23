@@ -15,14 +15,16 @@ import SharedKit
 ///
 /// Replaces synchronous `AVMutableVideoComposition(applyingCIFiltersWithHandler:)` + 32BGRA
 /// `AVAssetReaderVideoCompositionOutput` staging on eligible single-video compositions with:
-/// - Native `NV12` (`420YpCbCr8BiPlanarVideoRange`) hardware decode via `AVAssetReaderTrackOutput`.
-///   - In 1:1 source-cadence mode (`!fixedFrameRate`), `alwaysCopiesSampleData = false` is used
-///     safely because every decoded `CMSampleBuffer` is rendered immediately into an independent
-///     output `CVPixelBufferPool` surface and released inside `autoreleasepool` before the next
-///     decode or writer handoff — zero decoder pool starvation.
-///   - In fixed-frame-rate / retimed / timed-overlay mode (`fixedFrameRate`), a 2-sample lookahead
-///     sampler is needed, so `alwaysCopiesSampleData = true` guarantees zero pool starvation even
-///     on short clips with 2-buffer hardware decoder pools.
+/// - Native `NV12` (`420YpCbCr8BiPlanarVideoRange`) hardware decode via `AVAssetReaderTrackOutput`
+///   with `alwaysCopiesSampleData = false`:
+///   - In 1:1 source-cadence mode (`!fixedFrameRate`), every decoded `CMSampleBuffer` is rendered
+///     immediately into an independent output `CVPixelBufferPool` surface and released inside
+///     `autoreleasepool` before the next decode or writer handoff.
+///   - In fixed-frame-rate / retimed / timed-overlay mode (`fixedFrameRate`), `NV12FrameSampler`
+///     clones each decoded `CVPixelBuffer` into its own independent `CVPixelBufferPool` inside
+///     `autoreleasepool` and immediately releases the decoder-vended `CMSampleBuffer`, guaranteeing
+///     zero VideoToolbox / `FigVideoMediaConverter` decoder buffers are ever retained across
+///     `copyNextSampleBuffer()` calls.
 /// - Metal GPU compositing (`CIContext.render(to:bounds:colorSpace:)`) into
 ///   `AVAssetWriterInputPixelBufferAdaptor.pixelBufferPool` (MP4) or directly into
 ///   `StreamingGIFWriter`'s BGRA8 ring buffer (GIF).
@@ -43,11 +45,29 @@ enum DirectMetalCompositedExporter {
     }
 
     /// Returns `true` when the direct Metal + `NV12` pipeline can safely execute for this video track.
-    /// Non-identity transforms (rotated/mirrored clips) or headless/no-Metal environments fall back
-    /// automatically to the existing `AVMutableVideoComposition` pipeline.
-    static func canUseDirectPipeline(preferredTransform: CGAffineTransform) -> Bool {
+    /// Non-identity transforms (rotated/mirrored clips), time-scaled `AVCompositionTrack`s
+    /// (`scaleTimeRange` speed ramps / freeze frames, where macOS MediaToolbox `videomediaconverter`
+    /// can stall on `AVAssetReaderTrackOutput`), or non-Metal environments fall back automatically
+    /// to the existing `AVMutableVideoComposition` pipeline.
+    static func canUseDirectPipeline(
+        videoTrack: AVAssetTrack? = nil,
+        preferredTransform: CGAffineTransform
+    ) -> Bool {
         guard MTLCreateSystemDefaultDevice() != nil else { return false }
-        return isIdentityTransform(preferredTransform)
+        guard isIdentityTransform(preferredTransform) else { return false }
+        if let compTrack = videoTrack as? AVCompositionTrack {
+            let hasScaledSegment = compTrack.segments.contains { segment in
+                guard !segment.isEmpty else { return false }
+                let srcDur = segment.timeMapping.source.duration.seconds
+                let dstDur = segment.timeMapping.target.duration.seconds
+                guard srcDur.isFinite, dstDur.isFinite, srcDur > 0, dstDur > 0 else { return true }
+                return abs(srcDur - dstDur) > 1e-3
+            }
+            if hasScaledSegment {
+                return false
+            }
+        }
+        return true
     }
 
     private static func isIdentityTransform(_ transform: CGAffineTransform) -> Bool {
@@ -95,18 +115,21 @@ enum DirectMetalCompositedExporter {
         writer.shouldOptimizeForNetworkUse = true
 
         // Native NV12 hardware decode (2.67x less memory bandwidth than 32BGRA staging).
-        // In 1:1 mode (`!fixedFrameRate`), `alwaysCopiesSampleData = false` is 100% safe because
-        // we hold at most 1 decoded CMSampleBuffer inside `autoreleasepool`, render immediately into
-        // our separate `CVPixelBufferPool`, and release the decoded buffer before the next decode or
-        // writer handoff. In `fixedFrameRate` mode, `NV12FrameSampler` retains a 2-frame lookahead
-        // window, so `alwaysCopiesSampleData = true` prevents starving small 2-buffer VT pools.
+        // `alwaysCopiesSampleData = false` is 100% safe in BOTH modes because:
+        // - In 1:1 mode (`!fixedFrameRate`), we hold at most 1 decoded CMSampleBuffer inside
+        //   `autoreleasepool`, render immediately into our independent output `CVPixelBufferPool`,
+        //   and release the decoded sample BEFORE the next decode or writer handoff.
+        // - In `fixedFrameRate` mode, `NV12FrameSampler` clones every decoded frame into its own
+        //   independent owned `CVPixelBufferPool` inside `autoreleasepool` and releases the
+        //   decoder-vended `CMSampleBuffer` BEFORE returning — holding ZERO decoder pool buffers
+        //   across `copyNextSampleBuffer()` calls.
         let videoOutput = AVAssetReaderTrackOutput(
             track: videoTrack,
             outputSettings: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             ]
         )
-        videoOutput.alwaysCopiesSampleData = fixedFrameRate
+        videoOutput.alwaysCopiesSampleData = false
         guard videoReader.canAdd(videoOutput) else {
             throw ExportError.exportSessionFailed("Could not add NV12 video track output.")
         }
@@ -454,9 +477,10 @@ enum DirectMetalCompositedExporter {
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             ]
         )
-        // Independent frame timing retains 2 lookahead samples in NV12FrameSampler;
-        // 1:1 cadence releases every decoded sample immediately inside autoreleasepool.
-        videoOutput.alwaysCopiesSampleData = useIndependentFrameTiming
+        // Safe in both modes: 1:1 cadence releases each decoded CMSampleBuffer inside
+        // `autoreleasepool`, and `NV12FrameSampler` clones decoded pixels into its own
+        // independent `CVPixelBufferPool` before returning (0 decoder buffers ever held across reads).
+        videoOutput.alwaysCopiesSampleData = false
         guard reader.canAdd(videoOutput) else {
             throw ExportError.frameExtractionFailed
         }
@@ -524,7 +548,10 @@ enum DirectMetalCompositedExporter {
 
                         let prevPTS = max(0, pts - frameDurationSec)
                         autoreleasepool {
-                            let srcCI = CIImage(cvPixelBuffer: sampled.pixelBuffer)
+                            let srcCI = Self.makeSourceCIImage(
+                                from: sampled.pixelBuffer,
+                                hasExplicitColorPrimaries: hasExplicitColorPrimaries
+                            )
                             let finalCI = composeFrame(srcCI, pts + startOffset, prevPTS + startOffset)
                             ctx.render(
                                 finalCI,
@@ -711,17 +738,29 @@ enum DirectMetalCompositedExporter {
         )
     }
 
-    /// Monotonic frame sampler over an `AVAssetReaderTrackOutput` holding at most 2 decoded
-    /// `CMSampleBuffer`s (`current` + `next`) for fixed-rate / speed-ramped / timed-overlay resampling.
+    /// Monotonic frame sampler over an `AVAssetReaderTrackOutput` that clones every decoded
+    /// `CVPixelBuffer` into its own independent `CVPixelBufferPool` inside `autoreleasepool`
+    /// and releases the decoder-vended `CMSampleBuffer` immediately before returning.
+    ///
+    /// Guarantees **zero** VideoToolbox / `FigVideoMediaConverter` decoder buffers are ever
+    /// retained across `copyNextSampleBuffer()` calls, preventing decoder pool starvation on
+    /// multi-segment / `scaleTimeRange` `AVMutableComposition`s under concurrent load.
     private struct NV12FrameSampler {
         struct Sample {
             let pts: Double
-            let sampleBuffer: CMSampleBuffer
             let pixelBuffer: CVPixelBuffer
+        }
+
+        private struct PoolSpec: Equatable {
+            let width: Int
+            let height: Int
+            let pixelFormat: OSType
         }
 
         private let output: AVAssetReaderOutput
         private let startOffset: Double
+        private var ownedPool: CVPixelBufferPool?
+        private var ownedPoolSpec: PoolSpec?
         private var current: Sample?
         private var next: Sample?
         private var exhausted = false
@@ -729,7 +768,7 @@ enum DirectMetalCompositedExporter {
         init(output: AVAssetReaderOutput, startOffset: Double = 0) {
             self.output = output
             self.startOffset = startOffset
-            self.next = Self.readNext(from: output, startOffset: startOffset)
+            self.next = readNext()
             if self.next == nil { self.exhausted = true }
         }
 
@@ -738,17 +777,15 @@ enum DirectMetalCompositedExporter {
                 guard let first = next else { return nil }
                 current = first
                 next = nil
-                next = Self.readNext(from: output, startOffset: startOffset)
+                next = readNext()
                 if next == nil { exhausted = true }
             }
 
             while !exhausted, let upcoming = next, upcoming.pts <= outputTime + 1e-4 {
-                autoreleasepool {
-                    current = upcoming
-                    next = nil
-                    next = Self.readNext(from: output, startOffset: startOffset)
-                    if next == nil { exhausted = true }
-                }
+                current = upcoming
+                next = nil
+                next = readNext()
+                if next == nil { exhausted = true }
             }
             return current
         }
@@ -756,10 +793,12 @@ enum DirectMetalCompositedExporter {
         mutating func releaseAll() {
             current = nil
             next = nil
+            ownedPool = nil
+            ownedPoolSpec = nil
             exhausted = true
         }
 
-        private static func readNext(from output: AVAssetReaderOutput, startOffset: Double) -> Sample? {
+        private mutating func readNext() -> Sample? {
             while true {
                 enum Step {
                     case found(Sample)
@@ -768,10 +807,11 @@ enum DirectMetalCompositedExporter {
                 }
                 let step: Step = autoreleasepool {
                     guard let sb = output.copyNextSampleBuffer() else { return .end }
-                    guard let pb = CMSampleBufferGetImageBuffer(sb) else { return .skip }
+                    guard let srcPB = CMSampleBufferGetImageBuffer(sb) else { return .skip }
                     let raw = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb))
                     let pts = raw.isFinite ? max(0, raw - startOffset) : 0
-                    return .found(Sample(pts: pts, sampleBuffer: sb, pixelBuffer: pb))
+                    guard let ownedPB = clonePixelBuffer(srcPB) else { return .skip }
+                    return .found(Sample(pts: pts, pixelBuffer: ownedPB))
                 }
                 switch step {
                 case .found(let s): return s
@@ -779,6 +819,121 @@ enum DirectMetalCompositedExporter {
                 case .end: return nil
                 }
             }
+        }
+
+        private mutating func clonePixelBuffer(_ src: CVPixelBuffer) -> CVPixelBuffer? {
+            let width = CVPixelBufferGetWidth(src)
+            let height = CVPixelBufferGetHeight(src)
+            let format = CVPixelBufferGetPixelFormatType(src)
+            guard width > 0, height > 0 else { return nil }
+
+            let spec = PoolSpec(width: width, height: height, pixelFormat: format)
+            if ownedPool == nil || ownedPoolSpec != spec {
+                var newPool: CVPixelBufferPool?
+                let poolAttrs: [String: Any] = [
+                    kCVPixelBufferPoolMinimumBufferCountKey as String: 3,
+                ]
+                let pixelAttrs: [String: Any] = [
+                    kCVPixelBufferPixelFormatTypeKey as String: format,
+                    kCVPixelBufferWidthKey as String: width,
+                    kCVPixelBufferHeightKey as String: height,
+                    kCVPixelBufferMetalCompatibilityKey as String: true,
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+                ]
+                if CVPixelBufferPoolCreate(
+                    kCFAllocatorDefault,
+                    poolAttrs as CFDictionary,
+                    pixelAttrs as CFDictionary,
+                    &newPool
+                ) == kCVReturnSuccess {
+                    ownedPool = newPool
+                    ownedPoolSpec = spec
+                } else {
+                    ownedPool = nil
+                    ownedPoolSpec = nil
+                }
+            }
+
+            var dstOpt: CVPixelBuffer?
+            if let pool = ownedPool {
+                CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &dstOpt)
+            }
+            if dstOpt == nil {
+                let pixelAttrs: [String: Any] = [
+                    kCVPixelBufferPixelFormatTypeKey as String: format,
+                    kCVPixelBufferWidthKey as String: width,
+                    kCVPixelBufferHeightKey as String: height,
+                    kCVPixelBufferMetalCompatibilityKey as String: true,
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+                ]
+                CVPixelBufferCreate(
+                    kCFAllocatorDefault,
+                    width,
+                    height,
+                    format,
+                    pixelAttrs as CFDictionary,
+                    &dstOpt
+                )
+            }
+            guard let dst = dstOpt else { return nil }
+
+            guard CVPixelBufferLockBaseAddress(src, .readOnly) == kCVReturnSuccess else { return nil }
+            defer { CVPixelBufferUnlockBaseAddress(src, .readOnly) }
+            guard CVPixelBufferLockBaseAddress(dst, []) == kCVReturnSuccess else { return nil }
+            defer { CVPixelBufferUnlockBaseAddress(dst, []) }
+
+            if CVPixelBufferIsPlanar(src) {
+                let planeCount = CVPixelBufferGetPlaneCount(src)
+                guard planeCount == CVPixelBufferGetPlaneCount(dst) else { return nil }
+                for plane in 0..<planeCount {
+                    guard let srcBase = CVPixelBufferGetBaseAddressOfPlane(src, plane),
+                          let dstBase = CVPixelBufferGetBaseAddressOfPlane(dst, plane) else {
+                        return nil
+                    }
+                    let srcBPR = CVPixelBufferGetBytesPerRowOfPlane(src, plane)
+                    let dstBPR = CVPixelBufferGetBytesPerRowOfPlane(dst, plane)
+                    let planeHeight = min(
+                        CVPixelBufferGetHeightOfPlane(src, plane),
+                        CVPixelBufferGetHeightOfPlane(dst, plane)
+                    )
+                    let copyBPR = min(srcBPR, dstBPR)
+                    guard copyBPR > 0, planeHeight > 0 else { continue }
+                    if srcBPR == dstBPR {
+                        memcpy(dstBase, srcBase, srcBPR * planeHeight)
+                    } else {
+                        for row in 0..<planeHeight {
+                            memcpy(
+                                dstBase.advanced(by: row * dstBPR),
+                                srcBase.advanced(by: row * srcBPR),
+                                copyBPR
+                            )
+                        }
+                    }
+                }
+            } else {
+                guard let srcBase = CVPixelBufferGetBaseAddress(src),
+                      let dstBase = CVPixelBufferGetBaseAddress(dst) else {
+                    return nil
+                }
+                let srcBPR = CVPixelBufferGetBytesPerRow(src)
+                let dstBPR = CVPixelBufferGetBytesPerRow(dst)
+                let copyBPR = min(srcBPR, dstBPR)
+                guard copyBPR > 0 else { return nil }
+                if srcBPR == dstBPR {
+                    memcpy(dstBase, srcBase, srcBPR * height)
+                } else {
+                    for row in 0..<height {
+                        memcpy(
+                            dstBase.advanced(by: row * dstBPR),
+                            srcBase.advanced(by: row * srcBPR),
+                            copyBPR
+                        )
+                    }
+                }
+            }
+
+            CVBufferPropagateAttachments(src, dst)
+            return dst
         }
     }
 

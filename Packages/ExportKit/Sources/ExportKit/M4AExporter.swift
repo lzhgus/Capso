@@ -92,7 +92,7 @@ public enum M4AExporter {
             audioSettings: AudioMixHelper.pcmMixSettings
         )
         audioOutput.audioMix = built.audioMix
-        audioOutput.alwaysCopiesSampleData = true
+        audioOutput.alwaysCopiesSampleData = built.applyNormalizationLimiter || abs(built.postMixAudioGain - 1.0) > 1e-4
         guard reader.canAdd(audioOutput) else {
             throw ExportError.exportSessionFailed("Could not add audio mix output for M4A export.")
         }

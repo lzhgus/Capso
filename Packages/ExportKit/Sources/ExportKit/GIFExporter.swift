@@ -430,10 +430,13 @@ public enum GIFExporter {
         ).evenAligned
 
         // Direct decoupled Metal + NV12 + StreamingGIFWriter fast path for composited GIFs
-        // (falls back automatically to AVMutableVideoComposition for rotated/non-Metal clips).
+        // (falls back automatically to AVMutableVideoComposition for rotated/retimed/non-Metal clips).
         if let effects,
-           DirectMetalCompositedExporter.canUseDirectPipeline(preferredTransform: video.preferredTransform),
-           let compVideoTrack = try await workingAsset.loadTracks(withMediaType: .video).first {
+           let compVideoTrack = try await workingAsset.loadTracks(withMediaType: .video).first,
+           DirectMetalCompositedExporter.canUseDirectPipeline(
+               videoTrack: compVideoTrack,
+               preferredTransform: video.preferredTransform
+           ) {
             let tracker = ExportProgressTracker(progress: progress, status: status)
             tracker.report(stage: .preparing, fraction: 0.0, forceEmit: true)
 

@@ -131,13 +131,37 @@ struct DirectMetalExportTests {
         return 10.0 * log10(energy / Double(slice.count))
     }
 
-    @Test("DirectMetalCompositedExporter selects direct path for identity transform and falls back for rotated transforms")
-    func directPipelineEligibility() {
+    @Test("DirectMetalCompositedExporter selects direct path for identity/trimmed tracks and falls back for rotated or time-scaled compositions")
+    func directPipelineEligibility() async throws {
         #expect(DirectMetalCompositedExporter.canUseDirectPipeline(preferredTransform: .identity) == true)
         let rotated90 = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 1080, ty: 0)
         #expect(DirectMetalCompositedExporter.canUseDirectPipeline(preferredTransform: rotated90) == false)
         let flipped = CGAffineTransform(scaleX: -1, y: 1)
         #expect(DirectMetalCompositedExporter.canUseDirectPipeline(preferredTransform: flipped) == false)
+
+        let source = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 1.0, width: 160, height: 120)
+        defer { try? FileManager.default.removeItem(at: source) }
+        let asset = AVURLAsset(url: source)
+
+        let trimmedOnly = try await ExportCompositionBuilder.build(
+            asset: asset,
+            trimRegions: [TrimRegion(startTime: 0.2, endTime: 0.4)]
+        )
+        let trimmedTrack = try #require(trimmedOnly.videoTrack)
+        #expect(DirectMetalCompositedExporter.canUseDirectPipeline(
+            videoTrack: trimmedTrack,
+            preferredTransform: .identity
+        ) == true)
+
+        let speedScaled = try await ExportCompositionBuilder.build(
+            asset: asset,
+            speedSegments: [SpeedSegment(startTime: 0.2, endTime: 0.8, rate: 2.0)]
+        )
+        let scaledTrack = try #require(speedScaled.videoTrack)
+        #expect(DirectMetalCompositedExporter.canUseDirectPipeline(
+            videoTrack: scaledTrack,
+            preferredTransform: .identity
+        ) == false)
     }
 
     @Test("Direct Metal MP4 and GIF composited exports preserve upright top/bottom orientation without Y-flip", .timeLimit(.minutes(1)))
@@ -300,5 +324,111 @@ struct DirectMetalExportTests {
         // 3. Clearing store evicts cached normalization plan cleanly.
         await store.clear()
         #expect(await store.cachedNormalizationPlan(for: source) == nil)
+    }
+
+    @Test("Direct Metal independent-timing GIF preserves untagged SD green without SMPTE-C color shift", .timeLimit(.minutes(1)))
+    func directMetalIndependentTimingGIFPreservesUntaggedSDGreen() async throws {
+        // Untagged 320x240 pure green video routed through fork pipeline (useIndependentFrameTiming == true).
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 0,
+            durationSeconds: 0.6,
+            width: 320,
+            height: 240,
+            color: { _ in (0, 1, 0) }
+        )
+        let gifDest = tempURL("sd-green-indep", ext: "gif")
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: gifDest)
+        }
+
+        var project = RecordingProject(
+            sourceVideoURL: source,
+            showsCursor: false,
+            videoDuration: 0.6,
+            videoSize: CGSize(width: 320, height: 240),
+            recordingAreaSize: CGSize(width: 320, height: 240),
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        // Crop forces fork exportGIF path with useIndependentFrameTiming = true.
+        project.cropRect = NormalizedRect(x: 0.05, y: 0.05, width: 0.9, height: 0.9)
+
+        _ = try await CompositorExporter.exportGIF(
+            source: source,
+            project: project,
+            destination: gifDest,
+            quality: .maximum
+        )
+
+        let gifSource = try #require(CGImageSourceCreateWithURL(gifDest as CFURL, nil))
+        #expect(CGImageSourceGetCount(gifSource) >= 3)
+        let frame = try #require(CGImageSourceCreateImageAtIndex(gifSource, 0, nil))
+        let px = try samplePixelTopDown(frame, x: frame.width / 2, y: frame.height / 2)
+        #expect(px.g > 190 && px.r < 80 && px.b < 80,
+                "Expected pure green without SMPTE-C shift in independent-timing GIF, got \(px)")
+    }
+
+    @Test("Direct Metal trim + speed + dual-audio composited exports complete repeatedly without decoder pool deadlock", .timeLimit(.minutes(1)))
+    func directMetalTrimSpeedDualAudioRepeatedStress() async throws {
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 2,
+            durationSeconds: 1.5,
+            width: 320,
+            height: 180,
+            color: { t in (t < 0.75 ? 1 : 0, 0.2, t >= 0.75 ? 1 : 0) },
+            audio: { _, t in Float(0.2 * sin(2.0 * .pi * 440.0 * t)) }
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        var project = RecordingProject(
+            sourceVideoURL: source,
+            showsCursor: false,
+            videoDuration: 1.5,
+            videoSize: CGSize(width: 320, height: 180),
+            recordingAreaSize: CGSize(width: 320, height: 180),
+            trimRegions: [TrimRegion(startTime: 0.4, endTime: 0.6)],
+            backgroundStyle: BackgroundStyle(enabled: true, padding: 12, cornerRadius: 6, shadowEnabled: true),
+            speedSegments: [SpeedSegment(startTime: 0.8, endTime: 1.3, rate: 2.0, preservesPitch: true)]
+        )
+        project.audioMix = AudioMixSettings(systemVolume: 0.9, microphoneVolume: 0.8)
+
+        // Run 4 concurrent + 4 sequential exports exercising NV12FrameSampler on scaleTimeRange compositions.
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for i in 0..<4 {
+                let dest = tempURL("stress-par-\(i)", ext: "mp4")
+                let proj = project
+                group.addTask {
+                    defer { try? FileManager.default.removeItem(at: dest) }
+                    let out = try await CompositorExporter.export(
+                        source: source,
+                        project: proj,
+                        cursorTimeline: nil,
+                        zoomInterpolator: nil,
+                        destination: dest,
+                        quality: .web,
+                        codec: i % 2 == 0 ? .hevc : .h264
+                    )
+                    let dur = try await AVURLAsset(url: out).load(.duration).seconds
+                    #expect(dur > 0.8 && dur < 1.3)
+                }
+            }
+            for try await _ in group {}
+        }
+
+        for i in 0..<4 {
+            let dest = tempURL("stress-seq-\(i)", ext: "mp4")
+            defer { try? FileManager.default.removeItem(at: dest) }
+            let out = try await CompositorExporter.export(
+                source: source,
+                project: project,
+                cursorTimeline: nil,
+                zoomInterpolator: nil,
+                destination: dest,
+                quality: .web,
+                codec: .hevc
+            )
+            let dur = try await AVURLAsset(url: out).load(.duration).seconds
+            #expect(dur > 0.8 && dur < 1.3)
+        }
     }
 }

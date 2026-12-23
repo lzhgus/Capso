@@ -228,7 +228,10 @@ public enum CompositorExporter {
         }
 
         if let compVideo = built.videoTrack,
-           DirectMetalCompositedExporter.canUseDirectPipeline(preferredTransform: built.preferredTransform) {
+           DirectMetalCompositedExporter.canUseDirectPipeline(
+               videoTrack: compVideo,
+               preferredTransform: built.preferredTransform
+           ) {
             let staging = try ExportStagingFile.prepare(for: destination, fallbackExtension: "mp4")
             defer { staging.cleanup() }
 
@@ -533,7 +536,10 @@ public enum CompositorExporter {
         }
 
         if let compVideo = built.videoTrack,
-           DirectMetalCompositedExporter.canUseDirectPipeline(preferredTransform: built.preferredTransform) {
+           DirectMetalCompositedExporter.canUseDirectPipeline(
+               videoTrack: compVideo,
+               preferredTransform: built.preferredTransform
+           ) {
             let outSize = CGSize(
                 width: max(2, Int(plan.targetSize.width.rounded())),
                 height: max(2, Int(plan.targetSize.height.rounded()))
