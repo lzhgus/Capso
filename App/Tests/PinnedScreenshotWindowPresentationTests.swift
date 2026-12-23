@@ -156,6 +156,53 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertFalse(pin.isHoverTimerActiveForTesting)
     }
 
+    func testPinControlsTakeFocusOnlyOnRequestAndRespondToTabAndSpace() throws {
+        let previousKey = NSApp.keyWindow
+        let before = Set(NSApp.windows.map(ObjectIdentifier.init))
+        var closes = 0
+        let pin = PinnedScreenshotController(image: try makeImage(), anchorRect: nil, activatesApp: false,
+                                             onCopy: {}, onSave: {}, onDidClose: { _ in closes += 1 })
+        pin.show()
+        let chrome = try XCTUnwrap(NSApp.windows.compactMap { $0 as? PinnedScreenshotChromeWindow }
+            .first { !before.contains(ObjectIdentifier($0)) })
+        let content = try XCTUnwrap(chrome.parent as? PinnedScreenshotWindow)
+        defer { withExtendedLifetime(pin) { if closes == 0 { content.close() } } }
+        XCTAssertTrue(NSApp.keyWindow === previousKey)
+        XCTAssertTrue(chrome.styleMask.contains(.nonactivatingPanel))
+        XCTAssertTrue(chrome.canBecomeKey)
+        let lock = chrome.chromeView.lockButton
+        let close = chrome.chromeView.closeButton
+        XCTAssertEqual(lock.focusRingType, .exterior)
+        XCTAssertEqual(close.focusRingType, lock.focusRingType)
+
+        func press(_ key: String, code: UInt16, in window: NSWindow, modifiers: NSEvent.ModifierFlags = []) throws {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                    with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
+                    isARepeat: false, keyCode: code
+                )))
+            }
+        }
+
+        content.makeKey()
+        let desktopAllowsFocus = content.isKeyWindow
+        try press("\t", code: 48, in: content)
+        if desktopAllowsFocus { XCTAssertTrue(chrome.isKeyWindow) }
+        XCTAssertTrue(chrome.firstResponder === lock)
+        try press("\t", code: 48, in: chrome)
+        XCTAssertTrue(chrome.firstResponder === close)
+        try press("\u{19}", code: 48, in: chrome, modifiers: .shift)
+        XCTAssertTrue(chrome.firstResponder === lock)
+        try press(" ", code: 49, in: chrome)
+        XCTAssertTrue(content.ignoresMouseEvents)
+        XCTAssertTrue(chrome.chromeView.isLocked)
+        try press("\t", code: 48, in: chrome)
+        try press(" ", code: 49, in: chrome)
+        XCTAssertEqual(closes, 1)
+        XCTAssertFalse(content.isVisible)
+    }
+
     private func makeImage() throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
             data: nil,

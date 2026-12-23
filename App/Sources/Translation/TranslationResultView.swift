@@ -278,7 +278,7 @@ struct TranslationResultView: View {
         HStack(spacing: 10) {
             Button(action: togglePin) {
                 Image(systemName: isPinned ? "pin.fill" : "pin")
-                    .foregroundStyle(isPinned ? Color.accentColor : Color.primary)
+                    .foregroundStyle(isPinned ? Color(nsColor: .systemBlue) : Color.primary)
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }

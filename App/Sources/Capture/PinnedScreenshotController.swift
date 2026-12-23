@@ -61,6 +61,9 @@ final class PinnedScreenshotController {
         contentWindow.onScaleChanged = { [weak self] percent in
             self?.chromeWindow.chromeView.showZoom(percent)
         }
+        contentWindow.onFocusControls = { [weak self] backwards in
+            self?.chromeWindow.focusControls(backwards: backwards)
+        }
 
         chromeWindow.chromeView.closeButton.target = self
         chromeWindow.chromeView.closeButton.action = #selector(closeOverlay)

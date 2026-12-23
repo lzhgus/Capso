@@ -90,6 +90,14 @@ final class PinnedScreenshotChromeView: NSView {
 private final class ChromeButton: NSButton {
     static let ink = NSColor(srgbRed: 54/255, green: 60/255, blue: 68/255, alpha: 1)
 
+    override var acceptsFirstResponder: Bool { isEnabled }
+    override var canBecomeKeyView: Bool { acceptsFirstResponder && !isHiddenOrHasHiddenAncestor }
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(ovalIn: bounds).fill()
+    }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         bezelStyle = .circular

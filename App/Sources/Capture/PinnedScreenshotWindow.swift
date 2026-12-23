@@ -33,6 +33,7 @@ final class PinnedScreenshotWindow: NSPanel {
     var onFrameChanged: ((CGRect) -> Void)?
     var onAnimateFrame: ((CGRect) -> Void)?
     var onScaleChanged: ((Int) -> Void)?
+    var onFocusControls: ((_ backwards: Bool) -> Void)?
     private var dragStartWindowOrigin: NSPoint?
     private var dragStartMouse: NSPoint?
     private var resizeStartFrame: NSRect?
@@ -193,7 +194,10 @@ final class PinnedScreenshotWindow: NSPanel {
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 {
+        if event.keyCode == 48, event.modifierFlags.isDisjoint(with: [.command, .option, .control]),
+           let onFocusControls {
+            onFocusControls(event.modifierFlags.contains(.shift))
+        } else if event.keyCode == 53 {
             close()
         } else if event.keyCode == 13 && event.modifierFlags.contains(.command) {
             close()
