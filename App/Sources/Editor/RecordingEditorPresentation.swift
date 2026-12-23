@@ -10,18 +10,18 @@ extension EditorCoordinator {
     /// keep their existing editor vocabulary, including names supplied by the user.
     func recordingText(_ key: String, _ arguments: CVarArg...) -> String {
         let format: String
-        if project.ownsSourceFile {
+        if ownsSourceFile {
             let shared = Bundle.main.localizedString(forKey: key, value: key, table: nil)
             format = Bundle.main.localizedString(forKey: key, value: shared, table: "RecordingEditor")
         } else {
             format = key
         }
-        let locale = project.ownsSourceFile ? Locale.current : nil
+        let locale = ownsSourceFile ? Locale.current : nil
         return arguments.isEmpty ? format : String(format: format, locale: locale, arguments: arguments)
     }
 
     func editorErrorMessage(_ error: Error) -> String {
-        guard project.ownsSourceFile else { return error.localizedDescription }
+        guard ownsSourceFile else { return error.localizedDescription }
 
         func languageName(_ code: String) -> String {
             Locale.current.localizedString(forIdentifier: code) ?? code
@@ -78,7 +78,7 @@ extension EditorCoordinator {
     }
 
     func effectMultiplier(_ value: Double, importedFormat: String) -> String {
-        guard project.ownsSourceFile else { return String(format: importedFormat, value) }
+        guard ownsSourceFile else { return String(format: importedFormat, value) }
         return value.formatted(.number.precision(.fractionLength(0...2))) + "x"
     }
 
@@ -94,7 +94,7 @@ extension EditorCoordinator {
 
     func stickerName(for payload: StickerEffectPayload) -> String {
         let id = payload.assetIdentifier
-        guard project.ownsSourceFile else { return id.isEmpty ? "Sticker" : id }
+        guard ownsSourceFile else { return id.isEmpty ? "Sticker" : id }
         if let path = payload.customImagePath, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return recordingText("Custom Image")
         }
@@ -103,14 +103,14 @@ extension EditorCoordinator {
     }
 
     func motionTemplateName(for payload: HTMLOverlayPayload) -> String {
-        if project.ownsSourceFile, payload.nonBlankCustomHTML != nil { return payload.templateID }
+        if ownsSourceFile, payload.nonBlankCustomHTML != nil { return payload.templateID }
         return BuiltInMotionTemplates.template(id: payload.templateID)
             .map { recordingText($0.name) } ?? payload.templateID
     }
 
     /// The playhead and frame steps on a recording use source time; the timeline reports output time.
     var playbackDuration: TimeInterval {
-        project.ownsSourceFile ? duration : effectiveOutputDuration
+        ownsSourceFile ? playbackSlice.duration : timelineSlice.effectiveOutputDuration
     }
 
     var videoSaveFormat: EditorOutputFormat {
@@ -136,7 +136,7 @@ extension EditorCoordinator {
 
     func gifBudgetAdjustmentMessage(for plan: GIFExportPlan) -> String {
         let fpsText: String
-        if project.ownsSourceFile {
+        if ownsSourceFile {
             fpsText = plan.targetFps.formatted(.number.precision(.fractionLength(0...1)))
         } else {
             let rounded = plan.targetFps.rounded()

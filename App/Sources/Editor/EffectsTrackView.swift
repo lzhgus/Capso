@@ -26,7 +26,8 @@ struct EffectsTrackView: View {
     }
 
     var body: some View {
-        let lanes = coordinator.partitionedLaneEffects
+        let timeline = coordinator.timelineSlice
+        let lanes = timeline.partitionedLaneEffects
         GeometryReader { geo in
             let trackWidth = max(1, geo.size.width - 12)
 
@@ -54,7 +55,7 @@ struct EffectsTrackView: View {
                     )
                 }
 
-                if let snapTime = coordinator.activeSnapGuideTime {
+                if let snapTime = timeline.activeSnapGuideTime {
                     let snapX = timeToX(snapTime, in: trackWidth)
                     Rectangle()
                         .fill(Color.yellow.opacity(0.85))
@@ -72,24 +73,25 @@ struct EffectsTrackView: View {
             }
         }
         .frame(height: laneHeight * 5 + laneGap * 4 + 12)
-        .animation(.default, value: coordinator.timelineStructureVersion)
+        .animation(.default, value: timeline.timelineStructureVersion)
     }
 
     // MARK: - Lane 1: Cut / Speed / Freeze
 
     private func cutSpeedFreezeLane(trackWidth: Double) -> some View {
-        ZStack(alignment: .leading) {
+        let timeline = coordinator.timelineSlice
+        return ZStack(alignment: .leading) {
             laneBackground(title: "Cut / Speed / Freeze")
 
-            ForEach(coordinator.timelineCuts) { cut in
+            ForEach(timeline.timelineCuts) { cut in
                 cutSegmentView(cut, trackWidth: trackWidth)
             }
 
-            ForEach(coordinator.project.speedSegments) { speed in
+            ForEach(timeline.speedSegments) { speed in
                 speedSegmentView(speed, trackWidth: trackWidth)
             }
 
-            ForEach(coordinator.project.freezeFrameSegments) { freeze in
+            ForEach(timeline.freezeFrameSegments) { freeze in
                 freezePinView(freeze, trackWidth: trackWidth)
             }
         }
@@ -143,7 +145,7 @@ struct EffectsTrackView: View {
     // MARK: - Lane 4: Subtitles
 
     private func subtitleCueHit(at x: Double, trackWidth: Double) -> SubtitleCue? {
-        for cue in coordinator.project.subtitleCues.reversed() {
+        for cue in coordinator.captionSlice.subtitleCues.reversed() {
             let startX = timeToX(cue.startTime, in: trackWidth)
             let endX = timeToX(cue.endTime, in: trackWidth)
             let width = max(24, endX - startX)
@@ -155,10 +157,11 @@ struct EffectsTrackView: View {
     }
 
     private func subtitlesLane(trackWidth: Double) -> some View {
-        let cues = coordinator.project.subtitleCues
-        let selectedID = coordinator.selectedSubtitleCueID
+        let captions = coordinator.captionSlice
+        let cues = captions.subtitleCues
+        let selectedID = captions.selectedSubtitleCueID
         let selectedCue = selectedID.flatMap { id in cues.first(where: { $0.id == id }) }
-        let duration = coordinator.duration
+        let duration = coordinator.playbackSlice.duration
         let blockHeight = laneHeight - 4
         let blockY = (laneHeight - blockHeight) / 2
 
@@ -456,7 +459,7 @@ struct EffectsTrackView: View {
         )
 
         return Group {
-            if coordinator.project.ownsSourceFile {
+            if coordinator.ownsSourceFile {
                 pin.alignmentGuide(.leading) { size in
                     -max(0, min(trackWidth - size.width, x - size.width / 2))
                 }

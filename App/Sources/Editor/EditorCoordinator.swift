@@ -18,6 +18,207 @@ enum SubtitleImportError: LocalizedError {
     var errorDescription: String? { String(localized: "No captions found in this file.") }
 }
 
+// MARK: - Granular @Observable Domain Slices
+
+/// Canvas framing, background styling, device chrome, crop, camera, and keystroke presentation state.
+///
+/// Mutating canvas fields (such as dragging `backgroundStyle.padding` or `cornerRadius`) updates
+/// only `EditorCanvasSlice`, leaving timeline, audio, caption, playback, and cursor views untouched.
+@MainActor @Observable
+final class EditorCanvasSlice {
+    var backgroundStyle: EditorKit.BackgroundStyle
+    var backgroundEnabled: Bool
+    var backgroundShadowEnabled: Bool
+    var aspectRatio: CanvasAspectRatio
+    var deviceFrame: DeviceFrameStyle
+    var cropRect: NormalizedRect?
+    var videoSize: CGSize
+    var motionBlur: MotionBlurLevel
+    var cameraVideoURL: URL?
+    var cameraOverlay: CameraOverlayStyle
+    var keystrokeOverlay: KeystrokeOverlayStyle
+    var isCropModeActive: Bool = false
+
+    init(project: RecordingProject) {
+        self.backgroundStyle = project.backgroundStyle
+        self.backgroundEnabled = project.backgroundStyle.enabled
+        self.backgroundShadowEnabled = project.backgroundStyle.shadowEnabled
+        self.aspectRatio = project.aspectRatio
+        self.deviceFrame = project.deviceFrame
+        self.cropRect = project.cropRect
+        self.videoSize = project.videoSize
+        self.motionBlur = project.motionBlur
+        self.cameraVideoURL = project.cameraVideoURL
+        self.cameraOverlay = project.cameraOverlay
+        self.keystrokeOverlay = project.keystrokeOverlay
+    }
+}
+
+/// Timeline cuts, effects, zoom, speed/freeze segments, markers, filmstrip thumbnails, and selection state.
+@MainActor @Observable
+final class EditorTimelineSlice {
+    var trimRegions: [TrimRegion]
+    var effectSegments: [RecordingEffectSegment]
+    var speedSegments: [SpeedSegment]
+    var freezeFrameSegments: [FreezeFrameSegment]
+    var markers: [RecordingMarker]
+    var timelineCuts: [TrimRegion] = []
+    var effectiveStartTime: TimeInterval = 0
+    var effectiveEndTime: TimeInterval
+    var effectiveOutputDuration: TimeInterval
+    var cachedZoomSegments: [ZoomSegment]
+    var cachedSpeedMap: TimelineSpeedMap
+    var partitionedLaneEffects: EditorCoordinator.PartitionedLaneEffects
+    var effectSegmentsRevision: UInt64 = 0
+    var zoomSegmentsRevision: UInt64 = 0
+    var timelineStructureVersion: UInt64 = 0
+    var mergedTrimRangesSnapshot: [(start: TimeInterval, end: TimeInterval)] = []
+    var timelineThumbnails: [TimelineThumbnailItem] = []
+    var activeSnapGuideTime: TimeInterval?
+    var selectedCutRegionID: UUID?
+    var selectedEffectSegmentID: UUID?
+    var selectedSpeedSegmentID: UUID?
+    var selectedFreezeSegmentID: UUID?
+
+    init(project: RecordingProject, timelineMap: TimelineMap) {
+        self.trimRegions = project.trimRegions
+        self.effectSegments = project.effectSegments
+        self.speedSegments = project.speedSegments
+        self.freezeFrameSegments = project.freezeFrameSegments
+        self.markers = project.markers
+        self.effectiveEndTime = project.videoDuration
+        self.effectiveOutputDuration = timelineMap.outputDuration
+        self.cachedZoomSegments = project.zoomSegments
+        self.cachedSpeedMap = project.speedMap
+        self.partitionedLaneEffects = EditorCoordinator.PartitionedLaneEffects(segments: project.effectSegments)
+    }
+
+    var selectedCutRegion: TrimRegion? {
+        guard let id = selectedCutRegionID else { return nil }
+        return trimRegions.first { $0.id == id }
+    }
+
+    var selectedEffectSegment: RecordingEffectSegment? {
+        guard let id = selectedEffectSegmentID else { return nil }
+        return effectSegments.first { $0.id == id }
+    }
+
+    var selectedZoomSegment: ZoomSegment? {
+        guard let id = selectedEffectSegmentID else { return nil }
+        return cachedZoomSegments.first { $0.id == id }
+    }
+
+    var selectedSpeedSegment: SpeedSegment? {
+        guard let id = selectedSpeedSegmentID else { return nil }
+        return speedSegments.first { $0.id == id }
+    }
+
+    var selectedFreezeSegment: FreezeFrameSegment? {
+        guard let id = selectedFreezeSegmentID else { return nil }
+        return freezeFrameSegments.first { $0.id == id }
+    }
+}
+
+/// Audio mix, per-track levels, loudness normalization, silence detection, and waveform state.
+@MainActor @Observable
+final class EditorAudioSlice {
+    var audioMix: AudioMixSettings
+    var audioTracks: [AudioTrackMix]
+    var normalizeAudio: Bool
+    var isAllAudioMuted: Bool
+    var audioTrackCount: Int = 0
+    var hasAudio: Bool = true
+    var showsAudioWaveform: Bool = true
+    var waveformData: AudioWaveformData = .empty
+    var displayedWaveformAmplitudes: [Float] = []
+    var audioWaveformPeaks: [Float] = []
+    var isAudioNormalized: Bool
+    var isAnalyzingNormalization: Bool = false
+    var normalizationPlan: AudioNormalizationPlan = .identity
+    var isDetectingSilences: Bool = false
+
+    init(project: RecordingProject) {
+        self.audioMix = project.audioMix
+        self.audioTracks = project.audioTracks
+        self.normalizeAudio = project.normalizeAudio
+        self.isAllAudioMuted = project.isAllAudioMuted
+        self.isAudioNormalized = project.normalizeAudio
+    }
+}
+
+/// Subtitle cues, bilingual translation, closed captions, and caption styling state.
+@MainActor @Observable
+final class EditorCaptionSlice {
+    var subtitleCues: [SubtitleCue]
+    var subtitleStyle: SubtitleStyle
+    var subtitleTimingRevision: UInt64 = 0
+    var subtitleTextRevision: UInt64 = 0
+    var selectedSubtitleCueID: UUID?
+    var captions: [CaptionCue]
+    var captionStyle: CaptionStyle
+    var captionTimeline: CaptionTimeline
+    var captionTimelineRevision: UInt64 = 0
+    var isTranscribing: Bool = false
+    var transcriptionError: String?
+    var transcriptionNeedsPermissionSettings: Bool = false
+    var isTranslatingSubtitles: Bool = false
+    var translationError: String?
+    var isGeneratingCaptions: Bool = false
+    var captionStatusMessage: String?
+
+    init(project: RecordingProject) {
+        self.subtitleCues = project.subtitleCues
+        self.subtitleStyle = project.subtitleStyle
+        self.captions = project.captions
+        self.captionStyle = project.captionStyle
+        self.captionTimeline = CaptionTimeline(cues: project.captions)
+    }
+}
+
+/// High-frequency playback clock, transport status, duration, and seek revision state.
+@MainActor @Observable
+final class EditorPlaybackSlice {
+    var currentTime: TimeInterval = 0
+    var isPlaying: Bool = false
+    var isHoldingFreezeFrame: Bool = false
+    var duration: TimeInterval
+    var nominalFrameRate: Double = 30.0
+    var seekRevision: Int = 0
+
+    init(duration: TimeInterval) {
+        self.duration = duration
+    }
+}
+
+/// Cursor display, smoothing, pointer styling, and smoothed cursor telemetry timeline state.
+@MainActor @Observable
+final class EditorCursorSlice {
+    var showsCursor: Bool
+    var cursorScale: Double
+    var cursorSmoothing: CursorSmoothingConfig
+    var hidesIdleCursor: Bool
+    var cursorStyle: CursorStyleConfig
+    var cursorTelemetryURL: URL?
+    var cursorTargetHeight: CGFloat
+    var cursorTimeline: SmoothedCursorTimeline?
+    var cursorTimelineRevision: Int = 0
+    var cursorOverlayProvider: CursorOverlayProvider?
+
+    init(project: RecordingProject) {
+        self.showsCursor = project.showsCursor
+        self.cursorScale = project.cursorScale
+        self.cursorSmoothing = project.cursorSmoothing
+        self.hidesIdleCursor = project.hidesIdleCursor
+        self.cursorStyle = project.cursorStyle
+        self.cursorTelemetryURL = project.cursorTelemetryURL
+        self.cursorTargetHeight = project.cursorTargetHeight
+    }
+
+    var clampedCursorScale: Double {
+        min(max(RecordingProject.cursorScaleRange.lowerBound, cursorScale), RecordingProject.cursorScaleRange.upperBound)
+    }
+}
+
 @MainActor @Observable
 final class EditorCoordinator {
 
@@ -104,22 +305,47 @@ final class EditorCoordinator {
         }
     }
 
-    private(set) var effectSegmentsRevision: UInt64 = 0
-    private(set) var zoomSegmentsRevision: UInt64 = 0
+    // MARK: - Granular Domain Slices
+
+    let canvasSlice: EditorCanvasSlice
+    let timelineSlice: EditorTimelineSlice
+    let audioSlice: EditorAudioSlice
+    let captionSlice: EditorCaptionSlice
+    let playbackSlice: EditorPlaybackSlice
+    let cursorSlice: EditorCursorSlice
+    /// Mirrored from `project.ownsSourceFile` (almost always constant for an editor session) so
+    /// localized copy helpers (`recordingText`, `effectMultiplier`, etc.) never register a broad
+    /// observation dependency on `project`.
+    private(set) var ownsSourceFile: Bool
+
+    private(set) var effectSegmentsRevision: UInt64 {
+        get { timelineSlice.effectSegmentsRevision }
+        set { timelineSlice.effectSegmentsRevision = newValue }
+    }
+    private(set) var zoomSegmentsRevision: UInt64 {
+        get { timelineSlice.zoomSegmentsRevision }
+        set { timelineSlice.zoomSegmentsRevision = newValue }
+    }
     private(set) var keystrokeTimelineRevision: UInt64 = 0
-    private(set) var captionTimelineRevision: UInt64 = 0
-    private(set) var cachedZoomSegments: [ZoomSegment] = []
-    private(set) var cachedSpeedMap: TimelineSpeedMap = TimelineSpeedMap(keptRanges: [], speedSegments: [])
-    private(set) var partitionedLaneEffects = PartitionedLaneEffects(segments: [])
+    private(set) var captionTimelineRevision: UInt64 {
+        get { captionSlice.captionTimelineRevision }
+        set { captionSlice.captionTimelineRevision = newValue }
+    }
+    private(set) var cachedZoomSegments: [ZoomSegment] {
+        get { timelineSlice.cachedZoomSegments }
+        set { timelineSlice.cachedZoomSegments = newValue }
+    }
+    private(set) var cachedSpeedMap: TimelineSpeedMap {
+        get { timelineSlice.cachedSpeedMap }
+        set { timelineSlice.cachedSpeedMap = newValue }
+    }
+    private(set) var partitionedLaneEffects: PartitionedLaneEffects {
+        get { timelineSlice.partitionedLaneEffects }
+        set { timelineSlice.partitionedLaneEffects = newValue }
+    }
 
     private static func sameArrayStorage<T>(_ lhs: [T], _ rhs: [T]) -> Bool {
-        guard lhs.count == rhs.count else { return false }
-        if lhs.isEmpty { return true }
-        return lhs.withUnsafeBufferPointer { lBuf in
-            rhs.withUnsafeBufferPointer { rBuf in
-                lBuf.baseAddress == rBuf.baseAddress
-            }
-        }
+        RecordingProject.arraysShareStorage(lhs, rhs)
     }
 
     var project: RecordingProject {
@@ -129,17 +355,86 @@ final class EditorCoordinator {
             }
             if isSubtitleTextOnlyMutation {
                 subtitleCuesRevision &+= 1
-                subtitleTextRevision &+= 1
+                captionSlice.subtitleCues = project.subtitleCues
+                captionSlice.subtitleTextRevision &+= 1
                 if !suppressAutoSave {
                     scheduleAutoSave()
                 }
                 return
             }
 
+            if oldValue.ownsSourceFile != project.ownsSourceFile {
+                ownsSourceFile = project.ownsSourceFile
+            }
+
+            // 1. Sync Canvas Slice (surgical field-level diffs)
+            if oldValue.backgroundStyle != project.backgroundStyle {
+                canvasSlice.backgroundStyle = project.backgroundStyle
+                if canvasSlice.backgroundEnabled != project.backgroundStyle.enabled {
+                    canvasSlice.backgroundEnabled = project.backgroundStyle.enabled
+                }
+                if canvasSlice.backgroundShadowEnabled != project.backgroundStyle.shadowEnabled {
+                    canvasSlice.backgroundShadowEnabled = project.backgroundStyle.shadowEnabled
+                }
+            }
+            if oldValue.aspectRatio != project.aspectRatio {
+                canvasSlice.aspectRatio = project.aspectRatio
+            }
+            if oldValue.deviceFrame != project.deviceFrame {
+                canvasSlice.deviceFrame = project.deviceFrame
+            }
+            if oldValue.cropRect != project.cropRect {
+                canvasSlice.cropRect = project.cropRect
+            }
+            let videoSizeChanged = oldValue.videoSize != project.videoSize
+            if videoSizeChanged {
+                canvasSlice.videoSize = project.videoSize
+            }
+            if oldValue.motionBlur != project.motionBlur {
+                canvasSlice.motionBlur = project.motionBlur
+            }
+            if oldValue.cameraVideoURL != project.cameraVideoURL {
+                canvasSlice.cameraVideoURL = project.cameraVideoURL
+            }
+            if oldValue.cameraOverlay != project.cameraOverlay {
+                canvasSlice.cameraOverlay = project.cameraOverlay
+            }
+            if oldValue.keystrokeOverlay != project.keystrokeOverlay {
+                canvasSlice.keystrokeOverlay = project.keystrokeOverlay
+            }
+
+            // 2. Sync Cursor Slice
+            if oldValue.showsCursor != project.showsCursor {
+                cursorSlice.showsCursor = project.showsCursor
+            }
+            if oldValue.cursorScale != project.cursorScale {
+                cursorSlice.cursorScale = project.cursorScale
+            }
+            if oldValue.cursorSmoothing != project.cursorSmoothing {
+                cursorSlice.cursorSmoothing = project.cursorSmoothing
+            }
+            if oldValue.hidesIdleCursor != project.hidesIdleCursor {
+                cursorSlice.hidesIdleCursor = project.hidesIdleCursor
+            }
+            if oldValue.cursorStyle != project.cursorStyle {
+                cursorSlice.cursorStyle = project.cursorStyle
+            }
+            if oldValue.cursorTelemetryURL != project.cursorTelemetryURL {
+                cursorSlice.cursorTelemetryURL = project.cursorTelemetryURL
+            }
+            if videoSizeChanged || oldValue.recordingAreaSize != project.recordingAreaSize {
+                let nextTargetHeight = project.cursorTargetHeight
+                if cursorSlice.cursorTargetHeight != nextTargetHeight {
+                    cursorSlice.cursorTargetHeight = nextTargetHeight
+                }
+            }
+
+            // 3. Sync Caption / Subtitle Slice
             let subtitlesStorageChanged = !Self.sameArrayStorage(oldValue.subtitleCues, project.subtitleCues)
             let subtitlesChanged = subtitlesStorageChanged && oldValue.subtitleCues != project.subtitleCues
             var subtitleIDsChanged = false
             if subtitlesChanged {
+                captionSlice.subtitleCues = project.subtitleCues
                 subtitleCuesRevision &+= 1
                 subtitleTextRevision &+= 1
                 subtitleIDsChanged = !Self.idsMatch(oldValue.subtitleCues, project.subtitleCues)
@@ -150,16 +445,37 @@ final class EditorCoordinator {
                     subtitleCueIndexByID.removeAll(keepingCapacity: true)
                 }
             }
+            if oldValue.subtitleStyle != project.subtitleStyle {
+                captionSlice.subtitleStyle = project.subtitleStyle
+            }
+            if !Self.sameArrayStorage(oldValue.captions, project.captions),
+               oldValue.captions != project.captions {
+                captionSlice.captions = project.captions
+                captionTimeline = CaptionTimeline(cues: project.captions)
+                captionTimelineRevision &+= 1
+            }
+            if oldValue.captionStyle != project.captionStyle {
+                captionSlice.captionStyle = project.captionStyle
+            }
 
+            // 4. Sync Timeline Slice
             let trimsStorageChanged = !Self.sameArrayStorage(oldValue.trimRegions, project.trimRegions)
             let trimsChanged = trimsStorageChanged && Self.trimRegionsChanged(oldValue.trimRegions, project.trimRegions)
+            if trimsChanged {
+                timelineSlice.trimRegions = project.trimRegions
+            }
 
             let durationChanged = oldValue.videoDuration != project.videoDuration
+            if durationChanged && playbackSlice.duration != project.videoDuration {
+                playbackSlice.duration = project.videoDuration
+            }
+
             let effectsStorageChanged = !Self.sameArrayStorage(oldValue.effectSegments, project.effectSegments)
             let effectsChanged = effectsStorageChanged && oldValue.effectSegments != project.effectSegments
             var effectSpeedsChanged = false
             var zoomsChanged = false
             if effectsChanged {
+                timelineSlice.effectSegments = project.effectSegments
                 effectSegmentsRevision &+= 1
                 let nextZooms = project.zoomSegments
                 if nextZooms != cachedZoomSegments {
@@ -177,26 +493,36 @@ final class EditorCoordinator {
                 }
             }
 
+            let markersStorageChanged = !Self.sameArrayStorage(oldValue.markers, project.markers)
+            if markersStorageChanged && oldValue.markers != project.markers {
+                timelineSlice.markers = project.markers
+            }
+
             let speedSegmentsStorageChanged = !Self.sameArrayStorage(oldValue.speedSegments, project.speedSegments)
+            let speedSegmentsChanged = speedSegmentsStorageChanged && oldValue.speedSegments != project.speedSegments
+            if speedSegmentsChanged {
+                timelineSlice.speedSegments = project.speedSegments
+            }
+
             let freezeStorageChanged = !Self.sameArrayStorage(oldValue.freezeFrameSegments, project.freezeFrameSegments)
+            let freezeChanged = freezeStorageChanged && oldValue.freezeFrameSegments != project.freezeFrameSegments
+            if freezeChanged {
+                timelineSlice.freezeFrameSegments = project.freezeFrameSegments
+            }
 
             if (effectsChanged && !Self.idsMatch(oldValue.effectSegments, project.effectSegments))
                 || (trimsChanged && !Self.idsMatch(oldValue.trimRegions, project.trimRegions))
-                || (speedSegmentsStorageChanged && !Self.idsMatch(oldValue.speedSegments, project.speedSegments))
-                || (freezeStorageChanged && !Self.idsMatch(oldValue.freezeFrameSegments, project.freezeFrameSegments))
+                || (speedSegmentsChanged && !Self.idsMatch(oldValue.speedSegments, project.speedSegments))
+                || (freezeChanged && !Self.idsMatch(oldValue.freezeFrameSegments, project.freezeFrameSegments))
                 || subtitleIDsChanged {
                 timelineStructureVersion &+= 1
             }
 
-            if !Self.sameArrayStorage(oldValue.captions, project.captions),
-               oldValue.captions != project.captions {
-                captionTimeline = CaptionTimeline(cues: project.captions)
-                captionTimelineRevision &+= 1
-            }
-
             handleProjectTelemetrySettingsChange(from: oldValue, to: project)
 
+            // 5. Sync Audio Slice
             if oldValue.audioMix != project.audioMix {
+                audioSlice.audioMix = project.audioMix
                 scheduleAudioMixUpdate(immediate: !shouldDebounceAudioMix(for: project.audioMix))
             }
 
@@ -205,9 +531,7 @@ final class EditorCoordinator {
                 scheduleCursorTimelineRebuild(debounced: isInteractiveTrimEdit)
             }
 
-            let speedChanged = (speedSegmentsStorageChanged && oldValue.speedSegments != project.speedSegments)
-                || effectSpeedsChanged
-            let freezeChanged = freezeStorageChanged && oldValue.freezeFrameSegments != project.freezeFrameSegments
+            let speedChanged = speedSegmentsChanged || effectSpeedsChanged
             if durationChanged || trimsChanged || speedChanged || freezeChanged {
                 rebuildTimelineMap()
                 let mapper = timelineMap
@@ -226,8 +550,16 @@ final class EditorCoordinator {
             }
             let audioTracksChanged = !Self.sameArrayStorage(oldValue.audioTracks, project.audioTracks)
                 && oldValue.audioTracks != project.audioTracks
+            if audioTracksChanged {
+                audioSlice.audioTracks = project.audioTracks
+                let allMuted = project.isAllAudioMuted
+                if audioSlice.isAllAudioMuted != allMuted {
+                    audioSlice.isAllAudioMuted = allMuted
+                }
+            }
             let normalizeAudioChanged = oldValue.normalizeAudio != project.normalizeAudio
             if normalizeAudioChanged {
+                audioSlice.normalizeAudio = project.normalizeAudio
                 isAudioNormalized = project.normalizeAudio
             }
             if audioTracksChanged || normalizeAudioChanged
@@ -282,18 +614,56 @@ final class EditorCoordinator {
     let player: AVPlayer
     /// Follows `player`. `nil` without a separately recorded camera.
     let cameraPlayer: AVPlayer?
-    private(set) var isPlaying: Bool = false
-    private(set) var isHoldingFreezeFrame: Bool = false
-    private(set) var currentTime: TimeInterval = 0
-    private(set) var duration: TimeInterval = 0
-    private(set) var nominalFrameRate: Double = 30.0
+    private(set) var isPlaying: Bool {
+        get { playbackSlice.isPlaying }
+        set {
+            if playbackSlice.isPlaying != newValue {
+                playbackSlice.isPlaying = newValue
+            }
+        }
+    }
+    private(set) var isHoldingFreezeFrame: Bool {
+        get { playbackSlice.isHoldingFreezeFrame }
+        set {
+            if playbackSlice.isHoldingFreezeFrame != newValue {
+                playbackSlice.isHoldingFreezeFrame = newValue
+            }
+        }
+    }
+    private(set) var currentTime: TimeInterval {
+        get { playbackSlice.currentTime }
+        set {
+            if playbackSlice.currentTime != newValue {
+                playbackSlice.currentTime = newValue
+            }
+        }
+    }
+    private(set) var duration: TimeInterval {
+        get { playbackSlice.duration }
+        set {
+            if playbackSlice.duration != newValue {
+                playbackSlice.duration = newValue
+            }
+        }
+    }
+    private(set) var nominalFrameRate: Double {
+        get { playbackSlice.nominalFrameRate }
+        set {
+            if playbackSlice.nominalFrameRate != newValue {
+                playbackSlice.nominalFrameRate = newValue
+            }
+        }
+    }
     /// Source video track's display orientation transform (e.g., 90°/180°/270° rotated
     /// imported phone videos) applied in `MetalPreviewRenderer` before compositing.
     private(set) var videoPreferredTransform: CGAffineTransform
     @ObservationIgnored private let shouldResolveVideoPreferredTransform: Bool
     /// Incremented when a seek settles so Metal preview wakes on demand
     /// without observing 30Hz `currentTime` updates during playback.
-    private(set) var seekRevision: Int = 0
+    private(set) var seekRevision: Int {
+        get { playbackSlice.seekRevision }
+        set { playbackSlice.seekRevision = newValue }
+    }
 
     // MARK: - Undo / Redo
 
@@ -318,25 +688,39 @@ final class EditorCoordinator {
         case captionText(UUID)
     }
 
-    private var undoStack = ProjectUndoStack(capacity: 60)
+    @ObservationIgnored private var undoStack = ProjectUndoStack(capacity: 60)
+    /// Observable history availability flags synced only on boolean transitions so playback
+    /// controls do not re-evaluate on every edit once `canUndo` is already `true`.
+    private(set) var historyCanUndo: Bool = false
+    private(set) var historyCanRedo: Bool = false
     @ObservationIgnored private var undoGroupBaseline: RecordingProject?
     @ObservationIgnored private var activeUndoGroupOwner: UndoGroupOwner?
     @ObservationIgnored private var isImplicitOwnedUndoGroup = false
     @ObservationIgnored nonisolated(unsafe) private var undoCoalesceIdleTask: Task<Void, Never>?
 
+    private func syncUndoRedoFlags() {
+        let nextCanUndo = undoStack.canUndo
+        if historyCanUndo != nextCanUndo {
+            historyCanUndo = nextCanUndo
+        }
+        let nextCanRedo = undoStack.canRedo
+        if historyCanRedo != nextCanRedo {
+            historyCanRedo = nextCanRedo
+        }
+    }
+
     var canUndo: Bool {
         guard !isExporting else { return false }
-        if undoStack.canUndo { return true }
-        if undoStack.isCoalescing, let baseline = undoGroupBaseline, baseline != project { return true }
-        return false
+        return historyCanUndo
     }
-    var canRedo: Bool { !isExporting && undoStack.canRedo }
+    var canRedo: Bool { !isExporting && historyCanRedo }
 
     func recordUndoSnapshot() {
         if isImplicitOwnedUndoGroup {
             commitUndoGroup()
         }
         undoStack.recordBeforeMutation(project)
+        syncUndoRedoFlags()
     }
 
     func beginUndoGroup(owner: UndoGroupOwner? = nil) {
@@ -354,6 +738,7 @@ final class EditorCoordinator {
         isImplicitOwnedUndoGroup = false
         invalidateSnapTargetsCache()
         undoStack.beginCoalescedEdit(project)
+        syncUndoRedoFlags()
     }
 
     func commitUndoGroup(owner: UndoGroupOwner? = nil, changed: Bool? = nil) {
@@ -362,12 +747,20 @@ final class EditorCoordinator {
         }
         undoCoalesceIdleTask?.cancel()
         undoCoalesceIdleTask = nil
-        let didChange = changed ?? (undoGroupBaseline.map { $0 != project } ?? false)
         undoGroupBaseline = nil
         activeUndoGroupOwner = nil
         isImplicitOwnedUndoGroup = false
         invalidateSnapTargetsCache()
-        undoStack.commitCoalescedEdit(changed: didChange)
+        if let changed {
+            if changed {
+                _ = undoStack.commitCoalescedEdit(current: project)
+            } else {
+                undoStack.commitCoalescedEdit(changed: false)
+            }
+        } else {
+            _ = undoStack.commitCoalescedEdit(current: project)
+        }
+        syncUndoRedoFlags()
         refreshProjectDirtySinceSave()
         flushDeferredCursorTimelineRebuildIfNeeded()
     }
@@ -387,6 +780,7 @@ final class EditorCoordinator {
             activeUndoGroupOwner = owner
             isImplicitOwnedUndoGroup = true
             undoStack.beginCoalescedEdit(project)
+            syncUndoRedoFlags()
         }
 
         if let idleCommitAfter {
@@ -411,6 +805,23 @@ final class EditorCoordinator {
         )
     }
 
+    /// Slice-backed discrete undo binding whose getter reads from a granular `@Observable` slice
+    /// instead of broad `coordinator.project`.
+    func undoableBinding<Slice: AnyObject, Value: Equatable>(
+        reading slice: Slice,
+        _ sliceKeyPath: KeyPath<Slice, Value>,
+        writing projectKeyPath: WritableKeyPath<RecordingProject, Value>
+    ) -> Binding<Value> {
+        Binding(
+            get: { slice[keyPath: sliceKeyPath] },
+            set: { newValue in
+                guard slice[keyPath: sliceKeyPath] != newValue else { return }
+                self.recordUndoSnapshot()
+                self.project[keyPath: projectKeyPath] = newValue
+            }
+        )
+    }
+
     func coalescedUndoBinding<Value: Equatable>(
         _ keyPath: WritableKeyPath<RecordingProject, Value>
     ) -> Binding<Value> {
@@ -422,6 +833,25 @@ final class EditorCoordinator {
                     self.recordUndoSnapshot()
                 }
                 self.project[keyPath: keyPath] = newValue
+            }
+        )
+    }
+
+    /// Slice-backed coalesced undo binding whose getter reads from a granular `@Observable` slice
+    /// instead of broad `coordinator.project`.
+    func coalescedUndoBinding<Slice: AnyObject, Value: Equatable>(
+        reading slice: Slice,
+        _ sliceKeyPath: KeyPath<Slice, Value>,
+        writing projectKeyPath: WritableKeyPath<RecordingProject, Value>
+    ) -> Binding<Value> {
+        Binding(
+            get: { slice[keyPath: sliceKeyPath] },
+            set: { newValue in
+                guard slice[keyPath: sliceKeyPath] != newValue else { return }
+                if !self.undoStack.isCoalescing || self.isImplicitOwnedUndoGroup {
+                    self.recordUndoSnapshot()
+                }
+                self.project[keyPath: projectKeyPath] = newValue
             }
         )
     }
@@ -440,6 +870,24 @@ final class EditorCoordinator {
         )
     }
 
+    /// Slice-backed text undo binding whose getter reads from a granular `@Observable` slice
+    /// instead of broad `coordinator.project`.
+    func coalescedTextUndoBinding<Slice: AnyObject>(
+        reading slice: Slice,
+        _ sliceKeyPath: KeyPath<Slice, String>,
+        writing projectKeyPath: WritableKeyPath<RecordingProject, String>,
+        owner: UndoGroupOwner
+    ) -> Binding<String> {
+        Binding(
+            get: { slice[keyPath: sliceKeyPath] },
+            set: { newValue in
+                guard slice[keyPath: sliceKeyPath] != newValue else { return }
+                self.beginOrContinueOwnedUndoGroup(owner)
+                self.project[keyPath: projectKeyPath] = newValue
+            }
+        )
+    }
+
     func updateBackgroundSolidColorFromPanel(_ newColor: CodableColor) {
         guard project.backgroundStyle.solidColor != newColor else { return }
         beginOrContinueOwnedUndoGroup(.backgroundSolidColorPanel, idleCommitAfter: .milliseconds(600))
@@ -450,7 +898,7 @@ final class EditorCoordinator {
         if editing {
             beginUndoGroup(owner: .slider)
         } else {
-            let didChange = undoGroupBaseline.map { $0 != project } ?? false
+            let didChange = undoGroupBaseline.map { !ProjectDelta.isIdentical($0, project) } ?? false
             commitUndoGroup(owner: .slider, changed: didChange)
         }
     }
@@ -475,7 +923,11 @@ final class EditorCoordinator {
         undoGroupBaseline = nil
         activeUndoGroupOwner = nil
         isImplicitOwnedUndoGroup = false
-        guard var previous = undoStack.undo(current: project) else { return }
+        guard var previous = undoStack.undo(current: project) else {
+            syncUndoRedoFlags()
+            return
+        }
+        syncUndoRedoFlags()
         if previous.audioTracks.isEmpty { previous.audioTracks = project.audioTracks }
         invalidateSnapTargetsCache()
         project = previous
@@ -491,7 +943,11 @@ final class EditorCoordinator {
         undoGroupBaseline = nil
         activeUndoGroupOwner = nil
         isImplicitOwnedUndoGroup = false
-        guard var next = undoStack.redo(current: project) else { return }
+        guard var next = undoStack.redo(current: project) else {
+            syncUndoRedoFlags()
+            return
+        }
+        syncUndoRedoFlags()
         if next.audioTracks.isEmpty { next.audioTracks = project.audioTracks }
         invalidateSnapTargetsCache()
         project = next
@@ -521,11 +977,26 @@ final class EditorCoordinator {
 
     // MARK: - Timeline Media (Thumbnails & Waveform) & Snapping
 
-    private(set) var timelineThumbnails: [TimelineThumbnailItem] = []
-    private(set) var audioWaveformPeaks: [Float] = []
-    private(set) var audioTrackCount: Int = 0
-    var showsAudioWaveform: Bool = true
-    var activeSnapGuideTime: TimeInterval?
+    private(set) var timelineThumbnails: [TimelineThumbnailItem] {
+        get { timelineSlice.timelineThumbnails }
+        set { timelineSlice.timelineThumbnails = newValue }
+    }
+    private(set) var audioWaveformPeaks: [Float] {
+        get { audioSlice.audioWaveformPeaks }
+        set { audioSlice.audioWaveformPeaks = newValue }
+    }
+    private(set) var audioTrackCount: Int {
+        get { audioSlice.audioTrackCount }
+        set { audioSlice.audioTrackCount = newValue }
+    }
+    var showsAudioWaveform: Bool {
+        get { audioSlice.showsAudioWaveform }
+        set { audioSlice.showsAudioWaveform = newValue }
+    }
+    var activeSnapGuideTime: TimeInterval? {
+        get { timelineSlice.activeSnapGuideTime }
+        set { timelineSlice.activeSnapGuideTime = newValue }
+    }
     @ObservationIgnored private var cachedSnapTargets: (excludingID: UUID?, playheadTime: TimeInterval, targets: [TimeInterval])?
 
     private func invalidateSnapTargetsCache() {
@@ -597,7 +1068,10 @@ final class EditorCoordinator {
 
     /// Monotonic structural version incremented only when timeline segment/cut/subtitle
     /// identity lists change, avoiding per-body `.map(\.id)` array allocations in SwiftUI.
-    private(set) var timelineStructureVersion: UInt64 = 0
+    private(set) var timelineStructureVersion: UInt64 {
+        get { timelineSlice.timelineStructureVersion }
+        set { timelineSlice.timelineStructureVersion = newValue }
+    }
 
     /// Cached immutable `TimelineMap` snapshot rebuilt only when `videoDuration`,
     /// `trimRegions`, `speedSegments`, or `freezeFrameSegments` change.
@@ -607,10 +1081,13 @@ final class EditorCoordinator {
     private func rebuildTimelineMap() {
         timelineMap = TimelineMap(project: project)
         timelineMapBuildCount += 1
+        if timelineSlice.effectiveOutputDuration != timelineMap.outputDuration {
+            timelineSlice.effectiveOutputDuration = timelineMap.outputDuration
+        }
     }
 
     var effectiveOutputDuration: TimeInterval {
-        timelineMap.outputDuration
+        timelineSlice.effectiveOutputDuration
     }
 
     // MARK: - Export State & Completion Banner
@@ -620,7 +1097,10 @@ final class EditorCoordinator {
     var exportStatusMessage: String?
     var lastExportBanner: ExportCompletionBanner?
     private(set) var sourceFPS: Double = 30.0
-    private(set) var hasAudio: Bool = true
+    private(set) var hasAudio: Bool {
+        get { audioSlice.hasAudio }
+        set { audioSlice.hasAudio = newValue }
+    }
     @ObservationIgnored private var exportTask: Task<URL, Error>?
 
     // MARK: - Persistence state
@@ -692,21 +1172,21 @@ final class EditorCoordinator {
             if !isProjectDirtySinceSave { isProjectDirtySinceSave = true }
             return
         }
-        let dirty = savedRecording.project != project
+        let dirty = !ProjectDelta.isIdentical(savedRecording.project, project)
         if isProjectDirtySinceSave != dirty {
             isProjectDirtySinceSave = dirty
         }
     }
 
     var hasUnsavedRecording: Bool {
-        project.ownsSourceFile && (savedRecording == nil || isProjectDirtySinceSave)
+        ownsSourceFile && (savedRecording == nil || isProjectDirtySinceSave)
     }
 
     var needsRecordingSave: Bool {
-        guard project.ownsSourceFile else { return false }
+        guard ownsSourceFile else { return false }
         guard let savedRecording else { return true }
         if isProjectDirtySinceSave {
-            if savedRecording.project != project {
+            if !ProjectDelta.isIdentical(savedRecording.project, project) {
                 return true
             }
             isProjectDirtySinceSave = false
@@ -901,9 +1381,15 @@ final class EditorCoordinator {
     @ObservationIgnored private var acousticAnalysisGeneration: UInt64 = 0
     @ObservationIgnored private var subtitleCuesRevision: UInt64 = 0
     /// Incremented only when subtitle cue identities, ordering, or time bounds change.
-    private(set) var subtitleTimingRevision: UInt64 = 0
+    private(set) var subtitleTimingRevision: UInt64 {
+        get { captionSlice.subtitleTimingRevision }
+        set { captionSlice.subtitleTimingRevision = newValue }
+    }
     /// Incremented on every subtitle text or timing mutation.
-    private(set) var subtitleTextRevision: UInt64 = 0
+    private(set) var subtitleTextRevision: UInt64 {
+        get { captionSlice.subtitleTextRevision }
+        set { captionSlice.subtitleTextRevision = newValue }
+    }
     @ObservationIgnored private var isSubtitleTextOnlyMutation = false
     @ObservationIgnored private var subtitleCueIndexByID: [UUID: Int] = [:]
     @ObservationIgnored private var appliedLiveAudioTimePitchAlgorithm: AVAudioTimePitchAlgorithm?
@@ -913,15 +1399,27 @@ final class EditorCoordinator {
     @ObservationIgnored private var isCameraSeeking = false
 
     @ObservationIgnored private var mergedTrimRanges: [(start: TimeInterval, end: TimeInterval)] = []
-    private(set) var mergedTrimRangesSnapshot: [(start: TimeInterval, end: TimeInterval)] = []
+    private(set) var mergedTrimRangesSnapshot: [(start: TimeInterval, end: TimeInterval)] {
+        get { timelineSlice.mergedTrimRangesSnapshot }
+        set { timelineSlice.mergedTrimRangesSnapshot = newValue }
+    }
     @ObservationIgnored private var isInteractiveTrimEdit = false
     @ObservationIgnored private var hasPendingDeferredCursorRebuild = false
     @ObservationIgnored nonisolated(unsafe) private var cursorTimelineDebounceTask: Task<Void, Never>?
     @ObservationIgnored var cursorTimelineDragDebounceNanoseconds: UInt64 = 120_000_000
     private(set) var rebuildTrimCacheCount: Int = 0
-    private(set) var effectiveStartTime: TimeInterval = 0
-    private(set) var effectiveEndTime: TimeInterval = 0
-    private(set) var timelineCuts: [TrimRegion] = []
+    private(set) var effectiveStartTime: TimeInterval {
+        get { timelineSlice.effectiveStartTime }
+        set { timelineSlice.effectiveStartTime = newValue }
+    }
+    private(set) var effectiveEndTime: TimeInterval {
+        get { timelineSlice.effectiveEndTime }
+        set { timelineSlice.effectiveEndTime = newValue }
+    }
+    private(set) var timelineCuts: [TrimRegion] {
+        get { timelineSlice.timelineCuts }
+        set { timelineSlice.timelineCuts = newValue }
+    }
 
     // MARK: - Init
 
@@ -939,7 +1437,17 @@ final class EditorCoordinator {
         },
         services: EditorServiceContainer? = nil
     ) {
+        let initialTimelineMap = TimelineMap(project: project)
         self.project = project
+        self.ownsSourceFile = project.ownsSourceFile
+        self.canvasSlice = EditorCanvasSlice(project: project)
+        self.timelineSlice = EditorTimelineSlice(project: project, timelineMap: initialTimelineMap)
+        self.audioSlice = EditorAudioSlice(project: project)
+        self.captionSlice = EditorCaptionSlice(project: project)
+        self.playbackSlice = EditorPlaybackSlice(duration: project.videoDuration)
+        self.cursorSlice = EditorCursorSlice(project: project)
+        self.timelineMap = initialTimelineMap
+        self.timelineMapBuildCount = 1
         self.outputFormat = outputFormat
         self.exportCodec = exportCodec ?? initialCodec ?? AppSettings().recordingVideoCodec
         self.exportQuality = initialQuality
@@ -967,15 +1475,6 @@ final class EditorCoordinator {
             player.isMuted = true
             return player
         }
-        self.duration = project.videoDuration
-        self.effectiveEndTime = project.videoDuration
-        self.timelineMap = TimelineMap(project: project)
-        self.timelineMapBuildCount = 1
-        self.cachedZoomSegments = project.zoomSegments
-        self.cachedSpeedMap = project.speedMap
-        self.partitionedLaneEffects = PartitionedLaneEffects(segments: project.effectSegments)
-        self.captionTimeline = CaptionTimeline(cues: project.captions)
-        self.isAudioNormalized = project.normalizeAudio
 
         var preloadedTelemetry: CursorTelemetryData?
         if let url = project.cursorTelemetryURL, let data = try? CursorTelemetry.load(from: url) {
@@ -1272,13 +1771,19 @@ final class EditorCoordinator {
 
     // MARK: - Editing (Upstream Transaction API Bridged to UndoStack)
 
-    /// Applies a one-off edit and records it as its own undo step.
+    /// Applies a one-off edit and records it as its own compact structural delta undo step.
     func mutateProject(_ update: (inout RecordingProject) -> Void) {
         endEditTransaction()
-        var next = project
+        let previous = project
+        var next = previous
         update(&next)
-        guard next != project else { return }
-        recordUndoSnapshot()
+        let delta = ProjectDelta.diff(from: previous, to: next)
+        guard !delta.isEmpty else { return }
+        if isImplicitOwnedUndoGroup {
+            commitUndoGroup()
+        }
+        undoStack.recordDelta(delta, previousProject: previous)
+        syncUndoRedoFlags()
         project = next
     }
 
@@ -1291,7 +1796,7 @@ final class EditorCoordinator {
         }
         var next = project
         update(&next)
-        guard next != project else { return }
+        guard !ProjectDelta.isIdentical(next, project) else { return }
         project = next
     }
 
@@ -1577,13 +2082,28 @@ final class EditorCoordinator {
         mutateProject { $0.normalizeAudio = enabled }
     }
 
-    private(set) var waveformData: AudioWaveformData = .empty
-    private(set) var normalizationPlan: AudioNormalizationPlan = .identity
-    private(set) var isAnalyzingNormalization: Bool = false
-    private(set) var isAudioNormalized: Bool = false
+    private(set) var waveformData: AudioWaveformData {
+        get { audioSlice.waveformData }
+        set { audioSlice.waveformData = newValue }
+    }
+    private(set) var normalizationPlan: AudioNormalizationPlan {
+        get { audioSlice.normalizationPlan }
+        set { audioSlice.normalizationPlan = newValue }
+    }
+    private(set) var isAnalyzingNormalization: Bool {
+        get { audioSlice.isAnalyzingNormalization }
+        set { audioSlice.isAnalyzingNormalization = newValue }
+    }
+    private(set) var isAudioNormalized: Bool {
+        get { audioSlice.isAudioNormalized }
+        set { audioSlice.isAudioNormalized = newValue }
+    }
     /// Cached mixed waveform amplitudes, recomputed only when waveform data,
     /// audio track mix, or normalization changes.
-    private(set) var displayedWaveformAmplitudes: [Float] = []
+    private(set) var displayedWaveformAmplitudes: [Float] {
+        get { audioSlice.displayedWaveformAmplitudes }
+        set { audioSlice.displayedWaveformAmplitudes = newValue }
+    }
     @ObservationIgnored nonisolated(unsafe) private var sourcePropertiesTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var waveformTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var normalizationTask: Task<Void, Never>?
@@ -2044,7 +2564,10 @@ final class EditorCoordinator {
 
     // MARK: - Silences
 
-    private(set) var isDetectingSilences = false
+    private(set) var isDetectingSilences: Bool {
+        get { audioSlice.isDetectingSilences }
+        set { audioSlice.isDetectingSilences = newValue }
+    }
 
     /// Cuts out every long silence as one undo step.
     /// Returns how many were cut, not counting those already trimmed.
@@ -2105,36 +2628,49 @@ final class EditorCoordinator {
 
     // MARK: - Selection Management
 
-    var selectedCutRegionID: UUID?
-    var selectedEffectSegmentID: UUID?
-    var selectedSpeedSegmentID: UUID?
-    var selectedFreezeSegmentID: UUID?
-    var selectedSubtitleCueID: UUID?
-    var isCropModeActive: Bool = false
+    var selectedCutRegionID: UUID? {
+        get { timelineSlice.selectedCutRegionID }
+        set { timelineSlice.selectedCutRegionID = newValue }
+    }
+    var selectedEffectSegmentID: UUID? {
+        get { timelineSlice.selectedEffectSegmentID }
+        set { timelineSlice.selectedEffectSegmentID = newValue }
+    }
+    var selectedSpeedSegmentID: UUID? {
+        get { timelineSlice.selectedSpeedSegmentID }
+        set { timelineSlice.selectedSpeedSegmentID = newValue }
+    }
+    var selectedFreezeSegmentID: UUID? {
+        get { timelineSlice.selectedFreezeSegmentID }
+        set { timelineSlice.selectedFreezeSegmentID = newValue }
+    }
+    var selectedSubtitleCueID: UUID? {
+        get { captionSlice.selectedSubtitleCueID }
+        set { captionSlice.selectedSubtitleCueID = newValue }
+    }
+    var isCropModeActive: Bool {
+        get { canvasSlice.isCropModeActive }
+        set { canvasSlice.isCropModeActive = newValue }
+    }
 
     var selectedCutRegion: TrimRegion? {
-        guard let id = selectedCutRegionID else { return nil }
-        return project.trimRegions.first { $0.id == id }
+        timelineSlice.selectedCutRegion
     }
 
     var selectedEffectSegment: RecordingEffectSegment? {
-        guard let id = selectedEffectSegmentID else { return nil }
-        return project.effectSegments.first { $0.id == id }
+        timelineSlice.selectedEffectSegment
     }
 
     var selectedZoomSegment: ZoomSegment? {
-        guard let id = selectedEffectSegmentID else { return nil }
-        return project.zoomSegments.first { $0.id == id }
+        timelineSlice.selectedZoomSegment
     }
 
     var selectedSpeedSegment: SpeedSegment? {
-        guard let id = selectedSpeedSegmentID else { return nil }
-        return project.speedSegments.first { $0.id == id }
+        timelineSlice.selectedSpeedSegment
     }
 
     var selectedFreezeSegment: FreezeFrameSegment? {
-        guard let id = selectedFreezeSegmentID else { return nil }
-        return project.freezeFrameSegments.first { $0.id == id }
+        timelineSlice.selectedFreezeSegment
     }
 
     func clearSelection() {
@@ -2702,16 +3238,16 @@ final class EditorCoordinator {
 
     /// True when the project has cursor telemetry available for auto-detection.
     var canAutoZoom: Bool {
-        project.cursorTelemetryURL != nil
+        cursorSlice.cursorTelemetryURL != nil
     }
 
     /// Render a software cursor only when this project is meant to show a
     /// cursor and telemetry exists to drive it.
     var shouldRenderCursorOverlay: Bool {
         if _telemetryLoadCompleted {
-            return project.showsCursor && _telemetrySnapshot != nil
+            return cursorSlice.showsCursor && _telemetrySnapshot != nil
         }
-        return Self.shouldRenderCursorOverlay(for: project)
+        return cursorSlice.showsCursor && cursorSlice.cursorTelemetryURL != nil
     }
 
     /// `nil` without telemetry, and when it has no events because the cursor never
@@ -3031,15 +3567,30 @@ final class EditorCoordinator {
 
     // MARK: - Subtitles, Bilingual Translation, Smart Cut & SRT
 
-    var isTranscribing: Bool = false
-    var transcriptionError: String?
-    var transcriptionNeedsPermissionSettings: Bool = false
+    var isTranscribing: Bool {
+        get { captionSlice.isTranscribing }
+        set { captionSlice.isTranscribing = newValue }
+    }
+    var transcriptionError: String? {
+        get { captionSlice.transcriptionError }
+        set { captionSlice.transcriptionError = newValue }
+    }
+    var transcriptionNeedsPermissionSettings: Bool {
+        get { captionSlice.transcriptionNeedsPermissionSettings }
+        set { captionSlice.transcriptionNeedsPermissionSettings = newValue }
+    }
     var transcriptionLocaleID: String = LocalSpeechTranscriber.normalizedSpeechLocaleID(Locale.current.identifier)
     var transcriptionSource: SpeechTranscriptionSource = .auto
     var transcriptWords: [TranscriptWord] = []
 
-    var isTranslatingSubtitles: Bool = false
-    var translationError: String?
+    var isTranslatingSubtitles: Bool {
+        get { captionSlice.isTranslatingSubtitles }
+        set { captionSlice.isTranslatingSubtitles = newValue }
+    }
+    var translationError: String? {
+        get { captionSlice.translationError }
+        set { captionSlice.translationError = newValue }
+    }
     var translationTargetLanguage: String = LanguagePreference.defaultTarget()
 
     var acousticCandidates: [AcousticCutCandidate] = []
@@ -3465,12 +4016,21 @@ final class EditorCoordinator {
 
     /// Cursor timeline — populated asynchronously off `@MainActor` when telemetry exists.
     /// Used by zoom follow-cursor AND cursor smoothing.
-    private(set) var cursorTimeline: SmoothedCursorTimeline?
-    private(set) var cursorTimelineRevision: Int = 0
+    private(set) var cursorTimeline: SmoothedCursorTimeline? {
+        get { cursorSlice.cursorTimeline }
+        set { cursorSlice.cursorTimeline = newValue }
+    }
+    private(set) var cursorTimelineRevision: Int {
+        get { cursorSlice.cursorTimelineRevision }
+        set { cursorSlice.cursorTimelineRevision = newValue }
+    }
 
     /// Cursor overlay provider — populated and updated asynchronously off `@MainActor`
     /// reusing the cached pre-sorted telemetry snapshot.
-    private(set) var cursorOverlayProvider: CursorOverlayProvider?
+    private(set) var cursorOverlayProvider: CursorOverlayProvider? {
+        get { cursorSlice.cursorOverlayProvider }
+        set { cursorSlice.cursorOverlayProvider = newValue }
+    }
 
     private static func effectiveSmoothingConfig(for project: RecordingProject) -> CursorSmoothingConfig {
         project.cursorSmoothing.enabled
@@ -3798,7 +4358,7 @@ final class EditorCoordinator {
 
     var cursorSpriteBank: CursorSpriteBank? {
         guard shouldRenderCursorOverlay else { return nil }
-        let height = project.cursorTargetHeight * CGFloat(project.clampedCursorScale * project.cursorStyle.scale)
+        let height = cursorSlice.cursorTargetHeight * CGFloat(cursorSlice.clampedCursorScale * cursorSlice.cursorStyle.scale)
         if _cursorSpriteBankHeight != height {
             _cursorSpriteBankHeight = height
             _cursorSpriteBank = VectorCursorRenderer.makeBank(targetHeight: height)
@@ -3816,8 +4376,8 @@ final class EditorCoordinator {
     var hasKeystrokes: Bool { !keystrokeTimeline.isEmpty }
 
     var hasVisibleKeystrokeOverlay: Bool {
-        project.keystrokeOverlay.enabled
-            && keystrokeTimeline.hasVisibleEvents(shortcutsOnly: project.keystrokeOverlay.shortcutsOnly)
+        canvasSlice.keystrokeOverlay.enabled
+            && keystrokeTimeline.hasVisibleEvents(shortcutsOnly: canvasSlice.keystrokeOverlay.shortcutsOnly)
     }
 
     func setKeystrokeOverlayEnabled(_ enabled: Bool) {
@@ -3842,21 +4402,30 @@ final class EditorCoordinator {
 
     // MARK: - Captions
 
-    private(set) var isGeneratingCaptions: Bool = false
+    private(set) var isGeneratingCaptions: Bool {
+        get { captionSlice.isGeneratingCaptions }
+        set { captionSlice.isGeneratingCaptions = newValue }
+    }
     /// Why the last import, export or recognition didn't work.
-    private(set) var captionStatusMessage: String?
+    private(set) var captionStatusMessage: String? {
+        get { captionSlice.captionStatusMessage }
+        set { captionSlice.captionStatusMessage = newValue }
+    }
     @ObservationIgnored private var captionGenerationTask: Task<[CaptionCue], Error>?
     /// Replaced in tests, as speech recognition needs the user's permission.
     @ObservationIgnored var captionGenerator: @Sendable (URL, [AudioTrackMix]) async throws -> [CaptionCue] = {
         try await SpeechCaptionGenerator.generate(from: $0, audioTracks: $1)
     }
 
-    private(set) var captionTimeline = CaptionTimeline(cues: [])
+    private(set) var captionTimeline: CaptionTimeline {
+        get { captionSlice.captionTimeline }
+        set { captionSlice.captionTimeline = newValue }
+    }
 
-    var hasVisibleCaptions: Bool { project.captionStyle.enabled && !captionTimeline.isEmpty }
+    var hasVisibleCaptions: Bool { captionSlice.captionStyle.enabled && !captionSlice.captionTimeline.isEmpty }
 
     var canGenerateCaptions: Bool {
-        hasAudio && !project.isAllAudioMuted && !isGeneratingCaptions && !isExporting
+        audioSlice.hasAudio && !audioSlice.isAllAudioMuted && !captionSlice.isGeneratingCaptions && !isExporting
     }
 
     func setCaptionsEnabled(_ enabled: Bool) {
@@ -4022,18 +4591,25 @@ final class EditorCoordinator {
 
     /// Frame size before the export quality's scaling.
     var exportOutputSize: CGSize {
-        FrameCompositor.Layout(project: project, outputScale: 1.0).outputSize
+        FrameCompositor.Layout(
+            sourceSize: canvasSlice.videoSize,
+            backgroundStyle: canvasSlice.backgroundStyle,
+            outputScale: 1.0,
+            cropRect: canvasSlice.cropRect,
+            aspectRatio: canvasSlice.aspectRatio,
+            deviceFrame: canvasSlice.deviceFrame
+        ).outputSize
     }
 
     var estimatedExportSizeText: String {
         ExportSizeEstimator.formattedEstimate(
-            duration: project.effectiveDuration,
+            duration: timelineSlice.cachedSpeedMap.effectiveDuration,
             sourceSize: exportOutputSize,
             fps: sourceFPS,
             format: outputFormat.exportFormat,
             quality: exportQuality,
             codec: exportCodec,
-            hasAudio: hasAudio && !project.isAllAudioMuted
+            hasAudio: audioSlice.hasAudio && !audioSlice.isAllAudioMuted
         )
     }
 

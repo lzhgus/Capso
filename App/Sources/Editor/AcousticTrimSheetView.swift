@@ -73,7 +73,7 @@ struct AcousticTrimSheetView: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                         let milliseconds = Int(coordinator.acousticOptions.breathingBuffer * 1000)
-                        let value = coordinator.project.ownsSourceFile
+                        let value = coordinator.ownsSourceFile
                             ? Text(coordinator.recordingText("%lldms", milliseconds))
                             : Text("\(milliseconds)ms")
                         value.font(.system(size: 11, design: .monospaced))
@@ -93,7 +93,7 @@ struct AcousticTrimSheetView: View {
                 .disabled(coordinator.isAnalyzingAcoustics)
             }
 
-            if coordinator.project.ownsSourceFile {
+            if coordinator.ownsSourceFile {
                 ViewThatFits(in: .horizontal) {
                     filterRow
                     VStack(alignment: .leading, spacing: 8) {
@@ -215,7 +215,7 @@ struct AcousticTrimSheetView: View {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("\(coordinator.formatTime(candidate.startTime)) → \(coordinator.formatTime(candidate.endTime))")
                                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                if let detail = coordinator.project.ownsSourceFile ? candidate.transcriptExcerpt : candidate.label {
+                                if let detail = coordinator.ownsSourceFile ? candidate.transcriptExcerpt : candidate.label {
                                     Text(detail)
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(.secondary)

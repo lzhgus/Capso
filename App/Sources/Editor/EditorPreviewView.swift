@@ -10,68 +10,75 @@ struct EditorPreviewView: View {
     let coordinator: EditorCoordinator
 
     private var effectiveCropRect: NormalizedRect? {
-        coordinator.isCropModeActive ? nil : coordinator.project.cropRect
+        let canvas = coordinator.canvasSlice
+        return canvas.isCropModeActive ? nil : canvas.cropRect
     }
 
     private func makePreviewLayout() -> FrameCompositor.Layout {
-        FrameCompositor.Layout(
-            sourceSize: coordinator.project.videoSize,
-            backgroundStyle: coordinator.project.backgroundStyle,
+        let canvas = coordinator.canvasSlice
+        return FrameCompositor.Layout(
+            sourceSize: canvas.videoSize,
+            backgroundStyle: canvas.backgroundStyle,
             outputScale: 1.0,
             cropRect: effectiveCropRect,
-            aspectRatio: coordinator.project.aspectRatio,
-            deviceFrame: coordinator.project.deviceFrame
+            aspectRatio: canvas.aspectRatio,
+            deviceFrame: canvas.deviceFrame
         )
     }
 
     private func compositeAspectRatio(for layout: FrameCompositor.Layout) -> CGFloat {
         let outSize = layout.outputSize
         guard outSize.width > 0, outSize.height > 0 else {
-            let size = coordinator.project.videoSize
+            let size = coordinator.canvasSlice.videoSize
             return size.height > 0 ? size.width / size.height : 16.0 / 9.0
         }
         return outSize.width / outSize.height
     }
 
     var body: some View {
+        let canvas = coordinator.canvasSlice
+        let timeline = coordinator.timelineSlice
+        let captions = coordinator.captionSlice
+        let cursor = coordinator.cursorSlice
+        let playback = coordinator.playbackSlice
         let layout = makePreviewLayout()
         ZStack {
             MetalPreviewView(
                 player: coordinator.player,
                 playerItem: coordinator.playerItem,
-                backgroundStyle: coordinator.project.backgroundStyle,
-                zoomSegments: coordinator.cachedZoomSegments,
-                zoomSegmentsRevision: coordinator.zoomSegmentsRevision,
-                effectSegments: coordinator.project.effectSegments,
-                effectSegmentsRevision: coordinator.effectSegmentsRevision,
-                videoSize: coordinator.project.videoSize,
+                backgroundStyle: canvas.backgroundStyle,
+                zoomSegments: timeline.cachedZoomSegments,
+                zoomSegmentsRevision: timeline.zoomSegmentsRevision,
+                effectSegments: timeline.effectSegments,
+                effectSegmentsRevision: timeline.effectSegmentsRevision,
+                videoSize: canvas.videoSize,
                 videoPreferredTransform: coordinator.videoPreferredTransform,
-                cursorTimeline: coordinator.cursorTimeline,
-                cursorTimelineRevision: coordinator.cursorTimelineRevision,
-                cursorCIImage: coordinator.cursorTimeline != nil ? coordinator.cursorCIImage : nil,
-                cursorSpriteBank: coordinator.cursorTimeline != nil ? coordinator.cursorSpriteBank : nil,
-                cursorOverlayProvider: coordinator.cursorOverlayProvider,
-                isPlaying: coordinator.isPlaying,
-                nominalFrameRate: coordinator.nominalFrameRate,
-                seekRevision: coordinator.seekRevision,
-                motionBlur: coordinator.project.motionBlur,
+                cursorTimeline: cursor.cursorTimeline,
+                cursorTimelineRevision: cursor.cursorTimelineRevision,
+                cursorCIImage: cursor.cursorTimeline != nil ? coordinator.cursorCIImage : nil,
+                cursorSpriteBank: cursor.cursorTimeline != nil ? coordinator.cursorSpriteBank : nil,
+                cursorOverlayProvider: cursor.cursorOverlayProvider,
+                isPlaying: playback.isPlaying,
+                nominalFrameRate: playback.nominalFrameRate,
+                seekRevision: playback.seekRevision,
+                motionBlur: canvas.motionBlur,
                 sourceFPS: coordinator.sourceFPS,
                 cameraPlayer: coordinator.cameraPlayer,
-                cameraOverlay: coordinator.project.cameraOverlay,
+                cameraOverlay: canvas.cameraOverlay,
                 keystrokeTimeline: coordinator.keystrokeTimeline,
                 keystrokeTimelineRevision: coordinator.keystrokeTimelineRevision,
-                keystrokeOverlay: coordinator.project.keystrokeOverlay,
-                captionTimeline: coordinator.captionTimeline,
-                captionTimelineRevision: coordinator.captionTimelineRevision,
-                captionStyle: coordinator.project.captionStyle,
-                cornerRadius: coordinator.project.backgroundStyle.enabled ? 0 : 4,
+                keystrokeOverlay: canvas.keystrokeOverlay,
+                captionTimeline: captions.captionTimeline,
+                captionTimelineRevision: captions.captionTimelineRevision,
+                captionStyle: captions.captionStyle,
+                cornerRadius: canvas.backgroundEnabled ? 0 : 4,
                 cropRect: effectiveCropRect,
-                aspectRatio: coordinator.project.aspectRatio,
-                deviceFrame: coordinator.project.deviceFrame,
-                subtitleCues: coordinator.project.subtitleCues,
-                subtitleStyle: coordinator.project.subtitleStyle,
-                subtitleTimingRevision: coordinator.subtitleTimingRevision,
-                subtitleTextRevision: coordinator.subtitleTextRevision,
+                aspectRatio: canvas.aspectRatio,
+                deviceFrame: canvas.deviceFrame,
+                subtitleCues: captions.subtitleCues,
+                subtitleStyle: captions.subtitleStyle,
+                subtitleTimingRevision: captions.subtitleTimingRevision,
+                subtitleTextRevision: captions.subtitleTextRevision,
                 htmlFrameRasterizer: coordinator.htmlFrameRasterizer
             )
 

@@ -62,12 +62,12 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
                             Text(coordinator.recordingText(template.name))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(.primary)
-                                .lineLimit(coordinator.project.ownsSourceFile ? nil : 1)
+                                .lineLimit(coordinator.ownsSourceFile ? nil : 1)
 
                             Text(coordinator.recordingText(template.description))
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(.secondary)
-                                .lineLimit(coordinator.project.ownsSourceFile ? nil : 2)
+                                .lineLimit(coordinator.ownsSourceFile ? nil : 2)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(10)
@@ -160,7 +160,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
                         primary
                         secondary
                     }
-                    if coordinator.project.ownsSourceFile {
+                    if coordinator.ownsSourceFile {
                         ViewThatFits(in: .horizontal) {
                             row
                             VStack(alignment: .leading, spacing: 6) {

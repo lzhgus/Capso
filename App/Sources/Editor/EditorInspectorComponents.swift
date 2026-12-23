@@ -23,7 +23,7 @@ protocol EditorInspectorStyling: View {
 
 extension EditorInspectorStyling {
     func inspectorLabel(_ title: String) -> Text {
-        coordinator.project.ownsSourceFile
+        coordinator.ownsSourceFile
             ? Text(verbatim: coordinator.recordingText(title))
             : Text(LocalizedStringKey(title))
     }
@@ -35,7 +35,7 @@ extension EditorInspectorStyling {
     ) -> some View {
         let picker = content().labelsHidden().pickerStyle(style).controlSize(.small)
         let label = title.font(.system(size: 12.5))
-        if coordinator.project.ownsSourceFile {
+        if coordinator.ownsSourceFile {
             ViewThatFits(in: .horizontal) {
                 HStack {
                     label

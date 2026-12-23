@@ -58,3 +58,12 @@ public struct ProjectHistory<State: Equatable & Sendable>: Sendable {
         transactionBaseline = nil
     }
 }
+
+public extension ProjectHistory where State == RecordingProject {
+    /// CoW-aware `record` helper for `RecordingProject` that avoids full-array equality scans
+    /// when unchanged array fields share CoW buffer storage.
+    mutating func recordFast(previous: RecordingProject, current: RecordingProject) {
+        guard !ProjectDelta.isIdentical(previous, current) else { return }
+        record(previous: previous, current: current)
+    }
+}
