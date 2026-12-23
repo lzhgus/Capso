@@ -28,6 +28,12 @@ final class MenuBarItemsTests: XCTestCase {
 
     private let footer = ["openPreferences", "openAbout", "|", "quitApp"]
 
+    func testGroupKeysAreUniqueAndContainNoDots() {
+        let keys = MenuBarGroup.allCases.flatMap { [$0.orderKey, $0.hiddenKey] }
+        XCTAssertTrue(keys.allSatisfy { !$0.contains(".") })
+        XCTAssertEqual(Set(keys).count, keys.count)
+    }
+
     func testDefaultGroupsAndOrder() {
         content.hasPins = true
         content.hasQuickAccess = true

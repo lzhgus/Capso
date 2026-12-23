@@ -44,8 +44,12 @@ enum MenuBarItem: String {
 enum MenuBarGroup: String, CaseIterable {
     case allInOne, screenshots, tools, recording, other
 
-    var orderKey: String { "menuBar.\(rawValue).order" }
-    var hiddenKey: String { "menuBar.\(rawValue).hidden" }
+    private var keyPrefix: String {
+        "menuBar\(rawValue.prefix(1).uppercased())\(rawValue.dropFirst())"
+    }
+
+    var orderKey: String { "\(keyPrefix)Order" }
+    var hiddenKey: String { "\(keyPrefix)Hidden" }
 
     var layout: ToolbarItemLayout<MenuBarItem> {
         let items: [MenuBarItem] = switch self {
