@@ -110,7 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PerformanceSignpost.withInterval(.coldStart, name: "Launch.Coordinators") {
             captureCoordinator = CaptureCoordinator(settings: settings, networkPolicy: networkPolicy)
             recordingCoordinator = RecordingCoordinator(settings: settings, previewStack: captureCoordinator?.previewStack)
-            ocrCoordinator = OCRCoordinator(settings: settings)
+            ocrCoordinator = OCRCoordinator(settings: settings, captureCoordinator: captureCoordinator)
             translationCoordinator = TranslationCoordinator(settings: settings, networkPolicy: networkPolicy)
             captureCoordinator!.ocrCoordinator = ocrCoordinator
             captureCoordinator!.translationCoordinator = translationCoordinator

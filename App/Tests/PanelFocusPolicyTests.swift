@@ -157,6 +157,8 @@ final class PanelFocusPolicyTests: XCTestCase {
     }
 
     func testOCRWindowCentersItsWholeFrameOnTheCaptureDisplayAndResizes() throws {
+        let secondary = NSRect(x: -1680, y: 264, width: 1680, height: 1024)
+        XCTAssertEqual(OCRWindow.initialFrame(in: secondary), NSRect(x: -1290, y: 501, width: 900, height: 550))
         let image = try makeCGImage()
         for screen in NSScreen.screens {
             let window = OCRWindow(image: image, anchorScreen: screen)
@@ -169,6 +171,7 @@ final class PanelFocusPolicyTests: XCTestCase {
             XCTAssertEqual(window.frame.width, min(900, screen.visibleFrame.width), accuracy: 1)
             XCTAssertEqual(window.frame.height, min(550, screen.visibleFrame.height), accuracy: 1)
             XCTAssertEqual(window.level, .floating)
+            XCTAssertTrue(window.collectionBehavior.contains(.fullScreenAuxiliary))
             XCTAssertTrue(window.isMovable)
             XCTAssertTrue(window.styleMask.contains(.resizable))
             XCTAssertEqual(window.minSize, NSSize(width: 600, height: 400))

@@ -1510,14 +1510,21 @@ final class CaptureCoordinator {
                 self.dismissAllInOneSession(flush: false)
             }
         }
-        toolbar.onOCR = { [weak self] rect in
-            self?.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .ocr)
-        }
-        toolbar.onOCRRendered = { [weak self] image, _ in
-            guard let self, !self.isAllInOneActionInFlight else { return }
-            self.withAtomicWindowSwap {
-                self.ocrCoordinator?.startOCR(image: image, anchorScreen: screen)
-                self.dismissAllInOneSession(flush: false)
+        toolbar.onOCR = { [weak self, weak toolbar] rect in
+            guard let self, let toolbar, self.allInOneToolbarWindow === toolbar,
+                  !self.isAllInOneActionInFlight, let ocr = self.ocrCoordinator else { return }
+            guard let overlay = toolbar.annotationOverlay else {
+                self.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .ocr)
+                return
+            }
+            let receive = ocr.beginImageOCR(anchorScreen: screen)
+            overlay.renderImage(for: .ocr) { [weak self, weak toolbar] image in
+                guard let self, let toolbar, self.allInOneToolbarWindow === toolbar else { return }
+                guard let image else { NSSound.beep(); return }
+                self.withAtomicWindowSwap {
+                    receive(image)
+                    self.dismissAllInOneSession(flush: false)
+                }
             }
         }
         if recordingCoordinator?.canStartRecordingFlow == true {
@@ -1599,6 +1606,10 @@ final class CaptureCoordinator {
         }
         dismissAllInOneSession()
         settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+        if action == .ocr {
+            ocrCoordinator?.startOCR(in: rect, on: screen)
+            return
+        }
         pendingAction = action
         performAreaCapture(rect: rect, screen: screen)
     }
@@ -2777,6 +2788,7 @@ final class CaptureCoordinator {
             }
         }
 
+        let receiveOCR = action == .ocr ? ocrCoordinator?.beginImageOCR(anchorScreen: screenFor(result: result)) : nil
         let deliveryConfig = currentDeliveryConfiguration()
         let showPreview = settings.screenshotShowPreview
         let activeShareCoordinator = shareCoordinator
@@ -2839,7 +2851,7 @@ final class CaptureCoordinator {
                 CATransaction.flush()
                 dismissOutgoingOnce()
             case .ocr:
-                self.ocrCoordinator?.startOCR(image: preparedResult.image, anchorScreen: self.screenFor(result: result))
+                receiveOCR?(preparedResult.image)
                 CATransaction.flush()
                 dismissOutgoingOnce()
             case .pin:
@@ -3226,7 +3238,7 @@ final class CaptureCoordinator {
         }
         window.onOCR = { [weak self, weak window] in
             guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
-            let anchor = window.targetScreen
+            let anchor = self.screenFor(result: result) ?? window.targetScreen
             self.dismissQuickAccessWindow(window)
             self.ocrCoordinator?.startOCR(image: result.image, anchorScreen: anchor)
         }
@@ -3378,7 +3390,7 @@ final class CaptureCoordinator {
                 )
                 self?.annotationWindow = nil
             },
-            onOCR: ocrCoordinator?.startOCR(image:anchorScreen:),
+            beginOCR: ocrCoordinator?.beginImageOCR(anchorScreen:),
             onClose: { [weak self] in
                 self?.annotationWindow = nil
             }

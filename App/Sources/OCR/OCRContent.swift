@@ -48,8 +48,7 @@ enum OCRContent {
         }
     }
 
-    /// Text first, then one region per distinct payload. Text "read" from the modules
-    /// of a code is noise and is dropped.
+    /// Preserve every QR location for the preview, excluding spurious text inside codes.
     static func merge(text: [TextRegion], codes: [TextRegion]) -> [TextRegion] {
         guard !codes.isEmpty else { return text }
         var result: [TextRegion] = []
@@ -63,10 +62,7 @@ enum OCRContent {
                 result.append(line)
             }
         }
-        var payloads = Set<String>(minimumCapacity: codes.count)
-        for code in codes where payloads.insert(code.text).inserted {
-            result.append(code)
-        }
+        result.append(contentsOf: codes)
         return result
     }
 
@@ -99,7 +95,7 @@ enum OCRContent {
 
         for region in regions {
             if region.isQRCode {
-                append(region.text, isQRCode: true)
+                append(region.text.trimmingCharacters(in: .whitespacesAndNewlines), isQRCode: true)
             } else if region.isURL, let linkDetector {
                 let line = region.text as NSString
                 for match in linkDetector.matches(in: region.text, range: NSRange(location: 0, length: line.length)) {
@@ -130,7 +126,8 @@ enum OCRContent {
         if !printed.isEmpty {
             combined.append(printed)
         }
-        for payload in qrParts where !payload.isEmpty && !printed.contains(payload) {
+        var seen = Set<String>()
+        for payload in qrParts where !payload.isEmpty && seen.insert(payload).inserted && !printed.contains(payload) {
             combined.append(payload)
         }
         return combined.joined(separator: separator)

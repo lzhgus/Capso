@@ -1,12 +1,48 @@
 import AnnotationKit
 import AppKit
+import CaptureKit
 import OCRKit
 import SharedKit
+import Synchronization
 import XCTest
 @testable import Capso
 
 @MainActor
 final class OCRSessionTests: XCTestCase {
+    func testOnlyTheLatestGuideCanStartRecognitionAndMarkOnboardingComplete() async throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        context.settings.ocrOnboardingShown = false
+        let coordinator = context.coordinator
+        var recognitions = 0
+        coordinator.recognize = { _, _ in
+            recognitions += 1
+            return []
+        }
+        func currentGuide() throws -> CaptureGuideWindow {
+            try XCTUnwrap(NSApp.windows.compactMap { $0 as? CaptureGuideWindow }.first(where: \.isVisible))
+        }
+        coordinator.startOCR(image: context.image)
+        try currentGuide().close()
+        XCTAssertFalse(context.settings.ocrOnboardingShown)
+        XCTAssertNil(coordinator.window)
+
+        coordinator.startAreaOCR()
+        let replaced = try currentGuide()
+        coordinator.startOCR(image: context.image)
+        let guide = try currentGuide()
+        defer { guide.close() }
+        XCTAssertFalse(replaced.isVisible)
+        XCTAssertEqual(recognitions, 0)
+        XCTAssertFalse(context.settings.ocrOnboardingShown)
+        NSApp.sendEvent(try key("\r", code: 36, window: guide))
+        try await waitUntil { coordinator.window?.session.state == .empty }
+        XCTAssertFalse(guide.isVisible)
+        XCTAssertTrue(context.settings.ocrOnboardingShown)
+        XCTAssertEqual(recognitions, 1)
+        XCTAssertTrue(context.copies.isEmpty)
+    }
+
     func testImageOpensImmediatelyThenFocusesEditableTextWithoutCopying() async throws {
         let context = try Context()
         defer { context.cleanUp() }
@@ -22,7 +58,10 @@ final class OCRSessionTests: XCTestCase {
             return await iterator.next() ?? []
         }
 
-        coordinator.startOCR(image: context.image, anchorScreen: context.screen)
+        let receive = coordinator.beginImageOCR(anchorScreen: context.screen)
+        context.settings.ocrKeepLineBreaks = true
+        context.settings.ocrDetectLinks = false
+        receive(context.image)
         let window = try XCTUnwrap(coordinator.window)
         XCTAssertTrue(window.isVisible)
         XCTAssertFalse(window.firstResponder is NSTextView)
@@ -30,17 +69,14 @@ final class OCRSessionTests: XCTestCase {
         XCTAssertTrue(window.canBecomeKey)
         XCTAssertFalse(window.styleMask.contains(.nonactivatingPanel))
         let frame = window.frame
-        context.settings.ocrKeepLineBreaks = true
-        context.settings.ocrDetectLinks = false
         response.yield([
             TextRegion(text: "Hello", boundingBox: .zero, confidence: 1),
             TextRegion(text: "世界 🌏", boundingBox: .zero, confidence: 1)
         ])
 
-        try await waitUntil { window.firstResponder is NSTextView }
+        let editor = try await focusedEditor(in: window)
         XCTAssertTrue(coordinator.window === window)
         XCTAssertEqual(window.frame, frame)
-        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
         XCTAssertTrue(editor.isEditable)
         XCTAssertEqual(editor.string, "Hello 世界 🌏")
         XCTAssertEqual(editor.selectedRange(), NSRange(location: 11, length: 0))
@@ -56,8 +92,7 @@ final class OCRSessionTests: XCTestCase {
         }
         coordinator.startOCR(image: context.image)
         let window = try XCTUnwrap(coordinator.window)
-        try await waitUntil { window.firstResponder is NSTextView }
-        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        let editor = try await focusedEditor(in: window)
         editor.insertText("Edited", replacementRange: NSRange(location: 0, length: 8))
         editor.setSelectedRange(NSRange(location: 0, length: 6))
         let screen = window.screen
@@ -73,7 +108,7 @@ final class OCRSessionTests: XCTestCase {
         XCTAssertEqual(toast.screen, screen)
     }
 
-    func testCopyButtonKeepsEditsOnFailureAndClosesOnlyAfterWriting() async throws {
+    func testCopyKeepsEditsOnFailureAndClosesOnlyAfterWriting() async throws {
         let context = try Context()
         defer { context.cleanUp() }
         let coordinator = context.coordinator
@@ -85,16 +120,14 @@ final class OCRSessionTests: XCTestCase {
         }
         coordinator.startOCR(image: context.image)
         let window = try XCTUnwrap(coordinator.window)
-        try await waitUntil { window.firstResponder is NSTextView }
-        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        let editor = try await focusedEditor(in: window)
         editor.insertText("\nSecond", replacementRange: editor.selectedRange())
-        let copy = String(localized: "Copy")
-        try await press(copy, in: window)
+        window.session.copy()
         try await waitUntil { coordinator.toastWindow?.isVisible == true }
         XCTAssertTrue(window.isVisible)
         XCTAssertEqual(editor.string, "First\nSecond")
 
-        try await press(copy, in: window)
+        window.session.copy()
         try await waitUntil { !window.isVisible }
         XCTAssertEqual(writes, ["First\nSecond", "First\nSecond"])
     }
@@ -134,7 +167,7 @@ final class OCRSessionTests: XCTestCase {
         let screen = context.screen
         let image = context.image
         var captures = 0
-        coordinator.captureArea = { rect, display in
+        coordinator.captureArea = { rect, display, _ in
             XCTAssertEqual(rect, CGRect(x: 10, y: screen.frame.height - 60, width: 80, height: 40))
             XCTAssertEqual(display, screen.displayID)
             captures += 1
@@ -165,12 +198,44 @@ final class OCRSessionTests: XCTestCase {
         let window = try XCTUnwrap(coordinator.window)
         XCTAssertTrue(window.isVisible)
         XCTAssertNil(coordinator.toastWindow)
-        try await press(String(localized: "Retry"), in: window)
-        try await waitUntil { window.firstResponder is NSTextView }
+        window.session.retry()
+        XCTAssertEqual(window.session.state, .recognizing)
+        let editor = try await focusedEditor(in: window)
         XCTAssertTrue(coordinator.window === window)
         XCTAssertEqual(captures, 1)
-        XCTAssertEqual((window.firstResponder as? NSTextView)?.string, "Visit\nhttps://example.org")
+        XCTAssertEqual(editor.string, "Visit\nhttps://example.org")
         XCTAssertTrue(window.session.links.isEmpty)
+        XCTAssertTrue(context.copies.isEmpty)
+    }
+
+    func testClosingDuringRetryCancelsRecognitionAndSuppressesLateFeedback() async throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        let coordinator = context.coordinator
+        coordinator.recognize = { _, _ in throw CocoaError(.fileReadUnknown) }
+        coordinator.startOCR(image: context.image)
+        let window = try XCTUnwrap(coordinator.window)
+        try await waitUntil {
+            if case .failed = window.session.state { return true }
+            return false
+        }
+        let (results, response) = AsyncStream<[TextRegion]>.makeStream()
+        defer { response.finish() }
+        var retrying = false
+        var cancelled = false
+        coordinator.recognize = { _, _ in
+            retrying = true
+            var iterator = results.makeAsyncIterator()
+            _ = await iterator.next()
+            cancelled = Task.isCancelled
+            throw CocoaError(.fileReadUnknown)
+        }
+        window.session.retry()
+        try await waitUntil { retrying }
+        window.close()
+        try await waitUntil { cancelled }
+        XCTAssertNil(coordinator.window)
+        XCTAssertNil(coordinator.toastWindow)
         XCTAssertTrue(context.copies.isEmpty)
     }
 
@@ -189,13 +254,11 @@ final class OCRSessionTests: XCTestCase {
         coordinator.openURL = { opened.append($0) }
         coordinator.startOCR(image: context.image)
         let window = try XCTUnwrap(coordinator.window)
-        try await waitUntil { window.firstResponder is NSTextView }
-        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        let editor = try await focusedEditor(in: window)
         XCTAssertEqual(editor.string, "See \(address)")
         editor.insertText(" now", replacementRange: editor.selectedRange())
         XCTAssertTrue(opened.isEmpty)
-        try await press(String(localized: "QR Code"), in: window)
-        try await waitUntil { !opened.isEmpty }
+        window.session.open(try XCTUnwrap(window.session.links.first))
         XCTAssertEqual(opened.map(\.absoluteString), [address])
         XCTAssertTrue(window.isVisible)
         XCTAssertEqual(editor.string, "See \(address) now")
@@ -215,7 +278,7 @@ final class OCRSessionTests: XCTestCase {
         NSApp.sendEvent(try key("\r", code: 36, modifiers: .command, window: window))
         XCTAssertTrue(window.isVisible)
 
-        coordinator.captureArea = { _, _ in throw CocoaError(.fileReadNoPermission) }
+        coordinator.captureArea = { _, _, _ in throw CocoaError(.fileReadNoPermission) }
         try await selectArea(in: context)
         try await waitUntil { coordinator.toastWindow?.isVisible == true }
         XCTAssertFalse(window.isVisible)
@@ -252,13 +315,108 @@ final class OCRSessionTests: XCTestCase {
         XCTAssertTrue(context.copies.isEmpty)
     }
 
+    func testLiveToolbarCaptureFailureDoesNotChangeTheNextScreenshotAction() async throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        let coordinator = context.coordinator
+        let capture = CaptureCoordinator(settings: context.settings)
+        capture.ocrCoordinator = coordinator
+        defer { capture.dismissAllInOneForTesting() }
+        let selection = CGRect(x: 50, y: 100, width: 400, height: 250)
+        let toolbar = try XCTUnwrap(capture.showAllInOneToolbarForTesting(
+            selectionRect: selection, screen: context.screen, frozenImage: nil
+        ))
+        let screen = context.screen
+        context.settings.screenshotShowsCursor = true
+        coordinator.captureArea = { rect, displayID, showsCursor in
+            XCTAssertEqual(rect.minY, screen.frame.height - 350)
+            XCTAssertEqual(displayID, screen.displayID)
+            XCTAssertTrue(showsCursor)
+            throw CocoaError(.fileReadNoPermission)
+        }
+        toolbar.onOCR?(selection)
+        XCTAssertEqual(capture.takeCaptureMetadataSnapshot().action, .default)
+        try await waitUntil { coordinator.toastWindow?.isVisible == true }
+        XCTAssertEqual(coordinator.toastWindow?.screen, screen)
+        XCTAssertNil(coordinator.window)
+        XCTAssertEqual(capture.takeCaptureMetadataSnapshot().action, .default)
+        XCTAssertTrue(context.copies.isEmpty)
+    }
+
+    func testPendingAnnotationRenderCannotOverrideANewerOCRRequest() async throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        let coordinator = context.coordinator
+        let capture = CaptureCoordinator(settings: context.settings)
+        capture.ocrCoordinator = coordinator
+        defer { capture.dismissAllInOneForTesting() }
+        let selection = CGRect(x: 50, y: 100, width: 400, height: 250)
+        let toolbar = try XCTUnwrap(capture.showAllInOneToolbarForTesting(
+            selectionRect: selection, screen: context.screen, frozenImage: context.image
+        ))
+        let canvas = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
+        var recognitions = 0
+        coordinator.recognize = { [expected = context.image] image, _ in
+            XCTAssertTrue(image === expected)
+            recognitions += 1
+            return [TextRegion(text: "Newer", boundingBox: .zero, confidence: 1)]
+        }
+        toolbar.onOCR?(selection)
+        coordinator.startOCR(image: context.image)
+        let current = try XCTUnwrap(coordinator.window)
+        let editor = try await focusedEditor(in: current)
+        try await waitUntil { !canvas.isVisible }
+        XCTAssertTrue(coordinator.window === current)
+        XCTAssertEqual(editor.string, "Newer")
+        XCTAssertEqual(recognitions, 1)
+        XCTAssertTrue(context.copies.isEmpty)
+    }
+
+    func testDelayedToolbarImageCannotReplaceMoreRecentEdits() async throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        let coordinator = context.coordinator
+        let capture = CaptureCoordinator(settings: context.settings)
+        capture.ocrCoordinator = coordinator
+        let result = CaptureResult(
+            image: context.image, mode: .area, captureRect: CGRect(x: 0, y: 0, width: 48, height: 24),
+            displayID: context.screen.displayID
+        )
+        var recognitions = 0
+        coordinator.recognize = { _, _ in
+            recognitions += 1
+            return [TextRegion(text: "New", boundingBox: .zero, confidence: 1)]
+        }
+        let preparing = Mutex(false)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let delivery = capture.deliverCaptureResultAsync(result, action: .ocr, imagePreparation: { image in
+            preparing.withLock { $0 = true }
+            _ = release.wait(timeout: .now() + 5)
+            return image
+        })
+        try await waitUntil { preparing.withLock { $0 } }
+        coordinator.startOCR(image: context.image)
+        let current = try XCTUnwrap(coordinator.window)
+        let editor = try await focusedEditor(in: current)
+        editor.insertText(" edits", replacementRange: editor.selectedRange())
+        release.signal()
+        await delivery.value
+
+        XCTAssertTrue(coordinator.window === current)
+        XCTAssertTrue(current.isVisible)
+        XCTAssertEqual(editor.string, "New edits")
+        XCTAssertEqual(recognitions, 1)
+        XCTAssertTrue(context.copies.isEmpty)
+    }
+
     func testLateAreaCaptureCannotReplaceANewerImageSession() async throws {
         let context = try Context()
         defer { context.cleanUp() }
         let coordinator = context.coordinator
         var capture: CheckedContinuation<CGImage, Never>?
         var cancelled = false
-        coordinator.captureArea = { _, _ in
+        coordinator.captureArea = { _, _, _ in
             let image = await withCheckedContinuation { capture = $0 }
             cancelled = Task.isCancelled
             return image
@@ -289,8 +447,7 @@ final class OCRSessionTests: XCTestCase {
         }
         coordinator.startOCR(image: context.image)
         let window = try XCTUnwrap(coordinator.window)
-        try await waitUntil { window.firstResponder is NSTextView }
-        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        let editor = try await focusedEditor(in: window)
         editor.setSelectedRange(NSRange(location: 9, length: 5))
         // Exercise AppKit's native selection copy without touching the user's pasteboard.
         let pasteboard = NSPasteboard.withUniqueName()
@@ -302,6 +459,46 @@ final class OCRSessionTests: XCTestCase {
         NSApp.sendEvent(try key("\u{1b}", code: 53, window: window))
         XCTAssertFalse(window.isVisible)
         XCTAssertTrue(context.copies.isEmpty)
+    }
+
+    func testMarkedTextGetsEscapeBeforeTheOCRWindowCloses() async throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        let coordinator = context.coordinator
+        coordinator.recognize = { _, _ in [TextRegion(text: "Hello", boundingBox: .zero, confidence: 1)] }
+        coordinator.startOCR(image: context.image)
+        let window = try XCTUnwrap(coordinator.window)
+        let editor = try await focusedEditor(in: window)
+        editor.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0),
+                             replacementRange: editor.selectedRange())
+        XCTAssertTrue(editor.hasMarkedText())
+        let escape = try key("\u{1b}", code: 53, window: window)
+        XCTAssertFalse(window.performKeyEquivalent(with: escape))
+        window.sendEvent(escape)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(context.copies.isEmpty)
+        XCTAssertFalse(editor.hasMarkedText())
+        window.sendEvent(try key("\u{1b}", code: 53, window: window))
+        XCTAssertFalse(window.isVisible)
+        XCTAssertTrue(context.copies.isEmpty)
+    }
+
+    func testCommandReturnDoesNotConsumeKeyUpWhenTheWindowStaysOpen() async throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        let coordinator = context.coordinator
+        coordinator.recognize = { _, _ in [TextRegion(text: "Text", boundingBox: .zero, confidence: 1)] }
+        coordinator.writeClipboard = { _ in false }
+        coordinator.startOCR(image: context.image)
+        let window = try XCTUnwrap(coordinator.window)
+        let editor = try await focusedEditor(in: window)
+        for text in ["Text", ""] {
+            editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            NSApp.sendEvent(try key("\r", code: 36, modifiers: .command, window: window))
+            XCTAssertTrue(window.isVisible)
+            let up = try key("\r", code: 36, modifiers: .command, window: window, type: .keyUp)
+            XCTAssertNotNil(EscapeKeyPressSwallower.shared.handle(up))
+        }
     }
 
     func testActivatesWhileRecognizingAndSupportsNativeSelectAllAndUndo() async throws {
@@ -316,15 +513,9 @@ final class OCRSessionTests: XCTestCase {
         }
         coordinator.startOCR(image: context.image)
         let window = try XCTUnwrap(coordinator.window)
-        let deadline = ContinuousClock.now + .seconds(2)
-        while !window.isKeyWindow && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        try XCTSkipUnless(NSApp.isActive, "The test host could not be activated for Edit menu shortcuts.")
-        XCTAssertTrue(window.isKeyWindow)
+        try await requireKeyWindow(window)
         response.yield([TextRegion(text: "Original", boundingBox: .zero, confidence: 1)])
-        try await waitUntil { window.firstResponder is NSTextView }
-        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        let editor = try await focusedEditor(in: window)
         XCTAssertTrue(window.isKeyWindow)
         NSApp.sendEvent(try key("a", code: 0, modifiers: .command, window: window))
         XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 8))
@@ -333,6 +524,59 @@ final class OCRSessionTests: XCTestCase {
         NSApp.sendEvent(try key("z", code: 6, modifiers: .command, window: window))
         XCTAssertEqual(editor.string, "Original")
         XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(context.copies.isEmpty)
+    }
+
+    func testRetryLinkAndCopyButtonsDispatchTheirVisibleActions() async throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        let coordinator = context.coordinator
+        let address = "https://example.org"
+        coordinator.recognize = { _, _ in throw CocoaError(.fileReadUnknown) }
+        var opened: URL?
+        coordinator.openURL = { opened = $0 }
+        coordinator.startOCR(image: context.image)
+        let window = try XCTUnwrap(coordinator.window)
+        try await requireKeyWindow(window)
+        coordinator.recognize = { _, _ in
+            [TextRegion(text: address, boundingBox: .zero, confidence: 1, isURL: true, isQRCode: true)]
+        }
+        try await press(String(localized: "Retry"), in: window)
+        let editor = try await focusedEditor(in: window)
+        try await press(String(localized: "QR Code"), in: window)
+        try await waitUntil { opened != nil }
+        XCTAssertEqual(opened?.absoluteString, address)
+        editor.insertText("!", replacementRange: editor.selectedRange())
+        try await press(String(localized: "Copy"), in: window)
+        try await waitUntil { !window.isVisible }
+        XCTAssertEqual(context.copies, [address + "!"])
+    }
+
+    func testQuickAccessUsesTheSourceDisplayEvenWhenThePreviewFollowsThePointer() async throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        let source = context.screen
+        let preview = NSScreen.screens.first { $0 != source } ?? source
+        context.settings.quickAccessFollowsPointer = true
+        let capture = CaptureCoordinator(settings: context.settings, pointerLocation: {
+            CGPoint(x: preview.frame.midX, y: preview.frame.midY)
+        })
+        defer { capture.closeAllQuickAccess() }
+        capture.ocrCoordinator = context.coordinator
+        context.coordinator.recognize = { _, _ in
+            [TextRegion(text: "Quick Access", boundingBox: .zero, confidence: 1)]
+        }
+        let result = CaptureResult(
+            image: context.image, mode: .area, captureRect: CGRect(x: 0, y: 0, width: 48, height: 24),
+            displayID: source.displayID
+        )
+        let card = capture.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+        XCTAssertEqual(card.targetScreen, preview)
+        card.onOCR?()
+        let window = try XCTUnwrap(context.coordinator.window)
+        let editor = try await focusedEditor(in: window)
+        XCTAssertEqual(editor.string, "Quick Access")
+        XCTAssertEqual(window.screen, source)
         XCTAssertTrue(context.copies.isEmpty)
     }
 
@@ -390,6 +634,7 @@ final class OCRSessionTests: XCTestCase {
             style: StrokeStyle(color: .red, filled: true)
         ))
 
+        try await requireKeyWindow(editor)
         try await press(String(localized: "Extract Text"), in: editor)
         try await waitUntil { context.coordinator.window?.firstResponder is NSTextView }
 
@@ -415,6 +660,22 @@ final class OCRSessionTests: XCTestCase {
         XCTAssertFalse(selection.isVisible)
     }
 
+    private func focusedEditor(
+        in window: OCRWindow, file: StaticString = #filePath, line: UInt = #line
+    ) async throws -> NSTextView {
+        try await waitUntil({ window.firstResponder is NSTextView }, file: file, line: line)
+        return try XCTUnwrap(window.firstResponder as? NSTextView, file: file, line: line)
+    }
+
+    private func requireKeyWindow(_ window: NSWindow) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !window.isKeyWindow && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try XCTSkipUnless(NSApp.isActive, "AppKit needs an active desktop for menu events and accessibility buttons.")
+        XCTAssertTrue(window.isKeyWindow)
+    }
+
     private func press(_ label: String, in window: NSWindow) async throws {
         func findButton(_ element: AnyObject) -> AnyObject? {
             if element.accessibilityRole?() == .button, element.accessibilityLabel?() == label { return element }
@@ -429,10 +690,11 @@ final class OCRSessionTests: XCTestCase {
     }
 
     private func key(
-        _ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [], window: NSWindow
+        _ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [], window: NSWindow,
+        type: NSEvent.EventType = .keyDown
     ) throws -> NSEvent {
         try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            with: type, location: .zero, modifierFlags: modifiers, timestamp: 0,
             windowNumber: window.windowNumber, context: nil, characters: characters,
             charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
         ))

@@ -19,7 +19,7 @@ struct AnnotationEditorView: View {
     let onSaveAs: (CGImage) -> Void
     let onCopy: (CGImage) -> Void
     let onPin: (CGImage) -> Void
-    let onOCR: ((CGImage, NSScreen?) -> Void)?
+    let beginOCR: ((NSScreen?) -> (CGImage) -> Void)?
     let onDragStarted: () -> Void
     let onDragEnded: () -> Void
     let onCancel: () -> Void
@@ -52,7 +52,7 @@ struct AnnotationEditorView: View {
         onSaveAs: @escaping (CGImage) -> Void,
         onCopy: @escaping (CGImage) -> Void,
         onPin: @escaping (CGImage) -> Void,
-        onOCR: ((CGImage, NSScreen?) -> Void)? = nil,
+        beginOCR: ((NSScreen?) -> (CGImage) -> Void)? = nil,
         onDragStarted: @escaping () -> Void,
         onDragEnded: @escaping () -> Void,
         onCancel: @escaping () -> Void,
@@ -70,7 +70,7 @@ struct AnnotationEditorView: View {
         self.onSaveAs = onSaveAs
         self.onCopy = onCopy
         self.onPin = onPin
-        self.onOCR = onOCR
+        self.beginOCR = beginOCR
         self.onDragStarted = onDragStarted
         self.onDragEnded = onDragEnded
         self.onCancel = onCancel
@@ -559,11 +559,8 @@ struct AnnotationEditorView: View {
         currentTool: Binding<AnnotationTool>,
         redactionMode: Binding<RedactionMode>
     ) -> some View {
-        let extract: (() -> Void)? = onOCR.map { action in
-            {
-                let screen = exportController.hostWindow?.screen
-                performExportAction { image in action(image, screen) }
-            }
+        let extract: (() -> Void)? = beginOCR.map { begin in
+            { performExportAction(begin(exportController.hostWindow?.screen)) }
         }
         return AnnotationToolbar(
             currentTool: currentTool,

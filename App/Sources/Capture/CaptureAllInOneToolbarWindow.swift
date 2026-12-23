@@ -107,7 +107,6 @@ final class CaptureAllInOneToolbarWindow {
     var onSaveRendered: ((CGImage, CGRect) -> Void)?
     var onPin: ((CGRect) -> Void)?
     var onPinRendered: ((CGImage, CGRect) -> Void)?
-    var onOCRRendered: ((CGImage, CGRect) -> Void)?
     var onCancel: (() -> Void)?
 
     init(
@@ -667,7 +666,10 @@ final class CaptureAllInOneToolbarWindow {
         case .copy: (onLive, onRendered) = (onCopy, onCopyRendered)
         case .save: (onLive, onRendered) = (onSave, onSaveRendered)
         case .pin: (onLive, onRendered) = (onPin, onPinRendered)
-        case .ocr: (onLive, onRendered) = (onOCR, onOCRRendered)
+        case .ocr:
+            // The OCR session must start before asynchronous annotation rendering.
+            onOCR?(screenLocalSelectionRect)
+            return
         }
 
         guard let annotationOverlay else {

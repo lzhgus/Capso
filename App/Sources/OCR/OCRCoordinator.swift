@@ -25,9 +25,7 @@ final class OCRCoordinator {
     var recognize: (CGImage, Bool) async throws -> [TextRegion] = {
         try await OCRContent.recognize(image: $0, detectURLs: $1)
     }
-    var captureArea: (CGRect, CGDirectDisplayID) async throws -> CGImage = {
-        try await ScreenCaptureManager.captureArea(rect: $0, displayID: $1).image
-    }
+    var captureArea: (CGRect, CGDirectDisplayID, Bool) async throws -> CGImage
     var writeClipboard: (String) -> Bool = { text in
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
@@ -35,12 +33,23 @@ final class OCRCoordinator {
     }
     var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
-    init(settings: AppSettings) {
+    init(settings: AppSettings, captureCoordinator: CaptureCoordinator? = nil) {
         self.settings = settings
+        captureArea = { [weak captureCoordinator] rect, displayID, showsCursor in
+            @MainActor func capture() async throws -> CGImage {
+                try Task.checkCancellation()
+                return try await ScreenCaptureManager.captureArea(
+                    rect: rect, displayID: displayID, showsCursor: showsCursor
+                ).image
+            }
+            guard let captureCoordinator else { return try await capture() }
+            return try await captureCoordinator.withQuickAccessHidden(capture)
+        }
     }
 
     func startAreaOCR() {
-        prepare(.area) { [weak self] in
+        cancelSession()
+        showGuideIfNeeded(.area) { [weak self] in
             guard let self else { return }
             // Let the menu or global hotkey settle before making the selection overlay key.
             let request = generation
@@ -51,10 +60,29 @@ final class OCRCoordinator {
         }
     }
 
+    func startOCR(in rect: CGRect, on screen: NSScreen) {
+        cancelSession()
+        let showsCursor = settings.screenshotShowsCursor
+        showGuideIfNeeded(.area) { [weak self] in
+            self?.capture(rect: rect, screen: screen, showsCursor: showsCursor)
+        }
+    }
+
     func startOCR(image: CGImage, anchorScreen: NSScreen? = nil) {
-        prepare(.image) { [weak self] in
-            guard let self else { return }
-            present(image, on: anchorScreen, options: options)
+        let receive = beginImageOCR(anchorScreen: anchorScreen)
+        receive(image)
+    }
+
+    /// Reserve the session at the user's click, before an editor or toolbar starts rendering.
+    func beginImageOCR(anchorScreen: NSScreen?) -> (CGImage) -> Void {
+        cancelSession()
+        let request = generation
+        let options = self.options
+        return { [weak self] image in
+            guard let self, generation == request else { return }
+            showGuideIfNeeded(.image) { [weak self] in
+                self?.present(image, on: anchorScreen, options: options)
+            }
         }
     }
 
@@ -62,16 +90,16 @@ final class OCRCoordinator {
         Options(separator: settings.ocrKeepLineBreaks ? "\n" : " ", detectLinks: settings.ocrDetectLinks)
     }
 
-    private func prepare(_ input: CaptureGuide.RecognitionInput, then action: @escaping () -> Void) {
-        cancelSession()
-        onboardingWindow?.close()
+    private func showGuideIfNeeded(_ input: CaptureGuide.RecognitionInput, then action: @escaping () -> Void) {
         guard !settings.ocrOnboardingShown else {
             action()
             return
         }
         let shortcut = KeyboardShortcuts.getShortcut(for: .captureText)?.description
+        let request = generation
         let guide = CaptureGuideWindow(guide: .recognition(input, shortcut: shortcut)) { [weak self] in
-            self?.settings.ocrOnboardingShown = true
+            guard let self, generation == request else { return }
+            settings.ocrOnboardingShown = true
             action()
         }
         guide.onClose = { [weak self] in self?.onboardingWindow = nil }
@@ -83,6 +111,7 @@ final class OCRCoordinator {
         generation &+= 1
         task?.cancel()
         task = nil
+        onboardingWindow?.close()
         for overlay in overlayWindows { overlay.deactivate() }
         overlayWindows.removeAll()
         window?.onClose = nil
@@ -110,7 +139,7 @@ final class OCRCoordinator {
         CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
     }
 
-    private func capture(rect: CGRect, screen: NSScreen) {
+    private func capture(rect: CGRect, screen: NSScreen, showsCursor: Bool = false) {
         cancelSession()
         let request = generation
         // The selection is already display-local. Only flip Y for ScreenCaptureKit.
@@ -119,7 +148,7 @@ final class OCRCoordinator {
         task = Task { [weak self, captureArea, options] in
             guard !Task.isCancelled else { return }
             do {
-                let image = try await captureArea(screenRect, displayID)
+                let image = try await captureArea(screenRect, displayID, showsCursor)
                 guard let self, generation == request, !Task.isCancelled else { return }
                 present(image, on: screen, options: options)
             } catch {

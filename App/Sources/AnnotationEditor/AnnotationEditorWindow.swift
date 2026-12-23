@@ -57,7 +57,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         onSave: @escaping (CGImage) -> Bool,
         onCopy: @escaping (CGImage) -> Void,
         onPin: @escaping (CGImage, CGRect?) -> Void,
-        onOCR: ((CGImage, NSScreen?) -> Void)? = nil,
+        beginOCR: ((NSScreen?) -> (CGImage) -> Void)? = nil,
         onClose: @escaping () -> Void
     ) {
         let imgW = CGFloat(image.width)
@@ -177,7 +177,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
                     self?.close()
                 }
             },
-            onOCR: onOCR,
+            beginOCR: beginOCR,
             onDragStarted: { [weak self] in
                 MainActor.assumeIsolated {
                     self?.hideDuringExternalDrag()
@@ -200,7 +200,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             localeIdentifier: Locale.current.identifier,
             toolOrderRaw: defaults.string(forKey: AppSettings.annotationToolOrderKey) ?? "",
             hiddenToolsRaw: defaults.string(forKey: AppSettings.annotationHiddenToolsKey) ?? "",
-            showsOCR: onOCR != nil
+            showsOCR: beginOCR != nil
         )
         let minimumToolbarWidth: CGFloat
         if let cached = Self.cachedRedactionToolbarWidth, cached.key == widthCacheKey {
