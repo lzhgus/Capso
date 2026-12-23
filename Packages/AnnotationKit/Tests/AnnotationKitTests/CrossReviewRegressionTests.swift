@@ -758,4 +758,82 @@ struct CrossReviewRegressionTests {
         doc.removeAllObjects()
         #expect(!doc.hasLoupes)
     }
+
+    @Test("ASTRA2-PKG-6: LiquidGlassKey distinguishes equal-aspect resolutions within the same downsample tier (640x360 vs 1280x720)")
+    func liquidGlassKeyDistinguishesEqualAspectResolutionsInSameTier() throws {
+        // High-contrast vertical stripes make blur-radius relative to canvas width unmistakably distinct
+        // between 640x360 (work 160x90, sigma 30) and 1280x720 (work 320x180, sigma 30).
+        let ctx = Self.makeBitmapContext(width: 400, height: 400, bgra: true)
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 200, height: 400))
+        ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 200, y: 0, width: 200, height: 400))
+        let source = try #require(ctx.makeImage())
+
+        let warmCache = BeautifyGPUCompositor.RenderCache()
+        defer { warmCache.clearAll() }
+
+        let small16x9 = BeautifyGPUCompositor.Parameters(
+            background: .liquidGlass,
+            canvasSize: CGSize(width: 640, height: 360),
+            imageRectTopLeft: CGRect(x: 270, y: 130, width: 100, height: 100),
+            cornerRadius: 8,
+            ambientShadow: nil,
+            contactShadow: nil
+        )
+        let large16x9 = BeautifyGPUCompositor.Parameters(
+            background: .liquidGlass,
+            canvasSize: CGSize(width: 1280, height: 720),
+            imageRectTopLeft: CGRect(x: 540, y: 260, width: 200, height: 200),
+            cornerRadius: 8,
+            ambientShadow: nil,
+            contactShadow: nil
+        )
+
+        // Warm cache at 640x360, then render 1280x720 on the SAME cache and compare against a fresh cache.
+        _ = try #require(BeautifyGPUCompositor.renderCGImage(contentImage: source, parameters: small16x9, cache: warmCache))
+        let largeWarm = try #require(BeautifyGPUCompositor.renderCGImage(contentImage: source, parameters: large16x9, cache: warmCache))
+
+        let freshCache = BeautifyGPUCompositor.RenderCache()
+        defer { freshCache.clearAll() }
+        let largeFresh = try #require(BeautifyGPUCompositor.renderCGImage(contentImage: source, parameters: large16x9, cache: freshCache))
+
+        let warmPx = try Self.extractRGBA8(largeWarm)
+        let freshPx = try Self.extractRGBA8(largeFresh)
+        var maxDiff = 0
+        for i in 0..<warmPx.count {
+            maxDiff = max(maxDiff, abs(Int(warmPx[i]) - Int(freshPx[i])))
+        }
+        #expect(maxDiff <= 2, "640x360 and 1280x720 shared mismatched LiquidGlass blur working image (maxDiff=\(maxDiff))")
+
+        // Also check same working dimensions (200x200) across tiers: 200x200 (1x, sigma=120) vs 800x800 (4x, sigma=30).
+        let tier1Square = BeautifyGPUCompositor.Parameters(
+            background: .liquidGlass,
+            canvasSize: CGSize(width: 200, height: 200),
+            imageRectTopLeft: CGRect(x: 80, y: 80, width: 40, height: 40),
+            cornerRadius: 4,
+            ambientShadow: nil,
+            contactShadow: nil
+        )
+        let tier4Square = BeautifyGPUCompositor.Parameters(
+            background: .liquidGlass,
+            canvasSize: CGSize(width: 800, height: 800),
+            imageRectTopLeft: CGRect(x: 320, y: 320, width: 160, height: 160),
+            cornerRadius: 4,
+            ambientShadow: nil,
+            contactShadow: nil
+        )
+        _ = try #require(BeautifyGPUCompositor.renderCGImage(contentImage: source, parameters: tier1Square, cache: warmCache))
+        let tier4Warm = try #require(BeautifyGPUCompositor.renderCGImage(contentImage: source, parameters: tier4Square, cache: warmCache))
+        let freshTier4Cache = BeautifyGPUCompositor.RenderCache()
+        defer { freshTier4Cache.clearAll() }
+        let tier4Fresh = try #require(BeautifyGPUCompositor.renderCGImage(contentImage: source, parameters: tier4Square, cache: freshTier4Cache))
+        let t4WarmPx = try Self.extractRGBA8(tier4Warm)
+        let t4FreshPx = try Self.extractRGBA8(tier4Fresh)
+        var tierMaxDiff = 0
+        for i in 0..<t4WarmPx.count {
+            tierMaxDiff = max(tierMaxDiff, abs(Int(t4WarmPx[i]) - Int(t4FreshPx[i])))
+        }
+        #expect(tierMaxDiff <= 2, "200x200 and 800x800 (both 200x200 working size) shared mismatched blur tier (maxDiff=\(tierMaxDiff))")
+    }
 }

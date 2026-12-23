@@ -1395,4 +1395,129 @@ struct CursorTelemetryJournalTests {
         // Calling again when neither file exists is a safe no-op.
         CursorTelemetry.removeTelemetryFiles(at: url)
     }
+
+    @Test("ASTRA2-PKG-8: retroactive pause + failed journal unlink never resurrects excluded events")
+    func retroactivePauseFailedUnlinkDoesNotResurrectExcludedEvent() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-journal-gen-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("retro-gen.cursor.json")
+        let jURL = CursorTelemetry.journalURL(for: url)
+
+        let telemetry = CursorTelemetry(recordingRect: rect, moveThrottleInterval: 0, fallbackHooks: nil, initialStartTime: 0.0)
+        // Base snapshot written with 0 events at generation G1.
+        #expect(telemetry.saveIfChanged(to: url))
+
+        // Flush events at t=1.0 and t=3.0 (plus keystroke at t=3.0) to .journal under G1.
+        telemetry.addEvent(timestamp: 1.0, globalPoint: CGPoint(x: 100, y: 100), type: .move)
+        telemetry.addEvent(timestamp: 3.0, globalPoint: CGPoint(x: 200, y: 200), type: .leftClick)
+        telemetry.addKeystroke(timestamp: 3.0, label: "secret", isCommand: false)
+        #expect(telemetry.saveIfChanged(to: url))
+        let staleJournalFromG1 = try Data(contentsOf: jURL)
+        #expect(!staleJournalFromG1.isEmpty)
+
+        // Retroactive pause at t=2.0 excludes t=3.0 event & keystroke; rewriteBase writes G2.
+        telemetry.pause(at: 2.0)
+        #expect(telemetry.saveIfChanged(to: url))
+        #expect(!FileManager.default.fileExists(atPath: jURL.path))
+
+        // Simulate crash / failed unlink leaving the old G1 .journal intact on disk alongside G2 base!
+        try staleJournalFromG1.write(to: jURL)
+
+        let loaded = try CursorTelemetry.load(from: url)
+        #expect(loaded.events.map(\.timestamp) == [1.0])
+        #expect(loaded.keystrokes == nil)
+
+        // Also test alignOrigin dropping earlier events + failed unlink leaving stale journal on disk.
+        let url2 = dir.appendingPathComponent("align-gen.cursor.json")
+        let jURL2 = CursorTelemetry.journalURL(for: url2)
+        let t2 = CursorTelemetry(recordingRect: rect, moveThrottleInterval: 0, fallbackHooks: nil, initialStartTime: 0.0)
+        #expect(t2.saveIfChanged(to: url2))
+        t2.addEvent(timestamp: 1.0, globalPoint: CGPoint(x: 100, y: 100), type: .move)
+        t2.addEvent(timestamp: 5.0, globalPoint: CGPoint(x: 300, y: 300), type: .leftClick)
+        #expect(t2.saveIfChanged(to: url2))
+        let staleAlignJournal = try Data(contentsOf: jURL2)
+
+        t2.alignOrigin(toHostTime: 4.0)
+        #expect(t2.saveIfChanged(to: url2))
+        try staleAlignJournal.write(to: jURL2)
+
+        let loadedAligned = try CursorTelemetry.load(from: url2)
+        #expect(loadedAligned.events.map(\.timestamp) == [1.0])
+        #expect(loadedAligned.events.map(\.type) == [.leftClick])
+    }
+
+    @Test("ASTRA2-PKG-8: replayJournal rejects impossible forward gaps while preserving legacy compatibility")
+    func replayJournalRejectsForwardGapsAndKeepsLegacyCompatibility() throws {
+        let baseWithOneEvent = CursorTelemetryData(
+            recordingAreaWidth: 1920,
+            recordingAreaHeight: 1080,
+            events: [CursorEvent(timestamp: 1.0, x: 0.1, y: 0.1, type: .move)],
+            keystrokes: nil,
+            journalGeneration: nil
+        )
+
+        // 1. Legacy watermark-free journal replays onto legacy base.
+        let legacyNoWatermark = Data("[\"e\",2.0,0.2,0.2,\"leftClick\"]\n[\"k\",2.5,\"a\",false]\n".utf8)
+        let replayedNoWatermark = CursorTelemetryCodec.replayJournal(legacyNoWatermark, onto: baseWithOneEvent)
+        #expect(replayedNoWatermark.events.map(\.timestamp) == [1.0, 2.0])
+        #expect(replayedNoWatermark.keystrokes?.map(\.label) == ["a"])
+
+        // 2. Legacy 2-field watermark journal replays and deduplicates overlapping prefix.
+        let legacyTwoField = Data("[\"w\",0,0]\n[\"e\",1.0,0.1,0.1,\"move\"]\n[\"e\",3.0,0.3,0.3,\"rightClick\"]\n".utf8)
+        let replayedTwoField = CursorTelemetryCodec.replayJournal(legacyTwoField, onto: baseWithOneEvent)
+        #expect(replayedTwoField.events.map(\.timestamp) == [1.0, 3.0])
+
+        // 3. Impossible forward gap (evStart=5 > events.count=1) must be rejected.
+        let forwardGapEvent = Data("[\"w\",5,0]\n[\"e\",9.0,0.9,0.9,\"leftClick\"]\n".utf8)
+        let afterEvGap = CursorTelemetryCodec.replayJournal(forwardGapEvent, onto: baseWithOneEvent)
+        #expect(afterEvGap.events.map(\.timestamp) == [1.0])
+
+        let forwardGapKeystroke = Data("[\"w\",1,2]\n[\"k\",9.0,\"leak\",false]\n".utf8)
+        let afterKsGap = CursorTelemetryCodec.replayJournal(forwardGapKeystroke, onto: baseWithOneEvent)
+        #expect(afterKsGap.keystrokes == nil)
+    }
+
+    @Test("NEON2-PKG-5: restarting CursorTelemetry resets flushed exported counts so new session watermarks start at 0")
+    @MainActor
+    func restartResetsFlushedExportedCounts() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-journal-restart-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url1 = dir.appendingPathComponent("session1.cursor.json")
+        let url2 = dir.appendingPathComponent("session2.cursor.json")
+        let jURL2 = CursorTelemetry.journalURL(for: url2)
+
+        // Use an off-screen recording rect so `start()`'s live cursor sample is outside the rect.
+        let offscreenRect = CGRect(x: -50_000, y: -50_000, width: 100, height: 100)
+        let insidePoint = CGPoint(x: -49_950, y: -49_950)
+        let noOpHooks = CursorTelemetry.FallbackMonitorHooks(install: { (nil, nil) }, remove: { _, _ in })
+        let telemetry = CursorTelemetry(recordingRect: offscreenRect, moveThrottleInterval: 0, fallbackHooks: noOpHooks, initialStartTime: 0.0)
+        telemetry.makeEventTap = { _, _ in nil }
+        telemetry.addEvent(timestamp: 1.0, globalPoint: insidePoint, type: .move)
+        telemetry.addKeystroke(timestamp: 1.0, label: "a", isCommand: false)
+        #expect(telemetry.saveIfChanged(to: url1))
+        telemetry.stop()
+
+        // Starting a fresh session resets flushed exported counts; aligning origin past session 1
+        // ensures base starts with 0 exported events/keystrokes so the delta journal watermark MUST
+        // start at `["w",0,0,...]`.
+        telemetry.start()
+        let futureOrigin = ProcessInfo.processInfo.systemUptime + 1000.0
+        telemetry.alignOrigin(toHostTime: futureOrigin)
+        #expect(telemetry.saveIfChanged(to: url2))
+        telemetry.addEvent(timestamp: futureOrigin + 1.0, globalPoint: insidePoint, type: .leftClick)
+        telemetry.addKeystroke(timestamp: futureOrigin + 1.5, label: "b", isCommand: false)
+        #expect(telemetry.saveIfChanged(to: url2))
+
+        let journalText = try String(contentsOf: jURL2, encoding: .utf8)
+        #expect(journalText.hasPrefix("[\"w\",0,0,"))
+        let loaded2 = try CursorTelemetry.load(from: url2)
+        #expect(loaded2.events.count == 1)
+        #expect(loaded2.events.first?.type == .leftClick)
+        #expect(loaded2.keystrokes?.map(\.label) == ["b"])
+        telemetry.stop()
+    }
 }

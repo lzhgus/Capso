@@ -1248,4 +1248,31 @@ struct AppSettingsTests {
         #expect(settingsB.capturePreset == .freeform)
         #expect(settingsB.recordingFPS == 30)
     }
+
+    @Test("ASTRA2-APP-1: setTranslationAPIKey(_:for:) targets the explicit provider even after translationProvider switches")
+    func setTranslationAPIKeyForExplicitProvider() throws {
+        let suite = "test.translationAPIKey.explicitProvider.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = "com.awesomemacapps.capso.test.translation.\(UUID().uuidString)"
+        defer {
+            try? KeychainHelper(service: service).delete(account: TranslationProviderKind.openAICompatible.rawValue)
+            try? KeychainHelper(service: service).delete(account: TranslationProviderKind.deepL.rawValue)
+        }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.translationProvider = .openAICompatible
+        // Switch active provider to DeepL, then persist a captured OpenAI key explicitly for `.openAICompatible`.
+        settings.translationProvider = .deepL
+        try AppSettings.setTranslationAPIKey("  sk-openai-123  ", for: .openAICompatible, keychainService: service)
+
+        #expect(AppSettings.translationAPIKey(for: .openAICompatible, keychainService: service) == "sk-openai-123")
+        #expect(AppSettings.translationAPIKey(for: .deepL, keychainService: service) == nil)
+
+        // Clearing `.openAICompatible` with whitespace deletes only `.openAICompatible`.
+        try AppSettings.setTranslationAPIKey("dl-key-456", for: .deepL, keychainService: service)
+        try AppSettings.setTranslationAPIKey("   ", for: .openAICompatible, keychainService: service)
+        #expect(AppSettings.translationAPIKey(for: .openAICompatible, keychainService: service) == nil)
+        #expect(AppSettings.translationAPIKey(for: .deepL, keychainService: service) == "dl-key-456")
+    }
 }

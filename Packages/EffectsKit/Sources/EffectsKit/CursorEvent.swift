@@ -75,16 +75,22 @@ public struct CursorTelemetryData: Codable, Sendable {
     public let events: [CursorEvent]
     /// Keys pressed during the session, or `nil` if none were recorded.
     public let keystrokes: [KeystrokeEvent]?
+    /// Monotonic generation stamped on persisted base snapshots so stale `.journal`
+    /// sidecars from earlier generations are ignored during crash-recovery replay.
+    /// `nil` for legacy or in-memory snapshots.
+    public let journalGeneration: UInt64?
 
     public init(
         recordingAreaWidth: Double,
         recordingAreaHeight: Double,
         events: [CursorEvent],
-        keystrokes: [KeystrokeEvent]? = nil
+        keystrokes: [KeystrokeEvent]? = nil,
+        journalGeneration: UInt64? = nil
     ) {
         self.recordingAreaWidth = recordingAreaWidth
         self.recordingAreaHeight = recordingAreaHeight
         self.events = events
         self.keystrokes = keystrokes
+        self.journalGeneration = journalGeneration
     }
 }

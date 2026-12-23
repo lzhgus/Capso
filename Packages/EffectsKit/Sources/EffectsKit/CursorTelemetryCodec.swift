@@ -16,7 +16,7 @@ internal enum CursorTelemetryCodec {
         var out: [UInt8] = []
         out.reserveCapacity(estimatedSize)
 
-        // Top-level keys in alphabetical order: events, [keystrokes], recordingAreaHeight, recordingAreaWidth
+        // Top-level keys in alphabetical order: events, [journalGeneration], [keystrokes], recordingAreaHeight, recordingAreaWidth
         appendLiteral("{\"events\":[", to: &out)
 
         let events = data.events
@@ -44,6 +44,11 @@ internal enum CursorTelemetryCodec {
             out.append(0x7D) // '}'
         }
         out.append(0x5D) // ']'
+
+        if let journalGeneration = data.journalGeneration {
+            appendLiteral(",\"journalGeneration\":", to: &out)
+            appendUInt64(journalGeneration, to: &out)
+        }
 
         if let keystrokes = data.keystrokes {
             appendLiteral(",\"keystrokes\":[", to: &out)
@@ -85,24 +90,30 @@ internal enum CursorTelemetryCodec {
 
     /// Encodes a delta batch of cursor events and keystrokes into newline-delimited
     /// compact JSON records preceded by a 0-based exported-count watermark
-    /// (`["w",eventStartIndex,keystrokeStartIndex]\n`, `["e",ts,x,y,"type"(,"shape")]\n`,
-    /// `["k",ts,"label",isCmd]\n`) suitable for single-`write()` `O_APPEND` flushing.
-    /// The watermark makes replay crash-idempotent if compaction commits the base file
-    /// atomically and crashes before removing the `.journal` sidecar.
+    /// (`["w",eventStartIndex,keystrokeStartIndex(,generation)]\n`,
+    /// `["e",ts,x,y,"type"(,"shape")]\n`, `["k",ts,"label",isCmd]\n`) suitable for
+    /// single-`write()` `O_APPEND` flushing. The watermark and optional generation make
+    /// replay crash-idempotent if a base rewrite/compaction commits atomically and
+    /// crashes before removing the `.journal` sidecar.
     static func encodeJournalDelta(
         events: [CursorEvent],
         keystrokes: [KeystrokeEvent],
         eventStartIndex: Int = 0,
-        keystrokeStartIndex: Int = 0
+        keystrokeStartIndex: Int = 0,
+        generation: UInt64? = nil
     ) throws -> [UInt8] {
         guard !events.isEmpty || !keystrokes.isEmpty else { return [] }
         var out: [UInt8] = []
-        out.reserveCapacity(24 + events.count * 48 + keystrokes.count * 36)
+        out.reserveCapacity(40 + events.count * 48 + keystrokes.count * 36)
 
         appendLiteral("[\"w\",", to: &out)
         appendInt64(Int64(max(0, eventStartIndex)), to: &out)
         out.append(0x2C) // ','
         appendInt64(Int64(max(0, keystrokeStartIndex)), to: &out)
+        if let generation {
+            out.append(0x2C) // ','
+            appendUInt64(generation, to: &out)
+        }
         appendLiteral("]\n", to: &out)
 
         for e in events {
@@ -198,6 +209,7 @@ internal enum CursorTelemetryCodec {
         var sawKeystrokes = base.keystrokes != nil
         var nextEventIndex: Int?
         var nextKeystrokeIndex: Int?
+        var skipStaleJournal = false
 
         journalData.withUnsafeBytes { raw in
             guard let basePtr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
@@ -229,7 +241,20 @@ internal enum CursorTelemetryCodec {
                     var parser = FastParser(ptr: basePtr.advanced(by: lineStart), count: lineLength)
                     if let record = parser.parseJournalRecord() {
                         switch record {
-                        case .watermark(let evStart, let ksStart):
+                        case .watermark(let evStart, let ksStart, let generation):
+                            // If a watermark carries a generation, it must match the base snapshot's
+                            // generation; otherwise the journal is stale (e.g. crash between atomic
+                            // base rewrite after `alignOrigin` or retroactive `pause` and unlinking
+                            // the old `.journal`) and must be skipped entirely.
+                            if let generation, base.journalGeneration != generation {
+                                skipStaleJournal = true
+                                return
+                            }
+                            // Reject impossible forward gaps where a watermark starts beyond the
+                            // currently known stream counts.
+                            if evStart > events.count || ksStart > keystrokes.count {
+                                return
+                            }
                             nextEventIndex = evStart
                             nextKeystrokeIndex = ksStart
                         case .event(let e):
@@ -260,11 +285,16 @@ internal enum CursorTelemetryCodec {
             }
         }
 
+        if skipStaleJournal {
+            return base
+        }
+
         return CursorTelemetryData(
             recordingAreaWidth: base.recordingAreaWidth,
             recordingAreaHeight: base.recordingAreaHeight,
             events: events,
-            keystrokes: sawKeystrokes ? keystrokes : nil
+            keystrokes: sawKeystrokes ? keystrokes : nil,
+            journalGeneration: base.journalGeneration
         )
     }
 
@@ -626,6 +656,7 @@ internal enum CursorTelemetryCodec {
             var height: Double?
             var events: [CursorEvent]?
             var keystrokes: [KeystrokeEvent]?
+            var journalGeneration: UInt64?
 
             skipWS()
             if pos < count && ptr[pos] == 0x7D {
@@ -637,6 +668,13 @@ internal enum CursorTelemetryCodec {
                 if spanEquals(key, "events") {
                     guard let parsed = parseEventsArray() else { return nil }
                     events = parsed
+                } else if spanEquals(key, "journalGeneration") {
+                    if parseNull() {
+                        journalGeneration = nil
+                    } else {
+                        guard let gen = parseUInt64() else { return nil }
+                        journalGeneration = gen
+                    }
                 } else if spanEquals(key, "keystrokes") {
                     if parseNull() {
                         keystrokes = nil
@@ -678,7 +716,8 @@ internal enum CursorTelemetryCodec {
                 recordingAreaWidth: w,
                 recordingAreaHeight: h,
                 events: evs,
-                keystrokes: keystrokes
+                keystrokes: keystrokes,
+                journalGeneration: journalGeneration
             )
         }
 
@@ -885,7 +924,7 @@ internal enum CursorTelemetryCodec {
         }
 
         enum JournalRecord {
-            case watermark(eventIndex: Int, keystrokeIndex: Int)
+            case watermark(eventIndex: Int, keystrokeIndex: Int, generation: UInt64?)
             case event(CursorEvent)
             case keystroke(KeystrokeEvent)
         }
@@ -905,6 +944,28 @@ internal enum CursorTelemetryCodec {
                 guard b >= 0x30 && b <= 0x39 else { break }
                 let (m, o1) = value.multipliedReportingOverflow(by: 10)
                 let (s, o2) = m.addingReportingOverflow(Int(b &- 0x30))
+                guard !o1 && !o2 else { return nil }
+                value = s
+                pos &+= 1
+            }
+            return value
+        }
+
+        mutating func parseUInt64() -> UInt64? {
+            skipWS()
+            guard pos < count else { return nil }
+            let first = ptr[pos]
+            guard first >= 0x30 && first <= 0x39 else { return nil }
+            if first == 0x30 && pos + 1 < count {
+                let next = ptr[pos + 1]
+                if next >= 0x30 && next <= 0x39 { return nil }
+            }
+            var value: UInt64 = 0
+            while pos < count {
+                let b = ptr[pos]
+                guard b >= 0x30 && b <= 0x39 else { break }
+                let (m, o1) = value.multipliedReportingOverflow(by: 10)
+                let (s, o2) = m.addingReportingOverflow(UInt64(b &- 0x30))
                 guard !o1 && !o2 else { return nil }
                 value = s
                 pos &+= 1
@@ -949,15 +1010,23 @@ internal enum CursorTelemetryCodec {
             guard expect(0x5B) else { return nil } // '['
             guard let kind = parseSimpleStringSpan(), kind.length == 1 else { return nil }
             let tag = ptr[kind.start]
-            if tag == 0x77 { // 'w' -> watermark [eventStartIndex, keystrokeStartIndex]
+            if tag == 0x77 { // 'w' -> watermark [eventStartIndex, keystrokeStartIndex(, generation)]
                 guard expect(0x2C), let evStart = parseNonNegativeInt(),
-                      expect(0x2C), let ksStart = parseNonNegativeInt(),
-                      expect(0x5D) else {
+                      expect(0x2C), let ksStart = parseNonNegativeInt() else {
                     return nil
                 }
+                var generation: UInt64?
+                skipWS()
+                guard pos < count else { return nil }
+                if ptr[pos] == 0x2C {
+                    pos &+= 1
+                    guard let gen = parseUInt64() else { return nil }
+                    generation = gen
+                }
+                guard expect(0x5D) else { return nil }
                 skipWS()
                 guard pos == count else { return nil }
-                return .watermark(eventIndex: evStart, keystrokeIndex: ksStart)
+                return .watermark(eventIndex: evStart, keystrokeIndex: ksStart, generation: generation)
             } else if tag == 0x65 { // 'e' -> CursorEvent
                 guard expect(0x2C), let ts = parseDouble(),
                       expect(0x2C), let x = parseDouble(),

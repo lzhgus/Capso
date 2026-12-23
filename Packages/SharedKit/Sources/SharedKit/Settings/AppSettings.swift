@@ -1482,20 +1482,45 @@ public final class AppSettings: @unchecked Sendable {
         set { setBool(newValue, forKey: "translationOnboardingShown") }
     }
 
-    public func translationAPIKey() -> String? {
-        try? KeychainHelper(service: "com.awesomemacapps.capso.translation")
-            .get(account: translationProvider.rawValue)
+    public static let translationKeychainService = "com.awesomemacapps.capso.translation"
+
+    public static func translationAPIKey(
+        for provider: TranslationProviderKind,
+        keychainService: String = translationKeychainService
+    ) -> String? {
+        try? KeychainHelper(service: keychainService)
+            .get(account: provider.rawValue)
     }
 
-    public func setTranslationAPIKey(_ value: String?) throws {
-        let keychain = KeychainHelper(service: "com.awesomemacapps.capso.translation")
-        let account = translationProvider.rawValue
+    public func translationAPIKey(for provider: TranslationProviderKind) -> String? {
+        Self.translationAPIKey(for: provider)
+    }
+
+    public func translationAPIKey() -> String? {
+        translationAPIKey(for: translationProvider)
+    }
+
+    public static func setTranslationAPIKey(
+        _ value: String?,
+        for provider: TranslationProviderKind,
+        keychainService: String = translationKeychainService
+    ) throws {
+        let keychain = KeychainHelper(service: keychainService)
+        let account = provider.rawValue
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if trimmed.isEmpty {
             try keychain.delete(account: account)
         } else {
             try keychain.set(trimmed, account: account)
         }
+    }
+
+    public func setTranslationAPIKey(_ value: String?, for provider: TranslationProviderKind) throws {
+        try Self.setTranslationAPIKey(value, for: provider)
+    }
+
+    public func setTranslationAPIKey(_ value: String?) throws {
+        try setTranslationAPIKey(value, for: translationProvider)
     }
 
     private static let traditionalChineseRegions: Set<String> = ["TW", "HK", "MO"]

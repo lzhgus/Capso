@@ -56,11 +56,20 @@ struct CloudShareSettingsView: View {
                 showWizard = false
             })
         }
+        .onChange(of: showWizard) { _, isPresented in
+            if isPresented {
+                configGeneration &+= 1
+                testing = false
+            }
+        }
         .onChange(of: configFingerprint) { _, _ in
             configGeneration &+= 1
         }
-        .onChange(of: viewModel.isOfflineModeActive) { _, _ in
+        .onChange(of: viewModel.isOfflineModeActive) { _, isOffline in
             configGeneration &+= 1
+            if isOffline {
+                testing = false
+            }
         }
         .alert(item: $testResult) { result in
             Alert(
@@ -201,6 +210,8 @@ struct CloudShareSettingsView: View {
                 SettingCard {
                     SettingRow(label: "Change Provider", sublabel: "Update storage provider or credentials") {
                         Button(String(localized: "Configure")) {
+                            configGeneration &+= 1
+                            testing = false
                             showWizard = true
                         }
                         .controlSize(.small)
@@ -335,7 +346,7 @@ struct CloudShareSettingsView: View {
             secretKey: secretKey
         )
 
-        guard configGeneration == capturedGeneration else {
+        guard configGeneration == capturedGeneration, !viewModel.isOfflineModeActive else {
             if testRunID == currentRunID {
                 testing = false
             }

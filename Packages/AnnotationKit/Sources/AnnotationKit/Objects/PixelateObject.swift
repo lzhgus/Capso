@@ -278,6 +278,9 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
         willSet { willMutate() }
         didSet { didMutate() }
     }
+    /// Optional per-instance test seam for simulating `makeRedactedImage` failures
+    /// without mutating global state across concurrent test suites.
+    internal var redactedImageFactoryForTesting: (@Sendable (CGImage, CGFloat, RedactionMode, Int) -> CGImage?)?
     private let cacheLock = OSAllocatedUnfairLock(initialState: CacheState())
 
     public init(rect: CGRect, blockSize: CGFloat = 12, mode: RedactionMode = .pixelate) {
@@ -451,7 +454,7 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
                cached.mode == .blur {
                 previewImage = cached.image
             } else if let cropped = sourceImage.cropping(to: cropRect),
-                      let generated = Self.makeRedactedImage(
+                      let generated = makeRedactedImageForInstance(
                           from: cropped,
                           blockSize: previewBlockSize,
                           mode: .blur,
@@ -472,7 +475,10 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
             } else {
                 previewImage = nil
             }
-            guard let previewImage else { return }
+            guard let previewImage else {
+                drawFailClosedSolidBlock(in: cropRect, context: ctx)
+                return
+            }
             draw(previewImage, in: cropRect, context: ctx)
             return
         }
@@ -485,7 +491,7 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
                 mode: mode
             ) {
                 preRedacted = cachedFull
-            } else if let generated = Self.makeRedactedImage(from: sourceImage, blockSize: blockSize, mode: mode) {
+            } else if let generated = makeRedactedImageForInstance(from: sourceImage, blockSize: blockSize, mode: mode) {
                 cacheLock.withLock { state in
                     if mode == .blur {
                         state.blurFilterInvocationCount += 1
@@ -519,7 +525,7 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
             cacheLock.withLock { $0.sliderPreviewCache = nil }
             redacted = cached.image
         } else if let cropped = sourceImage.cropping(to: cropRect),
-                  let generated = Self.makeRedactedImage(from: cropped, blockSize: blockSize, mode: mode) {
+                  let generated = makeRedactedImageForInstance(from: cropped, blockSize: blockSize, mode: mode) {
             let entry = CacheEntry(
                 sourceImage: sourceImage,
                 cropRect: cropRect,
@@ -541,8 +547,32 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
             redacted = nil
         }
 
-        guard let redacted else { return }
+        guard let redacted else {
+            drawFailClosedSolidBlock(in: cropRect, context: ctx)
+            return
+        }
         draw(redacted, in: cropRect, context: ctx)
+    }
+
+    private func drawFailClosedSolidBlock(in cropRect: CGRect, context ctx: CGContext) {
+        ctx.saveGState()
+        ctx.setBlendMode(.normal)
+        ctx.setAlpha(1.0)
+        ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
+        ctx.fill(cropRect)
+        ctx.restoreGState()
+    }
+
+    private func makeRedactedImageForInstance(
+        from image: CGImage,
+        blockSize: CGFloat,
+        mode: RedactionMode,
+        maxWorkDivisor: Int = 4
+    ) -> CGImage? {
+        if let factory = redactedImageFactoryForTesting {
+            return factory(image, blockSize, mode, maxWorkDivisor)
+        }
+        return Self.makeRedactedImage(from: image, blockSize: blockSize, mode: mode, maxWorkDivisor: maxWorkDivisor)
     }
 
     private static func makeRedactedImage(

@@ -484,6 +484,61 @@ struct RedactionObjectTests {
         #expect(redaction.pixelateFilterInvocationCount == 1)
         #expect(redaction.cachedRedactedImage != nil)
     }
+
+    @Test("ASTRA2-PKG-7: failed redaction generation fails closed with an opaque solid block in CPU, GPU, loupe, and interactive paths")
+    func redactionFailureFailsClosedAndObscuresSourcePixels() throws {
+        // Bright red source so any unredacted pixel leak is immediately visible.
+        let source = try makeTestImage(width: 120, height: 120, color: CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        defer { PixelateObject.clearInteractiveBlurCache(for: source) }
+
+        for mode in [RedactionMode.blur, RedactionMode.pixelate] {
+            let redaction = PixelateObject(
+                rect: CGRect(x: 30, y: 30, width: 60, height: 60),
+                blockSize: 12,
+                mode: mode
+            )
+            redaction.redactedImageFactoryForTesting = { _, _, _, _ in nil }
+
+            // 1. CPU render path must obscure interior pixels and leave exterior untouched.
+            let cpuRendered = try #require(AnnotationRenderer.render(sourceImage: source, objects: [redaction]))
+            let cpuInterior = sampleRGBA(cpuRendered, x: 60, y: 60)
+            #expect(cpuInterior == RGBA(r: 0, g: 0, b: 0, a: 255))
+            #expect(sampleRGBA(cpuRendered, x: 5, y: 5).r > 240)
+
+            // 2. GPU render path + Loupe sampling the redacted region must also fail closed.
+            let loupe = LoupeObject(center: CGPoint(x: 60, y: 60), radius: 24, magnification: 2)
+            let gpuRendered = try #require(AnnotationRenderer.renderGPU(sourceImage: source, objects: [loupe, redaction]))
+            let gpuInterior = sampleRGBA(gpuRendered, x: 60, y: 60)
+            #expect(gpuInterior.r < 10 && gpuInterior.g < 10 && gpuInterior.b < 10 && gpuInterior.a == 255)
+            #expect(sampleRGBA(gpuRendered, x: 5, y: 5).r > 240)
+
+            // 3. Interactive drag/resize path must also fail closed.
+            let interactiveRendered = try #require(renderFlippedCanvas(
+                source: source,
+                objects: [redaction],
+                zoomScale: 1,
+                isInteractive: true
+            ))
+            #expect(sampleRGBA(interactiveRendered, x: 60, y: 60) == RGBA(r: 0, g: 0, b: 0, a: 255))
+        }
+
+        // 4. Intensity-slider preview path (isAdjustingIntensity && .blur) must also fail closed.
+        let sliderBlur = PixelateObject(
+            rect: CGRect(x: 20, y: 20, width: 80, height: 80),
+            blockSize: 16,
+            mode: .blur
+        )
+        sliderBlur.redactedImageFactoryForTesting = { _, _, _, _ in nil }
+        let ctx = try #require(makeBitmapContext(width: 120, height: 120))
+        ctx.translateBy(x: 0, y: 120)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 120))
+        sliderBlur.renderWithSource(in: ctx, sourceImage: source, isInteractive: false, isAdjustingIntensity: true)
+        let sliderImg = try #require(ctx.makeImage())
+        #expect(sampleRGBA(sliderImg, x: 60, y: 60) == RGBA(r: 0, g: 0, b: 0, a: 255))
+        #expect(sampleRGBA(sliderImg, x: 5, y: 5).r > 240)
+    }
 }
 
 private struct RGBA: Equatable {

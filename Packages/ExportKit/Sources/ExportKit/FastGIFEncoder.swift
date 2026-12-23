@@ -73,7 +73,7 @@ private final class GIFWorkerScratch: @unchecked Sendable {
         let raw = UnsafeRawPointer(bgra)
         var idx = 0
         while idx < pixelCount {
-            let px = raw.load(fromByteOffset: idx &* 4, as: UInt32.self)
+            let px = raw.loadUnaligned(fromByteOffset: idx &* 4, as: UInt32.self)
             // Little-endian BGRA: byte0=B, byte1=G, byte2=R, byte3=A
             let b = px & 0xFF
             let g = (px >> 8) & 0xFF
@@ -118,7 +118,7 @@ private final class GIFWorkerScratch: @unchecked Sendable {
             guard let dstPtr = dst.baseAddress else { return }
             var dstIdx = 0
             while dstIdx < pixelCount {
-                let px = raw.load(fromByteOffset: dstIdx &* 4, as: UInt32.self)
+                let px = raw.loadUnaligned(fromByteOffset: dstIdx &* 4, as: UInt32.self)
                 let r5: UInt32 = (px >> 19) & 0x1F
                 let g5: UInt32 = (px >> 11) & 0x1F
                 let b5: UInt32 = (px >> 3) & 0x1F

@@ -52,6 +52,23 @@ public final class CursorTelemetry: @unchecked Sendable {
         label: "com.capso.cursortelemetry.io",
         qos: .utility
     )
+    private static let journalGenerationCounter = Atomic<UInt64>(UInt64.random(in: 1...(1 << 48)))
+
+    internal static func nextJournalGeneration(after previous: UInt64? = nil) -> UInt64 {
+        while true {
+            let current = journalGenerationCounter.load(ordering: .relaxed)
+            let floor = previous.map { $0 &+ 1 } ?? 1
+            let candidate = max(current &+ 1, floor)
+            let (exchanged, _) = journalGenerationCounter.compareExchange(
+                expected: current,
+                desired: candidate,
+                ordering: .relaxed
+            )
+            if exchanged {
+                return candidate
+            }
+        }
+    }
 
     private let recordingRect: CGRect
     private let rectMinX: Double
@@ -175,6 +192,7 @@ public final class CursorTelemetry: @unchecked Sendable {
     private var flushedSkippedShape: CursorShape?
     private var flushedMaxEventTimestamp: TimeInterval = -Double.infinity
     private var flushedMaxKeystrokeTimestamp: TimeInterval = -Double.infinity
+    private var journalGeneration: UInt64 = 0
     private var needsBaseRewrite = true
     private var hasWrittenJournalEntries = false
 
@@ -554,10 +572,13 @@ public final class CursorTelemetry: @unchecked Sendable {
             journalBaseURL = nil
             flushedEventCount = 0
             flushedKeystrokeCount = 0
+            flushedExportedEventCount = 0
+            flushedExportedKeystrokeCount = 0
             flushedOrigin = 0
             flushedSkippedShape = nil
             flushedMaxEventTimestamp = -Double.infinity
             flushedMaxKeystrokeTimestamp = -Double.infinity
+            journalGeneration = 0
             needsBaseRewrite = true
             hasWrittenJournalEntries = false
             return true
@@ -1132,7 +1153,8 @@ public final class CursorTelemetry: @unchecked Sendable {
                 events: [CursorEvent],
                 keystrokes: [KeystrokeEvent],
                 pauses: [(start: TimeInterval, end: TimeInterval?)],
-                origin: TimeInterval
+                origin: TimeInterval,
+                previousGeneration: UInt64
             )
             case appendDelta(
                 deltaEvents: [CursorEvent],
@@ -1141,6 +1163,7 @@ public final class CursorTelemetry: @unchecked Sendable {
                 newKeystrokeEnd: Int,
                 eventStartIndex: Int,
                 keystrokeStartIndex: Int,
+                generation: UInt64,
                 pauses: [(start: TimeInterval, end: TimeInterval?)],
                 origin: TimeInterval,
                 initialSkippedShape: CursorShape?
@@ -1153,7 +1176,8 @@ public final class CursorTelemetry: @unchecked Sendable {
                     events: events,
                     keystrokes: keystrokes,
                     pauses: pauses,
-                    origin: origin
+                    origin: origin,
+                    previousGeneration: journalGeneration
                 )
             }
 
@@ -1174,6 +1198,7 @@ public final class CursorTelemetry: @unchecked Sendable {
                 newKeystrokeEnd: keystrokes.count,
                 eventStartIndex: flushedExportedEventCount,
                 keystrokeStartIndex: flushedExportedKeystrokeCount,
+                generation: journalGeneration,
                 pauses: pauses,
                 origin: origin,
                 initialSkippedShape: flushedSkippedShape
@@ -1184,7 +1209,7 @@ public final class CursorTelemetry: @unchecked Sendable {
         case .unchanged:
             return false
 
-        case .rewriteBase(let snapEvents, let snapKeystrokes, let snapPauses, let snapOrigin):
+        case .rewriteBase(let snapEvents, let snapKeystrokes, let snapPauses, let snapOrigin, let prevGeneration):
             let built = Self.buildExportResult(
                 recordingRect: recordingRect,
                 events: snapEvents,
@@ -1193,12 +1218,21 @@ public final class CursorTelemetry: @unchecked Sendable {
                 origin: snapOrigin,
                 initialSkippedShape: nil
             )
+            let newGeneration = Self.nextJournalGeneration(after: prevGeneration > 0 ? prevGeneration : nil)
+            let baseSnapshot = CursorTelemetryData(
+                recordingAreaWidth: built.data.recordingAreaWidth,
+                recordingAreaHeight: built.data.recordingAreaHeight,
+                events: built.data.events,
+                keystrokes: built.data.keystrokes,
+                journalGeneration: newGeneration
+            )
             do {
-                let encoded = try CursorTelemetryCodec.encode(built.data)
+                let encoded = try CursorTelemetryCodec.encode(baseSnapshot)
                 try encoded.write(to: url, options: .atomic)
                 try? FileManager.default.removeItem(at: Self.journalURL(for: url))
                 stateLock.withLock {
                     journalBaseURL = url
+                    journalGeneration = newGeneration
                     let pausesChanged = pauses.count != snapPauses.count || pauses.last?.end != snapPauses.last?.end
                     if origin == snapOrigin && !pausesChanged {
                         flushedEventCount = snapEvents.count
@@ -1233,6 +1267,7 @@ public final class CursorTelemetry: @unchecked Sendable {
             let newKeystrokeEnd,
             let eventStartIndex,
             let keystrokeStartIndex,
+            let generation,
             let snapPauses,
             let snapOrigin,
             let initialSkippedShape
@@ -1253,7 +1288,8 @@ public final class CursorTelemetry: @unchecked Sendable {
                         events: exportedEvents,
                         keystrokes: exportedKeystrokes,
                         eventStartIndex: eventStartIndex,
-                        keystrokeStartIndex: keystrokeStartIndex
+                        keystrokeStartIndex: keystrokeStartIndex,
+                        generation: generation > 0 ? generation : nil
                     )
                     try CursorTelemetryCodec.appendBytes(bytes, to: Self.journalURL(for: url))
                 }
@@ -1309,9 +1345,19 @@ public final class CursorTelemetry: @unchecked Sendable {
             guard journalExists || (baseExists && target.hasDirtyState) else { return }
 
             let snapshot = exportData()
+            let prevGen = stateLock.withLock { journalGeneration }
+            let nextGen = Self.nextJournalGeneration(after: prevGen > 0 ? prevGen : nil)
+            let stamped = CursorTelemetryData(
+                recordingAreaWidth: snapshot.recordingAreaWidth,
+                recordingAreaHeight: snapshot.recordingAreaHeight,
+                events: snapshot.events,
+                keystrokes: snapshot.keystrokes,
+                journalGeneration: nextGen
+            )
             do {
-                try Self.save(snapshot, to: target.url)
+                try Self.saveWithExactGeneration(stamped, to: target.url)
                 stateLock.withLock {
+                    journalGeneration = nextGen
                     flushedEventCount = events.count
                     flushedKeystrokeCount = keystrokes.count
                     flushedExportedEventCount = snapshot.events.count
@@ -1535,9 +1581,20 @@ public final class CursorTelemetry: @unchecked Sendable {
         )
     }
 
-    /// Encodes an immutable telemetry snapshot as compact JSON, writes it atomically to `url`,
-    /// and removes any stale `.journal` sidecar.
+    /// Encodes an immutable telemetry snapshot as compact JSON, writes it atomically to `url`
+    /// with a fresh `journalGeneration`, and removes any stale `.journal` sidecar.
     public static func save(_ data: CursorTelemetryData, to url: URL) throws {
+        let stamped = CursorTelemetryData(
+            recordingAreaWidth: data.recordingAreaWidth,
+            recordingAreaHeight: data.recordingAreaHeight,
+            events: data.events,
+            keystrokes: data.keystrokes,
+            journalGeneration: nextJournalGeneration(after: data.journalGeneration)
+        )
+        try saveWithExactGeneration(stamped, to: url)
+    }
+
+    private static func saveWithExactGeneration(_ data: CursorTelemetryData, to url: URL) throws {
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let jsonData = try CursorTelemetryCodec.encode(data)

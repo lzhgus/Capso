@@ -121,7 +121,8 @@ public enum BeautifyGPUCompositor {
             let sourceID: ObjectIdentifier
             let width: Int
             let height: Int
-            let targetAspectThousandths: Int
+            let workingWidth: Int
+            let workingHeight: Int
             let isDownsampledTier: Bool
         }
 
@@ -307,14 +308,21 @@ public enum BeautifyGPUCompositor {
         /// Returns a cached working-resolution Liquid Glass `CIImage` (backed by a small GPU texture),
         /// avoiding re-running the backdrop blur on every padding / corner / shadow / ratio slider tick.
         fileprivate func liquidGlassBackdropCI(for contentImage: CGImage, targetSize: CGSize) -> (ciImage: CIImage, size: CGSize)? {
-            let safeHeight = max(1.0, targetSize.height)
-            let clampedAspect = min(1000.0, max(0.001, targetSize.width / safeHeight))
+            guard targetSize.width > 0, targetSize.height > 0,
+                  targetSize.width.isFinite, targetSize.height.isFinite else {
+                return nil
+            }
+            let isDownsampledTier = max(targetSize.width, targetSize.height) >= 320
+            let downsample: CGFloat = isDownsampledTier ? 4.0 : 1.0
+            let workingWidth = Int(max(1, (targetSize.width / downsample).rounded(.up)))
+            let workingHeight = Int(max(1, (targetSize.height / downsample).rounded(.up)))
             let key = LiquidGlassKey(
                 sourceID: ObjectIdentifier(contentImage),
                 width: contentImage.width,
                 height: contentImage.height,
-                targetAspectThousandths: Int((clampedAspect * 1000.0).rounded()),
-                isDownsampledTier: max(targetSize.width, targetSize.height) >= 320
+                workingWidth: workingWidth,
+                workingHeight: workingHeight,
+                isDownsampledTier: isDownsampledTier
             )
             lock.lock()
             if let idx = state.liquidGlassEntries.firstIndex(where: {
