@@ -196,6 +196,26 @@ struct MotionKitTests {
                 "<\u{017F}tyle>body{background:url(https://evil.com/long-s.png)}</\u{017F}tyle>"
             ),
             (
+                "Unicode ligature U+FB06 opening style tag folding to st",
+                "<\u{FB06}yle>body{background:url(https://evil.com/lig-open.png)}</style>"
+            ),
+            (
+                "Unicode ligature U+FB06 closing style tag folding to st",
+                "<style>body{background:url(https://evil.com/lig-close.png)}</\u{FB06}yle>"
+            ),
+            (
+                "Unicode ligature U+FB05 opening style tag with @import",
+                "<\u{FB05}yle>@import \"https://evil.com/lig-import.css\";</style>"
+            ),
+            (
+                "Unicode ligature U+FB06 inline style attribute",
+                "<div \u{FB06}yle=\"background:url(https://evil.com/lig-inline.png)\"></div>"
+            ),
+            (
+                "Unicode ligature U+FB05 inline style attribute",
+                "<div \u{FB05}yle=\"background:url(//evil.com/lig-inline2.png)\"></div>"
+            ),
+            (
                 "Vertical tab U+000B before external URL in src attribute",
                 "<img src=\"\u{000B}https://evil.com/vtab.png\">"
             ),
@@ -224,6 +244,11 @@ struct MotionKitTests {
                 try HTMLMotionValidator.validate(html: testCase.html)
             }
         }
+
+        // Meta refresh without redirect URL must NOT false-positive on unrelated attributes containing "//" (C9-2).
+        let benignMetaRefresh = #"<meta http-equiv="refresh" content="60" data-token="//8A">"#
+        #expect(HTMLMotionValidator.violations(in: benignMetaRefresh).isEmpty)
+        try HTMLMotionValidator.validate(html: benignMetaRefresh)
 
         // Benign HTML with JSON params, SVG xmlns, comments, and Unicode text remains allowed.
         let benignHTML = """

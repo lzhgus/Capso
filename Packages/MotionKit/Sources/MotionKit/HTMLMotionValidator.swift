@@ -160,6 +160,11 @@ public enum HTMLMotionValidator: Sendable {
         options: [.caseInsensitive]
     )
 
+    private static let metaContentAttrRegex = try! NSRegularExpression(
+        pattern: #"(?<![a-zA-Z0-9_-])content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#,
+        options: [.caseInsensitive]
+    )
+
     private static let cssURLRegex = try! NSRegularExpression(
         pattern: #"url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)"#,
         options: [.caseInsensitive]
@@ -222,8 +227,13 @@ public enum HTMLMotionValidator: Sendable {
     private static let jsImportScriptsNeedle: [UInt8] = Array("importScripts".utf8)
 
     private struct ScanHints {
-        /// True iff UTF-8 bytes contain either of the two Unicode code points that ICU case-folds
-        /// to ASCII letters: U+017F (`ſ` -> `s`, UTF-8 `C5 BF`) or U+212A (`K` -> `k`, UTF-8 `E2 84 AA`).
+        /// True iff UTF-8 bytes contain any non-ASCII Unicode scalar whose ICU full case folding
+        /// maps to ASCII letters:
+        /// - U+00DF (`ß` -> `ss`, UTF-8 `C3 9F`)
+        /// - U+017F (`ſ` -> `s`, UTF-8 `C5 BF`)
+        /// - U+1E9E (`ẞ` -> `ss`, UTF-8 `E1 BA 9E`)
+        /// - U+212A (`K` -> `k`, UTF-8 `E2 84 AA`)
+        /// - U+FB00...U+FB06 (`ﬀ`..`ﬆ` -> `ff`/`fi`/`fl`/`ffi`/`ffl`/`st`, UTF-8 `EF AC 80..86`)
         let hasASCIIFoldingUnicode: Bool
         let hasDoubleSlash: Bool
         let hasEquals: Bool
@@ -245,11 +255,25 @@ public enum HTMLMotionValidator: Sendable {
         count: Int
     ) -> Bool {
         let b = buf[i]
-        // U+017F LATIN SMALL LETTER LONG S (C5 BF) folds to 's'/'S'.
-        if b == 0xC5 && i + 1 < count && buf[i + 1] == 0xBF { return true }
-        // U+212A KELVIN SIGN (E2 84 AA) folds to 'k'/'K'.
-        if b == 0xE2 && i + 2 < count && buf[i + 1] == 0x84 && buf[i + 2] == 0xAA { return true }
-        return false
+        switch b {
+        case 0xC3:
+            // U+00DF LATIN SMALL LETTER SHARP S (`ß`, C3 9F) folds to "ss".
+            return i + 1 < count && buf[i + 1] == 0x9F
+        case 0xC5:
+            // U+017F LATIN SMALL LETTER LONG S (`ſ`, C5 BF) folds to "s".
+            return i + 1 < count && buf[i + 1] == 0xBF
+        case 0xE1:
+            // U+1E9E LATIN CAPITAL LETTER SHARP S (`ẞ`, E1 BA 9E) folds to "ss".
+            return i + 2 < count && buf[i + 1] == 0xBA && buf[i + 2] == 0x9E
+        case 0xE2:
+            // U+212A KELVIN SIGN (`K`, E2 84 AA) folds to "k".
+            return i + 2 < count && buf[i + 1] == 0x84 && buf[i + 2] == 0xAA
+        case 0xEF:
+            // U+FB00...U+FB06 Latin ligatures (`ﬀ`..`ﬆ`, EF AC 80..86) fold to "ff"/"fi"/"fl"/"ffi"/"ffl"/"st".
+            return i + 2 < count && buf[i + 1] == 0xAC && buf[i + 2] >= 0x80 && buf[i + 2] <= 0x86
+        default:
+            return false
+        }
     }
 
     private static func scanHints(in text: String) -> ScanHints {
@@ -262,7 +286,7 @@ public enum HTMLMotionValidator: Sendable {
             var i = 0
             while i < count {
                 let b = buf[i]
-                if b >= 0xC5 && isASCIIFoldingUnicodeAt(buf, index: i, count: count) {
+                if b >= 0xC3 && isASCIIFoldingUnicodeAt(buf, index: i, count: count) {
                     hasASCIIFoldingUnicode = true
                 }
                 if b == 0x3D { hasEquals = true }
@@ -389,12 +413,24 @@ public enum HTMLMotionValidator: Sendable {
 
         for match in metaRefreshRegex.matches(in: cleaned, options: [], range: range) {
             let tag = nsCleaned.substring(with: match.range)
-            let normalized = tag
-                .replacingOccurrences(of: "=", with: " ")
-                .replacingOccurrences(of: ";", with: " ")
-                .replacingOccurrences(of: "'", with: " ")
-                .replacingOccurrences(of: "\"", with: " ")
-            if hasExternalScheme(tag) || hasExternalScheme(normalized) {
+            var isExternal = hasExternalScheme(tag)
+            if !isExternal {
+                let nsTag = tag as NSString
+                let tagRange = NSRange(location: 0, length: nsTag.length)
+                for contentMatch in metaContentAttrRegex.matches(in: tag, options: [], range: tagRange) {
+                    guard let contentValue = firstNonEmptyCapture(in: nsTag, match: contentMatch) else { continue }
+                    let normalizedContent = contentValue
+                        .replacingOccurrences(of: "=", with: " ")
+                        .replacingOccurrences(of: ";", with: " ")
+                        .replacingOccurrences(of: "'", with: " ")
+                        .replacingOccurrences(of: "\"", with: " ")
+                    if hasExternalScheme(normalizedContent) {
+                        isExternal = true
+                        break
+                    }
+                }
+            }
+            if isExternal {
                 violations.append(
                     HTMLMotionValidationViolation(
                         kind: .externalMetaRefresh,
@@ -440,7 +476,7 @@ public enum HTMLMotionValidator: Sendable {
                 var i = 0
                 while i < count {
                     let b = buf[i]
-                    if b >= 0xC5 && isASCIIFoldingUnicodeAt(buf, index: i, count: count) {
+                    if b >= 0xC3 && isASCIIFoldingUnicodeAt(buf, index: i, count: count) {
                         folding = true
                     }
                     if b == 0x2F && i + 1 < count && buf[i + 1] == 0x2F {
