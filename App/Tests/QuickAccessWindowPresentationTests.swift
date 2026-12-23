@@ -472,6 +472,42 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         source.mouseDragged(with: try event(.leftMouseDragged, flags: .control, x: 12))
     }
 
+    func testThumbnailDragsTheFileAndOpensThePreviewWhileTheBorderStillMovesTheCard() throws {
+        for cardSize in [QuickAccessCardSize.default, .small] {
+            let (window, suiteName) = try makeWindow(autoClose: false, cardSize: cardSize)
+            defer {
+                window.orderOut(nil)
+                UserDefaults.standard.removePersistentDomain(forName: suiteName)
+            }
+            var previewCount = 0
+            window.onPreview = { previewCount += 1 }
+            window.show()
+            settleRunLoop(for: 0.6)
+
+            let contentView = try XCTUnwrap(window.contentView)
+            let size = contentView.bounds.size
+            let imagePoint = NSPoint(x: size.width - 60, y: size.height - 80)
+            let source = try XCTUnwrap(contentView.hitTest(imagePoint) as? DragSourceNSView, "\(cardSize)")
+            XCTAssertEqual(source.bounds.size, cardSize.thumbnailSize)
+            XCTAssertNotNil(source.fileURLProvider())
+
+            for clickCount in 1...2 {
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                        with: type, location: imagePoint, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: clickCount, pressure: 1
+                    )))
+                }
+            }
+            XCTAssertEqual(previewCount, 1, "\(cardSize)")
+
+            let border = try XCTUnwrap(contentView.hitTest(NSPoint(x: 4, y: size.height / 2)))
+            XCTAssertFalse(border is DragSourceNSView)
+            XCTAssertTrue(border.mouseDownCanMoveWindow)
+        }
+    }
+
     func testShowInFinderRevealsOnlyReadableSavedCapturesAndDismissesCard() throws {
         let suite = "QuickAccessFinderTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -875,6 +911,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         autoClose: Bool,
         interval: Int = 5,
         position: QuickAccessPosition = .bottomRight,
+        cardSize: QuickAccessCardSize = .default,
         image: CGImage? = nil
     ) throws -> (QuickAccessWindow, String) {
         let suiteName = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
@@ -884,6 +921,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settings.quickAccessAutoClose = autoClose
         settings.quickAccessAutoCloseInterval = interval
         settings.quickAccessPosition = position
+        settings.quickAccessCardSize = cardSize
 
         return (QuickAccessWindow(
             result: CaptureResult(
