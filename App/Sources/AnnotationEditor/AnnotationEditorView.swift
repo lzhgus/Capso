@@ -420,6 +420,7 @@ struct AnnotationEditorView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
             if exportController.handleWindowWillClose(notification.object as? NSWindow) {
                 flushPendingBeautifyChanges()
+                BeautifyRenderer.clearGPUCache(for: sourceImage)
                 ocrLoader.cancel()
                 dragController.close()
             }
@@ -428,6 +429,7 @@ struct AnnotationEditorView: View {
             exportController.cancel()
             persistWidth(lineWidth, for: currentTool)
             flushPendingBeautifyChanges()
+            BeautifyRenderer.clearGPUCache(for: sourceImage)
             ocrLoader.cancel()
             dragController.close()
         }
@@ -820,6 +822,7 @@ struct AnnotationEditorView: View {
 
     private func commitCrop(newImage: CGImage?, newRect: CGRect?, newOutputSize: CGSize?) {
         if let newImage {
+            BeautifyRenderer.clearGPUCache(for: sourceImage)
             sourceImage = newImage
             liquidGlassBackdropCache = nil
             liquidGlassSourceVersion += 1
@@ -1346,8 +1349,9 @@ private struct AnnotationWindowAccessor: NSViewRepresentable {
     }
 }
 
-/// Applies Beautify rounded-corner clipping and shadow only when Beautify is
-/// enabled, avoiding unnecessary clip/shadow modifier overhead when Beautify is off.
+/// Applies Beautify rounded-corner clipping and GPU-composited dual-layer `CALayer.shadowPath`
+/// shadows only when Beautify is enabled, eliminating offscreen SwiftUI shadow rasterization
+/// during interactive slider drags while keeping export parity with `BeautifyRenderer`.
 private struct BeautifyCanvasDecorationModifier: ViewModifier {
     let isEnabled: Bool
     let cornerRadius: CGFloat
@@ -1361,13 +1365,11 @@ private struct BeautifyCanvasDecorationModifier: ViewModifier {
                 content
                     .clipShape(shape)
                     .background {
-                        // Cast the live preview shadow from an opaque sibling shape so Core Animation
-                        // caches the geometric shadow path instead of re-blurring the full NSView canvas
-                        // into an offscreen buffer on every draw/slider tick. Final export still uses
-                        // BeautifyRenderer's alpha-aware transparency-layer shadow.
-                        shape
-                            .fill(Color(white: 0.12))
-                            .modifier(BeautifyShadow(radius: shadowRadius, scale: zoomScale))
+                        BeautifyGPUShadowHostView(
+                            cornerRadius: cornerRadius,
+                            shadowRadius: shadowRadius,
+                            zoomScale: zoomScale
+                        )
                     }
             } else {
                 content
@@ -1375,6 +1377,128 @@ private struct BeautifyCanvasDecorationModifier: ViewModifier {
             }
         } else {
             content
+        }
+    }
+}
+
+/// Zero-allocation Core Animation GPU shadow host using explicit continuous-squircle
+/// `CALayer.shadowPath` for both contact and ambient shadow layers, avoiding offscreen
+/// shadow blur passes during 5K Beautify slider scrubbing.
+private struct BeautifyGPUShadowHostView: NSViewRepresentable {
+    let cornerRadius: CGFloat
+    let shadowRadius: CGFloat
+    let zoomScale: CGFloat
+
+    func makeNSView(context: Context) -> BeautifyShadowCALayerNSView {
+        let view = BeautifyShadowCALayerNSView()
+        view.update(cornerRadius: cornerRadius, shadowRadius: shadowRadius, zoomScale: zoomScale)
+        return view
+    }
+
+    func updateNSView(_ nsView: BeautifyShadowCALayerNSView, context: Context) {
+        nsView.update(cornerRadius: cornerRadius, shadowRadius: shadowRadius, zoomScale: zoomScale)
+    }
+
+    @MainActor
+    final class BeautifyShadowCALayerNSView: NSView {
+        private static let disabledActions: [String: CAAction] = [
+            "bounds": NSNull(),
+            "position": NSNull(),
+            "frame": NSNull(),
+            "shadowPath": NSNull(),
+            "shadowRadius": NSNull(),
+            "shadowOffset": NSNull(),
+            "shadowOpacity": NSNull(),
+            "backgroundColor": NSNull(),
+        ]
+        private let ambientLayer = CALayer()
+        private let contactLayer = CALayer()
+        private var currentCornerRadius: CGFloat = 0
+        private var currentShadowRadius: CGFloat = 0
+        private var currentZoomScale: CGFloat = 1
+        private var lastPathSize: CGSize = .zero
+        private var lastPathCornerRadius: CGFloat = -1
+
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+            layer?.masksToBounds = false
+            layer?.actions = Self.disabledActions
+
+            for sublayer in [ambientLayer, contactLayer] {
+                sublayer.masksToBounds = false
+                sublayer.actions = Self.disabledActions
+                sublayer.shadowColor = CGColor(gray: 0, alpha: 1)
+                layer?.addSublayer(sublayer)
+            }
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        func update(cornerRadius: CGFloat, shadowRadius: CGFloat, zoomScale: CGFloat) {
+            let changed = currentCornerRadius != cornerRadius
+                || currentShadowRadius != shadowRadius
+                || currentZoomScale != zoomScale
+            currentCornerRadius = cornerRadius
+            currentShadowRadius = shadowRadius
+            currentZoomScale = zoomScale
+            if changed {
+                syncLayers()
+            }
+        }
+
+        override func layout() {
+            super.layout()
+            syncLayers()
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            syncLayers()
+        }
+
+        private func syncLayers() {
+            let rect = bounds
+            guard rect.width > 0, rect.height > 0 else { return }
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+
+            let needsPath = rect.size != lastPathSize || currentCornerRadius != lastPathCornerRadius
+            if needsPath {
+                lastPathSize = rect.size
+                lastPathCornerRadius = currentCornerRadius
+                let cgPath = Path(
+                    roundedRect: rect,
+                    cornerRadius: currentCornerRadius,
+                    style: .continuous
+                ).cgPath
+                ambientLayer.frame = rect
+                contactLayer.frame = rect
+                ambientLayer.shadowPath = cgPath
+                contactLayer.shadowPath = cgPath
+            }
+
+            let ambient = BeautifyShadowLayer.ambient(radius: currentShadowRadius)
+            let contact = BeautifyShadowLayer.contact(radius: currentShadowRadius)
+            let scale = currentZoomScale
+
+            // Core Animation `shadowRadius` matches SwiftUI's half-CG-blur Gaussian sigma.
+            // NSView `isFlipped == true` means positive `shadowOffset.height` shifts downward
+            // on macOS layer-backed flipped views (matches SwiftUI `.shadow(y: +offsetY)`).
+            ambientLayer.shadowRadius = ambient.blur * 0.5 * scale
+            ambientLayer.shadowOffset = CGSize(width: 0, height: ambient.offsetY * scale)
+            ambientLayer.shadowOpacity = currentShadowRadius > 0 ? Float(ambient.opacity) : 0
+
+            contactLayer.shadowRadius = contact.blur * 0.5 * scale
+            contactLayer.shadowOffset = CGSize(width: 0, height: contact.offsetY * scale)
+            contactLayer.shadowOpacity = currentShadowRadius > 0 ? Float(contact.opacity) : 0
         }
     }
 }
@@ -1619,23 +1743,5 @@ final class AnnotationDragController {
         ctx.interpolationQuality = .medium
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
         return ctx.makeImage()
-    }
-}
-
-/// SwiftUI version of the shadows `BeautifyRenderer` draws.
-private struct BeautifyShadow: ViewModifier {
-    let radius: CGFloat
-    let scale: CGFloat
-
-    func body(content: Content) -> some View {
-        let contact = BeautifyShadowLayer.contact(radius: radius)
-        let ambient = BeautifyShadowLayer.ambient(radius: radius)
-        content
-            .shadow(color: color(contact), radius: contact.blur / 2 * scale, y: contact.offsetY * scale)
-            .shadow(color: color(ambient), radius: ambient.blur / 2 * scale, y: ambient.offsetY * scale)
-    }
-
-    private func color(_ layer: BeautifyShadowLayer) -> Color {
-        .black.opacity(radius > 0 ? layer.opacity : 0)
     }
 }

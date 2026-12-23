@@ -422,6 +422,7 @@ struct RedactionObjectTests {
     }
 
     @Test("Interactive blur cache enforces byte budget by evicting oldest entries")
+    @MainActor
     func interactiveBlurCacheEnforcesByteBudget() throws {
         let previousLimit = PixelateObject.maxInteractiveBlurCacheBytes
         PixelateObject.clearInteractiveBlurCache()

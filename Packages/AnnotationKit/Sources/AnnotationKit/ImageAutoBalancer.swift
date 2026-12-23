@@ -1,10 +1,121 @@
 // Packages/AnnotationKit/Sources/AnnotationKit/ImageAutoBalancer.swift
 import Foundation
 import CoreGraphics
+import IOSurface
 
 /// Finds the crop that evens out a screenshot's flat-colored borders.
 public enum ImageAutoBalancer: Sendable {
     private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
+
+    /// Supported 32-bit interleaved pixel layouts for zero-copy border scanning.
+    public enum PixelFormat: Sendable, Equatable {
+        case rgba8Premultiplied
+        case rgba8NoneSkipLast
+        case bgra8Premultiplied
+        case bgra8NoneSkipFirst
+
+        var isRGBA: Bool {
+            switch self {
+            case .rgba8Premultiplied, .rgba8NoneSkipLast: true
+            case .bgra8Premultiplied, .bgra8NoneSkipFirst: false
+            }
+        }
+
+        var ignoreAlpha: Bool {
+            switch self {
+            case .rgba8NoneSkipLast, .bgra8NoneSkipFirst: true
+            case .rgba8Premultiplied, .bgra8Premultiplied: false
+            }
+        }
+    }
+
+    /// Zero-copy border scanner operating directly on caller-owned 32-bit RGBA/BGRA
+    /// pixel memory (e.g., an existing `CGContext.data`, `CVPixelBuffer`, or locked
+    /// `IOSurface`) without invoking `CGDataProviderCopyData` or allocating bitmaps.
+    /// Returns the balanced crop rect in top-left pixel coordinates, or `nil` when
+    /// no balancing trim applies.
+    public static func balancedCropRect(
+        pixels: UnsafePointer<UInt8>,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int,
+        pixelFormat: PixelFormat = .rgba8Premultiplied,
+        tolerance: Int = 14
+    ) -> CGRect? {
+        guard width >= 40, height >= 40, bytesPerRow >= width * 4, tolerance >= 0 else {
+            return nil
+        }
+
+        let isRGBA = pixelFormat.isRGBA
+        let ignoreAlpha = pixelFormat.ignoreAlpha
+        let lastRowOffset = (height - 1) &* bytesPerRow
+        let lastColOffset = (width - 1) &* 4
+        let c0 = 0
+        let c1 = lastColOffset
+        let c2 = lastRowOffset
+        let c3 = lastRowOffset &+ lastColOffset
+
+        let ch0Avg = (Int(pixels[c0]) + Int(pixels[c1]) + Int(pixels[c2]) + Int(pixels[c3])) / 4
+        let ch1Avg = (Int(pixels[c0 &+ 1]) + Int(pixels[c1 &+ 1]) + Int(pixels[c2 &+ 1]) + Int(pixels[c3 &+ 1])) / 4
+        let ch2Avg = (Int(pixels[c0 &+ 2]) + Int(pixels[c1 &+ 2]) + Int(pixels[c2 &+ 2]) + Int(pixels[c3 &+ 2])) / 4
+        let ch3Avg = ignoreAlpha
+            ? 255
+            : (Int(pixels[c0 &+ 3]) + Int(pixels[c1 &+ 3]) + Int(pixels[c2 &+ 3]) + Int(pixels[c3 &+ 3])) / 4
+
+        let matcher = BorderMatcher(
+            r: ch0Avg,
+            g: ch1Avg,
+            b: ch2Avg,
+            a: ignoreAlpha ? 128 : ch3Avg,
+            tolerance: tolerance,
+            alphaTolerance: ignoreAlpha ? 255 : tolerance
+        )
+
+        // Verify all 4 corners agree within tolerance before scanning rows.
+        for off in [c0, c1, c2, c3] {
+            let aVal: UInt8 = ignoreAlpha ? 128 : pixels[off &+ 3]
+            guard matcher.matches(pixels[off], pixels[off &+ 1], pixels[off &+ 2], aVal) else {
+                return nil
+            }
+        }
+
+        _ = isRGBA // Matcher channels are already aligned to buffer byte order (RGBA or BGRA).
+        return scanRawPixels(
+            basePtr: pixels,
+            width: width,
+            height: height,
+            bytesPerRow: bytesPerRow,
+            matcher: matcher
+        )
+    }
+
+    /// Zero-copy border scanner reading directly from a GPU-backed `IOSurface`
+    /// under a read-only lock, avoiding `CGImage` / `CGDataProviderCopyData` copies.
+    public static func balancedCropRect(
+        ioSurface: IOSurfaceRef,
+        pixelFormat: PixelFormat = .bgra8Premultiplied,
+        tolerance: Int = 14
+    ) -> CGRect? {
+        let width = IOSurfaceGetWidth(ioSurface)
+        let height = IOSurfaceGetHeight(ioSurface)
+        let bytesPerRow = IOSurfaceGetBytesPerRow(ioSurface)
+        guard width >= 40, height >= 40, bytesPerRow >= width * 4, tolerance >= 0 else {
+            return nil
+        }
+        guard IOSurfaceLock(ioSurface, .readOnly, nil) == kIOReturnSuccess else {
+            return nil
+        }
+        defer { IOSurfaceUnlock(ioSurface, .readOnly, nil) }
+        let basePtr = IOSurfaceGetBaseAddress(ioSurface).assumingMemoryBound(to: UInt8.self)
+        return balancedCropRect(
+            pixels: basePtr,
+            width: width,
+            height: height,
+            bytesPerRow: bytesPerRow,
+            pixelFormat: pixelFormat,
+            tolerance: tolerance
+        )
+    }
 
     /// The crop that trims every border down to the narrowest one, in pixels with a
     /// top-left origin (ready for `CGImage.cropping(to:)`). Nil when the corners don't
@@ -278,9 +389,10 @@ public enum ImageAutoBalancer: Sendable {
         r: Int, g: Int, b: Int, a: Int,
         tolerance: Int
     ) -> CGRect?? {
+        let rowBytes = image.bytesPerRow
         guard image.bitsPerComponent == 8,
               image.bitsPerPixel == 32,
-              image.bytesPerRow == w * 4,
+              rowBytes >= w * 4,
               image.colorSpace == Self.deviceRGB else {
             return nil
         }
@@ -302,15 +414,18 @@ public enum ImageAutoBalancer: Sendable {
             return nil
         }
 
+        let minRequiredBytes = (h - 1) * rowBytes + w * 4
         guard let cfData = image.dataProvider?.data,
-              CFDataGetLength(cfData) == w * h * 4,
+              CFDataGetLength(cfData) >= minRequiredBytes,
               let basePtr = CFDataGetBytePtr(cfData) else {
             return nil
         }
 
         // Cross-check all 4 corners against the CGContext-rendered DeviceRGB corners
         // to guarantee exact pixel-order and origin parity.
-        let cornerOffsets = [0, (w - 1) * 4, (h - 1) * w * 4, ((h - 1) * w + (w - 1)) * 4]
+        let lastRow = (h - 1) * rowBytes
+        let lastCol = (w - 1) * 4
+        let cornerOffsets = [0, lastCol, lastRow, lastRow + lastCol]
         let cornersMatch: Bool = withUnsafeBytes(of: cornerRGBA) { raw in
             let expected = raw.bindMemory(to: UInt8.self)
             for idx in 0..<4 {
@@ -333,7 +448,22 @@ public enum ImageAutoBalancer: Sendable {
             ? BorderMatcher(r: r, g: g, b: b, a: ignoreAlpha ? 128 : a, tolerance: tolerance, alphaTolerance: ignoreAlpha ? 255 : tolerance)
             : BorderMatcher(r: b, g: g, b: r, a: ignoreAlpha ? 128 : a, tolerance: tolerance, alphaTolerance: ignoreAlpha ? 255 : tolerance)
 
-        let strideBytes = w * 4
+        return .some(scanRawPixels(
+            basePtr: basePtr,
+            width: w,
+            height: h,
+            bytesPerRow: rowBytes,
+            matcher: directMatcher
+        ))
+    }
+
+    private static func scanRawPixels(
+        basePtr: UnsafePointer<UInt8>,
+        width w: Int,
+        height h: Int,
+        bytesPerRow strideBytes: Int,
+        matcher directMatcher: BorderMatcher
+    ) -> CGRect? {
         var top = h
         var left = w
         var right = w
@@ -348,7 +478,7 @@ public enum ImageAutoBalancer: Sendable {
                 break
             }
         }
-        guard top < h else { return .some(nil) }
+        guard top < h else { return nil }
 
         var bottom = h
         for y in stride(from: h - 1, through: top, by: -1) {
@@ -363,7 +493,7 @@ public enum ImageAutoBalancer: Sendable {
                 break
             }
         }
-        guard h - top - bottom >= 20 else { return .some(nil) }
+        guard h - top - bottom >= 20 else { return nil }
 
         // Row-major shrinking-bounds scan of left and right borders only (never touches interior).
         let innerStart = top + 1
@@ -384,18 +514,18 @@ public enum ImageAutoBalancer: Sendable {
             }
         }
 
-        guard w - left - right >= 20, h - top - bottom >= 20 else { return .some(nil) }
+        guard w - left - right >= 20, h - top - bottom >= 20 else { return nil }
         let nonZeroCount = (top > 0 ? 1 : 0) + (bottom > 0 ? 1 : 0) + (left > 0 ? 1 : 0) + (right > 0 ? 1 : 0)
-        guard nonZeroCount >= 2 else { return .some(nil) }
+        guard nonZeroCount >= 2 else { return nil }
         let target = min(min(top, bottom), min(left, right))
-        guard top > target || bottom > target || left > target || right > target else { return .some(nil) }
+        guard top > target || bottom > target || left > target || right > target else { return nil }
 
-        return .some(CGRect(
+        return CGRect(
             x: left - target,
             y: top - target,
             width: w - left - right + target * 2,
             height: h - top - bottom + target * 2
-        ))
+        )
     }
 
     private struct BorderMatcher {
@@ -464,6 +594,32 @@ public enum ImageAutoBalancer: Sendable {
 
         func firstMismatch(in rowPtr: UnsafePointer<UInt8>, startX: Int, endX: Int) -> Int? {
             var x = startX
+            // Unrolled 64-byte (16-pixel / 1 Apple Silicon cache-line) exact-match fast skip.
+            let simd16End = endX &- 16
+            while x <= simd16End {
+                let v0 = load4Pixels(rowPtr, x: x)
+                let v1 = load4Pixels(rowPtr, x: x &+ 4)
+                let v2 = load4Pixels(rowPtr, x: x &+ 8)
+                let v3 = load4Pixels(rowPtr, x: x &+ 12)
+                let diff = (v0 ^ refVec) | (v1 ^ refVec) | (v2 ^ refVec) | (v3 ^ refVec)
+                if diff == .zero {
+                    x &+= 16
+                    continue
+                }
+                if !matches4(v0) {
+                    for dx in 0..<4 where !matchesAt(rowPtr, x: x &+ dx) { return x &+ dx }
+                }
+                if !matches4(v1) {
+                    for dx in 4..<8 where !matchesAt(rowPtr, x: x &+ dx) { return x &+ dx }
+                }
+                if !matches4(v2) {
+                    for dx in 8..<12 where !matchesAt(rowPtr, x: x &+ dx) { return x &+ dx }
+                }
+                if !matches4(v3) {
+                    for dx in 12..<16 where !matchesAt(rowPtr, x: x &+ dx) { return x &+ dx }
+                }
+                x &+= 16
+            }
             let simdEnd = endX &- 4
             while x <= simdEnd {
                 if !matches4(load4Pixels(rowPtr, x: x)) {
@@ -482,6 +638,32 @@ public enum ImageAutoBalancer: Sendable {
 
         func lastMismatch(in rowPtr: UnsafePointer<UInt8>, startX: Int, endX: Int) -> Int? {
             var x = endX
+            let simd16Limit = startX &+ 16
+            while x >= simd16Limit {
+                let base = x &- 16
+                let v3 = load4Pixels(rowPtr, x: base &+ 12)
+                let v2 = load4Pixels(rowPtr, x: base &+ 8)
+                let v1 = load4Pixels(rowPtr, x: base &+ 4)
+                let v0 = load4Pixels(rowPtr, x: base)
+                let diff = (v0 ^ refVec) | (v1 ^ refVec) | (v2 ^ refVec) | (v3 ^ refVec)
+                if diff == .zero {
+                    x = base
+                    continue
+                }
+                if !matches4(v3) {
+                    for dx in stride(from: 15, through: 12, by: -1) where !matchesAt(rowPtr, x: base &+ dx) { return base &+ dx }
+                }
+                if !matches4(v2) {
+                    for dx in stride(from: 11, through: 8, by: -1) where !matchesAt(rowPtr, x: base &+ dx) { return base &+ dx }
+                }
+                if !matches4(v1) {
+                    for dx in stride(from: 7, through: 4, by: -1) where !matchesAt(rowPtr, x: base &+ dx) { return base &+ dx }
+                }
+                if !matches4(v0) {
+                    for dx in stride(from: 3, through: 0, by: -1) where !matchesAt(rowPtr, x: base &+ dx) { return base &+ dx }
+                }
+                x = base
+            }
             let simdLimit = startX &+ 4
             while x >= simdLimit {
                 let base = x &- 4

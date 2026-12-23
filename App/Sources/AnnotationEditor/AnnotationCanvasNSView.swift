@@ -228,6 +228,7 @@ final class AnnotationCanvasNSView: NSView {
             guard oldValue !== sourceImage else { return }
             if let oldValue {
                 PixelateObject.clearInteractiveBlurCache(for: oldValue)
+                AnnotationGPUContext.clearCache(for: oldValue)
             }
             hasRenderedOverlayContents = false
             overlayRenderedImageRect = nil
@@ -269,6 +270,7 @@ final class AnnotationCanvasNSView: NSView {
             overlayRenderedZoomScale = nil
             if let oldImage = sourceImage {
                 PixelateObject.clearInteractiveBlurCache(for: oldImage)
+                AnnotationGPUContext.clearCache(for: oldImage)
             }
         }
         sourceImage = newSourceImage
@@ -311,6 +313,7 @@ final class AnnotationCanvasNSView: NSView {
         }
         if let trackedSourceImageID {
             PixelateObject.clearInteractiveBlurCache(sourceIdentifier: trackedSourceImageID)
+            AnnotationGPUContext.clearCache(sourceIdentifier: trackedSourceImageID)
         }
     }
     var currentTool: AnnotationTool = .select
@@ -1496,7 +1499,8 @@ final class AnnotationCanvasNSView: NSView {
                         at: currentVisibleIndex,
                         in: visibleObjects,
                         sourceImage: src,
-                        in: ctx
+                        in: ctx,
+                        isInteractive: isDragging && dragObjectID == loupe.id
                     )
                 } else {
                     object.render(in: ctx)
@@ -1989,7 +1993,8 @@ final class AnnotationCanvasNSView: NSView {
                     at: visibleObjects.count,
                     in: visibleObjects + [loupe],
                     sourceImage: src,
-                    in: ctx
+                    in: ctx,
+                    isInteractive: true
                 )
             }
         default: break

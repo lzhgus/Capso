@@ -1,6 +1,8 @@
 // Packages/AnnotationKit/Sources/AnnotationKit/AnnotationRenderer.swift
-import Foundation
 import CoreGraphics
+import CoreImage
+import Foundation
+import Metal
 
 public enum AnnotationRenderer {
     /// Room kept around annotations that stick out of the image.
@@ -40,17 +42,12 @@ public enum AnnotationRenderer {
         cropRect: CGRect? = nil,
         expandsCanvas: Bool = false
     ) -> CGImage? {
-        let imageSize = CGSize(width: sourceImage.width, height: sourceImage.height)
-        let imageBounds = CGRect(origin: .zero, size: imageSize)
-        let canvas: CGRect
-        if let crop = cropRect.flatMap({ pixelCropRect($0, imageSize: imageSize) }),
-           Int(crop.width) > 0, Int(crop.height) > 0 {
-            canvas = crop
-        } else if expandsCanvas && cropRect == nil {
-            canvas = canvasRect(imageSize: imageSize, objects: objects)
-        } else {
-            canvas = imageBounds
-        }
+        let canvas = resolvedCanvasRect(
+            sourceImage: sourceImage,
+            objects: objects,
+            cropRect: cropRect,
+            expandsCanvas: expandsCanvas
+        )
 
         guard let ctx = makeContext(canvas: canvas, sourceImage: sourceImage, space: Self.deviceRGB) else {
             return nil
@@ -59,6 +56,220 @@ public enum AnnotationRenderer {
         drawObjects(objects, sourceImage: sourceImage, in: ctx)
 
         return ctx.makeImage()
+    }
+
+    // MARK: - GPU Core Image / Metal Compositing Pipeline
+
+    /// Builds an end-to-end GPU `CIImage` compositing graph for `sourceImage` and `objects`,
+    /// running Spotlight dimming and Loupe magnification on the GPU and rasterizing sparse
+    /// vector/redaction overlays only over their tight bounding boxes instead of full 4K/5K bitmaps.
+    public static func renderCIImage(
+        sourceImage: CGImage,
+        objects: [any AnnotationObject],
+        cropRect: CGRect? = nil,
+        expandsCanvas: Bool = false,
+        useCachedSourceTexture: Bool = true
+    ) -> (image: CIImage, extent: CGRect)? {
+        let canvas = resolvedCanvasRect(
+            sourceImage: sourceImage,
+            objects: objects,
+            cropRect: cropRect,
+            expandsCanvas: expandsCanvas
+        )
+        let ciExtent = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
+        guard !ciExtent.isEmpty else { return nil }
+
+        let imageBounds = CGRect(x: 0, y: 0, width: sourceImage.width, height: sourceImage.height)
+        let sourceCI = useCachedSourceTexture
+            ? AnnotationGPUContext.cachedSourceCIImage(for: sourceImage)
+            : CIImage(cgImage: sourceImage)
+
+        // Position source image inside the canvas in Core Image bottom-left coordinates.
+        let positionedSource = sourceCI.transformed(
+            by: CGAffineTransform(
+                translationX: -canvas.minX,
+                y: canvas.maxY - imageBounds.height
+            )
+        )
+        let clearCanvas = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0)).cropped(to: ciExtent)
+        var current = positionedSource.composited(over: clearCanvas).cropped(to: ciExtent)
+
+        // Keep an undimmed track for loupe sampling (loupes enlarge the underlying image +
+        // earlier non-spotlight annotations + all redactions, matching CPU `drawLoupe`).
+        var loupeBaseTrack = current
+
+        // 1. GPU Spotlight dimming (fused fragment pass, zero CPU dim fill).
+        current = SpotlightObject.compositeDimCIImage(over: current, objects: objects, canvas: canvas)
+
+        // 2. Walk annotations in z-order, batching contiguous vector/redaction overlays into
+        // sparse localized bitmaps while compositing Loupes directly on the GPU.
+        var pendingBatch: [any AnnotationObject] = []
+
+        func flushPendingBatch() {
+            guard !pendingBatch.isEmpty else { return }
+            defer { pendingBatch.removeAll(keepingCapacity: true) }
+            guard let overlay = rasterizeSparseOverlay(
+                pendingBatch,
+                sourceImage: sourceImage,
+                canvas: canvas
+            ) else {
+                return
+            }
+            current = overlay.composited(over: current).cropped(to: ciExtent)
+            loupeBaseTrack = overlay.composited(over: loupeBaseTrack).cropped(to: ciExtent)
+        }
+
+        for (index, object) in objects.enumerated() {
+            if object is SpotlightObject {
+                continue
+            }
+            if let loupe = object as? LoupeObject {
+                flushPendingBatch()
+                // Privacy invariant: include any later PixelateObject redactions that intersect
+                // the loupe's sample rect so redacted content can never leak enlarged.
+                let area = loupe.sampleRect
+                var laterRedactions: [any AnnotationObject] = []
+                for otherIndex in (index + 1)..<objects.count {
+                    if let redaction = objects[otherIndex] as? PixelateObject,
+                       redaction.rect.intersects(area) {
+                        laterRedactions.append(redaction)
+                    }
+                }
+                let sampleCI: CIImage
+                if laterRedactions.isEmpty {
+                    sampleCI = loupeBaseTrack
+                } else if let redactionOverlay = rasterizeSparseOverlay(
+                    laterRedactions,
+                    sourceImage: sourceImage,
+                    canvas: canvas
+                ) {
+                    sampleCI = redactionOverlay.composited(over: loupeBaseTrack).cropped(to: ciExtent)
+                } else {
+                    sampleCI = loupeBaseTrack
+                }
+                current = loupe.compositeCIImage(over: current, sample: sampleCI, canvasRect: canvas)
+            } else {
+                pendingBatch.append(object)
+            }
+        }
+        flushPendingBatch()
+
+        return (current, ciExtent)
+    }
+
+    /// Materializes `renderCIImage` directly into a GPU `MTLTexture` using `AnnotationGPUContext`.
+    public static func renderToMetalTexture(
+        sourceImage: CGImage,
+        objects: [any AnnotationObject],
+        cropRect: CGRect? = nil,
+        expandsCanvas: Bool = false,
+        destination: MTLTexture? = nil,
+        useCachedSourceTexture: Bool = true
+    ) -> MTLTexture? {
+        guard let rendered = renderCIImage(
+            sourceImage: sourceImage,
+            objects: objects,
+            cropRect: cropRect,
+            expandsCanvas: expandsCanvas,
+            useCachedSourceTexture: useCachedSourceTexture
+        ) else {
+            return nil
+        }
+        let colorSpace = AnnotationGPUContext.resolvedRGBColorSpace(for: sourceImage)
+        return AnnotationGPUContext.render(
+            rendered.image,
+            bounds: rendered.extent,
+            colorSpace: colorSpace,
+            destination: destination
+        )
+    }
+
+    /// Renders annotations through the GPU Metal `CIContext` pipeline and returns a `CGImage`.
+    public static func renderGPU(
+        sourceImage: CGImage,
+        objects: [any AnnotationObject],
+        cropRect: CGRect? = nil,
+        expandsCanvas: Bool = false,
+        deferred: Bool = false
+    ) -> CGImage? {
+        guard let rendered = renderCIImage(
+            sourceImage: sourceImage,
+            objects: objects,
+            cropRect: cropRect,
+            expandsCanvas: expandsCanvas
+        ) else {
+            return nil
+        }
+        let colorSpace = AnnotationGPUContext.resolvedRGBColorSpace(for: sourceImage)
+        return AnnotationGPUContext.makeCGImage(
+            from: rendered.image,
+            extent: rendered.extent,
+            colorSpace: colorSpace,
+            deferred: deferred
+        )
+    }
+
+    private static func resolvedCanvasRect(
+        sourceImage: CGImage,
+        objects: [any AnnotationObject],
+        cropRect: CGRect?,
+        expandsCanvas: Bool
+    ) -> CGRect {
+        let imageSize = CGSize(width: sourceImage.width, height: sourceImage.height)
+        let imageBounds = CGRect(origin: .zero, size: imageSize)
+        if let crop = cropRect.flatMap({ pixelCropRect($0, imageSize: imageSize) }),
+           Int(crop.width) > 0, Int(crop.height) > 0 {
+            return crop
+        } else if expandsCanvas && cropRect == nil {
+            return canvasRect(imageSize: imageSize, objects: objects)
+        } else {
+            return imageBounds
+        }
+    }
+
+    /// Rasterizes a batch of non-spotlight, non-loupe objects into a tight bounding-box
+    /// transparent bitmap positioned in Core Image bottom-left canvas coordinates.
+    private static func rasterizeSparseOverlay(
+        _ batch: [any AnnotationObject],
+        sourceImage: CGImage,
+        canvas: CGRect
+    ) -> CIImage? {
+        var unionRect = CGRect.null
+        for object in batch {
+            let pad = max(object.style.lineWidth, 8) + 8
+            let padded = object.bounds.insetBy(dx: -pad, dy: -pad)
+            if !padded.isNull, !padded.isEmpty {
+                unionRect = unionRect.union(padded)
+            }
+        }
+        let clipped = unionRect.integral.intersection(canvas)
+        let w = Int(clipped.width)
+        let h = Int(clipped.height)
+        guard w > 0, h > 0 else { return nil }
+
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: Self.deviceRGB,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+
+        // Flip to top-left image coordinates offset by `clipped.origin`.
+        ctx.translateBy(x: -clipped.minX, y: clipped.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        drawObjects(batch, sourceImage: sourceImage, in: ctx)
+
+        guard let img = ctx.makeImage() else { return nil }
+        let ciOrigin = CGPoint(
+            x: clipped.minX - canvas.minX,
+            y: canvas.maxY - clipped.maxY
+        )
+        return CIImage(cgImage: img).transformed(
+            by: CGAffineTransform(translationX: ciOrigin.x, y: ciOrigin.y)
+        )
     }
 
     /// Draws `objects` in order over an already drawn `sourceImage`. Exports and the live
@@ -81,7 +292,8 @@ public enum AnnotationRenderer {
         at index: Int,
         in objects: [any AnnotationObject],
         sourceImage: CGImage,
-        in ctx: CGContext
+        in ctx: CGContext,
+        isInteractive: Bool = false
     ) {
         let area = loupe.sampleRect
         var visible: [any AnnotationObject] = []
@@ -108,7 +320,12 @@ public enum AnnotationRenderer {
                 return
             }
             if let cropped = sourceImage.cropping(to: overlap) {
-                loupe.renderWithSource(in: ctx, sourceImage: cropped, sourceOrigin: overlap.origin)
+                loupe.renderWithSource(
+                    in: ctx,
+                    sourceImage: cropped,
+                    sourceOrigin: overlap.origin,
+                    isInteractive: isInteractive
+                )
                 return
             }
         }
@@ -116,7 +333,12 @@ public enum AnnotationRenderer {
         guard let sample = loupeSample(area: area, visible: visible, sourceImage: sourceImage) else {
             return
         }
-        loupe.renderWithSource(in: ctx, sourceImage: sample, sourceOrigin: area.origin)
+        loupe.renderWithSource(
+            in: ctx,
+            sourceImage: sample,
+            sourceOrigin: area.origin,
+            isInteractive: isInteractive
+        )
     }
 
     /// The pixels `loupe` enlarges: the image with everything intersecting `area` drawn below
