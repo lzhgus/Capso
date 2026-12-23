@@ -36,8 +36,35 @@ public struct S3UploadOptions: Sendable, Equatable {
     }
 }
 
+/// Reference-counted POSIX file descriptor closed automatically once all concurrent
+/// `pread` callers, delegates, and stream producers have released their references.
+/// POSIX `pread` is stateless with respect to the file offset, so sharing one fd across
+/// concurrent readers is thread-safe and immune to cancellation use-after-close / fd-reuse races.
+private final class ManagedFileDescriptor: Sendable {
+    let rawValue: Int32
+
+    init(file: URL) throws {
+        let fd = file.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else {
+                errno = ENOENT
+                return -1
+            }
+            return Darwin.open(path, O_RDONLY)
+        }
+        guard fd >= 0 else {
+            let code = POSIXErrorCode(rawValue: errno) ?? .ENOENT
+            throw ShareError.unknown("Couldn't read file for upload: \(POSIXError(code).localizedDescription)")
+        }
+        self.rawValue = fd
+    }
+
+    deinit {
+        Darwin.close(rawValue)
+    }
+}
+
 /// Event-driven bound-stream producer that reads `[offset, offset + length)` directly from a
-/// duplicated POSIX file descriptor via `pread` in 256 KiB chunks, driven by `CFWriteStream`
+/// reference-counted POSIX file descriptor via `pread` in 256 KiB chunks, driven by `CFWriteStream`
 /// backpressure on a GCD serial queue — never loading the whole file or whole part into RAM.
 private final class FileRangeStreamProducer: @unchecked Sendable {
     private static let chunkBytes = 256 * 1024
@@ -45,9 +72,9 @@ private final class FileRangeStreamProducer: @unchecked Sendable {
     let inputStream: InputStream
     private let outputStream: OutputStream
     private let queue: DispatchQueue
+    private let managedFD: ManagedFileDescriptor
 
     // Mutated exclusively on `queue`.
-    private var fd: Int32
     private var currentOffset: Int64
     private var remaining: Int
     private var buffer: UnsafeMutablePointer<UInt8>?
@@ -55,13 +82,7 @@ private final class FileRangeStreamProducer: @unchecked Sendable {
     private var pendingCount: Int = 0
     private var closed: Bool = false
 
-    init(sourceFD: Int32, offset: Int64, length: Int) throws {
-        let duplicatedFD = Darwin.dup(sourceFD)
-        guard duplicatedFD >= 0 else {
-            let code = POSIXErrorCode(rawValue: errno) ?? .EBADF
-            throw POSIXError(code)
-        }
-
+    init(managedFD: ManagedFileDescriptor, offset: Int64, length: Int) throws {
         var inStream: InputStream?
         var outStream: OutputStream?
         Stream.getBoundStreams(
@@ -70,24 +91,19 @@ private final class FileRangeStreamProducer: @unchecked Sendable {
             outputStream: &outStream
         )
         guard let inStream, let outStream else {
-            Darwin.close(duplicatedFD)
             throw ShareError.unknown("Failed to allocate bound upload stream")
         }
 
         self.inputStream = inStream
         self.outputStream = outStream
         self.queue = DispatchQueue(label: "capso.sharekit.partstream")
-        self.fd = duplicatedFD
+        self.managedFD = managedFD
         self.currentOffset = offset
         self.remaining = length
         self.buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: Self.chunkBytes)
     }
 
     deinit {
-        if fd >= 0 {
-            Darwin.close(fd)
-            fd = -1
-        }
         if let buffer {
             buffer.deallocate()
             self.buffer = nil
@@ -158,7 +174,7 @@ private final class FileRangeStreamProducer: @unchecked Sendable {
                 let toRead = min(Self.chunkBytes, remaining)
                 var bytesRead: Int
                 repeat {
-                    bytesRead = Darwin.pread(fd, buf, toRead, off_t(currentOffset))
+                    bytesRead = Darwin.pread(managedFD.rawValue, buf, toRead, off_t(currentOffset))
                 } while bytesRead < 0 && errno == EINTR
 
                 if bytesRead <= 0 {
@@ -193,10 +209,6 @@ private final class FileRangeStreamProducer: @unchecked Sendable {
         CFWriteStreamSetClient(ws, 0, nil, nil)
         CFWriteStreamSetDispatchQueue(ws, nil)
         CFWriteStreamClose(ws)
-        if fd >= 0 {
-            Darwin.close(fd)
-            fd = -1
-        }
         if let buf = buffer {
             buf.deallocate()
             buffer = nil
@@ -217,18 +229,18 @@ private final class StreamedPartUploadDelegate: NSObject, URLSessionDataDelegate
         var finished = false
     }
 
-    private let sourceFD: Int32
+    private let managedFD: ManagedFileDescriptor
     private let offset: Int64
     private let length: Int
     private let state: OSAllocatedUnfairLock<State>
 
     init(
-        sourceFD: Int32,
+        managedFD: ManagedFileDescriptor,
         offset: Int64,
         length: Int,
         continuation: CheckedContinuation<(Data, URLResponse), Error>
     ) {
-        self.sourceFD = sourceFD
+        self.managedFD = managedFD
         self.offset = offset
         self.length = length
         self.state = OSAllocatedUnfairLock(uncheckedState: State(
@@ -259,13 +271,17 @@ private final class StreamedPartUploadDelegate: NSObject, URLSessionDataDelegate
         task: URLSessionTask,
         needNewBodyStream completionHandler: @escaping @Sendable (InputStream?) -> Void
     ) {
+        guard !state.withLockUnchecked({ $0.finished }) else {
+            completionHandler(nil)
+            return
+        }
         if length == 0 {
             completionHandler(InputStream(data: Data()))
             return
         }
         do {
             let producer = try FileRangeStreamProducer(
-                sourceFD: sourceFD,
+                managedFD: managedFD,
                 offset: offset,
                 length: length
             )
@@ -549,18 +565,7 @@ extension S3CompatibleHTTP {
         let partCount = (fileSize + effectivePartSize - 1) / effectivePartSize
         let concurrency = min(max(1, options.maxConcurrentPartUploads), partCount)
 
-        let fd = file.withUnsafeFileSystemRepresentation { path -> Int32 in
-            guard let path else {
-                errno = ENOENT
-                return -1
-            }
-            return Darwin.open(path, O_RDONLY)
-        }
-        guard fd >= 0 else {
-            let code = POSIXErrorCode(rawValue: errno) ?? .ENOENT
-            throw ShareError.unknown("Couldn't read file for upload: \(POSIXError(code).localizedDescription)")
-        }
-        defer { Darwin.close(fd) }
+        let managedFD = try ManagedFileDescriptor(file: file)
 
         // 1. CreateMultipartUpload
         let createRequest = try signedCreateMultipartUploadRequest(
@@ -593,7 +598,7 @@ extension S3CompatibleHTTP {
         // Any error or Task cancellation triggers guaranteed AbortMultipartUpload cleanup.
         do {
             let completedParts = try await uploadAllParts(
-                fd: fd,
+                managedFD: managedFD,
                 fileSize: fileSize,
                 partSize: effectivePartSize,
                 partCount: partCount,
@@ -649,7 +654,7 @@ extension S3CompatibleHTTP {
     }
 
     private static func uploadAllParts(
-        fd: Int32,
+        managedFD: ManagedFileDescriptor,
         fileSize: Int,
         partSize: Int,
         partCount: Int,
@@ -675,7 +680,7 @@ extension S3CompatibleHTTP {
                 let length = min(partSize, fileSize - Int(offset))
                 group.addTask {
                     try await uploadSinglePart(
-                        fd: fd,
+                        managedFD: managedFD,
                         offset: offset,
                         length: length,
                         partNumber: partNumber,
@@ -714,7 +719,7 @@ extension S3CompatibleHTTP {
     }
 
     private static func uploadSinglePart(
-        fd: Int32,
+        managedFD: ManagedFileDescriptor,
         offset: Int64,
         length: Int,
         partNumber: Int,
@@ -732,7 +737,7 @@ extension S3CompatibleHTTP {
         if unsignedPayload {
             payloadHash = unsignedPayloadHash
         } else {
-            payloadHash = try sha256FileRange(fd: fd, offset: offset, length: length)
+            payloadHash = try sha256FileRange(fd: managedFD.rawValue, offset: offset, length: length)
         }
 
         try Task.checkCancellation()
@@ -750,7 +755,7 @@ extension S3CompatibleHTTP {
 
         let (body, response) = try await streamUploadPart(
             request: request,
-            fd: fd,
+            managedFD: managedFD,
             offset: offset,
             length: length,
             session: session
@@ -767,7 +772,7 @@ extension S3CompatibleHTTP {
 
     private static func streamUploadPart(
         request: URLRequest,
-        fd: Int32,
+        managedFD: ManagedFileDescriptor,
         offset: Int64,
         length: Int,
         session: URLSession
@@ -782,7 +787,7 @@ extension S3CompatibleHTTP {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let delegate = StreamedPartUploadDelegate(
-                    sourceFD: fd,
+                    managedFD: managedFD,
                     offset: offset,
                     length: length,
                     continuation: continuation

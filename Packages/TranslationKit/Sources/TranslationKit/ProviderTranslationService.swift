@@ -496,7 +496,7 @@ public enum ProviderTranslationService {
         return URLSession(configuration: configuration)
     }()
 
-    /// Computes the canonical cache key `(provider, resolvedModel, targetLanguage, normalizedTextHash)`
+    /// Computes the canonical cache key `(provider, resolvedModel, targetLanguage, normalizedTextHash, endpoint)`
     /// for use with ``TranslationResponseCache``.
     public static func cacheKey(
         text: String,
@@ -508,8 +508,16 @@ public enum ProviderTranslationService {
             provider: provider,
             model: resolvedModel(provider: provider, config: config),
             targetLanguage: target,
-            text: text
+            text: text,
+            endpoint: resolvedCacheEndpoint(provider: provider, config: config)
         )
+    }
+
+    private static func resolvedCacheEndpoint(
+        provider: TranslationProviderKind,
+        config: TranslationProviderConfiguration
+    ) -> String {
+        trimWhitespaceAndNewlines(provider.resolvedEndpoint(config.endpoint))
     }
 
     public static func translationUpdates(
@@ -547,53 +555,73 @@ public enum ProviderTranslationService {
                         return
                     }
 
-                    let detectedSource = LanguageDetection.detect(text)
-                    let clock = ContinuousClock()
-                    var lastPublishedAt: ContinuousClock.Instant?
-                    var lastPublishedUTF8Count = 0
-                    var accumulator = TranslationStreamAccumulator(maximumUTF8Bytes: 4 * 1024 * 1024)
-                    for try await delta in translateStreaming(
+                    let deltaStream = translateStreaming(
                         text: text,
                         target: target,
                         provider: provider,
                         config: config,
                         networkPolicy: networkPolicy
-                    ) {
-                        try accumulator.appendInPlace(delta)
-                        let now = clock.now
-                        let shouldPublish = lastPublishedAt.map {
-                            $0.duration(to: now) >= .milliseconds(33)
-                        } ?? true
-                        guard shouldPublish else { continue }
-                        let snapshot = accumulator.text
-                        continuation.yield(ProviderTranslationResult(
-                            text: snapshot,
-                            detectedSource: detectedSource
-                        ))
-                        lastPublishedAt = now
-                        lastPublishedUTF8Count = snapshot.utf8.count
-                    }
-
-                    let finalText = accumulator.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let finalResult = ProviderTranslationResult(
-                        text: finalText,
-                        detectedSource: detectedSource
                     )
-                    let rawCount = accumulator.text.utf8.count
-                    if !finalText.isEmpty {
-                        if let cache, let key {
-                            cache.set(finalResult, for: key)
-                        }
-                        if rawCount != lastPublishedUTF8Count || finalText.utf8.count != rawCount {
-                            continuation.yield(finalResult)
-                        }
-                    }
+                    try await collectStreamingTranslationUpdates(
+                        text: text,
+                        deltaStream: deltaStream,
+                        cache: cache,
+                        cacheKey: key,
+                        continuation: continuation
+                    )
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    static func collectStreamingTranslationUpdates(
+        text: String,
+        deltaStream: AsyncThrowingStream<String, Error>,
+        cache: TranslationResponseCache?,
+        cacheKey: TranslationCacheKey?,
+        continuation: AsyncThrowingStream<ProviderTranslationResult, Error>.Continuation
+    ) async throws {
+        let detectedSource = LanguageDetection.detect(text)
+        let clock = ContinuousClock()
+        var lastPublishedAt: ContinuousClock.Instant?
+        var lastPublishedUTF8Count = 0
+        var accumulator = TranslationStreamAccumulator(maximumUTF8Bytes: 4 * 1024 * 1024)
+        for try await delta in deltaStream {
+            try Task.checkCancellation()
+            try accumulator.appendInPlace(delta)
+            let now = clock.now
+            let shouldPublish = lastPublishedAt.map {
+                $0.duration(to: now) >= .milliseconds(33)
+            } ?? true
+            guard shouldPublish else { continue }
+            let snapshot = accumulator.text
+            continuation.yield(ProviderTranslationResult(
+                text: snapshot,
+                detectedSource: detectedSource
+            ))
+            lastPublishedAt = now
+            lastPublishedUTF8Count = snapshot.utf8.count
+        }
+
+        try Task.checkCancellation()
+
+        let finalText = accumulator.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalResult = ProviderTranslationResult(
+            text: finalText,
+            detectedSource: detectedSource
+        )
+        let rawCount = accumulator.text.utf8.count
+        if !finalText.isEmpty {
+            if !Task.isCancelled, let cache, let cacheKey {
+                cache.set(finalResult, for: cacheKey)
+            }
+            if rawCount != lastPublishedUTF8Count || finalText.utf8.count != rawCount {
+                continuation.yield(finalResult)
+            }
         }
     }
 
@@ -649,6 +677,7 @@ public enum ProviderTranslationService {
         guard !texts.isEmpty else { return [] }
 
         let model = resolvedModel(provider: provider, config: config)
+        let endpoint = resolvedCacheEndpoint(provider: provider, config: config)
         let concurrency = max(1, maxConcurrency)
 
         struct UniqueWork: Sendable {
@@ -669,7 +698,8 @@ public enum ProviderTranslationService {
                 provider: provider,
                 model: model,
                 targetLanguage: target,
-                text: text
+                text: text,
+                endpoint: endpoint
             )
             if let cache, let cached = cache.get(key) {
                 results[idx] = cached

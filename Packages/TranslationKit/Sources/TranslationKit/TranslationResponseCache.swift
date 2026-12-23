@@ -122,29 +122,34 @@ public struct TranslationCacheKey: Hashable, Sendable {
     public let model: String
     public let targetLanguage: String
     public let normalizedTextHash: TranslationTextHash
+    public let endpoint: String
 
     public init(
         provider: TranslationProviderKind,
         model: String,
         targetLanguage: String,
-        normalizedTextHash: TranslationTextHash
+        normalizedTextHash: TranslationTextHash,
+        endpoint: String = ""
     ) {
         self.provider = provider
         self.model = model
         self.targetLanguage = targetLanguage
         self.normalizedTextHash = normalizedTextHash
+        self.endpoint = endpoint
     }
 
     public init(
         provider: TranslationProviderKind,
         model: String,
         targetLanguage: String,
-        text: String
+        text: String,
+        endpoint: String = ""
     ) {
         self.provider = provider
         self.model = model
         self.targetLanguage = targetLanguage
         self.normalizedTextHash = TranslationTextHash.compute(for: text)
+        self.endpoint = endpoint
     }
 }
 

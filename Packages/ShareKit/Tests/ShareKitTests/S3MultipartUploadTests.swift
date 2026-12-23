@@ -775,6 +775,64 @@ struct S3MultipartUploadTests {
         #expect(server.snapshot.completedObject == largeData)
     }
 
+    @Test("rapid repeated multipart cancellations keep reference-counted fd safe with zero races")
+    func rapidRepeatedMultipartCancellations() async throws {
+        let (file, _) = try Self.makeTempFile(size: 1_024 * 1024)
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        let server = try await MockS3LoopbackServer(behavior: .init(
+            uploadPartDelayMs: 40,
+            uploadIdToIssue: "rapid-cancel-id"
+        ))
+        defer { server.stop() }
+
+        let session = ShareHTTP.makeSession()
+        defer { session.invalidateAndCancel() }
+
+        let target = S3CompatibleHTTP.amazonS3Target(
+            bucket: "capso",
+            objectKey: "recordings/rapid-cancel.mp4",
+            region: "us-east-1",
+            endpoint: "http://127.0.0.1:\(server.port)"
+        )
+        let options = S3UploadOptions(
+            multipartThresholdBytes: 256 * 1024,
+            multipartPartSizeBytes: 128 * 1024,
+            maxConcurrentPartUploads: 4
+        )
+
+        for cycle in 0..<8 {
+            let task = Task {
+                try await S3CompatibleHTTP.putObject(
+                    file: file,
+                    target: target,
+                    region: "us-east-1",
+                    accessKeyId: "AKID",
+                    secretAccessKey: "SECRET",
+                    contentType: "video/mp4",
+                    session: session,
+                    options: options
+                )
+            }
+            // Cancel at staggered sub-millisecond to multi-millisecond offsets to stress
+            // `needNewBodyStream` / `ManagedFileDescriptor` / `AbortMultipartUpload` races.
+            let delayNs = UInt64((cycle % 4) * 5_000_000)
+            if delayNs > 0 {
+                try await Task.sleep(nanoseconds: delayNs)
+            }
+            task.cancel()
+            do {
+                try await task.value
+                Issue.record("Expected CancellationError on cycle \(cycle)")
+            } catch {
+                #expect(error is CancellationError)
+            }
+        }
+        // Every initiated multipart upload that got past CreateMultipartUpload must have been aborted.
+        let snap = server.snapshot
+        #expect(snap.abortCount == snap.createCount)
+    }
+
     // MARK: - Independent SigV4 Helper
 
     private static func independentAuth(

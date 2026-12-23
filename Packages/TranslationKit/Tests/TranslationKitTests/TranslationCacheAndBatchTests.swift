@@ -24,18 +24,20 @@ struct TranslationCacheAndBatchTests {
         #expect(h1 != h5)
     }
 
-    @Test("TranslationCacheKey differentiates provider, model, targetLanguage, and text")
+    @Test("TranslationCacheKey differentiates provider, model, targetLanguage, endpoint, and text")
     func cacheKeyDifferentiation() {
-        let base = TranslationCacheKey(provider: .openAICompatible, model: "gpt-4o-mini", targetLanguage: "zh-Hans", text: "Hello")
-        let diffProvider = TranslationCacheKey(provider: .deepSeek, model: "gpt-4o-mini", targetLanguage: "zh-Hans", text: "Hello")
-        let diffModel = TranslationCacheKey(provider: .openAICompatible, model: "gpt-4o", targetLanguage: "zh-Hans", text: "Hello")
-        let diffTarget = TranslationCacheKey(provider: .openAICompatible, model: "gpt-4o-mini", targetLanguage: "ja", text: "Hello")
-        let diffText = TranslationCacheKey(provider: .openAICompatible, model: "gpt-4o-mini", targetLanguage: "zh-Hans", text: "World")
+        let base = TranslationCacheKey(provider: .openAICompatible, model: "gpt-4o-mini", targetLanguage: "zh-Hans", text: "Hello", endpoint: "https://a.example.com/v1")
+        let diffProvider = TranslationCacheKey(provider: .deepSeek, model: "gpt-4o-mini", targetLanguage: "zh-Hans", text: "Hello", endpoint: "https://a.example.com/v1")
+        let diffModel = TranslationCacheKey(provider: .openAICompatible, model: "gpt-4o", targetLanguage: "zh-Hans", text: "Hello", endpoint: "https://a.example.com/v1")
+        let diffTarget = TranslationCacheKey(provider: .openAICompatible, model: "gpt-4o-mini", targetLanguage: "ja", text: "Hello", endpoint: "https://a.example.com/v1")
+        let diffText = TranslationCacheKey(provider: .openAICompatible, model: "gpt-4o-mini", targetLanguage: "zh-Hans", text: "World", endpoint: "https://a.example.com/v1")
+        let diffEndpoint = TranslationCacheKey(provider: .openAICompatible, model: "gpt-4o-mini", targetLanguage: "zh-Hans", text: "Hello", endpoint: "https://b.example.com/v1")
 
         #expect(base != diffProvider)
         #expect(base != diffModel)
         #expect(base != diffTarget)
         #expect(base != diffText)
+        #expect(base != diffEndpoint)
     }
 
     // MARK: - LRU Cache Semantics
@@ -473,5 +475,112 @@ struct TranslationCacheAndBatchTests {
                 Issue.record("Unexpected ProviderTranslationError: \(error)")
             }
         }
+    }
+
+    @Test("distinct custom endpoints sharing a cache and model do not collide")
+    func distinctCustomEndpointsDoNotCollideInSharedCache() async throws {
+        let serverA = try await MockTranslationServer()
+        defer { serverA.stop() }
+        let serverB = try await MockTranslationServer()
+        defer { serverB.stop() }
+
+        let configA = TranslationProviderConfiguration(
+            apiKey: "",
+            endpoint: "http://127.0.0.1:\(serverA.port)/chat",
+            model: "shared-model"
+        )
+        let configB = TranslationProviderConfiguration(
+            apiKey: "",
+            endpoint: "http://127.0.0.1:\(serverB.port)/chat",
+            model: "shared-model"
+        )
+
+        let sharedCache = TranslationResponseCache(capacity: 16)
+        _ = try await ProviderTranslationService.translate(
+            text: "Hello",
+            target: "zh-Hans",
+            provider: .custom,
+            config: configA,
+            cache: sharedCache
+        )
+        #expect(serverA.requestCount == 1)
+        #expect(serverB.requestCount == 0)
+
+        // Same text/model/provider/target on a different custom endpoint must miss cache and hit serverB.
+        _ = try await ProviderTranslationService.translate(
+            text: "Hello",
+            target: "zh-Hans",
+            provider: .custom,
+            config: configB,
+            cache: sharedCache
+        )
+        #expect(serverA.requestCount == 1)
+        #expect(serverB.requestCount == 1)
+        #expect(sharedCache.count == 2)
+
+        // Batch translation on configA must hit serverA's entry without touching serverB.
+        let batchA = try await ProviderTranslationService.translateBatch(
+            ["Hello"],
+            target: "zh-Hans",
+            provider: .custom,
+            config: configA,
+            cache: sharedCache
+        )
+        #expect(batchA.map(\.text) == ["TR[Hello]"])
+        #expect(serverA.requestCount == 1)
+        #expect(serverB.requestCount == 1)
+    }
+
+    @Test("cancelling streaming translationUpdates mid-stream does not cache truncated partial text")
+    func cancelledStreamingDoesNotPoisonCache() async throws {
+        let cache = TranslationResponseCache(capacity: 16)
+        let key = TranslationCacheKey(
+            provider: .openAICompatible,
+            model: "gpt-4o-mini",
+            targetLanguage: "zh-Hans",
+            text: "Hello world",
+            endpoint: "https://api.openai.com/v1/chat/completions"
+        )
+
+        // Simulate a streaming delta producer that yields a partial chunk then pauses until cancelled.
+        let stream = AsyncThrowingStream<ProviderTranslationResult, Error> { outerCont in
+            let deltaStream = AsyncThrowingStream<String, Error> { deltaCont in
+                deltaCont.yield("你")
+                // Leave stream open until terminated (simulating mid-stream cancellation).
+                deltaCont.onTermination = { _ in
+                    deltaCont.finish()
+                }
+            }
+            let task = Task {
+                do {
+                    try await ProviderTranslationService.collectStreamingTranslationUpdates(
+                        text: "Hello world",
+                        deltaStream: deltaStream,
+                        cache: cache,
+                        cacheKey: key,
+                        continuation: outerCont
+                    )
+                    outerCont.finish()
+                } catch {
+                    outerCont.finish(throwing: error)
+                }
+            }
+            outerCont.onTermination = { _ in
+                task.cancel()
+            }
+        }
+
+        var receivedPartial: String?
+        for try await update in stream {
+            receivedPartial = update.text
+            // Break immediately after first partial delta (triggers onTermination -> task.cancel()).
+            break
+        }
+        // Allow onTermination cancellation to settle.
+        try await Task.sleep(nanoseconds: 20_000_000)
+
+        #expect(receivedPartial == "你")
+        #expect(cache.get(key) == nil)
+        #expect(cache.count == 0)
     }
 }
