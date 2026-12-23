@@ -1,5 +1,6 @@
 import AppKit
 import SharedKit
+import UniformTypeIdentifiers
 
 /// "Save As…" for screenshots: the user picks the name and folder each time.
 @MainActor
@@ -28,11 +29,23 @@ enum ScreenshotSavePanel {
             sourceWindowTitle: sourceWindowTitle,
             template: template
         )
-        panel.allowedContentTypes = [fileFormat.contentType]
+        let formats = ScreenshotOutputFormat.allCases.filter { $0 == output.format || $0.isAvailable }
+        panel.allowedContentTypes = formats.map(\.fileFormat.contentType)
+        panel.showsContentTypes = true
+        panel.currentContentType = fileFormat.contentType
         panel.canCreateDirectories = true
 
         presentation.present(panel) { url in
-            completion(write(image, output: output, pixelScale: pixelScale, to: url))
+            guard let url else {
+                completion(nil)
+                return
+            }
+            // A typed extension can differ from the selection. Match the final filename.
+            let format = FileFormat(pathExtension: url.pathExtension).flatMap(ScreenshotOutputFormat.init)
+                ?? formats.first { $0.fileFormat.contentType == panel.currentContentType }
+                ?? output.format
+            let options = ScreenshotOutputOptions(format: format, quality: output.quality)
+            completion(write(image, output: options, pixelScale: pixelScale, to: url))
         }
     }
 
@@ -40,9 +53,8 @@ enum ScreenshotSavePanel {
         _ image: CGImage,
         output: ScreenshotOutputOptions,
         pixelScale: CGFloat,
-        to url: URL?
+        to url: URL
     ) -> URL? {
-        guard let url else { return nil }
         do {
             guard let data = ImageEncoders.default.encode(
                 image, format: output.format, quality: output.quality, pixelScale: pixelScale

@@ -1,5 +1,6 @@
 import AppKit
 import HistoryKit
+import ImageIO
 import SharedKit
 import UniformTypeIdentifiers
 import XCTest
@@ -124,6 +125,73 @@ final class SavePanelPresentationTests: XCTestCase {
         let url = try XCTUnwrap(saved)
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
         XCTAssertFalse(try Data(contentsOf: url).isEmpty)
+    }
+
+    func testScreenshotSaveKeepsEachAvailableDefaultFormat() throws {
+        for format in ScreenshotOutputFormat.allCases where format.isAvailable {
+            try assertScreenshotSave(defaultFormat: format, expected: format)
+        }
+    }
+
+    func testScreenshotSaveSwitchesFromPNGToJPEG() throws {
+        try assertScreenshotSave(selected: .jpeg, filename: "Shot.jpg", expected: .jpeg)
+    }
+
+    func testScreenshotSaveSwitchesFromPNGToHEIC() throws {
+        try XCTSkipUnless(ScreenshotOutputFormat.heic.isAvailable)
+        try assertScreenshotSave(selected: .heic, filename: "Shot.heic", expected: .heic)
+        try assertScreenshotSave(filename: "Shot.heic", expected: .heic)
+    }
+
+    func testScreenshotSaveUsesReturnedExtensionOverSelectedType() throws {
+        try assertScreenshotSave(filename: "Shot.jpg", expected: .jpeg)
+        try assertScreenshotSave(filename: "Shot.jpeg", expected: .jpeg)
+        try assertScreenshotSave(selected: .jpeg, filename: "Shot.png", expected: .png)
+    }
+
+    func testScreenshotSaveFallsBackToSelectedType() throws {
+        try assertScreenshotSave(selected: .jpeg, filename: "Shot.unknown", expected: .jpeg)
+        try assertScreenshotSave(selected: .jpeg, filename: "Shot", expected: .jpeg)
+    }
+
+    private func assertScreenshotSave(
+        defaultFormat: ScreenshotOutputFormat = .png,
+        selected: ScreenshotOutputFormat? = nil,
+        filename: String? = nil,
+        expected: ScreenshotOutputFormat
+    ) throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var saved: URL?
+        let presentation = SavePanelPresentation(
+            schedule: { $0() },
+            chooseURL: { panel in
+                XCTAssertTrue(panel.showsContentTypes)
+                XCTAssertEqual(panel.currentContentType, defaultFormat.fileFormat.contentType)
+                XCTAssertEqual(panel.allowedContentTypes, ScreenshotOutputFormat.allCases
+                    .filter(\.isAvailable).map(\.fileFormat.contentType))
+                if let selected, panel.allowedContentTypes.contains(selected.fileFormat.contentType) {
+                    panel.currentContentType = selected.fileFormat.contentType
+                }
+                return directory.appendingPathComponent(filename ?? panel.nameFieldStringValue)
+            }
+        )
+
+        ScreenshotSavePanel.save(
+            try makeImage(width: 64, height: 64),
+            output: ScreenshotOutputOptions(format: defaultFormat, quality: 0.85),
+            date: Date(),
+            sourceAppName: nil,
+            sourceWindowTitle: nil,
+            template: "Shot",
+            presentation: presentation
+        ) { saved = $0 }
+
+        let url = try XCTUnwrap(saved)
+        XCTAssertEqual(url.lastPathComponent, filename ?? "Shot.\(FileNaming.fileExtension(for: defaultFormat.fileFormat))")
+        let data = try Data(contentsOf: url)
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+        XCTAssertEqual(CGImageSourceGetType(source) as String?, expected.fileFormat.contentType.identifier)
     }
 
     func testScreenshotSaveCancelWritesNothing() throws {
