@@ -52,21 +52,66 @@ struct ImageUtilitiesTests {
         #expect(medScaled.height == 284)
     }
 
-    @Test("Disk-decoded non-premultiplied PNG scales cleanly via fallback CGContext")
-    func nonPremultipliedPNGScalesCleanly() throws {
+    @Test("Disk-decoded Display P3 non-premultiplied PNG and 24-bit JPEG preserve color space and alpha")
+    func nonPremultipliedDisplayP3PNGAndJPEGPreserveColorSpaceAndAlpha() throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-imgutil-png-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("capso-imgutil-p3-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let src = try makeSolidImage(width: 2048, height: 1024, color: CGColor(red: 0.4, green: 0.7, blue: 0.2, alpha: 1))
-        let pngURL = dir.appendingPathComponent("sample.png")
-        try #require(ImageUtilities.pngData(from: src)).write(to: pngURL)
+        let displayP3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let p3Context = try #require(CGContext(
+            data: nil,
+            width: 2048,
+            height: 1024,
+            bitsPerComponent: 8,
+            bytesPerRow: 2048 * 4,
+            space: displayP3,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let translucentP3Red = try #require(CGColor(colorSpace: displayP3, components: [0.95, 0.15, 0.1, 0.5]))
+        p3Context.setBlendMode(.copy)
+        p3Context.setFillColor(translucentP3Red)
+        p3Context.fill(CGRect(x: 0, y: 0, width: 2048, height: 1024))
+        let p3Source = try #require(p3Context.makeImage())
 
-        let decoded = try #require(ImageFileReader.image(at: pngURL))
-        let scaled = try #require(ImageUtilities.scaled(decoded, maxWidth: 256, maxHeight: 256))
-        #expect(scaled.width == 256)
-        #expect(scaled.height == 128)
+        // Disk PNG decodes with non-premultiplied `.last` alpha, triggering fallback CGContext.
+        let pngURL = dir.appendingPathComponent("sample-p3.png")
+        try #require(ImageUtilities.pngData(from: p3Source)).write(to: pngURL)
+        let decodedPNG = try #require(ImageFileReader.image(at: pngURL))
+        #expect(decodedPNG.alphaInfo == .last)
+        #expect(decodedPNG.colorSpace?.name == CGColorSpace.displayP3)
+
+        // >3.5x reduction exercises both 2-stage scaling and the color-space-preserving fallback.
+        let scaledPNG = try #require(ImageUtilities.scaled(decodedPNG, maxWidth: 256, maxHeight: 256))
+        #expect(scaledPNG.width == 256)
+        #expect(scaledPNG.height == 128)
+        #expect(scaledPNG.colorSpace?.name == CGColorSpace.displayP3)
+
+        // Verify translucent alpha (~0.5 -> ~128/255) was preserved in the scaled output.
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let sampleCtx = try #require(CGContext(
+            data: &pixel,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: displayP3,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        sampleCtx.setBlendMode(.copy)
+        sampleCtx.draw(scaledPNG, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        #expect(pixel[3] >= 120 && pixel[3] <= 136)
+
+        // 24-bit opaque Display P3 JPEG (`alphaInfo == .none`) also preserves Display P3.
+        let jpgURL = dir.appendingPathComponent("sample-p3.jpg")
+        try #require(ImageUtilities.jpegData(from: p3Source, quality: 0.9)).write(to: jpgURL)
+        let decodedJPG = try #require(ImageFileReader.image(at: jpgURL))
+        #expect(decodedJPG.colorSpace?.name == CGColorSpace.displayP3)
+        let scaledJPG = try #require(ImageUtilities.scaled(decodedJPG, maxWidth: 256, maxHeight: 256))
+        #expect(scaledJPG.width == 256)
+        #expect(scaledJPG.height == 128)
+        #expect(scaledJPG.colorSpace?.name == CGColorSpace.displayP3)
     }
 
     @Test("File-backed thumbnail decodes bounded upright thumbnails and respects EXIF orientation")

@@ -87,15 +87,33 @@ public enum ImageUtilities {
         width: Int,
         height: Int
     ) -> CGContext? {
-        CGContext(
+        let colorSpace = cgImage.colorSpace ?? fallbackDeviceRGB
+        if let exact = CGContext(
             data: nil,
             width: width,
             height: height,
             bitsPerComponent: cgImage.bitsPerComponent,
             bytesPerRow: 0,
-            space: cgImage.colorSpace ?? fallbackDeviceRGB,
+            space: colorSpace,
             bitmapInfo: cgImage.bitmapInfo.rawValue
-        ) ?? CGContext(
+        ) {
+            return exact
+        }
+        // Preserve Display P3 / sRGB color spaces when the source pixel layout
+        // isn't directly writable as a CGContext target (e.g. non-premultiplied
+        // `.last` PNGs or 24-bit opaque `.none` JPEGs).
+        if let preservedSpace = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: fallbackBGRABitmapInfo
+        ) {
+            return preservedSpace
+        }
+        return CGContext(
             data: nil,
             width: width,
             height: height,
