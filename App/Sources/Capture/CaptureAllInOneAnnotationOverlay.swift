@@ -1501,6 +1501,22 @@ final class AllInOneAnnotationSession: ObservableObject {
         return BeautifyRenderer.render(image: annotated, settings: beautify) ?? annotated
     }
 
+    /// Commits any active text edit and renders off the main actor for upload.
+    /// Always completes so the caller can reliably clear `isUploading` even if
+    /// edits or selection changes occur during rendering.
+    func renderImageForUpload() async -> CGImage? {
+        commitEditingTrigger += 1
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                continuation.resume()
+            }
+        }
+        let snapshot = makeRenderSnapshot(for: .upload)
+        return await Task.detached(priority: .userInitiated) {
+            Self.renderOutputImage(from: snapshot)
+        }.value
+    }
+
     /// Verifies off the main actor that the session's current rendered output
     /// still matches `expected` pixel-for-pixel, and that no edit occurred
     /// while the verification render was running.

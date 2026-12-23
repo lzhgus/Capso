@@ -694,24 +694,28 @@ final class CaptureAllInOneToolbarWindow {
         guard let session = annotationOverlay?.session, !session.isUploading else { return }
         session.isUploading = true
         let rect = screenLocalSelectionRect
-        session.renderImage(for: .upload) { [weak self] rendered in
-            guard let rendered, let onUploadRendered = self?.onUploadRendered else {
-                session.isUploading = false
+        Task { [weak self] in
+            defer { session.isUploading = false }
+            guard let rendered = await session.renderImageForUpload(),
+                  let self,
+                  self.annotationOverlay?.session === session,
+                  self.screenLocalSelectionRect == rect,
+                  let onUploadRendered = self.onUploadRendered else {
                 return
             }
-            Task {
-                let uploaded = await onUploadRendered(rendered, rect)
-                session.isUploading = false
-                guard uploaded, let self, self.annotationOverlay?.session === session,
-                      self.screenLocalSelectionRect == rect, !session.isEditingText,
-                      // A shape being drawn joins the document only on mouse up.
-                      NSEvent.pressedMouseButtons == 0 else { return }
-                guard await session.matchesRenderedOutput(rendered, for: .upload),
-                      self.annotationOverlay?.session === session,
-                      self.screenLocalSelectionRect == rect, !session.isEditingText,
-                      NSEvent.pressedMouseButtons == 0 else { return }
-                self.onUploadFinished?()
-            }
+            let uploaded = await onUploadRendered(rendered, rect)
+            guard uploaded,
+                  self.annotationOverlay?.session === session,
+                  self.screenLocalSelectionRect == rect,
+                  !session.isEditingText,
+                  // A shape being drawn joins the document only on mouse up.
+                  NSEvent.pressedMouseButtons == 0 else { return }
+            guard await session.matchesRenderedOutput(rendered, for: .upload),
+                  self.annotationOverlay?.session === session,
+                  self.screenLocalSelectionRect == rect,
+                  !session.isEditingText,
+                  NSEvent.pressedMouseButtons == 0 else { return }
+            self.onUploadFinished?()
         }
     }
 
