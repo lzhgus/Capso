@@ -357,7 +357,7 @@ struct MotionKitBenchmarksTests {
             (#"<IMG SRC=https://evil.com/a.png>"#, .externalAttributeURL),
             (#"<img srcset="local.png 1x, https://evil.com/b.png 2x">"#, .externalAttributeURL),
             (#"<svg><use xlink:href="https://evil.com/icons.svg#a"/></svg>"#, .externalAttributeURL),
-            (#"<meta http-equiv="refresh" content="0;url=https://evil.com">"#, .externalMetaRefresh),
+            (#"<meta http-equiv="refresh" content="0; url= https://evil.com">"#, .externalMetaRefresh),
             (#"<div style="background: url(https://evil.com/bg.png)"></div>"#, .externalCSSResource),
             (#"<script>new WebSocket("wss://evil.com/ws")</script>"#, .externalScriptNetworkCall),
             (#"<script>const u = "ftp://evil.com/file";</script>"#, .externalScriptURL),

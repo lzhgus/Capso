@@ -221,11 +221,11 @@ struct MotionKitTests {
             ),
             (
                 "Meta refresh external HTTPS redirect",
-                #"<meta http-equiv="refresh" content="0;url=https://evil.com/redirect">"#
+                #"<meta http-equiv="refresh" content="0; url= https://evil.com/redirect">"#
             ),
             (
-                "Meta refresh external protocol-relative quoted redirect",
-                #"<meta http-equiv="refresh" content="0; URL='//evil.com/redirect'">"#
+                "Meta refresh external protocol-relative redirect",
+                #"<meta http-equiv="refresh" content="0, //evil.com/redirect">"#
             ),
             (
                 "CSS inline style url() and style block @import",
@@ -249,7 +249,7 @@ struct MotionKitTests {
             }
         }
 
-        // Benign meta refresh cases must NOT false-positive on unrelated attributes, non-refresh meta tags, or fragment destinations (C9-2, C10-1, C11-1).
+        // Benign meta refresh & custom-element cases match main baseline exactly (C9-2, C10-1, C11-1, C12-1).
         let benignMetaRefreshCases = [
             #"<meta http-equiv="refresh" content="60" data-token="//8A">"#,
             #"<meta http-equiv="refresh" content="60" data-note="content=//8A">"#,
@@ -257,6 +257,7 @@ struct MotionKitTests {
             #"<meta http-equiv="refresh" content="0;url=/local?next=//evil.com">"#,
             #"<meta name="description" data-http-equiv="refresh" content="0;url=//example.org">"#,
             #"<meta name="description" data-note="http-equiv=refresh" content="0;url=//example.org">"#,
+            #"<meta-card http-equiv="refresh" content="0;url=//example.org"></meta-card>"#,
         ]
         for benignMetaRefresh in benignMetaRefreshCases {
             #expect(HTMLMotionValidator.violations(in: benignMetaRefresh).isEmpty, "Unexpected violation for \(benignMetaRefresh)")
