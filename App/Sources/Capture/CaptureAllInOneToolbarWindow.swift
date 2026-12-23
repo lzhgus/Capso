@@ -556,20 +556,26 @@ final class CaptureAllInOneToolbarWindow {
         }
         // Typing in another window, e.g. a HEX value in the color panel.
         if externalKeyWindow?.firstResponder is NSText { return event }
-        if selectionOverlayView?.handleCenterLockKeyEvent(event) == true {
-            return nil
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if let selectionOverlayView, annotationOverlay?.isTextViewFocused != true {
+            if let canvas = annotationOverlay?.canvasWindow?.firstResponder as? AnnotationCanvasNSView,
+               event.keyCode == canvas.squareCenterLockShortcut.keyCode,
+               event.type == .keyUp || modifiers == .shift {
+                if event.isARepeat { return nil }
+                if !selectionOverlayView.isCreateDrag, canvas.handleCenterLockKeyEvent(event) { return nil }
+            }
+            if selectionOverlayView.handleCenterLockKeyEvent(event) { return nil }
         }
         if event.keyCode == 49, let selectionOverlayView {
             let held = event.type == .keyDown
                 && annotationOverlay?.isEditingText != true
-                && event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty
+                && modifiers.isEmpty
             guard held || selectionOverlayView.isSpaceHeld else { return event }
             selectionOverlayView.isSpaceHeld = held
             updateSelectionMouseHandling()
             return nil
         }
         guard event.type == .keyDown else { return event }
-        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
 
         if let delta = AllInOneArrowNudge.delta(
             keyCode: event.keyCode,
