@@ -91,6 +91,8 @@ extension View {
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(Color.white.opacity(0.16), lineWidth: 0.5)
+                    // On macOS 26 the stroke otherwise takes clicks along the bar's center line.
+                    .allowsHitTesting(false)
             )
             .environment(\.colorScheme, .dark)
     }

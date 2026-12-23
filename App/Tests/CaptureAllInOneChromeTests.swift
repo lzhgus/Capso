@@ -46,6 +46,76 @@ final class CaptureAllInOneChromeTests: XCTestCase {
             let width = fittingWidth(session: session, visibleTools: AnnotationTool.allCases.count)
             XCTAssertLessThanOrEqual(width, CaptureChromeLayout.fullMainBarWidth - 14, "\(tool)")
         }
+
+        session.switchTool(.select)
+        let total = AnnotationTool.allCases.count
+        let visible = CaptureChromeLayout.visibleToolCount(availableWidth: 619, totalTools: total)
+        let width = CaptureChromeLayout.mainBarWidth(visibleTools: visible, totalTools: total)
+        XCTAssertEqual(width, 619)
+        XCTAssertLessThanOrEqual(fittingWidth(session: session, visibleTools: visible), width - 14)
+    }
+
+    func testScrollingButtonUsesCurrentSelectionInFrozenAndLiveToolbars() throws {
+        for frozen in [true, false] {
+            let toolbar = try makeToolbar(frozen: frozen)
+            defer { toolbar.close() }
+            var selections: [CGRect] = []
+            toolbar.onScrolling = { selections.append($0) }
+            toolbar.show()
+            spin()
+            XCTAssertEqual(toolbar.annotationOverlay != nil, frozen)
+            try clickScrolling(in: toolbar)
+            XCTAssertEqual(selections, [try makeSelection()], "frozen = \(frozen)")
+        }
+    }
+
+    func testScrollingButtonIsDisabledUntilAnnotationsAreUndoneOrDeleted() throws {
+        let toolbar = try makeToolbar()
+        defer { toolbar.close() }
+        var calls = 0
+        toolbar.onScrolling = { _ in calls += 1 }
+        toolbar.show()
+        spin()
+        let document = try XCTUnwrap(toolbar.annotationOverlay?.annotationDocument)
+        document.addObject(RectangleObject(rect: CGRect(x: 20, y: 30, width: 80, height: 50)))
+        spin()
+        try clickScrolling(in: toolbar)
+        XCTAssertEqual(calls, 0)
+
+        document.undo()
+        spin()
+        try clickScrolling(in: toolbar)
+        XCTAssertEqual(calls, 1)
+
+        document.redo()
+        spin()
+        try clickScrolling(in: toolbar)
+        XCTAssertEqual(calls, 1)
+
+        document.removeObject(id: try XCTUnwrap(document.objects.first?.id))
+        spin()
+        try clickScrolling(in: toolbar)
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testScrollingButtonIsDisabledWhileEditingNewText() throws {
+        UserDefaults.standard.set("text", forKey: "annotationLastTool")
+        let toolbar = try makeToolbar()
+        defer { toolbar.close() }
+        toolbar.onScrolling = { _ in XCTFail("Scrolling would discard the text being edited") }
+        toolbar.show()
+        spin()
+        let window = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
+        let canvas = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+        let point = NSPoint(x: 80, y: 100)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: point, in: window))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: point, in: window))
+        spin()
+        XCTAssertTrue(session.isEditingText)
+        XCTAssertTrue(session.document.objects.isEmpty)
+        try clickScrolling(in: toolbar)
+        XCTAssertTrue(session.isEditingText)
     }
 
     func testPanelKeepsItsSizeAndMainBarPositionAcrossTools() throws {
@@ -236,6 +306,15 @@ final class CaptureAllInOneChromeTests: XCTestCase {
         }, "\(areas(content))")
     }
 
+    private func clickScrolling(in toolbar: CaptureAllInOneToolbarWindow) throws {
+        let panel = try XCTUnwrap(toolbar.toolbarWindow)
+        let menu = try frameOfControl(width: 72, in: panel)
+        let point = NSPoint(x: menu.maxX + 6 + 15, y: menu.midY)
+        NSApp.sendEvent(try mouse(.leftMouseDown, at: point, in: panel))
+        NSApp.sendEvent(try mouse(.leftMouseUp, at: point, in: panel))
+        spin()
+    }
+
     private func assertTextKeepsFocus(
         _ textView: NSTextView, in window: NSWindow, canvas: AnnotationCanvasNSView,
         file: StaticString = #filePath, line: UInt = #line
@@ -274,14 +353,14 @@ final class CaptureAllInOneChromeTests: XCTestCase {
         return CGRect(x: 200, y: screen.visibleFrame.minY - screen.frame.minY + 130, width: 400, height: 160)
     }
 
-    private func makeToolbar() throws -> CaptureAllInOneToolbarWindow {
+    private func makeToolbar(frozen: Bool = true) throws -> CaptureAllInOneToolbarWindow {
         let screen = try XCTUnwrap(NSScreen.main)
         return CaptureAllInOneToolbarWindow(
             selectionRect: try makeSelection(),
             screen: screen,
             presets: [.freeform],
             activePreset: .freeform,
-            frozenImage: try makeImage(size: screen.frame.size)
+            frozenImage: frozen ? try makeImage(size: screen.frame.size) : nil
         )
     }
 

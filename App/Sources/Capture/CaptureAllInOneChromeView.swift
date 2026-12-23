@@ -46,6 +46,7 @@ struct CaptureAllInOneChromeView: View {
             } else {
                 HStack(spacing: 6) {
                     AllInOneCaptureMenu(state: state, onAction: onAction, onPresetSelected: onPresetSelected)
+                    AllInOneActionButton(action: .scrolling, onAction: onAction)
                     AnnotationToolbarDivider()
                     HStack(spacing: 4) {
                         AllInOneActionButton(action: .ocr, onAction: onAction)
@@ -113,6 +114,11 @@ private struct AllInOneAnnotationChrome: View {
     private var mainBar: some View {
         HStack(spacing: 6) {
             AllInOneCaptureMenu(state: state, onAction: onAction, onPresetSelected: onPresetSelected)
+            AllInOneActionButton(
+                action: .scrolling,
+                onAction: onAction,
+                isEnabled: session.document.objects.isEmpty && !session.isEditingText
+            )
             AnnotationToolbarDivider()
             toolGroup
             AnnotationToolbarDivider()
@@ -352,9 +358,18 @@ private struct AllInOneAnnotationChrome: View {
 private struct AllInOneActionButton: View {
     let action: CaptureAllInOneAction
     let onAction: (CaptureAllInOneAction) -> Void
+    var isEnabled = true
 
     var body: some View {
         switch action {
+        case .scrolling:
+            button(
+                "rectangle.expand.vertical",
+                help: isEnabled
+                    ? "Capture scrolling content in this selection"
+                    : "Remove annotations to use Scrolling Capture",
+                label: "Scrolling Capture"
+            )
         case .ocr:
             button("text.viewfinder", help: "OCR")
         case .pin:
@@ -367,7 +382,7 @@ private struct AllInOneActionButton: View {
             button("doc.on.doc", help: "Copy selected area (\("⌘C · ⏎ · ⌘⇧C"))", isPrimary: true)
         case .cancel:
             button("xmark", help: "Cancel (\("Esc"))")
-        case .area, .fullscreen, .window, .scrolling, .timer, .recording:
+        case .area, .fullscreen, .window, .timer, .recording:
             EmptyView()
         }
     }
@@ -375,15 +390,17 @@ private struct AllInOneActionButton: View {
     private func button(
         _ systemName: String,
         help: LocalizedStringResource,
+        label: LocalizedStringResource? = nil,
         isPrimary: Bool = false
     ) -> some View {
         AnnotationToolbarIconButton(
             systemName: systemName,
             help: help,
             isPrimary: isPrimary,
+            isEnabled: isEnabled,
             action: { onAction(action) }
         )
-        .accessibilityLabel(Text(help))
+        .accessibilityLabel(Text(label ?? help))
     }
 }
 
@@ -398,7 +415,7 @@ private struct AllInOneCaptureMenu: View {
             modeButton("Area", icon: "viewfinder", action: .area)
             modeButton("Fullscreen", icon: "display", action: .fullscreen)
             modeButton("Window", icon: "macwindow", action: .window)
-            modeButton("Scrolling", icon: "arrow.down.to.line.compact", action: .scrolling)
+            modeButton("Scrolling", icon: "rectangle.expand.vertical", action: .scrolling)
             modeButton("Timer", icon: "timer", action: .timer)
             modeButton("Recording", icon: "video", action: .recording)
 

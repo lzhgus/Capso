@@ -55,13 +55,13 @@ enum MenuBarGroup: String, CaseIterable {
         let items: [MenuBarItem] = switch self {
         case .allInOne: [.allInOne]
         case .screenshots: [
-            .captureArea, .captureFullscreen, .captureWindow, .pinFromClipboard, .togglePins,
+            .captureArea, .captureFullscreen, .captureWindow, .scrollingCapture, .pinFromClipboard, .togglePins,
             .saveAllQuickAccess, .closeAllQuickAccess, .reopenQuickAccess,
             .editClipboardImage, .openImageFile, .openProject,
         ]
         case .tools: [
             .captureText, .captureAndTranslate, .translateSelectedText, .translateTypedText,
-            .scrollingCapture, .selfTimer,
+            .selfTimer,
         ]
         case .recording: [.recordArea, .recordFullscreen, .cameraPiP]
         case .other: [.screenshotHistory, .hideDesktopIcons]
