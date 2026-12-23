@@ -324,6 +324,7 @@ final class OCRSessionTests: XCTestCase {
         defer { capture.dismissAllInOneForTesting() }
         let selection = CGRect(x: 50, y: 100, width: 400, height: 250)
         let source = CaptureCoordinator.SourceApplication(name: "Live OCR", bundleIdentifier: "test.ocr.live")
+        capture.markNextCaptureAsAutomated()
         let toolbar = try XCTUnwrap(capture.showAllInOneToolbarForTesting(
             selectionRect: selection, screen: context.screen, frozenImage: nil, sourceApplication: source
         ))
@@ -339,12 +340,14 @@ final class OCRSessionTests: XCTestCase {
         let concurrent = capture.takeCaptureMetadataSnapshot()
         XCTAssertEqual(concurrent.action, .default)
         XCTAssertNotEqual(concurrent.sourceApplication, source)
+        XCTAssertNotNil(concurrent.automatedCaptureDeadline)
         try await waitUntil { coordinator.toastWindow?.isVisible == true }
         XCTAssertEqual(coordinator.toastWindow?.screen, screen)
         XCTAssertNil(coordinator.window)
         let next = capture.takeCaptureMetadataSnapshot()
         XCTAssertEqual(next.action, .default)
         XCTAssertNotEqual(next.sourceApplication, source)
+        XCTAssertNil(next.automatedCaptureDeadline)
         XCTAssertTrue(context.copies.isEmpty)
     }
 

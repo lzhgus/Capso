@@ -1405,13 +1405,21 @@ final class CaptureCoordinator {
         CATransaction.flush()
     }
 
+    private func takeAllInOneMetadata(for action: PostCaptureAction = .default) -> CaptureMetadataSnapshot {
+        // This selection is interactive. A pending automation deadline belongs to a separate capture.
+        defer { pendingSourceApplication = nil }
+        return CaptureMetadataSnapshot(
+            action: action, sourceApplication: pendingSourceApplication, automatedCaptureDeadline: nil
+        )
+    }
+
     func finishSmartSelection(
         rect: CGRect, screen: NSScreen, frozenImage: CGImage?, modifiers: NSEvent.ModifierFlags
     ) {
         settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
         if settings.quickScreenshot && !modifiers.contains(.command) {
             dismissSelectionOverlays()
-            let metadata = takeCaptureMetadataSnapshot().withAction(.clipboard)
+            let metadata = takeAllInOneMetadata(for: .clipboard)
             if !handleFrozenAllInOneAction(rect: rect, screen: screen, frozenImage: frozenImage, metadata: metadata) {
                 dismissFreezeWindows()
                 CATransaction.flush()
@@ -1442,7 +1450,7 @@ final class CaptureCoordinator {
 
         // A discarded OCR render leaves this toolbar open. Its source belongs to the
         // selection, even if another screenshot finishes before the user chooses Save.
-        let metadata = takeCaptureMetadataSnapshot()
+        let metadata = takeAllInOneMetadata()
         let visiblePresets = settings.capturePresetsEnabled ? settings.visiblePresetChoices : [.freeform]
         let activePreset = settings.capturePresetsEnabled ? settings.capturePresetChoice : .freeform
         let toolbar = CaptureAllInOneToolbarWindow(
