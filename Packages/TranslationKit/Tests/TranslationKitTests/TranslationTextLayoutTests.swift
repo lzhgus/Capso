@@ -126,4 +126,28 @@ struct TranslationTextBlockParserTests {
             ]
         )
     }
+
+    @Test("Unicode decimal digits (Arabic-Indic, fullwidth, Devanagari, astral, mixed) are recognized as numbered lists")
+    func parsesUnicodeDecimalNumberedLists() {
+        let input = "١. مرحبا\n٢) عالم\n１、第一項\n१. नमस्ते\n𝟏. Astral\n1١. Mixed"
+        #expect(
+            TranslationTextBlockParser.parse(input) == [
+                .numberedList([
+                    NumberedTranslationItem(number: 1, text: "مرحبا"),
+                    NumberedTranslationItem(number: 2, text: "عالم"),
+                    NumberedTranslationItem(number: 3, text: "第一項"),
+                    NumberedTranslationItem(number: 4, text: "नमस्ते"),
+                    NumberedTranslationItem(number: 5, text: "Astral"),
+                    NumberedTranslationItem(number: 6, text: "Mixed"),
+                ]),
+            ]
+        )
+
+        // Non-digit Unicode prefixes (letters, Roman numerals) remain plain paragraphs.
+        #expect(
+            TranslationTextBlockParser.parse("Ⅰ. Roman\n你好. World") == [
+                .paragraph("Ⅰ. Roman\n你好. World"),
+            ]
+        )
+    }
 }

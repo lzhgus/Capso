@@ -256,31 +256,73 @@ public enum TranslationTextBlockParser {
     }
 
     @inline(__always)
+    private static func decodeNonASCIIUTF8Scalar(
+        base: UnsafePointer<UInt8>,
+        at i: Int,
+        end: Int
+    ) -> (Unicode.Scalar, Int)? {
+        let b0 = base[i]
+        if b0 >= 0xC2 && b0 <= 0xDF {
+            guard i + 1 < end else { return nil }
+            let b1 = base[i &+ 1]
+            guard (b1 & 0xC0) == 0x80 else { return nil }
+            let cp = (UInt32(b0 & 0x1F) << 6) | UInt32(b1 & 0x3F)
+            guard cp >= 0x80, let scalar = Unicode.Scalar(cp) else { return nil }
+            return (scalar, 2)
+        } else if b0 >= 0xE0 && b0 <= 0xEF {
+            guard i + 2 < end else { return nil }
+            let b1 = base[i &+ 1], b2 = base[i &+ 2]
+            guard (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 else { return nil }
+            let cp = (UInt32(b0 & 0x0F) << 12) | (UInt32(b1 & 0x3F) << 6) | UInt32(b2 & 0x3F)
+            guard cp >= 0x800, let scalar = Unicode.Scalar(cp) else { return nil }
+            return (scalar, 3)
+        } else if b0 >= 0xF0 && b0 <= 0xF4 {
+            guard i + 3 < end else { return nil }
+            let b1 = base[i &+ 1], b2 = base[i &+ 2], b3 = base[i &+ 3]
+            guard (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 else { return nil }
+            let cp = (UInt32(b0 & 0x07) << 18) | (UInt32(b1 & 0x3F) << 12) | (UInt32(b2 & 0x3F) << 6) | UInt32(b3 & 0x3F)
+            guard cp >= 0x10000, let scalar = Unicode.Scalar(cp) else { return nil }
+            return (scalar, 4)
+        }
+        return nil
+    }
+
+    @inline(__always)
     private static func matchNumberPrefixUTF8(
         base: UnsafePointer<UInt8>,
         firstByte: UInt8,
         start: Int,
         end: Int
     ) -> (Int?, Int)? {
-        guard firstByte >= 0x30 && firstByte <= 0x39 else { return nil }
+        guard (firstByte >= 0x30 && firstByte <= 0x39) || firstByte >= 0x80 else { return nil }
         var cur = start
         var value = 0
         var overflowed = false
+        var hasNonASCIIDigit = false
+
         while cur < end {
             let b = base[cur]
-            guard b >= 0x30 && b <= 0x39 else { break }
-            if !overflowed {
-                let (mul, mOv) = value.multipliedReportingOverflow(by: 10)
-                let (add, aOv) = mul.addingReportingOverflow(Int(b &- 0x30))
-                if mOv || aOv {
-                    overflowed = true
-                } else {
-                    value = add
+            if b >= 0x30 && b <= 0x39 {
+                if !overflowed && !hasNonASCIIDigit {
+                    let (mul, mOv) = value.multipliedReportingOverflow(by: 10)
+                    let (add, aOv) = mul.addingReportingOverflow(Int(b &- 0x30))
+                    if mOv || aOv {
+                        overflowed = true
+                    } else {
+                        value = add
+                    }
                 }
+                cur &+= 1
+            } else if b >= 0x80,
+                      let (scalar, len) = decodeNonASCIIUTF8Scalar(base: base, at: cur, end: end),
+                      scalar.properties.generalCategory == .decimalNumber {
+                hasNonASCIIDigit = true
+                cur &+= len
+            } else {
+                break
             }
-            cur &+= 1
         }
-        guard cur < end else { return nil }
+        guard cur > start && cur < end else { return nil }
         let sep = base[cur]
         let afterSep: Int
         if sep == 0x2E || sep == 0x29 { // '.' or ')'
@@ -292,6 +334,6 @@ public enum TranslationTextBlockParser {
             return nil
         }
         let contentStart = skipWhitespaceUTF8(base: base, from: afterSep, end: end)
-        return (overflowed ? nil : value, contentStart)
+        return ((overflowed || hasNonASCIIDigit) ? nil : value, contentStart)
     }
 }
