@@ -705,8 +705,11 @@ final class CaptureAllInOneToolbarWindow {
                 guard uploaded, let self, self.annotationOverlay?.session === session,
                       self.screenLocalSelectionRect == rect, !session.isEditingText,
                       // A shape being drawn joins the document only on mouse up.
-                      NSEvent.pressedMouseButtons == 0,
-                      session.renderedOutputImage(for: .upload)?.hasSamePixels(as: rendered) == true else { return }
+                      NSEvent.pressedMouseButtons == 0 else { return }
+                guard await session.matchesRenderedOutput(rendered, for: .upload),
+                      self.annotationOverlay?.session === session,
+                      self.screenLocalSelectionRect == rect, !session.isEditingText,
+                      NSEvent.pressedMouseButtons == 0 else { return }
                 self.onUploadFinished?()
             }
         }

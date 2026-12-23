@@ -1473,42 +1473,59 @@ final class AllInOneAnnotationSession: ObservableObject {
         return BeautifyRenderer.render(image: annotated, settings: style) ?? annotated
     }
 
+    private func makeRenderSnapshot(for purpose: RenderPurpose) -> AllInOneRenderSnapshot {
+        let beautify: BeautifySettings? = if purpose.allowsBeautify, beautifyEnabled {
+            {
+                var style = BeautifySettings.saved(settings: settings)
+                style.isEnabled = true
+                return style.resolvedForBackgroundRendering()
+            }()
+        } else {
+            nil
+        }
+        return AllInOneRenderSnapshot(
+            sourceImage: sourceImage,
+            objects: document.objects.map { $0.copyForRendering() },
+            beautifySettings: beautify
+        )
+    }
+
+    private nonisolated static func renderOutputImage(from snapshot: AllInOneRenderSnapshot) -> CGImage? {
+        guard let annotated = AnnotationRenderer.render(
+            sourceImage: snapshot.sourceImage,
+            objects: snapshot.objects
+        ) else {
+            return nil
+        }
+        guard let beautify = snapshot.beautifySettings else { return annotated }
+        return BeautifyRenderer.render(image: annotated, settings: beautify) ?? annotated
+    }
+
+    /// Verifies off the main actor that the session's current rendered output
+    /// still matches `expected` pixel-for-pixel, and that no edit occurred
+    /// while the verification render was running.
+    func matchesRenderedOutput(_ expected: CGImage, for purpose: RenderPurpose) async -> Bool {
+        let snapshot = makeRenderSnapshot(for: purpose)
+        let revision = currentExportEditRevision()
+        let latest = await Task.detached(priority: .userInitiated) {
+            Self.renderOutputImage(from: snapshot)
+        }.value
+        return currentExportEditRevision() == revision
+            && latest?.hasSamePixels(as: expected) == true
+    }
+
     func renderImage(
         for purpose: RenderPurpose = .pin,
         afterCommit completion: @escaping (CGImage?) -> Void
     ) {
         exportController.export(
             beforeCommit: { self.commitEditingTrigger += 1 },
-            makeSnapshot: {
-                let beautify: BeautifySettings? = if purpose.allowsBeautify, self.beautifyEnabled {
-                    {
-                        var style = BeautifySettings.saved(settings: self.settings)
-                        style.isEnabled = true
-                        return style.resolvedForBackgroundRendering()
-                    }()
-                } else {
-                    nil
-                }
-                return AllInOneRenderSnapshot(
-                    sourceImage: self.sourceImage,
-                    objects: self.document.objects.map { $0.copyForRendering() },
-                    beautifySettings: beautify
-                )
-            },
+            makeSnapshot: { self.makeRenderSnapshot(for: purpose) },
             captureEditGuard: { [weak self] in
                 let snapshotRevision = self?.currentExportEditRevision()
                 return { self?.currentExportEditRevision() == snapshotRevision }
             },
-            render: { snapshot in
-                guard let annotated = AnnotationRenderer.render(
-                    sourceImage: snapshot.sourceImage,
-                    objects: snapshot.objects
-                ) else {
-                    return nil
-                }
-                guard let beautify = snapshot.beautifySettings else { return annotated }
-                return BeautifyRenderer.render(image: annotated, settings: beautify) ?? annotated
-            },
+            render: { snapshot in Self.renderOutputImage(from: snapshot) },
             completion: completion
         )
     }
