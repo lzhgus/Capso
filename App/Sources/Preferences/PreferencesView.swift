@@ -60,30 +60,52 @@ struct PreferencesView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar
-            Divider()
-                .background(Color.white.opacity(0.06))
-            content
-                .opacity(isSearching ? 0 : 1)
-                .disabled(isSearching)
-                .allowsHitTesting(!isSearching)
-                .accessibilityHidden(isSearching)
-                .overlay {
-                    if isSearching {
-                        SettingsSearchResults(results: results, selection: selection, open: open)
-                    }
+        layout
+            .frame(width: 680, height: 480)
+            .onReceive(NotificationCenter.default.publisher(for: .openScreenshotSettings)) { notification in
+                show(notification.object as? PreferencesTab ?? .screenshots)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .preferencesSwitchTab)) { notification in
+                if let tab = notification.object as? PreferencesTab {
+                    show(tab)
                 }
-        }
-        .frame(width: 680, height: 480)
-        .onReceive(NotificationCenter.default.publisher(for: .openScreenshotSettings)) { notification in
-            show(notification.object as? PreferencesTab ?? .screenshots)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .preferencesSwitchTab)) { notification in
-            if let tab = notification.object as? PreferencesTab {
-                show(tab)
+            }
+    }
+
+    @ViewBuilder
+    private var layout: some View {
+        if #available(macOS 26.0, *) {
+            // A split view gets the system's own glass sidebar.
+            NavigationSplitView(columnVisibility: .constant(.all)) {
+                sidebarList
+                    .toolbar(removing: .sidebarToggle)
+                    .navigationSplitViewColumnWidth(200)
+            } detail: {
+                detail
+                    // Keeps scrolled rows from showing through the window title.
+                    .clipped()
+            }
+        } else {
+            HStack(spacing: 0) {
+                sidebarContent
+                Divider()
+                    .background(Color.white.opacity(0.06))
+                detail
             }
         }
+    }
+
+    private var detail: some View {
+        content
+            .opacity(isSearching ? 0 : 1)
+            .disabled(isSearching)
+            .allowsHitTesting(!isSearching)
+            .accessibilityHidden(isSearching)
+            .overlay {
+                if isSearching {
+                    SettingsSearchResults(results: results, selection: selection, open: open)
+                }
+            }
     }
 
     private var isSearching: Bool {
@@ -139,19 +161,18 @@ struct PreferencesView: View {
         .padding(.bottom, 6)
     }
 
-    @ViewBuilder
-    private var sidebar: some View {
-#if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            GlassEffectContainer(spacing: 8) {
-                sidebarContent
+    private var sidebarList: some View {
+        // No row is selected while searching, so clicking the current tab still leaves the search.
+        List(selection: Binding(get: { isSearching ? nil : selectedTab }, set: { if let tab = $0 { show(tab) } })) {
+            ForEach(PreferencesTab.allCases, id: \.self) { tab in
+                Label(LocalizedStringKey(tab.title), systemImage: tab.icon)
+                    .lineLimit(2)
             }
-        } else {
-            sidebarContent
         }
-#else
-        sidebarContent
-#endif
+        .safeAreaInset(edge: .top, spacing: 0) {
+            searchBar
+                .padding(.horizontal, 10)
+        }
     }
 
     private var sidebarContent: some View {

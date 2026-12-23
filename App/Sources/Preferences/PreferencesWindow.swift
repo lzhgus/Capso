@@ -47,6 +47,10 @@ final class PreferencesWindow {
         window.minSize = NSSize(width: 680, height: 480)
         window.maxSize = NSSize(width: 680, height: 480)
         window.isReleasedWhenClosed = false
+        if #available(macOS 26.0, *) {
+            // Lets the sidebar run the full height of the window, behind the traffic lights.
+            window.styleMask.insert(.fullSizeContentView)
+        }
         window.center()
 
         // Liquid Glass-inspired background
