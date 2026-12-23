@@ -86,86 +86,12 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
 
         let maxWidth = Int(media.width * clampedScale)
         let maxHeight = Int(media.height * clampedScale)
-        if interpolationQuality == .high || interpolationQuality == .medium,
-           let fast = twoStageCGThumbnail(
-               thumbnail,
-               maxWidth: maxWidth,
-               maxHeight: maxHeight,
-               finalQuality: interpolationQuality
-           ) {
-            return fast
-        }
         return ImageUtilities.scaled(
             thumbnail,
             maxWidth: maxWidth,
             maxHeight: maxHeight,
             interpolationQuality: interpolationQuality
         ) ?? thumbnail
-    }
-
-    /// Fast 2-stage CoreGraphics downsampler for large high-quality thumbnail
-    /// reductions (e.g. 5K 5120×2880 → 536×284): stage 1 uses strided `.low`
-    /// decimation to 2× target size (avoiding the massive 10× Lanczos tap footprint
-    /// over 15M pixels), and stage 2 applies `.high` Lanczos resampling across the
-    /// tiny 2× intermediate to produce a crisp, anti-aliased thumbnail.
-    private nonisolated static func twoStageCGThumbnail(
-        _ cgImage: CGImage,
-        maxWidth: Int,
-        maxHeight: Int,
-        finalQuality: CGInterpolationQuality
-    ) -> CGImage? {
-        guard maxWidth > 0, maxHeight > 0 else { return nil }
-        let srcW = cgImage.width
-        let srcH = cgImage.height
-        guard srcW > 0, srcH > 0 else { return nil }
-
-        let widthRatio = Double(maxWidth) / Double(srcW)
-        let heightRatio = Double(maxHeight) / Double(srcH)
-        let scale = min(widthRatio, heightRatio, 1.0)
-        guard scale < 1 else { return cgImage }
-
-        // Only use 2-stage when downsampling by > 3.5x; smaller reductions are already fast in 1 pass.
-        guard (1.0 / scale) > 3.5 else { return nil }
-
-        let newWidth = max(1, Int(Double(srcW) * scale))
-        let newHeight = max(1, Int(Double(srcH) * scale))
-        let midMaxWidth = min(srcW, maxWidth * 2)
-        let midMaxHeight = min(srcH, maxHeight * 2)
-
-        guard let intermediate = ImageUtilities.scaled(
-            cgImage,
-            maxWidth: midMaxWidth,
-            maxHeight: midMaxHeight,
-            interpolationQuality: .low
-        ) else {
-            return nil
-        }
-
-        // Draw stage 2 directly to exact (newWidth, newHeight) so rounding always
-        // matches single-pass ImageUtilities.scaled pixel-for-pixel.
-        let colorSpace = intermediate.colorSpace ?? CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: nil,
-            width: newWidth,
-            height: newHeight,
-            bitsPerComponent: intermediate.bitsPerComponent,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: intermediate.bitmapInfo.rawValue
-        ) ?? CGContext(
-            data: nil,
-            width: newWidth,
-            height: newHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else {
-            return nil
-        }
-        ctx.interpolationQuality = finalQuality
-        ctx.draw(intermediate, in: CGRect(x: 0, y: 0, width: newWidth, height: newHeight))
-        return ctx.makeImage()
     }
 
     init(

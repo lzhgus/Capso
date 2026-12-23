@@ -79,6 +79,47 @@ public enum ImageUtilities {
     }
 
     private static let fallbackDeviceRGB = CGColorSpaceCreateDeviceRGB()
+    private static let fallbackBGRABitmapInfo =
+        CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+
+    private static func makeScalingContext(
+        for cgImage: CGImage,
+        width: Int,
+        height: Int
+    ) -> CGContext? {
+        CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: cgImage.bitsPerComponent,
+            bytesPerRow: 0,
+            space: cgImage.colorSpace ?? fallbackDeviceRGB,
+            bitmapInfo: cgImage.bitmapInfo.rawValue
+        ) ?? CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: fallbackDeviceRGB,
+            bitmapInfo: fallbackBGRABitmapInfo
+        )
+    }
+
+    private static func drawScaled(
+        _ cgImage: CGImage,
+        width: Int,
+        height: Int,
+        interpolationQuality: CGInterpolationQuality
+    ) -> CGImage? {
+        guard let context = makeScalingContext(for: cgImage, width: width, height: height) else {
+            return nil
+        }
+        context.setBlendMode(.copy)
+        context.interpolationQuality = interpolationQuality
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
+    }
 
     public static func scaled(
         _ cgImage: CGImage,
@@ -87,28 +128,78 @@ public enum ImageUtilities {
         interpolationQuality: CGInterpolationQuality = .high
     ) -> CGImage? {
         guard maxWidth > 0, maxHeight > 0 else { return nil }
-        let widthRatio = Double(maxWidth) / Double(cgImage.width)
-        let heightRatio = Double(maxHeight) / Double(cgImage.height)
+        let srcWidth = cgImage.width
+        let srcHeight = cgImage.height
+        guard srcWidth > 0, srcHeight > 0 else { return nil }
+
+        let widthRatio = Double(maxWidth) / Double(srcWidth)
+        let heightRatio = Double(maxHeight) / Double(srcHeight)
         let scale = min(widthRatio, heightRatio, 1.0)
         guard scale < 1 else { return cgImage }
 
-        let newWidth = max(1, Int(Double(cgImage.width) * scale))
-        let newHeight = max(1, Int(Double(cgImage.height) * scale))
+        let newWidth = max(1, Int(Double(srcWidth) * scale))
+        let newHeight = max(1, Int(Double(srcHeight) * scale))
 
-        guard let context = CGContext(
-            data: nil,
+        // For large high/medium-quality reductions (>3.5x), perform a 2-stage
+        // downsample: stage 1 uses strided `.low` decimation to 2x target
+        // dimensions (avoiding a wide Lanczos tap footprint across millions of
+        // source pixels), and stage 2 resamples the small intermediate to the
+        // exact target size at the requested quality.
+        if (interpolationQuality == .high || interpolationQuality == .medium),
+           (1.0 / scale) > 3.5 {
+            let midWidth = min(srcWidth, newWidth * 2)
+            let midHeight = min(srcHeight, newHeight * 2)
+            if (midWidth < srcWidth || midHeight < srcHeight),
+               let intermediate = drawScaled(
+                   cgImage,
+                   width: midWidth,
+                   height: midHeight,
+                   interpolationQuality: .low
+               ),
+               let refined = drawScaled(
+                   intermediate,
+                   width: newWidth,
+                   height: newHeight,
+                   interpolationQuality: interpolationQuality
+               ) {
+                return refined
+            }
+        }
+
+        return drawScaled(
+            cgImage,
             width: newWidth,
             height: newHeight,
-            bitsPerComponent: cgImage.bitsPerComponent,
-            bytesPerRow: 0,
-            space: cgImage.colorSpace ?? fallbackDeviceRGB,
-            bitmapInfo: cgImage.bitmapInfo.rawValue
-        ) else { return nil }
+            interpolationQuality: interpolationQuality
+        )
+    }
 
-        context.setBlendMode(.copy)
-        context.interpolationQuality = interpolationQuality
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: newWidth, height: newHeight))
-        return context.makeImage()
+    /// Decodes a file-backed image directly into an upright bounded thumbnail
+    /// via `CGImageSourceCreateThumbnailAtIndex`, avoiding full-resolution
+    /// bitmap decoding when only a thumbnail is needed.
+    public static func thumbnail(at url: URL, maxPixelSize: Int) -> CGImage? {
+        guard url.isFileURL, maxPixelSize > 0 else { return nil }
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else {
+            return nil
+        }
+
+        let thumbnailOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(
+            source,
+            0,
+            thumbnailOptions as CFDictionary
+        ),
+        image.width > 0,
+        image.height > 0 else {
+            return nil
+        }
+        return image
     }
 
     public static func resized(_ cgImage: CGImage, width: Int, height: Int) -> CGImage? {

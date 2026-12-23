@@ -343,4 +343,183 @@ struct SharedKitPerformanceBenchmarks {
             return choice.isBuiltIn ? 1 : 2
         }
     }
+
+    @Test("Benchmark AppSettings hot primitive reads")
+    func benchmarkAppSettingsPrimitives() {
+        let suite = "capso.bench.appsettings.primitives.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.showMagnifier = true
+        settings.recordingFPS = 60
+        settings.teleprompterSpeed = 55.0
+        settings.magnifierColorFormat = "rgb"
+        settings.quickAccessPosition = .bottomRight
+
+        measureBench("AppSettings.showMagnifier (Bool)", iterations: 50_000, warmup: 200) {
+            settings.showMagnifier ? 1 : 0
+        }
+        measureBench("AppSettings.recordingFPS (Int)", iterations: 50_000, warmup: 200) {
+            settings.recordingFPS
+        }
+        measureBench("AppSettings.teleprompterSpeed (Double)", iterations: 50_000, warmup: 200) {
+            Int(settings.teleprompterSpeed)
+        }
+        measureBench("AppSettings.magnifierColorFormat (String)", iterations: 50_000, warmup: 200) {
+            settings.magnifierColorFormat.utf8.count
+        }
+        measureBench("AppSettings.quickAccessPosition (Enum)", iterations: 50_000, warmup: 200) {
+            settings.quickAccessPosition == .bottomRight ? 1 : 0
+        }
+    }
+
+    @Test("Benchmark 5K ImageUtilities.scaled and disk thumbnailing")
+    func benchmarkFiveKThumbnailing() throws {
+        // Use distinct fresh 5K CGImages per iteration so CoreGraphics cannot serve
+        // cached mipmaps keyed by identical CGImage pointer identity.
+        let fresh5KImages = try (0..<6).map { idx in
+            try makeRealisticUI5KImage(seed: idx)
+        }
+        let freshCount = fresh5KImages.count
+
+        var highIdx = 0
+        measureBench("ImageUtilities.scaled(5K->536,high,fresh)", iterations: freshCount - 1, warmup: 1) {
+            let img = fresh5KImages[highIdx % freshCount]
+            highIdx += 1
+            let out = ImageUtilities.scaled(img, maxWidth: 536, maxHeight: 284, interpolationQuality: .high)
+            return out?.width ?? 0
+        }
+        var medIdx = 0
+        measureBench("ImageUtilities.scaled(5K->536,med,fresh)", iterations: freshCount - 1, warmup: 1) {
+            let img = fresh5KImages[medIdx % freshCount]
+            medIdx += 1
+            let out = ImageUtilities.scaled(img, maxWidth: 536, maxHeight: 284, interpolationQuality: .medium)
+            return out?.width ?? 0
+        }
+        var lowIdx = 0
+        measureBench("ImageUtilities.scaled(5K->536,low,fresh)", iterations: freshCount - 1, warmup: 1) {
+            let img = fresh5KImages[lowIdx % freshCount]
+            lowIdx += 1
+            let out = ImageUtilities.scaled(img, maxWidth: 536, maxHeight: 284, interpolationQuality: .low)
+            return out?.width ?? 0
+        }
+
+        // Single-pass reference on fresh 5K images (apples-to-apples BEFORE baseline)
+        let refImages = try (0..<6).map { idx in
+            try makeRealisticUI5KImage(seed: 100 + idx)
+        }
+        var refIdx = 0
+        measureBench("SinglePassCG.scaled(5K->536,high,BEFORE)", iterations: refImages.count - 1, warmup: 1) {
+            let img = refImages[refIdx % refImages.count]
+            refIdx += 1
+            let out = singlePassHighScale(img, maxWidth: 536, maxHeight: 284)
+            return out?.width ?? 0
+        }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-bench-thumb-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let src5K = fresh5KImages[0]
+        let jpegURL = dir.appendingPathComponent("capture-5k.jpg")
+        let jpegData = try #require(ImageUtilities.jpegData(from: src5K, quality: 0.85))
+        try jpegData.write(to: jpegURL)
+
+        let pngURL = dir.appendingPathComponent("capture-5k.png")
+        let pngData = try #require(ImageUtilities.pngData(from: src5K))
+        try pngData.write(to: pngURL)
+
+        measureBench("Disk5K JPEG fullDecode+scaled (BEFORE)", iterations: 5, warmup: 1) {
+            guard let full = ImageFileReader.image(at: jpegURL),
+                  let thumb = ImageUtilities.scaled(full, maxWidth: 536, maxHeight: 536) else { return 0 }
+            return thumb.width
+        }
+        measureBench("Disk5K JPEG ImageUtilities.thumbnail", iterations: 5, warmup: 1) {
+            ImageUtilities.thumbnail(at: jpegURL, maxPixelSize: 536)?.width ?? 0
+        }
+        measureBench("Disk5K PNG fullDecode+scaled (BEFORE)", iterations: 5, warmup: 1) {
+            guard let full = ImageFileReader.image(at: pngURL),
+                  let thumb = ImageUtilities.scaled(full, maxWidth: 536, maxHeight: 536) else { return 0 }
+            return thumb.width
+        }
+        measureBench("Disk5K PNG ImageUtilities.thumbnail", iterations: 5, warmup: 1) {
+            ImageUtilities.thumbnail(at: pngURL, maxPixelSize: 536)?.width ?? 0
+        }
+    }
+
+    @Test("Benchmark Cold-Start UserDefaults helpers and PerformanceSignpost")
+    func benchmarkColdStartHelpers() {
+        let suite = "capso.bench.coldstart.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "didConfigureSmartCaptureShortcuts")
+        defaults.set(300, forKey: "NSInitialToolTipDelay")
+
+        measureBench("ColdStart: dictionaryRep scan (eager)", iterations: 500, warmup: 10) {
+            let count = defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("KeyboardShortcuts_") }.count
+            return count
+        }
+        measureBench("ColdStart: guarded bool check (lazy)", iterations: 500, warmup: 10) {
+            defaults.bool(forKey: "didConfigureSmartCaptureShortcuts") ? 1 : 0
+        }
+        measureBench("ColdStart: unconditional tooltip set", iterations: 500, warmup: 10) {
+            defaults.set(300, forKey: "NSInitialToolTipDelay")
+            return 300
+        }
+        measureBench("ColdStart: guarded tooltip check", iterations: 500, warmup: 10) {
+            if defaults.object(forKey: "NSInitialToolTipDelay") as? Int != 300 {
+                defaults.set(300, forKey: "NSInitialToolTipDelay")
+            }
+            return 300
+        }
+        measureBench("PerformanceSignpost.withInterval(off)", iterations: 100_000, warmup: 500) {
+            PerformanceSignpost.withInterval(.frameRender, name: "BenchFrame") { 1 }
+        }
+    }
+}
+
+private func singlePassHighScale(_ cgImage: CGImage, maxWidth: Int, maxHeight: Int) -> CGImage? {
+    let scale = min(Double(maxWidth) / Double(cgImage.width), Double(maxHeight) / Double(cgImage.height), 1.0)
+    guard scale < 1 else { return cgImage }
+    let w = max(1, Int(Double(cgImage.width) * scale))
+    let h = max(1, Int(Double(cgImage.height) * scale))
+    guard let ctx = CGContext(
+        data: nil,
+        width: w,
+        height: h,
+        bitsPerComponent: cgImage.bitsPerComponent,
+        bytesPerRow: 0,
+        space: cgImage.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: cgImage.bitmapInfo.rawValue
+    ) else { return nil }
+    ctx.setBlendMode(.copy)
+    ctx.interpolationQuality = .high
+    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return ctx.makeImage()
+}
+
+private func makeRealisticUI5KImage(seed: Int) throws -> CGImage {
+    let width = 5120
+    let height = 2880
+    let ctx = try #require(CGContext(
+        data: nil,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: width * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+    ))
+    ctx.setFillColor(CGColor(red: 0.11, green: 0.13, blue: 0.17, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    for i in 0..<40 {
+        let x = (i % 8) * 620 + 60
+        let y = (i / 8) * 540 + 60
+        let r = Double((i + seed) % 7) / 7.0
+        ctx.setFillColor(CGColor(red: r, green: 0.42, blue: 0.72, alpha: 1))
+        ctx.fill(CGRect(x: x, y: y, width: 560, height: 480))
+    }
+    return try #require(ctx.makeImage())
 }

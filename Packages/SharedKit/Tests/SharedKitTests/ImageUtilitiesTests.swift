@@ -1,6 +1,8 @@
 import AppKit
 import CoreGraphics
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 @testable import SharedKit
 
 @Suite("ImageUtilities")
@@ -32,6 +34,83 @@ struct ImageUtilitiesTests {
         )
         #expect(scaled.width == 536)
         #expect(scaled.height == 268)
+    }
+
+    @Test("Large >3.5x high and medium scaling uses 2-stage downsampling with exact dimensions")
+    func twoStageDownsamplingMatchesExpectedDimensions() throws {
+        let image = try makeSolidImage(width: 5120, height: 2880, color: CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
+        let highScaled = try #require(
+            ImageUtilities.scaled(image, maxWidth: 536, maxHeight: 284, interpolationQuality: .high)
+        )
+        let medScaled = try #require(
+            ImageUtilities.scaled(image, maxWidth: 536, maxHeight: 284, interpolationQuality: .medium)
+        )
+        // 5120 * (284 / 2880) = 504.888 -> Int = 504
+        #expect(highScaled.width == 504)
+        #expect(highScaled.height == 284)
+        #expect(medScaled.width == 504)
+        #expect(medScaled.height == 284)
+    }
+
+    @Test("Disk-decoded non-premultiplied PNG scales cleanly via fallback CGContext")
+    func nonPremultipliedPNGScalesCleanly() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-imgutil-png-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let src = try makeSolidImage(width: 2048, height: 1024, color: CGColor(red: 0.4, green: 0.7, blue: 0.2, alpha: 1))
+        let pngURL = dir.appendingPathComponent("sample.png")
+        try #require(ImageUtilities.pngData(from: src)).write(to: pngURL)
+
+        let decoded = try #require(ImageFileReader.image(at: pngURL))
+        let scaled = try #require(ImageUtilities.scaled(decoded, maxWidth: 256, maxHeight: 256))
+        #expect(scaled.width == 256)
+        #expect(scaled.height == 128)
+    }
+
+    @Test("File-backed thumbnail decodes bounded upright thumbnails and respects EXIF orientation")
+    func fileBackedThumbnail() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-imgutil-thumb-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let wide = try makeSolidImage(width: 2000, height: 1000, color: CGColor(red: 0.8, green: 0.3, blue: 0.1, alpha: 1))
+        let pngURL = dir.appendingPathComponent("wide.png")
+        try #require(ImageUtilities.pngData(from: wide)).write(to: pngURL)
+
+        let pngThumb = try #require(ImageUtilities.thumbnail(at: pngURL, maxPixelSize: 400))
+        #expect(pngThumb.width == 400)
+        #expect(pngThumb.height == 200)
+
+        // Write a JPEG with EXIF orientation = .right (6, 90° CW): 2000x1000 raw becomes 1000x2000 upright.
+        let rotatedURL = dir.appendingPathComponent("rotated.jpg")
+        let dest = try #require(CGImageDestinationCreateWithURL(rotatedURL as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        let props: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 0.85,
+            kCGImagePropertyOrientation: CGImagePropertyOrientation.right.rawValue,
+        ]
+        CGImageDestinationAddImage(dest, wide, props as CFDictionary)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let rotatedThumb = try #require(ImageUtilities.thumbnail(at: rotatedURL, maxPixelSize: 400))
+        #expect(rotatedThumb.width == 200)
+        #expect(rotatedThumb.height == 400)
+
+        // Small image does not upscale beyond its native dimensions.
+        let tiny = try makeSolidImage(width: 64, height: 32, color: CGColor(gray: 0.5, alpha: 1))
+        let tinyURL = dir.appendingPathComponent("tiny.png")
+        try #require(ImageUtilities.pngData(from: tiny)).write(to: tinyURL)
+        let tinyThumb = try #require(ImageUtilities.thumbnail(at: tinyURL, maxPixelSize: 400))
+        #expect(tinyThumb.width == 64)
+        #expect(tinyThumb.height == 32)
+
+        // Invalid inputs return nil cleanly.
+        #expect(ImageUtilities.thumbnail(at: pngURL, maxPixelSize: 0) == nil)
+        #expect(ImageUtilities.thumbnail(at: pngURL, maxPixelSize: -10) == nil)
+        #expect(ImageUtilities.thumbnail(at: dir.appendingPathComponent("missing.png"), maxPixelSize: 200) == nil)
+        #expect(ImageUtilities.thumbnail(at: URL(string: "https://example.com/a.png")!, maxPixelSize: 200) == nil)
     }
 
     @Test("Exact resize creates requested pixel dimensions")

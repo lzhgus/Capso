@@ -13,6 +13,15 @@ extension Notification.Name {
 
 @MainActor
 final class MenuBarController: NSObject {
+    private static let statusBarIcon: NSImage? = {
+        guard let image = NSImage(named: "MenuBarIcon")?.copy() as? NSImage else {
+            return nil
+        }
+        image.size = NSSize(width: 18, height: 18)
+        image.isTemplate = true
+        return image
+    }()
+
     private var statusItem: NSStatusItem?
     /// The status item's menu. While both clicks show the menu it stays
     /// attached to the status item, exactly as before click actions existed.
@@ -31,6 +40,9 @@ final class MenuBarController: NSObject {
     private weak var selfTimerItem: NSMenuItem?
     private var lastSelfTimerDuration: Int?
     private var cachedShortcutRawValues: [String: String?] = [:]
+    private var shortcutDefaultsGeneration: UInt64 = 1
+    private var syncedMenuShortcutGenerations: [ObjectIdentifier: UInt64] = [:]
+    private nonisolated(unsafe) var shortcutDefaultsObserver: NSObjectProtocol?
 
     init(settings: AppSettings, captureCoordinator: CaptureCoordinator, recordingCoordinator: RecordingCoordinator, ocrCoordinator: OCRCoordinator, translationCoordinator: TranslationCoordinator, desktopIconsCover: DesktopIconsCover, onShowPreferences: @escaping () -> Void) {
         self.settings = settings
@@ -54,10 +66,28 @@ final class MenuBarController: NSObject {
             name: .menuBarClickActionsChanged,
             object: nil
         )
+        shortcutDefaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: UserDefaults.standard,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.shortcutDefaultsGeneration &+= 1
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.shortcutDefaultsGeneration &+= 1
+                }
+            }
+        }
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        if let shortcutDefaultsObserver {
+            NotificationCenter.default.removeObserver(shortcutDefaultsObserver)
+        }
     }
 
     @objc private func handleVisibilityChange() {
@@ -74,18 +104,20 @@ final class MenuBarController: NSObject {
             NSStatusBar.system.removeStatusItem(item)
             statusItem = nil
             menu = nil
+            syncedMenuShortcutGenerations.removeAll(keepingCapacity: true)
+            cachedShortcutRawValues.removeAll(keepingCapacity: true)
         }
     }
 
     private func setupStatusItem() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        if let button = statusItem?.button {
-            button.image = NSImage(named: "MenuBarIcon")
-            button.image?.size = NSSize(width: 18, height: 18)
-            button.image?.isTemplate = true
+        PerformanceSignpost.withInterval(.coldStart, name: "MenuBar.SetupStatusItem") {
+            statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            if let button = statusItem?.button {
+                button.image = Self.statusBarIcon
+            }
+            menu = buildMenu()
+            applyClickHandling()
         }
-        menu = buildMenu()
-        applyClickHandling()
     }
 
     /// Keeps the menu attached to the status item while both clicks show it,
@@ -174,50 +206,49 @@ final class MenuBarController: NSObject {
     }
 
     func buildMenu() -> NSMenu {
+        // Shortcut key equivalents and dynamic Self-Timer attributed titles are
+        // populated lazily in `menuWillOpen(_:)` (wired on the root menu and each
+        // submenu), avoiding 12 eager UserDefaults + JSON + Carbon keyboard-layout
+        // lookups during cold launch.
         let menu = NSMenu()
         menu.delegate = self
+        syncedMenuShortcutGenerations.removeValue(forKey: ObjectIdentifier(menu))
 
         let captureAllInOne = menuItem(String(localized: "Smart Screenshot"), action: #selector(captureAllInOne))
-        captureAllInOne.setShortcut(for: .captureAllInOne)
         menu.addItem(captureAllInOne)
 
         let recordArea = menuItem(String(localized: "Smart Recording"), action: #selector(recordArea))
-        recordArea.setShortcut(for: .recordScreen)
         menu.addItem(recordArea)
 
         let moreItem = NSMenuItem(title: String(localized: "More Capture Tools"), action: nil, keyEquivalent: "")
         let more = NSMenu()
         more.delegate = self
+        syncedMenuShortcutGenerations.removeValue(forKey: ObjectIdentifier(more))
         moreItem.submenu = more
         menu.addItem(moreItem)
 
         let captureText = menuItem(String(localized: "Capture Text (OCR)"), action: #selector(captureText))
-        captureText.setShortcut(for: .captureText)
         more.addItem(captureText)
 
         let captureAndTranslate = menuItem(String(localized: "Capture & Translate"), action: #selector(self.captureAndTranslate))
-        captureAndTranslate.setShortcut(for: .captureAndTranslate)
         more.addItem(captureAndTranslate)
 
         let translateSelectedText = menuItem(String(localized: "Translate Selected Text"), action: #selector(self.translateSelectedText))
-        translateSelectedText.setShortcut(for: .translateSelectedText)
         more.addItem(translateSelectedText)
 
         let translateTypedText = menuItem(String(localized: "Translate Typed Text"), action: #selector(self.translateTypedText))
-        translateTypedText.setShortcut(for: .translateTypedText)
         more.addItem(translateTypedText)
 
         more.addItem(.separator())
 
         let captureScrolling = menuItem(String(localized: "Scrolling Capture"), action: #selector(captureScrolling))
-        captureScrolling.setShortcut(for: .captureScrolling)
         more.addItem(captureScrolling)
 
         let subtitles = NSMenuItem(title: String(localized: "Subtitle Capture"), action: nil, keyEquivalent: "")
         let sources = NSMenu()
         sources.delegate = self
+        syncedMenuShortcutGenerations.removeValue(forKey: ObjectIdentifier(sources))
         let area = menuItem(String(localized: "Select Video Area…"), action: #selector(captureSubtitles))
-        area.setShortcut(for: .captureSubtitles)
         sources.addItem(area)
         sources.addItem(menuItem(String(localized: "Open Video…"), action: #selector(openSubtitleVideo)))
         subtitles.submenu = sources
@@ -229,18 +260,15 @@ final class MenuBarController: NSObject {
         menu.addItem(.separator())
 
         let pinFromClipboard = menuItem(String(localized: "Pin from Clipboard"), action: #selector(pinFromClipboard))
-        pinFromClipboard.setShortcut(for: .pinFromClipboard)
         pinFromClipboard.toolTip = String(localized: "Float copied images, text, colors, or files above other windows")
         menu.addItem(pinFromClipboard)
         let togglePins = menuItem(String(localized: "Hide All Pins"), action: #selector(togglePins))
-        togglePins.setShortcut(for: .togglePins)
         menu.addItem(togglePins)
         menu.addItem(menuItem(String(localized: "Save All Screenshots in Quick Access"), action: #selector(saveAllQuickAccess)))
         menu.addItem(menuItem(String(localized: "Close All Screenshot Previews"), action: #selector(closeAllQuickAccess)))
         menu.addItem(menuItem(String(localized: "Reopen Last Closed Screenshot"), action: #selector(reopenQuickAccess)))
 
         let editClipboardImage = menuItem(String(localized: "Edit Clipboard Image"), action: #selector(editClipboardImage))
-        editClipboardImage.setShortcut(for: .editClipboardImage)
         editClipboardImage.toolTip = String(localized: "Open the image currently copied to the clipboard in Annotate")
         menu.addItem(editClipboardImage)
 
@@ -323,14 +351,12 @@ final class MenuBarController: NSObject {
 
     /// Self-Timer menu row. Title is "Self-Timer" with the saved duration
     /// rendered in tertiary color as a trailing tag (e.g. "Self-Timer  5s").
-    /// Refreshed in `menuWillOpen` so the tag stays in sync with Preferences.
+    /// Styled lazily in `menuWillOpen` so cold launch avoids font/attributed-string work.
     private func selfTimerMenuItem() -> NSMenuItem {
-        let item = NSMenuItem(title: "", action: #selector(captureSelfTimer), keyEquivalent: "")
+        let item = NSMenuItem(title: String(localized: "Self-Timer"), action: #selector(captureSelfTimer), keyEquivalent: "")
         item.target = self
         selfTimerItem = item
         lastSelfTimerDuration = nil
-        refreshSelfTimerTitle(item)
-        item.setShortcut(for: .selfTimerCapture)
         return item
     }
 
@@ -468,6 +494,9 @@ final class MenuBarController: NSObject {
 
 extension MenuBarController: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
+        let menuID = ObjectIdentifier(menu)
+        let shouldSyncShortcuts = syncedMenuShortcutGenerations[menuID] != shortcutDefaultsGeneration
+
         // Refresh shortcut display only when stored shortcuts changed, and update
         // dynamic state in O(items in this menu) without recursive submenu traversal.
         for item in menu.items {
@@ -478,27 +507,32 @@ extension MenuBarController: NSMenuDelegate {
                     ? String(localized: "Show All Pins")
                     : String(localized: "Hide All Pins")
                 item.isHidden = !captureCoordinator.hasPins
-                syncShortcutIfChanged(for: .togglePins, on: item)
+                if shouldSyncShortcuts { syncShortcutIfChanged(for: .togglePins, on: item) }
             case #selector(saveAllQuickAccess), #selector(closeAllQuickAccess):
                 item.isHidden = !captureCoordinator.hasQuickAccess
             case #selector(reopenQuickAccess): item.isHidden = !captureCoordinator.canReopenQuickAccess
-            case #selector(captureAllInOne): syncShortcutIfChanged(for: .captureAllInOne, on: item)
-            case #selector(pinFromClipboard): syncShortcutIfChanged(for: .pinFromClipboard, on: item)
-            case #selector(editClipboardImage): syncShortcutIfChanged(for: .editClipboardImage, on: item)
-            case #selector(captureText): syncShortcutIfChanged(for: .captureText, on: item)
-            case #selector(captureAndTranslate): syncShortcutIfChanged(for: .captureAndTranslate, on: item)
-            case #selector(translateSelectedText): syncShortcutIfChanged(for: .translateSelectedText, on: item)
-            case #selector(translateTypedText): syncShortcutIfChanged(for: .translateTypedText, on: item)
-            case #selector(recordArea): syncShortcutIfChanged(for: .recordScreen, on: item)
-            case #selector(captureSubtitles): syncShortcutIfChanged(for: .captureSubtitles, on: item)
-            case #selector(captureScrolling): syncShortcutIfChanged(for: .captureScrolling, on: item)
+            case #selector(captureAllInOne): if shouldSyncShortcuts { syncShortcutIfChanged(for: .captureAllInOne, on: item) }
+            case #selector(pinFromClipboard): if shouldSyncShortcuts { syncShortcutIfChanged(for: .pinFromClipboard, on: item) }
+            case #selector(editClipboardImage): if shouldSyncShortcuts { syncShortcutIfChanged(for: .editClipboardImage, on: item) }
+            case #selector(captureText): if shouldSyncShortcuts { syncShortcutIfChanged(for: .captureText, on: item) }
+            case #selector(captureAndTranslate): if shouldSyncShortcuts { syncShortcutIfChanged(for: .captureAndTranslate, on: item) }
+            case #selector(translateSelectedText): if shouldSyncShortcuts { syncShortcutIfChanged(for: .translateSelectedText, on: item) }
+            case #selector(translateTypedText): if shouldSyncShortcuts { syncShortcutIfChanged(for: .translateTypedText, on: item) }
+            case #selector(recordArea): if shouldSyncShortcuts { syncShortcutIfChanged(for: .recordScreen, on: item) }
+            case #selector(captureSubtitles): if shouldSyncShortcuts { syncShortcutIfChanged(for: .captureSubtitles, on: item) }
+            case #selector(captureScrolling): if shouldSyncShortcuts { syncShortcutIfChanged(for: .captureScrolling, on: item) }
             case #selector(captureSelfTimer):
-                syncShortcutIfChanged(for: .selfTimerCapture, on: item)
+                if shouldSyncShortcuts { syncShortcutIfChanged(for: .selfTimerCapture, on: item) }
                 refreshSelfTimerTitle(item)
             default: break
             }
         }
-        refreshCameraPiPMenuItems()
+        if shouldSyncShortcuts {
+            syncedMenuShortcutGenerations[menuID] = shortcutDefaultsGeneration
+        }
+        if menu === self.menu {
+            refreshCameraPiPMenuItems()
+        }
     }
 }
 

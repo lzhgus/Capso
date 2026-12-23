@@ -81,6 +81,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        let launchInterval = PerformanceSignpost.beginInterval(.coldStart, name: "Launch")
+        defer { PerformanceSignpost.endInterval(.coldStart, name: "Launch", launchInterval) }
+
         Self.shared = self
         NSAppleEventManager.shared().setEventHandler(
             self, andSelector: #selector(handleReopen(_:withReplyEvent:)),
@@ -88,48 +91,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         DiagnosticLogger.installUncaughtExceptionHandler()
 
-        // Show tooltips faster (default is ~2s, reduce to 0.3s)
-        UserDefaults.standard.set(300, forKey: "NSInitialToolTipDelay")
-
-        CaptureShortcuts.installIfNeeded(defaults: .standard, storedNames: KeyboardShortcuts.storedNames) {
-            KeyboardShortcuts.setShortcut($1, for: $0)
+        // Show tooltips faster (default is ~2s, reduce to 0.3s) without forcing a
+        // redundant CFPreferences write + didChangeNotification broadcast on every launch.
+        if UserDefaults.standard.object(forKey: "NSInitialToolTipDelay") as? Int != 300 {
+            UserDefaults.standard.set(300, forKey: "NSInitialToolTipDelay")
         }
-        captureCoordinator = CaptureCoordinator(settings: settings, networkPolicy: networkPolicy)
-        recordingCoordinator = RecordingCoordinator(settings: settings, previewStack: captureCoordinator?.previewStack)
-        ocrCoordinator = OCRCoordinator(settings: settings)
-        translationCoordinator = TranslationCoordinator(settings: settings, networkPolicy: networkPolicy)
-        captureCoordinator!.ocrCoordinator = ocrCoordinator
-        captureCoordinator!.translationCoordinator = translationCoordinator
-        captureCoordinator!.recordingCoordinator = recordingCoordinator
-        recordingCoordinator!.desktopIconsCover = desktopIconsCover
-        recordingCoordinator!.recoverInterruptedRecording()
-        dockPresenceController = DockPresenceController()
+
+        // Guard before evaluating `KeyboardShortcuts.storedNames`, which otherwise scans
+        // the entire `UserDefaults.standard.dictionaryRepresentation()` on every cold start.
+        PerformanceSignpost.withInterval(.coldStart, name: "Launch.ShortcutsSetup") {
+            if !UserDefaults.standard.bool(forKey: "didConfigureSmartCaptureShortcuts") {
+                CaptureShortcuts.installIfNeeded(defaults: .standard, storedNames: KeyboardShortcuts.storedNames) {
+                    KeyboardShortcuts.setShortcut($1, for: $0)
+                }
+            }
+        }
+
+        PerformanceSignpost.withInterval(.coldStart, name: "Launch.Coordinators") {
+            captureCoordinator = CaptureCoordinator(settings: settings, networkPolicy: networkPolicy)
+            recordingCoordinator = RecordingCoordinator(settings: settings, previewStack: captureCoordinator?.previewStack)
+            ocrCoordinator = OCRCoordinator(settings: settings)
+            translationCoordinator = TranslationCoordinator(settings: settings, networkPolicy: networkPolicy)
+            captureCoordinator!.ocrCoordinator = ocrCoordinator
+            captureCoordinator!.translationCoordinator = translationCoordinator
+            captureCoordinator!.recordingCoordinator = recordingCoordinator
+            recordingCoordinator!.desktopIconsCover = desktopIconsCover
+            recordingCoordinator!.recoverInterruptedRecording()
+            dockPresenceController = DockPresenceController()
+        }
+
         if settings.diagnosticLoggingEnabled {
             DiagnosticLogger.append(
                 "App launched version=\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown") build=\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown")",
                 category: "App"
             )
         }
-        menuBarController = MenuBarController(
-            settings: settings,
-            captureCoordinator: captureCoordinator!,
-            recordingCoordinator: recordingCoordinator!,
-            ocrCoordinator: ocrCoordinator!,
-            translationCoordinator: translationCoordinator!,
-            desktopIconsCover: desktopIconsCover,
-            onShowPreferences: { [weak self] in self?.showPreferences() }
-        )
-        registerGlobalShortcuts()
-        refreshShareCoordinator()
-        performPendingAutomationURLAction()
-        performPendingImageFileOpen()
-        performPendingVideoFileOpen()
-        performPendingProjectFileOpen()
+
+        PerformanceSignpost.withInterval(.coldStart, name: "Launch.MenuBar") {
+            menuBarController = MenuBarController(
+                settings: settings,
+                captureCoordinator: captureCoordinator!,
+                recordingCoordinator: recordingCoordinator!,
+                ocrCoordinator: ocrCoordinator!,
+                translationCoordinator: translationCoordinator!,
+                desktopIconsCover: desktopIconsCover,
+                onShowPreferences: { [weak self] in self?.showPreferences() }
+            )
+        }
+
+        PerformanceSignpost.withInterval(.coldStart, name: "Launch.GlobalShortcuts") {
+            registerGlobalShortcuts()
+        }
+
+        PerformanceSignpost.withInterval(.coldStart, name: "Launch.ShareCoordinator") {
+            refreshShareCoordinator()
+        }
+
+        PerformanceSignpost.withInterval(.coldStart, name: "Launch.PendingOpens") {
+            performPendingAutomationURLAction()
+            performPendingImageFileOpen()
+            performPendingVideoFileOpen()
+            performPendingProjectFileOpen()
+        }
 
         // Start Sparkle after menu bar & shortcuts are live so update subsystem
         // setup stays off the launch critical path while retaining auto-updates.
         DispatchQueue.main.async { [weak self] in
-            self?.updateManager.startUpdaterIfNeeded()
+            PerformanceSignpost.withInterval(.coldStart, name: "Launch.DeferredSparkle") {
+                self?.updateManager.startUpdaterIfNeeded()
+            }
         }
 
         NotificationCenter.default.addObserver(
@@ -158,13 +188,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // PermissionSettingsView refreshes live when opened.
         Task(priority: .utility) { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
-            await self?.permissionManager.checkScreenRecordingPermission()
+            await PerformanceSignpost.withAsyncInterval(.coldStart, name: "Launch.DeferredPermissions") {
+                await self?.permissionManager.checkScreenRecordingPermission()
+            }
         }
         // Load Vision's OCR models off the critical path so the first
         // "Capture Text" of a session doesn't stall on one-time model setup.
         if !OCRProcessFallback.shouldSkipPrewarm {
             Task.detached(priority: .utility) {
-                await TextRecognizer.prewarm()
+                await PerformanceSignpost.withAsyncInterval(.coldStart, name: "Launch.DeferredOCRPrewarm") {
+                    await TextRecognizer.prewarm()
+                }
             }
         }
     }
@@ -586,7 +620,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func makeShareConfigSnapshot(settings: AppSettings) -> ShareConfigSnapshot? {
         guard !networkPolicy.isOffline else { return nil }
         guard
-            settings.isCloudShareConfigured,
             let providerRaw = settings.cloudShareProvider,
             let provider = ShareProvider(rawValue: providerRaw),
             let urlPrefix = settings.cloudShareURLPrefix,
@@ -596,11 +629,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         var fields: [String: String] = [:]
-        if let accountID = settings.cloudShareAccountID {
+        switch providerRaw {
+        case "r2":
+            guard let accountID = settings.cloudShareAccountID else { return nil }
             fields["accountID"] = accountID
-        }
-        if let region = settings.cloudShareRegion {
+            if let region = settings.cloudShareRegion {
+                fields["region"] = region
+            }
+        case "s3", "tencentCOS", "aliyunOSS":
+            guard let region = settings.cloudShareRegion else { return nil }
             fields["region"] = region
+            if let accountID = settings.cloudShareAccountID {
+                fields["accountID"] = accountID
+            }
+        default:
+            return nil
         }
         if let endpoint = settings.cloudShareEndpoint {
             fields["endpoint"] = endpoint
