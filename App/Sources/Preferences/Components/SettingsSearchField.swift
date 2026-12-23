@@ -6,8 +6,8 @@ private final class SearchTextField: NSTextField {
     // Recorder monitors must get the first chance to consume the keystroke.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard let window, window.isKeyWindow, event.window === window,
-              event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-              event.charactersIgnoringModifiers?.lowercased() == "k" else {
+              event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+              event.characters?.lowercased() == "k" else {
             return super.performKeyEquivalent(with: event)
         }
         guard currentEditor() != nil || window.makeFirstResponder(self) else { return false }
@@ -27,8 +27,8 @@ private final class SearchTextField: NSTextField {
     }
 
     override func textDidEndEditing(_ notification: Notification) {
-        onFocusChange?(false)
         super.textDidEndEditing(notification)
+        onFocusChange?(currentEditor() != nil)
     }
 }
 
@@ -49,8 +49,9 @@ struct SettingsSearchField: NSViewRepresentable {
         field.onFocusChange = { [coordinator = context.coordinator] in
             coordinator.parent.isFocused = $0
         }
-        field.placeholderString = String(localized: "Search")
-        field.setAccessibilityLabel(String(localized: "Search"))
+        let placeholder = String(localized: "Search Settings…")
+        field.placeholderString = placeholder
+        field.setAccessibilityLabel(placeholder)
         field.isBordered = false
         field.drawsBackground = false
         field.usesSingleLineMode = true

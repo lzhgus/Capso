@@ -21,6 +21,12 @@ final class SettingsSearchTests: XCTestCase {
         }
     }
 
+    func testScrollingCaptureAliasesInEnglish() {
+        for query in ["滚动", "滚动截图", "长截图", "长图", "gundong", "scroll", "long screenshot", "full page"] {
+            XCTAssertEqual(labels(query).first, "Scrolling Capture", query)
+        }
+    }
+
     func testTermsCanSpanFieldsAndIgnoreDiacritics() {
         XCTAssertEqual(labels("  sCrÓll\nCUSTOMIZABLE "), ["Scrolling Capture"])
         XCTAssertEqual(labels("startup general log in"), ["Launch at Login"])
@@ -73,11 +79,11 @@ final class SettingsSearchTests: XCTestCase {
         window.contentView?.addSubview(recorder)
         window.contentView?.layoutSubtreeIfNeeded()
 
-        func key(_ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+        func key(_ flags: NSEvent.ModifierFlags, ignoringModifiers: String = "k") throws -> NSEvent {
             try XCTUnwrap(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, characters: "k",
-                charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40
+                windowNumber: window.windowNumber, context: nil, characters: flags.contains(.capsLock) ? "K" : "k",
+                charactersIgnoringModifiers: ignoringModifiers, isARepeat: false, keyCode: 40
             ))
         }
 
@@ -87,11 +93,16 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertFalse(window.performKeyEquivalent(with: try key([])))
         XCTAssertFalse(window.performKeyEquivalent(with: try key([.shift, .command])))
         XCTAssertFalse(focused)
-        XCTAssertTrue(window.performKeyEquivalent(with: try key(.command)))
+        for event in try [key(.command, ignoringModifiers: "л"), key([.command, .capsLock]), key(.command)] {
+            XCTAssertTrue(window.makeFirstResponder(other))
+            XCTAssertFalse(focused)
+            XCTAssertTrue(window.performKeyEquivalent(with: event))
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+            XCTAssertTrue(focused)
+            XCTAssertEqual(editor.string, "scroll")
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 6))
+        }
         let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
-        XCTAssertTrue(focused)
-        XCTAssertEqual(editor.string, "scroll")
-        XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 6))
         editor.setSelectedRange(NSRange(location: 2, length: 0))
         XCTAssertTrue(window.performKeyEquivalent(with: try key(.command)))
         XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 6))
@@ -100,6 +111,35 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertFalse(focused)
         NSApp.sendEvent(try key(.command))
         XCTAssertEqual(recorder.shortcut, KeyboardShortcuts.Shortcut(.k, modifiers: .command))
+        XCTAssertFalse(focused)
+    }
+
+    @MainActor
+    func testEmptyReturnKeepsFocusUntilEditingActuallyEnds() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 180, height: 30),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var focused = false
+        let host = NSHostingView(rootView: SettingsSearchField(
+            query: "", isFocused: Binding(get: { focused }, set: { focused = $0 }),
+            search: { _ in }, move: { _ in }, submit: { XCTFail("Empty query submitted") }
+        ))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func searchField(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField { return field }
+            return view.subviews.compactMap { searchField(in: $0) }.first
+        }
+        let field = try XCTUnwrap(searchField(in: host))
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        XCTAssertTrue(focused)
+        editor.insertNewline(nil)
+        XCTAssertNotNil(field.currentEditor())
+        XCTAssertTrue(focused)
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        XCTAssertNil(field.currentEditor())
         XCTAssertFalse(focused)
     }
 

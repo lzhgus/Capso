@@ -116,11 +116,7 @@ struct PreferencesView: View {
             } submit: {
                 if results.indices.contains(selection) { open(results[selection]) }
             }
-            if query.isEmpty {
-                Text(verbatim: "⌘K")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            } else {
+            if !query.isEmpty {
                 Button {
                     search("")
                 } label: {
