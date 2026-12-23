@@ -1,5 +1,5 @@
 <p align="right">
-  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a>
+  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a>
 </p>
 
 # Capso
@@ -65,7 +65,7 @@ Or [build from source](#build-from-source).
 
 ## Why Open Source?
 
-Every macOS screenshot tool worth using costs money — CleanShot X is $29, Cap is $58. They're excellent apps, but a core productivity feature shouldn't be locked behind a paywall.
+Every macOS screenshot tool worth using costs money — CleanShot X is $29, Cap (cap.so) is $58. They're excellent apps, but a core productivity feature shouldn't be locked behind a paywall.
 
 Capso is our answer: a **fully native, feature-complete alternative** that's free forever, built in the open, and architected so the underlying pieces (CaptureKit, AnnotationKit, OCRKit…) are reusable SPM packages you can drop into your own app.
 
@@ -162,11 +162,10 @@ Choose a format, size and frame rate after selecting the target. The toolbar sho
 - **Multi-Aspect Canvas & Backgrounds** — `Auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16` with 6 curated gradients, Liquid Glass, soft shadows, and single-pass export
 
 ### Cloud Sharing (Optional)
-- **Bring-your-own storage** — point Capso at your own Cloudflare R2 bucket; we never run a hosted service
-- **One-click upload** — After configuring Cloud Share, choose **More → Share to Cloud** in Smart Screenshot or click the cloud icon in Quick Access.
-- **Setup wizard** in Preferences → Cloud Share — 5-minute guided R2 configuration, with Test Connection and Reset
+- **Bring-your-own storage** — point Capso at your own Cloudflare R2, AWS S3, Tencent Cloud COS, or Alibaba Cloud OSS bucket; we never run a hosted service
+- **One-click upload** — after configuring Cloud Share, choose **More → Share to Cloud** in Smart Screenshot, click the cloud icon in Quick Access, or press **⌘U** in the annotation editor or inline annotation bar to share the marked-up image
+- **Setup wizard** in Preferences → Cloud Share — 5-minute guided configuration, with Test Connection and Reset
 - **Zero project cost** — your captures, your storage, your bill (R2 has 10 GB free + zero egress fees)
-- Future provider support: Backblaze B2, AWS S3, generic S3-compatible — coming in a future release
 
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="All-in-One Capture HUD" width="720"><br>
@@ -225,7 +224,7 @@ Choose a format, size and frame rate after selecting the target. The toolbar sho
 
 ## Comparison
 
-| | CleanShot X | Shottr | Cap | **Capso** |
+| | CleanShot X | Shottr | [Cap (cap.so)](https://cap.so) | **Capso** |
 |---|---|---|---|---|
 | Screenshots & Scrolling | Full | Full | Basic | **Full** |
 | All-in-One HUD & 13×13 Magnifier | Yes | Magnifier only | No | **Yes** |
@@ -238,6 +237,8 @@ Choose a format, size and frame rate after selecting the target. The toolbar sho
 | Native Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6 + Metal)** |
 | Open Source | No | No | Partial | **Yes (MIT)** |
 | Price | $29 | $8 | $58 | **Free** |
+
+Capso is an independent project and is not affiliated with [Cap (cap.so)](https://cap.so).
 
 ---
 
@@ -318,7 +319,7 @@ The package split means you can embed, for example, `CaptureKit` or `AnnotationK
 - Ruler and image overlay annotation tools
 - Emoji support and custom fonts in text annotations
 - Raycast / Apple Shortcuts integration
-- Additional S3-compatible cloud share providers (Backblaze B2, AWS S3)
+- Additional S3-compatible cloud share providers (e.g. Backblaze B2)
 
 See [open issues](https://github.com/lzhgus/Capso/issues) for current priorities and [GitHub Releases](https://github.com/lzhgus/Capso/releases) for version history. Contributions welcome!
 

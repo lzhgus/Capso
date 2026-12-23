@@ -10,6 +10,8 @@ final class CapturePreviewPage {
     var count = 1
     var select: ((Int) -> Void)?
     var isVisible = true
+    var isCollapsed = false
+    var onExpand: (() -> Void)?
 }
 
 /// One chronological stack per display. Both capture modes participate in
@@ -35,6 +37,8 @@ final class CaptureResultStack {
     private var captureDepth = 0
     private var pageIndices: [CGDirectDisplayID: Int] = [:]
     private var deferred: [(panel: CaptureResultPanel, sourceFrame: NSRect?)] = []
+    /// The cards were swiped down out of the way.
+    private(set) var isCollapsed = false
 
     init(settings: AppSettings, pointerLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation }) {
         self.settings = settings
@@ -51,6 +55,10 @@ final class CaptureResultStack {
     }
 
     func present(_ panel: CaptureResultPanel, from sourceFrame: NSRect? = nil) {
+        panel.onCollapseRequested = { [weak self] collapsed in
+            self?.setCollapsed(collapsed)
+        }
+        isCollapsed = false
         panels.append(panel)
         reposition(adding: panel)
         if captureDepth > 0 {
@@ -62,13 +70,23 @@ final class CaptureResultStack {
         refreshTracking()
     }
 
+    func setCollapsed(_ collapsed: Bool) {
+        guard isCollapsed != collapsed else { return }
+        isCollapsed = collapsed
+        reposition()
+    }
+
     @discardableResult
     func remove(_ panel: CaptureResultPanel) -> Bool {
         guard let index = panels.firstIndex(where: { $0 === panel }) else { return false }
         panels.remove(at: index)
         panel.page.select = nil
+        panel.onCollapseRequested = nil
         deferred.removeAll { $0.panel === panel }
-        if panels.isEmpty { stopTracking() }
+        if panels.isEmpty {
+            isCollapsed = false
+            stopTracking()
+        }
         reposition()
         return true
     }
@@ -128,7 +146,18 @@ final class CaptureResultStack {
                     self?.pageIndices[id] = selected
                     self?.reposition()
                 }
-                if panel.targetScreen !== screen {
+                if isCollapsed {
+                    if panel.targetScreen !== screen {
+                        panel.moveToDisplay(screen, index: index, count: range.count)
+                    }
+                    panel.collapse(to: CaptureResultPanel.integralOriginFrame(QuickAccessStackGeometry.collapsedFrame(
+                        position: settings.quickAccessPosition,
+                        screenFrame: screen.frame,
+                        visibleFrame: screen.visibleFrame,
+                        windowSize: panel.cardSize.panelSize,
+                        peekHeight: CaptureResultPanel.collapsedPeekHeight
+                    )))
+                } else if panel.targetScreen !== screen {
                     panel.moveToDisplay(screen, index: index, count: range.count)
                 } else {
                     panel.repositionForStack(index: index, count: range.count, animated: panel !== newPanel && panel.isVisible)

@@ -1,5 +1,5 @@
 <p align="right">
-  <a href="README.md">English</a> | <strong>简体中文</strong> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a>
+  <a href="README.md">English</a> | <strong>简体中文</strong> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a>
 </p>
 
 # Capso
@@ -65,7 +65,7 @@ brew install --cask capso
 
 ## 为什么要做这个？
 
-市面上好用的 macOS 截图工具都需要付费，CleanShot X 卖 $29，Cap 要 $58。它们确实做得很好，但我们觉得截图录屏这样的基础功能，不应该被付费墙挡住。
+市面上好用的 macOS 截图工具都需要付费，CleanShot X 卖 $29，Cap (cap.so) 要 $58。它们确实做得很好，但我们觉得截图录屏这样的基础功能，不应该被付费墙挡住。
 
 所以我们做了 Capso：一个功能完整的免费替代品，完全开源。底层的 CaptureKit、AnnotationKit、OCRKit 等模块都是独立的 SPM 包，你完全可以拿去用在自己的项目里。
 
@@ -164,11 +164,10 @@ Capso 是我们送给 macOS 社区的礼物。也希望它能成为一个现代 
 - **多画幅画布与背景**：支持 `Auto`、`16:9`、`4:3`、`1:1`、`4:5`、`9:16`，内置 6 套精选渐变、Liquid Glass、柔和投影与单遍快速导出
 
 ### 云端分享（可选）
-- **自带存储** — 让 Capso 上传到你自己的 Cloudflare R2 桶，我们从不运营托管服务
-- **一键上传** — 配置云端分享后，在智能截图中选择 **更多 → 上传到云端**，或点击 Quick Access 中的云图标。
-- **设置向导** —— 偏好设置 → 云端分享，约 5 分钟完成 R2 配置，自带"测试连接"和"重置配置"
+- **自带存储** — 让 Capso 上传到你自己的 Cloudflare R2、AWS S3、腾讯云 COS 或阿里云 OSS 存储桶，我们从不运营托管服务
+- **一键上传** — 配置云端分享后，在智能截图中选择 **更多 → 上传到云端**、点击 Quick Access 中的云图标，或在标注编辑器与截图内联标注栏按 **⌘U** 上传标注后的图片
+- **设置向导** —— 偏好设置 → 云端分享，约 5 分钟完成配置，自带"测试连接"和"重置配置"
 - **零项目成本** — 文件归你，存储归你，账单归你（R2 提供 10 GB 免费额度 + 零出口流量费）
-- 即将支持：Backblaze B2、AWS S3、通用 S3 兼容存储
 
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="All-in-One 全能截图 HUD" width="720"><br>
@@ -227,7 +226,7 @@ Capso 是我们送给 macOS 社区的礼物。也希望它能成为一个现代 
 
 ## 功能对比
 
-| | CleanShot X | Shottr | Cap | **Capso** |
+| | CleanShot X | Shottr | [Cap (cap.so)](https://cap.so) | **Capso** |
 |---|---|---|---|---|
 | 截图与滚动长图 | 完整 | 完整 | 基础 | **完整** |
 | All-in-One HUD 与 13×13 放大镜 | 有 | 仅放大镜 | 无 | **完整** |
@@ -240,6 +239,8 @@ Capso 是我们送给 macOS 社区的礼物。也希望它能成为一个现代 
 | 原生 Swift | 是 | 是 | 否（Tauri） | **是（Swift 6 + Metal）** |
 | 开源 | 否 | 否 | 部分 | **是（MIT）** |
 | 价格 | $29 | $8 | $58 | **免费** |
+
+Capso 是独立项目，与 [Cap (cap.so)](https://cap.so) 没有任何关联。
 
 ---
 
@@ -320,7 +321,7 @@ swift test --package-path Packages/AnnotationKit
 - 标尺、图片叠加等更多标注工具
 - 文字标注支持 Emoji 和自定义字体
 - Raycast / Apple 快捷指令集成
-- 更多 S3 兼容云存储支持（Backblaze B2、AWS S3）
+- 更多 S3 兼容云存储支持（如 Backblaze B2）
 
 查看 [Issues](https://github.com/lzhgus/Capso/issues) 了解当前进展，查看 [GitHub Releases](https://github.com/lzhgus/Capso/releases) 了解版本历史。非常欢迎 PR 和建议！
 

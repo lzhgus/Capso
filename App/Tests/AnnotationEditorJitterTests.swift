@@ -175,6 +175,8 @@ final class AnnotationEditorJitterTests: XCTestCase {
                 onSave: {},
                 onCopy: {},
                 onPin: {},
+                isUploading: false,
+                onUpload: {},
                 dragThumbnail: dummyImage,
                 onDragStarted: { _ in },
                 onDragEnded: { _, _ in },
