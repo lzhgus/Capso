@@ -411,6 +411,65 @@ final class OCRSessionTests: XCTestCase {
         XCTAssertTrue(context.copies.isEmpty)
     }
 
+    func testMovingTheSelectionDuringOCRKeepsTheSourceOnlyForTheToolbarSave() async throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        let capture = CaptureCoordinator(settings: context.settings)
+        capture.ocrCoordinator = context.coordinator
+        defer { capture.dismissAllInOneForTesting() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        context.settings.setExportLocation(folder)
+        context.settings.screenshotMonthlyFolders = false
+        context.settings.screenshotFilenameTemplate = "Capture{source}"
+        let source = CaptureCoordinator.SourceApplication(name: "Atlas", bundleIdentifier: "test.ocr.atlas")
+        let selection = CGRect(x: 50, y: 100, width: 400, height: 250)
+        let toolbar = try XCTUnwrap(capture.showAllInOneToolbarForTesting(
+            selectionRect: selection, screen: context.screen, frozenImage: context.image, sourceApplication: source
+        ))
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let session = try XCTUnwrap(overlay.session)
+        let gate = PausedAnnotation()
+        defer { gate.resume.signal() }
+        session.document.addObject(gate)
+        toolbar.onOCR?(selection)
+        try await waitUntil { gate.started.withLock { $0 } }
+        overlay.update(sourceImage: context.image, selectionRect: selection.offsetBy(dx: 10, dy: 0))
+        gate.resume.signal()
+        try await waitUntil { !session.isExporting }
+
+        XCTAssertNil(context.coordinator.window)
+        XCTAssertNotEqual(capture.takeCaptureMetadataSnapshot().sourceApplication, source)
+        try XCTUnwrap(session.actions).onSave()
+        func savedFiles() -> [URL] {
+            (try? FileManager.default.contentsOfDirectory(
+                at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+            )) ?? []
+        }
+        try await waitUntil { !savedFiles().isEmpty }
+        XCTAssertEqual(savedFiles().map { $0.deletingPathExtension().lastPathComponent }, ["Capture - Atlas"])
+        XCTAssertTrue(context.copies.isEmpty)
+    }
+
+    func testUnavailableOCRRendererDoesNotReturnTheToolbarSourceToOrdinaryCaptures() throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        let capture = CaptureCoordinator(settings: context.settings)
+        capture.ocrCoordinator = context.coordinator
+        defer { capture.dismissAllInOneForTesting() }
+        let selection = CGRect(x: 50, y: 100, width: 400, height: 250)
+        let source = CaptureCoordinator.SourceApplication(name: "Unavailable", bundleIdentifier: "test.ocr.nil")
+        let toolbar = try XCTUnwrap(capture.showAllInOneToolbarForTesting(
+            selectionRect: selection, screen: context.screen, frozenImage: context.image, sourceApplication: source
+        ))
+        try XCTUnwrap(toolbar.annotationOverlay).close()
+        toolbar.onOCR?(selection)
+        XCTAssertNil(context.coordinator.window)
+        XCTAssertTrue(capture.isCaptureSelectionActive)
+        XCTAssertNotEqual(capture.takeCaptureMetadataSnapshot().sourceApplication, source)
+    }
+
     func testDelayedToolbarImageCannotReplaceMoreRecentEdits() async throws {
         let context = try Context()
         defer { context.cleanUp() }
@@ -737,6 +796,29 @@ final class OCRSessionTests: XCTestCase {
             windowNumber: window.windowNumber, context: nil, characters: characters,
             charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
         ))
+    }
+
+    private final class PausedAnnotation: AnnotationObject {
+        let id = ObjectID()
+        let bounds = CGRect(x: 0, y: 0, width: 2, height: 2)
+        let started = Mutex(false)
+        let resume = DispatchSemaphore(value: 0)
+        var style: StrokeStyle {
+            get { StrokeStyle() }
+            set {}
+        }
+        func hitTest(point: CGPoint, threshold: CGFloat) -> Bool { false }
+        func move(by delta: CGSize) {}
+        func copy() -> any AnnotationObject { self }
+
+        func render(in context: CGContext) {
+            // Pause only the first detached export. Canvas drawing and the subsequent Save stay live.
+            guard !Thread.isMainThread, started.withLock({ first in
+                defer { first = true }
+                return !first
+            }) else { return }
+            _ = resume.wait(timeout: .now() + 5)
+        }
     }
 
     @MainActor

@@ -210,6 +210,10 @@ final class CaptureCoordinator {
         let action: PostCaptureAction
         let sourceApplication: SourceApplication?
         let automatedCaptureDeadline: Date?
+
+        func withAction(_ action: PostCaptureAction) -> Self {
+            Self(action: action, sourceApplication: sourceApplication, automatedCaptureDeadline: automatedCaptureDeadline)
+        }
     }
 
     /// Captures and resets capture-specific pending state synchronously before
@@ -1407,11 +1411,11 @@ final class CaptureCoordinator {
         settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
         if settings.quickScreenshot && !modifiers.contains(.command) {
             dismissSelectionOverlays()
-            if !handleFrozenAllInOneAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .clipboard) {
+            let metadata = takeCaptureMetadataSnapshot().withAction(.clipboard)
+            if !handleFrozenAllInOneAction(rect: rect, screen: screen, frozenImage: frozenImage, metadata: metadata) {
                 dismissFreezeWindows()
                 CATransaction.flush()
-                pendingAction = .clipboard
-                performAreaCapture(rect: rect, screen: screen)
+                performAreaCapture(rect: rect, screen: screen, metadataSnapshot: metadata)
             }
             return
         }
@@ -1436,6 +1440,9 @@ final class CaptureCoordinator {
         dismissAllInOneToolbar()
         isAllInOneActionInFlight = false
 
+        // A discarded OCR render leaves this toolbar open. Its source belongs to the
+        // selection, even if another screenshot finishes before the user chooses Save.
+        let metadata = takeCaptureMetadataSnapshot()
         let visiblePresets = settings.capturePresetsEnabled ? settings.visiblePresetChoices : [.freeform]
         let activePreset = settings.capturePresetsEnabled ? settings.capturePresetChoice : .freeform
         let toolbar = CaptureAllInOneToolbarWindow(
@@ -1460,7 +1467,7 @@ final class CaptureCoordinator {
                   !self.isAllInOneActionInFlight,
                   action != .share || self.shareCoordinator != nil else { return }
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.pendingAction = action == .share ? .share : .translate
+            let delivery = metadata.withAction(action == .share ? .share : .translate)
             if let image {
                 self.isAllInOneActionInFlight = true
                 self.allInOneToolbarWindow?.setInteractionEnabled(false)
@@ -1470,11 +1477,12 @@ final class CaptureCoordinator {
                     CaptureResult(
                         image: image, mode: .area, captureRect: topDown, displayID: screen.displayID
                     ),
+                    metadataSnapshot: delivery,
                     onDestinationPresented: dismissOutgoing
                 )
             } else {
                 self.dismissAllInOneSession()
-                self.performAreaCapture(rect: rect, screen: screen)
+                self.performAreaCapture(rect: rect, screen: screen, metadataSnapshot: delivery)
             }
         }
         toolbar.onWindow = { [weak self] in
@@ -1486,7 +1494,7 @@ final class CaptureCoordinator {
             guard let self, !self.isAllInOneActionInFlight else { return }
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             self.withAtomicWindowSwap {
-                self.startScrollingCapture(rect: rect, screen: screen)
+                self.startScrollingCapture(rect: rect, screen: screen, metadataSnapshot: metadata)
                 self.dismissAllInOneSession(flush: false)
             }
         }
@@ -1495,7 +1503,7 @@ final class CaptureCoordinator {
                 guard let self, !self.isAllInOneActionInFlight else { return }
                 self.dismissAllInOneSession()
                 self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-                self.startSubtitleCapture(rect: rect, screen: screen, frozenImage: frozenImage)
+                self.openSubtitles(.screen(rect, frozenImage, metadata.sourceApplication), on: screen)
             }
         }
         toolbar.onTimer = { [weak self] rect in
@@ -1505,29 +1513,33 @@ final class CaptureCoordinator {
                 self.runSelfTimerThenCapture(
                     rect: rect,
                     screen: screen,
-                    seconds: self.settings.selfTimerDurationSeconds
+                    seconds: self.settings.selfTimerDurationSeconds,
+                    metadataSnapshot: metadata
                 )
                 self.dismissAllInOneSession(flush: false)
             }
         }
+        func areaAction(_ action: PostCaptureAction) -> (CGRect) -> Void {
+            { [weak self, weak toolbar] rect in
+                guard let self, let toolbar, self.allInOneToolbarWindow === toolbar else { return }
+                self.performAllInOneAreaAction(
+                    rect: rect, screen: screen, frozenImage: frozenImage, metadata: metadata.withAction(action)
+                )
+            }
+        }
+        let captureForOCR = areaAction(.ocr)
         toolbar.onOCR = { [weak self, weak toolbar] rect in
             guard let self, let toolbar, self.allInOneToolbarWindow === toolbar,
                   !self.isAllInOneActionInFlight, toolbar.annotationOverlay?.session?.isExporting != true,
                   let ocr = self.ocrCoordinator else { return }
-            let source = self.pendingSourceApplication
-            self.pendingSourceApplication = nil
             guard let overlay = toolbar.annotationOverlay else {
-                self.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .ocr)
+                captureForOCR(rect)
                 return
             }
             let receive = ocr.beginImageOCR(anchorScreen: screen)
             overlay.renderImage(for: .ocr) { [weak self, weak toolbar] image in
                 guard let self, let toolbar, self.allInOneToolbarWindow === toolbar else { return }
-                guard let image else {
-                    self.pendingSourceApplication = source
-                    NSSound.beep()
-                    return
-                }
+                guard let image else { NSSound.beep(); return }
                 self.withAtomicWindowSwap {
                     receive(image)
                     self.dismissAllInOneSession(flush: false)
@@ -1542,54 +1554,40 @@ final class CaptureCoordinator {
                 recordingCoordinator.startRecordingFlow(withSelectedArea: rect, screen: screen)
             }
         }
-        toolbar.onAnnotate = { [weak self] rect in
-            self?.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .inlineAnnotate)
-        }
-        toolbar.onCopy = { [weak self] rect in
-            self?.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .clipboard)
-        }
+        toolbar.onAnnotate = areaAction(.inlineAnnotate)
+        toolbar.onCopy = areaAction(.clipboard)
         toolbar.onCopyRendered = { [weak self] image, rect in
             guard let self, !self.isAllInOneActionInFlight else { return }
             self.dismissAllInOneSession()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.pendingSourceApplication = nil
             self.copyRenderedImageAsync(image, pixelScale: ImagePixelScale.ofDisplay(screen.displayID))
         }
-        toolbar.onSave = { [weak self] rect in
-            self?.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .save)
-        }
+        toolbar.onSave = areaAction(.save)
         toolbar.onSaveRendered = { [weak self] image, rect in
             guard let self, !self.isAllInOneActionInFlight else { return }
             self.dismissAllInOneSession()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            let sourceApp = self.pendingSourceApplication
-            self.pendingSourceApplication = nil
             self.saveRenderedImageAsync(
                 image,
-                sourceAppName: sourceApp?.name,
+                sourceAppName: metadata.sourceApplication?.name,
                 pixelScale: ImagePixelScale.ofDisplay(screen.displayID)
             )
         }
-        toolbar.onPin = { [weak self] rect in
-            self?.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .pin)
-        }
+        toolbar.onPin = areaAction(.pin)
         toolbar.onPinRendered = { [weak self] image, rect in
             guard let self, !self.isAllInOneActionInFlight else { return }
-            let sourceAppName = self.pendingSourceApplication?.name
-            self.pendingSourceApplication = nil
             let pixelScale = ImagePixelScale.ofDisplay(screen.displayID)
             self.withAtomicWindowSwap {
                 self.pinRenderedImage(
                     image,
                     anchor: self.globalRect(fromScreenLocalRect: rect, screen: screen),
-                    sourceAppName: sourceAppName,
+                    sourceAppName: metadata.sourceApplication?.name,
                     pixelScale: pixelScale
                 )
                 self.dismissAllInOneSession(flush: false)
             }
         }
         toolbar.onCancel = { [weak self] in
-            self?.pendingSourceApplication = nil
             self?.dismissAllInOneSession()
         }
 
@@ -1601,24 +1599,23 @@ final class CaptureCoordinator {
         rect: CGRect,
         screen: NSScreen,
         frozenImage: CGImage?,
-        action: PostCaptureAction
+        metadata: CaptureMetadataSnapshot
     ) {
         if handleFrozenAllInOneAction(
             rect: rect,
             screen: screen,
             frozenImage: frozenImage,
-            action: action
+            metadata: metadata
         ) {
             return
         }
         dismissAllInOneSession()
         settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-        if action == .ocr {
+        if metadata.action == .ocr {
             ocrCoordinator?.startOCR(in: rect, on: screen)
             return
         }
-        pendingAction = action
-        performAreaCapture(rect: rect, screen: screen)
+        performAreaCapture(rect: rect, screen: screen, metadataSnapshot: metadata)
     }
 
 #if DEBUG
@@ -1642,7 +1639,9 @@ final class CaptureCoordinator {
     /// Show the Self-Timer HUD on the screen the user just selected an area
     /// on, then fire the capture once the countdown finishes. Esc / click on
     /// the HUD cancels the capture entirely (no fallback capture).
-    private func runSelfTimerThenCapture(rect: CGRect, screen: NSScreen, seconds: Int) {
+    private func runSelfTimerThenCapture(
+        rect: CGRect, screen: NSScreen, seconds: Int, metadataSnapshot: CaptureMetadataSnapshot? = nil
+    ) {
         // Tear down any stale HUD first (defensive — there shouldn't be one).
         selfTimerHUD?.dismiss()
 
@@ -1659,12 +1658,11 @@ final class CaptureCoordinator {
             },
             onComplete: { [weak self] in
                 self?.selfTimerHUD = nil
-                self?.performAreaCapture(rect: rect, screen: screen)
+                self?.performAreaCapture(rect: rect, screen: screen, metadataSnapshot: metadataSnapshot)
             },
             onCancel: { [weak self] in
                 self?.selfTimerHUD = nil
-                // Reset pendingAction; the user explicitly bailed.
-                self?.pendingAction = .default
+                if metadataSnapshot == nil { self?.pendingAction = .default }
             }
         )
     }
@@ -2332,9 +2330,11 @@ final class CaptureCoordinator {
 
     // MARK: - Scrolling Capture
 
-    private func startScrollingCapture(rect: CGRect, screen: NSScreen) {
+    private func startScrollingCapture(
+        rect: CGRect, screen: NSScreen, metadataSnapshot: CaptureMetadataSnapshot? = nil
+    ) {
         guard longCaptureOverlay == nil else { return }
-        let metadata = takeCaptureMetadataSnapshot()
+        let metadata = metadataSnapshot ?? takeCaptureMetadataSnapshot()
         let selection = ScrollCaptureGeometry.clampedScreenLocalSelection(
             selectionRect: rect, screenFrame: screen.frame, visibleFrame: screen.visibleFrame
         )
@@ -2420,7 +2420,9 @@ final class CaptureCoordinator {
         longCaptureOverlay = nil
     }
 
-    private func performAreaCapture(rect: CGRect, screen: NSScreen) {
+    private func performAreaCapture(
+        rect: CGRect, screen: NSScreen, metadataSnapshot: CaptureMetadataSnapshot? = nil
+    ) {
         Task {
             do {
                 let screenFrame = screen.frame
@@ -2440,7 +2442,7 @@ final class CaptureCoordinator {
                         showsCursor: self.settings.screenshotShowsCursor
                     )
                 }
-                handleCaptureResult(result)
+                handleCaptureResult(result, metadataSnapshot: metadataSnapshot)
             } catch {
                 print("Area capture failed: \(error)")
             }
@@ -2495,7 +2497,7 @@ final class CaptureCoordinator {
         rect: CGRect,
         screen: NSScreen,
         frozenImage: CGImage?,
-        action: PostCaptureAction
+        metadata: CaptureMetadataSnapshot
     ) -> Bool {
         if isAllInOneActionInFlight {
             return true
@@ -2509,9 +2511,9 @@ final class CaptureCoordinator {
         allInOneToolbarWindow?.setInteractionEnabled(false)
         let dismissOutgoing = makeOutgoingAllInOneDismissHandler()
         settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-        pendingAction = action
         handleCaptureResult(
             prepared.result,
+            metadataSnapshot: metadata,
             imagePreparation: prepared.imagePreparation,
             onDestinationPresented: dismissOutgoing
         )
