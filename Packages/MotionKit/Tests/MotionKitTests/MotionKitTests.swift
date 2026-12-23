@@ -249,12 +249,14 @@ struct MotionKitTests {
             }
         }
 
-        // Benign meta refresh cases must NOT false-positive on unrelated attributes or fragment destinations (C9-2, C10-1).
+        // Benign meta refresh cases must NOT false-positive on unrelated attributes, non-refresh meta tags, or fragment destinations (C9-2, C10-1, C11-1).
         let benignMetaRefreshCases = [
             #"<meta http-equiv="refresh" content="60" data-token="//8A">"#,
             #"<meta http-equiv="refresh" content="60" data-note="content=//8A">"#,
             #"<meta http-equiv="refresh" content="0;url=#slide=//8A">"#,
             #"<meta http-equiv="refresh" content="0;url=/local?next=//evil.com">"#,
+            #"<meta name="description" data-http-equiv="refresh" content="0;url=//example.org">"#,
+            #"<meta name="description" data-note="http-equiv=refresh" content="0;url=//example.org">"#,
         ]
         for benignMetaRefresh in benignMetaRefreshCases {
             #expect(HTMLMotionValidator.violations(in: benignMetaRefresh).isEmpty, "Unexpected violation for \(benignMetaRefresh)")

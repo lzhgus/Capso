@@ -415,6 +415,8 @@ public enum HTMLMotionValidator: Sendable {
             let tag = nsCleaned.substring(with: match.range)
             var isExternal = hasExternalScheme(tag)
             if !isExternal,
+               let httpEquiv = extractFirstHTMLAttribute(named: "http-equiv", fromTag: tag),
+               httpEquiv.lowercased() == "refresh",
                let contentValue = extractFirstHTMLAttribute(named: "content", fromTag: tag),
                let destination = extractMetaRefreshDestination(from: contentValue),
                startsWithExternalScheme(destination)
@@ -637,6 +639,9 @@ public enum HTMLMotionValidator: Sendable {
                 guard i < count, buf[i] != 0x3E else { return nil }
 
                 let nameStart = i
+                if i < count && buf[i] == 0x3D {
+                    i += 1
+                }
                 while i < count && !isHTMLASCIIWhitespace(buf[i]) && buf[i] != 0x3D && buf[i] != 0x3E && buf[i] != 0x2F {
                     i += 1
                 }
@@ -668,7 +673,7 @@ public enum HTMLMotionValidator: Sendable {
                     }
                 }
 
-                if hasValue && (nameEnd - nameStart) == targetBytes.count {
+                if (nameEnd - nameStart) == targetBytes.count {
                     var matched = true
                     for k in 0..<targetBytes.count {
                         if asciiLower(buf[nameStart + k]) != targetBytes[k] {
@@ -677,7 +682,7 @@ public enum HTMLMotionValidator: Sendable {
                         }
                     }
                     if matched {
-                        return String(decoding: buf[valStart..<valEnd], as: UTF8.self)
+                        return hasValue ? String(decoding: buf[valStart..<valEnd], as: UTF8.self) : ""
                     }
                 }
             }
@@ -693,7 +698,9 @@ public enum HTMLMotionValidator: Sendable {
             let count = buf.count
             var i = 0
             while i < count && isHTMLASCIIWhitespace(buf[i]) { i += 1 }
-            // Skip optional numeric delay (digits and decimal point).
+            // Per WHATWG §4.2.5.3, a valid refresh pragma must start with an ASCII digit or `;`.
+            guard i < count, (buf[i] >= 0x30 && buf[i] <= 0x39) || buf[i] == 0x3B else { return nil }
+            // Skip numeric delay (digits and decimal point).
             while i < count && ((buf[i] >= 0x30 && buf[i] <= 0x39) || buf[i] == 0x2E) {
                 i += 1
             }
