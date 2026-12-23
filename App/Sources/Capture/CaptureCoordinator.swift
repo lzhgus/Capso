@@ -356,7 +356,7 @@ final class CaptureCoordinator {
                 self.showToast(
                     String(localized: "Clipboard content is too large to pin"),
                     icon: "exclamationmark.triangle",
-                    iconColor: .systemYellow
+                    iconColor: .recoveryWarning
                 )
             case .unsupported:
                 self.showToast(
@@ -567,7 +567,7 @@ final class CaptureCoordinator {
                 self?.showToast(
                     String(localized: "Couldn't overwrite file"),
                     icon: "exclamationmark.triangle",
-                    iconColor: .systemRed
+                    iconColor: .recoveryWarning
                 )
             }
             completion?(didOverwrite)
@@ -862,7 +862,7 @@ final class CaptureCoordinator {
                     window.show(on: screen)
                 }
             } catch {
-                showToast(error.localizedDescription, icon: "exclamationmark.triangle", iconColor: .systemOrange, screen: screen)
+                showToast(error.localizedDescription, icon: "exclamationmark.triangle", iconColor: .recoveryWarning, screen: screen)
             }
         }
     }
@@ -2427,7 +2427,7 @@ final class CaptureCoordinator {
                     guard let image else {
                         self.showToast(
                             String(localized: "Could not capture the screen. Try again."),
-                            icon: "exclamationmark.triangle", iconColor: .systemOrange,
+                            icon: "exclamationmark.triangle", iconColor: .recoveryWarning,
                             screen: NSScreen.screens.first { $0.displayID == config.displayID }
                         )
                         return
@@ -2919,8 +2919,8 @@ final class CaptureCoordinator {
                 if savedURL == nil {
                     self.showToast(
                         String(localized: "Failed to save screenshot"),
-                        icon: "exclamationmark.triangle.fill",
-                        iconColor: .systemOrange,
+                        icon: "exclamationmark.triangle",
+                        iconColor: .recoveryWarning,
                         screen: self.screenFor(result: result)
                     )
                 }
@@ -2962,8 +2962,8 @@ final class CaptureCoordinator {
                         if payload.savedFileURL == nil {
                             self.showToast(
                                 String(localized: "Failed to save screenshot"),
-                                icon: "exclamationmark.triangle.fill",
-                                iconColor: .systemOrange,
+                                icon: "exclamationmark.triangle",
+                                iconColor: .recoveryWarning,
                                 screen: window.targetScreen
                             )
                         }
@@ -2990,8 +2990,8 @@ final class CaptureCoordinator {
                     } else if deliveryConfig.autoSave, payload.savedFileURL == nil {
                         self.showToast(
                             String(localized: "Failed to save screenshot"),
-                            icon: "exclamationmark.triangle.fill",
-                            iconColor: .systemOrange,
+                            icon: "exclamationmark.triangle",
+                            iconColor: .recoveryWarning,
                             screen: self.screenFor(result: result)
                         )
                     }

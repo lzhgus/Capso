@@ -57,23 +57,8 @@ struct CloudShareWizardView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary.opacity(0.85))
             Spacer()
-            Button {
-                onComplete()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .frame(width: 22, height: 22)
-                    .background(
-                        Circle().fill(Color.white.opacity(0.08))
-                    )
-                    .overlay(
-                        Circle().stroke(Color.white.opacity(0.12), lineWidth: 0.5)
-                    )
-            }
-            .buttonStyle(.plain)
-            .help(String(localized: "Close"))
-            .keyboardShortcut(.cancelAction)
+            FloatingCloseButton(action: onComplete)
+                .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
@@ -143,6 +128,7 @@ struct CloudShareWizardView: View {
             if case .success = model.testState {
                 WizardPrimaryButton(
                     title: String(localized: "Save"),
+                    symbol: "square.and.arrow.down",
                     isEnabled: true
                 ) {
                     Task { await save() }
@@ -157,6 +143,7 @@ struct CloudShareWizardView: View {
         case .done:
             WizardPrimaryButton(
                 title: String(localized: "Done"),
+                symbol: "checkmark",
                 isEnabled: true
             ) {
                 onComplete()
@@ -1000,9 +987,9 @@ private struct URLPrefixStep: View {
             let feedback = err.localizedWizardFeedback
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
+                    Image(systemName: "exclamationmark.triangle")
                         .font(.system(size: 18))
-                        .foregroundStyle(Color(red: 0.95, green: 0.55, blue: 0.20))
+                        .foregroundStyle(Color(nsColor: .recoveryWarning))
                     VStack(alignment: .leading, spacing: 4) {
                         Text(feedback.headline)
                             .font(.system(size: 13, weight: .semibold))
@@ -1020,7 +1007,7 @@ private struct URLPrefixStep: View {
                         label: String(localized: "Re-test"),
                         icon: "arrow.clockwise",
                         enabled: true,
-                        style: .secondary
+                        style: .primary
                     ) {
                         runTest()
                     }
@@ -1032,7 +1019,7 @@ private struct URLPrefixStep: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color(red: 0.95, green: 0.55, blue: 0.20).opacity(0.40), lineWidth: 0.5)
+                    .stroke(Color(nsColor: .recoveryWarning).opacity(0.40), lineWidth: 0.5)
             )
         }
     }
@@ -1466,11 +1453,12 @@ private struct TestButton: View {
                 Image(systemName: icon)
                     .font(.system(size: 12, weight: .semibold))
                 Text(label)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .frame(height: 32)
+            .fixedSize()
             .background(background)
             .clipShape(RoundedRectangle(cornerRadius: 7))
             .overlay(
@@ -1487,10 +1475,7 @@ private struct TestButton: View {
     private var background: some View {
         switch style {
         case .primary:
-            LinearGradient(
-                colors: [Color(red: 0.30, green: 0.55, blue: 0.98), Color(red: 0.20, green: 0.45, blue: 0.92)],
-                startPoint: .top, endPoint: .bottom
-            )
+            Color(red: 0, green: 122/255, blue: 1)
         case .secondary:
             Color.white.opacity(0.10)
         }
@@ -1499,31 +1484,35 @@ private struct TestButton: View {
 
 private struct WizardPrimaryButton: View {
     let title: String
+    var symbol: String?
     let isEnabled: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(minWidth: 86)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.30, green: 0.55, blue: 0.98),
-                            Color(red: 0.20, green: 0.45, blue: 0.92)
-                        ],
-                        startPoint: .top, endPoint: .bottom
-                    )
+            HStack(spacing: 6) {
+                if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
+                Text(title)
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(minWidth: 86)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.30, green: 0.55, blue: 0.98),
+                        Color(red: 0.20, green: 0.45, blue: 0.92)
+                    ],
+                    startPoint: .top, endPoint: .bottom
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 7))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7)
-                        .stroke(Color.white.opacity(0.18), lineWidth: 0.5)
-                )
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 7))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(Color.white.opacity(0.18), lineWidth: 0.5)
+            )
         }
         .buttonStyle(.plain)
         .opacity(isEnabled ? 1.0 : 0.4)

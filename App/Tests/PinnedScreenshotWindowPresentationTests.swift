@@ -89,14 +89,22 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
             .first { !before.contains(ObjectIdentifier($0)) })
         defer { withExtendedLifetime(pin) { chrome.chromeView.closeButton.performClick(nil) } }
         let button = chrome.chromeView.lockButton
+        let close = chrome.chromeView.closeButton
+        XCTAssertEqual(button.frame.size, NSSize(width: 32, height: 32))
+        XCTAssertEqual(button.frame.minX, 12)
+        XCTAssertEqual(close.frame.size, button.frame.size)
+        XCTAssertEqual(close.frame.maxX, chrome.chromeView.bounds.width - 12)
+        let unlockedTint = button.contentTintColor
         XCTAssertEqual(button.accessibilityLabel(), String(localized: "Lock"))
         XCTAssertEqual(button.accessibilityValue() as? String, String(localized: "Unlocked"))
         _ = button.accessibilityPerformPress()
         XCTAssertTrue(chrome.chromeView.isLocked)
+        XCTAssertEqual(button.contentTintColor, .systemBlue)
         XCTAssertEqual(button.accessibilityLabel(), String(localized: "Unlock"))
         XCTAssertEqual(button.accessibilityValue() as? String, String(localized: "Locked"))
         _ = button.accessibilityPerformPress()
         XCTAssertFalse(chrome.chromeView.isLocked)
+        XCTAssertEqual(button.contentTintColor, unlockedTint)
     }
 
     func testLockedPinPausesHoverTimerWhileHiddenAndResumesOnUnhide() throws {

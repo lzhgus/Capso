@@ -124,9 +124,9 @@ struct SelectionResultActions: View {
             CaptureIconButton(symbol: "xmark", title: String(localized: "Cancel"), shortcut: "Esc", action: onCancel)
             Button(action: onCopy) {
                 ViewThatFits(in: .horizontal) {
-                    Label(copyTitle, systemImage: "checkmark").fixedSize()
+                    Label(copyTitle, systemImage: "doc.on.doc").fixedSize()
                     if !hasCanvas {
-                        Label("Copy", systemImage: "checkmark").fixedSize()
+                        Label("Copy", systemImage: "doc.on.doc").fixedSize()
                         Image(systemName: "doc.on.doc")
                     }
                 }

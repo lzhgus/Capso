@@ -25,8 +25,8 @@ struct LongCaptureControls: View {
                 }
             } else {
                 if let error = subtitles?.message {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(Color(nsColor: .recoveryWarning))
                         .font(.callout)
                         .frame(width: min(availableWidth - 24, 400))
                         .fixedSize(horizontal: false, vertical: true)

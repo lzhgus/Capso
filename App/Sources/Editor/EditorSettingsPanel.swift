@@ -1368,7 +1368,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     }
                     Spacer()
                     Button(action: { coordinator.presentSaveProjectPanel() }) {
-                        Label("Save Project…", systemImage: "folder.badge.plus")
+                        Label("Save Project…", systemImage: "square.and.arrow.down")
                     }
                     .controlSize(.small)
                     .fixedSize()

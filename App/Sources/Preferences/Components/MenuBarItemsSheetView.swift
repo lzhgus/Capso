@@ -23,7 +23,7 @@ struct MenuBarItemsSheetView: View {
                     MenuBarGroup.resetAll(in: .standard)
                 }
                 Spacer()
-                Button("Done") {
+                Button("Done", systemImage: "checkmark") {
                     isPresented = false
                 }
                 .keyboardShortcut(.defaultAction)

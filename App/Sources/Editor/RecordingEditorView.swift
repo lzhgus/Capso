@@ -96,16 +96,9 @@ struct RecordingEditorView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
 
-            Button {
+            FloatingCloseButton(label: coordinator.recordingText("Dismiss")) {
                 coordinator.dismissExportBanner()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
             }
-            .buttonStyle(.plain)
-            .help(coordinator.recordingText("Dismiss"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
