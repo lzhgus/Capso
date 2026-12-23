@@ -154,9 +154,20 @@ struct QuickAccessView: View {
                 )
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .onTapGesture(count: 2, perform: onPreview)
-                .help("Double-click to preview")
+                .overlay {
+                    if dragError == nil {
+                        dragSource(onDoubleClick: onPreview)
+                    }
+                }
+                .help(Text(dragError == nil
+                    ? "Drag into another app, or double-click to preview"
+                    : "Double-click to preview"))
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text("Screenshot preview"))
-                .accessibilityHint(Text("Double-click to enlarge preview"))
+                .accessibilityHint(Text(dragError == nil
+                    ? "Double-click to enlarge preview, or drag it into another app"
+                    : "Double-click to enlarge preview"))
+                .accessibilityAction(named: Text("Preview"), onPreview)
 
             if cardSize == .small {
                 compactToolbar
@@ -355,23 +366,28 @@ struct QuickAccessView: View {
         }
     }
 
+    private func dragSource(onDoubleClick: (() -> Void)? = nil) -> QuickAccessDragSourceView {
+        QuickAccessDragSourceView(
+            thumbnail: thumbnail,
+            dragImageSize: cardSize.thumbnailSize,
+            fileURLProvider: dragFileURL,
+            dragImageProvider: { ImageUtilities.nsImage(from: captureImage) },
+            onDoubleClick: onDoubleClick,
+            onDragStarted: onDragStarted,
+            onDragEnded: { dropped in
+                if dropped { didDropDragFile = true }
+                onDragEnded(dropped)
+            }
+        )
+    }
+
     private var dragTool: some View {
         ZStack {
             dragToolFace
-            QuickAccessDragSourceView(
-                thumbnail: thumbnail,
-                dragImageSize: cardSize.thumbnailSize,
-                fileURLProvider: dragFileURL,
-                dragImageProvider: { ImageUtilities.nsImage(from: captureImage) },
-                onDragStarted: onDragStarted,
-                onDragEnded: { dropped in
-                    if dropped { didDropDragFile = true }
-                    onDragEnded(dropped)
-                }
-            )
-            .frame(width: 29, height: 28)
-            .disabled(dragError != nil)
-            .accessibilityHidden(true)
+            dragSource()
+                .frame(width: 29, height: 28)
+                .disabled(dragError != nil)
+                .accessibilityHidden(true)
         }
         .onHover { hovering in
             hoveredAction = hovering ? .drag : nil
