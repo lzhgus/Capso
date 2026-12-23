@@ -278,12 +278,20 @@ struct GPUCompositingBenchmarkTests {
         }
         #expect(aliasDiff == 0, "Shadow texture mutated in-place across shadowRadius ticks (diff=\(aliasDiff))")
 
-        // Verify 2-slot ping-pong IOSurface prevents scanout tearing on consecutive ticks.
-        let surf0 = try #require(BeautifyGPUCompositor.renderToIOSurface(contentImage: source, parameters: paramsSmallShadow, cache: cache))
-        let surf1 = try #require(BeautifyGPUCompositor.renderToIOSurface(contentImage: source, parameters: paramsBigShadow, cache: cache))
-        let surf2 = try #require(BeautifyGPUCompositor.renderToIOSurface(contentImage: source, parameters: paramsSmallShadow, cache: cache))
-        #expect(surf0 !== surf1)
-        #expect(surf0 === surf2)
+        // Verify retained IOSurfaces are never aliased/overwritten while still referenced by consumers,
+        // and freed surfaces are safely reused once no consumer retains them.
+        var freedSurfID: ObjectIdentifier?
+        try autoreleasepool {
+            let surf0 = try #require(BeautifyGPUCompositor.renderToIOSurface(contentImage: source, parameters: paramsSmallShadow, cache: cache))
+            let surf1 = try #require(BeautifyGPUCompositor.renderToIOSurface(contentImage: source, parameters: paramsBigShadow, cache: cache))
+            let surf2 = try #require(BeautifyGPUCompositor.renderToIOSurface(contentImage: source, parameters: paramsSmallShadow, cache: cache))
+            #expect(surf0 !== surf1)
+            #expect(surf0 !== surf2)
+            #expect(surf1 !== surf2)
+            freedSurfID = ObjectIdentifier(surf0)
+        }
+        let reusedSurf = try #require(BeautifyGPUCompositor.renderToIOSurface(contentImage: source, parameters: paramsSmallShadow, cache: cache))
+        #expect(ObjectIdentifier(reusedSurf) == freedSurfID)
     }
 
     // MARK: - Release Benchmarks

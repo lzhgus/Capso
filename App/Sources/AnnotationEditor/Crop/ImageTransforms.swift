@@ -16,12 +16,9 @@ enum ImageTransforms {
         guard w > 0, h > 0 else { return nil }
 
         // Fast SIMD path via vImage for standard 8-bit 32bpp images.
-        // Note: In top-left bitmap row order, existing CGContext
-        // (translate(0, w) + rotate(-pi/2)) maps memory pixel (x, y) -> (h - 1 - y, x),
-        // which corresponds to vImage's `kRotate90DegreesClockwise` (3) in top-left row space
-        // OR `kRotate90DegreesCounterClockwise` (1) depending on vImage's bottom-up convention.
-        // Verified against CGContext pixel-for-pixel: kRotate90DegreesCounterClockwise == 1
-        // maps top-left (0, 0) -> bottom-left (0, w - 1) in top-left coords!
+        // In top-left bitmap row order, the CGContext fallback (`translate(0, w)` +
+        // `rotate(-pi/2)`) maps memory pixel `(x, y)` -> `(h - 1 - y, x)`, which matches
+        // `vImageRotate90_ARGB8888` with `kRotate90DegreesClockwise` pixel-for-pixel.
         if image.bitsPerComponent == 8,
            image.bitsPerPixel == 32,
            !image.bitmapInfo.contains(.floatComponents),

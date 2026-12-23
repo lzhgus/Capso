@@ -24,6 +24,8 @@ public final class AnnotationDocument {
     @ObservationIgnored
     private var spotlightCount: Int = 0
     @ObservationIgnored
+    private var loupeCount: Int = 0
+    @ObservationIgnored
     private var hasDuplicateIDs: Bool = false
     @ObservationIgnored
     private var objectsVersion: UInt64 = 0
@@ -42,6 +44,11 @@ public final class AnnotationDocument {
     /// Whether the document currently contains at least one `SpotlightObject` (O(1)).
     public var hasSpotlights: Bool {
         spotlightCount > 0
+    }
+
+    /// Whether the document currently contains at least one `LoupeObject` (O(1)).
+    public var hasLoupes: Bool {
+        loupeCount > 0
     }
 
     /// Conservative maximum render outset across all objects in the document,
@@ -481,6 +488,7 @@ public final class AnnotationDocument {
             idx -= 1
         }
         objectsByID.removeValue(forKey: id)
+        hasDuplicateIDs = objectsByID.count < objects.count
         if selectedObjectID == id { selectedObjectID = nil }
 
         if lowestRemovedIndex < objects.count {
@@ -521,6 +529,8 @@ public final class AnnotationDocument {
         indexByTag.removeAll(keepingCapacity: true)
         customObjectIndices.removeAll(keepingCapacity: true)
         spotlightCount = 0
+        loupeCount = 0
+        hasDuplicateIDs = false
         selectedObjectID = nil
         objectsVersion &+= 1
         spatialIndex.invalidateAll()
@@ -705,13 +715,10 @@ public final class AnnotationDocument {
 
         case let .added(index, _):
             guard index >= 0 && index < objects.count else { return .noOp }
+            let hadDuplicates = hasDuplicateIDs
             let removed = objects.remove(at: index)
             let liveSnapshot = ObjectSnapshot.capture(removed)
-            objectsByID.removeValue(forKey: removed.id)
-            unregisterObjectMetadata(removed, at: index)
-            if index < objects.count {
-                reindexMetadata(from: index)
-            }
+            updateLookupAfterRemoval(removed: removed, at: index, hadDuplicateIDs: hadDuplicates)
             objectsVersion &+= 1
             spatialIndex.invalidateAll()
             return .added(index: index, snapshot: liveSnapshot)
@@ -722,10 +729,12 @@ public final class AnnotationDocument {
             let shiftedSnap = offset == .zero ? snapshot : snapshot.shifted(by: offset)
             objects.insert(restored, at: clamped)
             objectsByID[restored.id] = restored
+            hasDuplicateIDs = objectsByID.count < objects.count
             if clamped == objects.count - 1 {
                 registerObjectMetadata(restored, at: clamped)
             } else {
                 if restored is SpotlightObject { spotlightCount += 1 }
+                if restored is LoupeObject { loupeCount += 1 }
                 reindexMetadata(from: clamped)
             }
             objectsVersion &+= 1
@@ -795,10 +804,12 @@ public final class AnnotationDocument {
             let shiftedSnap = offset == .zero ? snapshot : snapshot.shifted(by: offset)
             objects.insert(restored, at: clamped)
             objectsByID[restored.id] = restored
+            hasDuplicateIDs = objectsByID.count < objects.count
             if clamped == objects.count - 1 {
                 registerObjectMetadata(restored, at: clamped)
             } else {
                 if restored is SpotlightObject { spotlightCount += 1 }
+                if restored is LoupeObject { loupeCount += 1 }
                 reindexMetadata(from: clamped)
             }
             objectsVersion &+= 1
@@ -807,13 +818,10 @@ public final class AnnotationDocument {
 
         case let .removed(index, _):
             guard index >= 0 && index < objects.count else { return .noOp }
+            let hadDuplicates = hasDuplicateIDs
             let removed = objects.remove(at: index)
             let liveSnapshot = ObjectSnapshot.capture(removed)
-            objectsByID.removeValue(forKey: removed.id)
-            unregisterObjectMetadata(removed, at: index)
-            if index < objects.count {
-                reindexMetadata(from: index)
-            }
+            updateLookupAfterRemoval(removed: removed, at: index, hadDuplicateIDs: hadDuplicates)
             objectsVersion &+= 1
             spatialIndex.invalidateAll()
             return .removed(index: index, snapshot: liveSnapshot)
@@ -870,17 +878,46 @@ public final class AnnotationDocument {
 
     // MARK: - Internal Bookkeeping
 
+    private func updateLookupAfterRemoval(
+        removed: any AnnotationObject,
+        at index: Int,
+        hadDuplicateIDs: Bool
+    ) {
+        if hadDuplicateIDs {
+            objectsByID[removed.id] = objects.first(where: { $0.id == removed.id })
+            hasDuplicateIDs = objectsByID.count < objects.count
+            unregisterObjectMetadata(removed, at: index)
+            reindexMetadata(from: 0)
+        } else {
+            objectsByID.removeValue(forKey: removed.id)
+            unregisterObjectMetadata(removed, at: index)
+            if index < objects.count {
+                reindexMetadata(from: index)
+            }
+        }
+    }
+
     private func replaceObject(
         at index: Int,
         oldObject: any AnnotationObject,
         with newObject: any AnnotationObject
     ) {
+        let hadDuplicates = hasDuplicateIDs
         objects[index] = newObject
-        objectsByID.removeValue(forKey: oldObject.id)
+        if oldObject.id != newObject.id {
+            if hadDuplicates {
+                objectsByID[oldObject.id] = objects.first(where: { $0.id == oldObject.id })
+            } else {
+                objectsByID.removeValue(forKey: oldObject.id)
+            }
+        }
         objectsByID[newObject.id] = newObject
+        hasDuplicateIDs = objectsByID.count < objects.count
 
         if oldObject is SpotlightObject { spotlightCount -= 1 }
         if newObject is SpotlightObject { spotlightCount += 1 }
+        if oldObject is LoupeObject { loupeCount -= 1 }
+        if newObject is LoupeObject { loupeCount += 1 }
 
         if let oldTracked = oldObject as? any TrackedAnnotationObject {
             indexByTag.removeValue(forKey: oldTracked.spatialTag)
@@ -894,6 +931,10 @@ public final class AnnotationDocument {
             customObjectIndices.append(index)
         }
 
+        if hadDuplicates {
+            reindexMetadata(from: 0)
+        }
+
         objectsVersion &+= 1
         spatialIndex.invalidateAll()
     }
@@ -901,6 +942,9 @@ public final class AnnotationDocument {
     private func registerObjectMetadata(_ object: any AnnotationObject, at index: Int) {
         if object is SpotlightObject {
             spotlightCount += 1
+        }
+        if object is LoupeObject {
+            loupeCount += 1
         }
         if let tracked = object as? any TrackedAnnotationObject {
             indexByTag[tracked.spatialTag] = index
@@ -912,6 +956,9 @@ public final class AnnotationDocument {
     private func unregisterObjectMetadata(_ object: any AnnotationObject, at index: Int) {
         if object is SpotlightObject {
             spotlightCount -= 1
+        }
+        if object is LoupeObject {
+            loupeCount -= 1
         }
         if let tracked = object as? any TrackedAnnotationObject {
             indexByTag.removeValue(forKey: tracked.spatialTag)

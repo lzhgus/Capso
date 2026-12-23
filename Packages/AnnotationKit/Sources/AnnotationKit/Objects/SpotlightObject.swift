@@ -86,16 +86,24 @@ public final class SpotlightObject: AnnotationObject, TrackedAnnotationObject, @
         extra: CGRect? = nil,
         canvas: CGRect
     ) -> CIImage? {
+        var hasSpotlights = extra != nil
         var holes: [CGRect] = []
         for object in objects {
             if let spot = object as? SpotlightObject {
-                holes.append(spot.rect)
+                hasSpotlights = true
+                let std = spot.rect.standardized
+                if std.width > 0, std.height > 0 {
+                    holes.append(std)
+                }
             }
         }
         if let extra {
-            holes.append(extra)
+            let std = extra.standardized
+            if std.width > 0, std.height > 0 {
+                holes.append(std)
+            }
         }
-        guard !holes.isEmpty else { return nil }
+        guard hasSpotlights else { return nil }
 
         let ciExtent = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
         guard !ciExtent.isEmpty else { return nil }
@@ -160,9 +168,30 @@ public final class SpotlightObject: AnnotationObject, TrackedAnnotationObject, @
     // MARK: - CGContext Rendering (NEON Outer-Band Acceleration + Scoped Holes)
 
     /// Dims `canvas` except inside every spotlight among `objects` (plus `extra`, e.g. one being drawn).
-    /// Restricts drawing and hole overlap detection to `canvas ∩ clip` while preserving
-    /// transparency-layer `.clear` semantics whenever multiple visible holes overlap.
+    /// Restricts drawing and hole overlap detection to `canvas ∩ clip` while honoring arbitrary
+    /// non-rectangular clips, multi-rect dirty clips, global alpha, and blend modes.
     public static func renderDim(for objects: [any AnnotationObject], extra: CGRect? = nil, canvas: CGRect, in ctx: CGContext) {
+        renderDimImpl(for: objects, extra: extra, canvas: canvas, in: ctx, allowFastVImage: false)
+    }
+
+    /// Internal fast path used ONLY by `AnnotationRenderer.render` on its fresh, unclipped,
+    /// normal-blend, full-alpha bitmap `CGContext`.
+    internal static func renderDimUnclippedBitmap(
+        for objects: [any AnnotationObject],
+        extra: CGRect? = nil,
+        canvas: CGRect,
+        in ctx: CGContext
+    ) {
+        renderDimImpl(for: objects, extra: extra, canvas: canvas, in: ctx, allowFastVImage: true)
+    }
+
+    private static func renderDimImpl(
+        for objects: [any AnnotationObject],
+        extra: CGRect? = nil,
+        canvas: CGRect,
+        in ctx: CGContext,
+        allowFastVImage: Bool
+    ) {
         var hasSpotlights = extra != nil
         if !hasSpotlights {
             for object in objects where object is SpotlightObject {
@@ -185,18 +214,24 @@ public final class SpotlightObject: AnnotationObject, TrackedAnnotationObject, @
 
         var visibleHoles: [CGRect] = []
         for object in objects {
-            if let spot = object as? SpotlightObject, spot.rect.intersects(drawRect) {
-                visibleHoles.append(spot.rect)
+            if let spot = object as? SpotlightObject {
+                let std = spot.rect.standardized
+                if std.width > 0, std.height > 0, std.intersects(drawRect) {
+                    visibleHoles.append(std)
+                }
             }
         }
-        if let extra, extra.intersects(drawRect) {
-            visibleHoles.append(extra)
+        if let extra {
+            let std = extra.standardized
+            if std.width > 0, std.height > 0, std.intersects(drawRect) {
+                visibleHoles.append(std)
+            }
         }
 
         ctx.saveGState()
         ctx.setFillColor(Self.dimColor)
         if visibleHoles.isEmpty {
-            if !dimRectFastVImage(drawRect, in: ctx) {
+            if !(allowFastVImage && dimRectFastVImage(drawRect, in: ctx)) {
                 ctx.fill(drawRect)
             }
         } else {
@@ -211,15 +246,16 @@ public final class SpotlightObject: AnnotationObject, TrackedAnnotationObject, @
             let useBandSplit = !layerRect.isEmpty && layerArea < drawArea * 0.75
 
             if useBandSplit {
-                // Fill the 4 outer non-hole bands via NEON vImage LUT (or CGContext fallback)
-                // without touching inner hole geometry or allocating full-canvas transparency layers.
+                // Fill the 4 outer non-hole bands via NEON vImage LUT (when opted in on an
+                // unclipped bitmap context) or CGContext.fill without allocating full-canvas
+                // transparency layers.
                 if layerRect.minY > drawRect.minY {
                     fillDimBand(CGRect(
                         x: drawRect.minX,
                         y: drawRect.minY,
                         width: drawRect.width,
                         height: layerRect.minY - drawRect.minY
-                    ), in: ctx)
+                    ), in: ctx, allowFastVImage: allowFastVImage)
                 }
                 if layerRect.maxY < drawRect.maxY {
                     fillDimBand(CGRect(
@@ -227,7 +263,7 @@ public final class SpotlightObject: AnnotationObject, TrackedAnnotationObject, @
                         y: layerRect.maxY,
                         width: drawRect.width,
                         height: drawRect.maxY - layerRect.maxY
-                    ), in: ctx)
+                    ), in: ctx, allowFastVImage: allowFastVImage)
                 }
                 if layerRect.minX > drawRect.minX {
                     fillDimBand(CGRect(
@@ -235,7 +271,7 @@ public final class SpotlightObject: AnnotationObject, TrackedAnnotationObject, @
                         y: layerRect.minY,
                         width: layerRect.minX - drawRect.minX,
                         height: layerRect.height
-                    ), in: ctx)
+                    ), in: ctx, allowFastVImage: allowFastVImage)
                 }
                 if layerRect.maxX < drawRect.maxX {
                     fillDimBand(CGRect(
@@ -243,7 +279,7 @@ public final class SpotlightObject: AnnotationObject, TrackedAnnotationObject, @
                         y: layerRect.minY,
                         width: drawRect.maxX - layerRect.maxX,
                         height: layerRect.height
-                    ), in: ctx)
+                    ), in: ctx, allowFastVImage: allowFastVImage)
                 }
             }
 
@@ -254,8 +290,10 @@ public final class SpotlightObject: AnnotationObject, TrackedAnnotationObject, @
                 ctx.beginTransparencyLayer(in: innerRect, auxiliaryInfo: nil)
                 ctx.fill(innerRect)
                 ctx.setBlendMode(.clear)
-                for hole in visibleHoles {
-                    let r = min(cornerRadius, hole.width / 2, hole.height / 2)
+                for rawHole in visibleHoles {
+                    let hole = rawHole.standardized
+                    guard hole.width > 0, hole.height > 0 else { continue }
+                    let r = max(0, min(cornerRadius, hole.width / 2, hole.height / 2))
                     ctx.addPath(CGPath(roundedRect: hole, cornerWidth: r, cornerHeight: r, transform: nil))
                     ctx.fillPath()
                 }
@@ -266,8 +304,10 @@ public final class SpotlightObject: AnnotationObject, TrackedAnnotationObject, @
                 ctx.clip(to: innerRect)
                 let path = CGMutablePath()
                 path.addRect(innerRect)
-                for hole in visibleHoles {
-                    let r = min(cornerRadius, hole.width / 2, hole.height / 2)
+                for rawHole in visibleHoles {
+                    let hole = rawHole.standardized
+                    guard hole.width > 0, hole.height > 0 else { continue }
+                    let r = max(0, min(cornerRadius, hole.width / 2, hole.height / 2))
                     path.addRoundedRect(in: hole, cornerWidth: r, cornerHeight: r)
                 }
                 ctx.addPath(path)
@@ -279,8 +319,8 @@ public final class SpotlightObject: AnnotationObject, TrackedAnnotationObject, @
     }
 
     @inline(__always)
-    private static func fillDimBand(_ rect: CGRect, in ctx: CGContext) {
-        if !dimRectFastVImage(rect, in: ctx) {
+    private static func fillDimBand(_ rect: CGRect, in ctx: CGContext, allowFastVImage: Bool) {
+        if !(allowFastVImage && dimRectFastVImage(rect, in: ctx)) {
             ctx.fill(rect)
         }
     }

@@ -1167,11 +1167,33 @@ final class AnnotationCanvasNSView: NSView {
         if requiresFullCanvas {
             return bounds
         }
+        let expanded = expandedStaticImageRect(previous: previousImageRect, current: currentImageRect)
         return viewDirtyRect(
-            previous: previousImageRect,
-            current: currentImageRect,
+            previous: expanded.isNull ? nil : expanded,
+            current: nil,
             extraViewPadding: extraViewPadding
         )
+    }
+
+    private func expandedStaticImageRect(
+        previous previousImageRect: CGRect?,
+        current currentImageRect: CGRect?
+    ) -> CGRect {
+        if let doc = document, doc.hasLoupes {
+            return AnnotationRenderer.loupeAwareInvalidationRect(
+                previous: previousImageRect,
+                current: currentImageRect,
+                in: doc.objects
+            )
+        }
+        var combined = CGRect.null
+        if let prev = previousImageRect, !prev.isNull, !prev.isEmpty {
+            combined = combined.union(prev)
+        }
+        if let curr = currentImageRect, !curr.isNull, !curr.isEmpty {
+            combined = combined.union(curr)
+        }
+        return combined
     }
 
     internal func applyLocalInvalidation(_ request: AnnotationLocalInvalidation) {
@@ -1266,9 +1288,10 @@ final class AnnotationCanvasNSView: NSView {
             invalidateStaticFullCanvas()
             return
         }
+        let expanded = expandedStaticImageRect(previous: previousImageRect, current: currentImageRect)
         let dirtyRect = viewDirtyRect(
-            previous: previousImageRect,
-            current: currentImageRect,
+            previous: expanded.isNull ? nil : expanded,
+            current: nil,
             extraViewPadding: extraViewPadding
         )
         guard !dirtyRect.isNull, !dirtyRect.isEmpty else { return }
@@ -1292,25 +1315,7 @@ final class AnnotationCanvasNSView: NSView {
     /// Conservative image-coordinate bounding rect covering every pixel
     /// `object.render(in:)` (or `SpotlightObject.renderDim`) can affect.
     internal static func renderBounds(for object: any AnnotationObject) -> CGRect {
-        let base = object.bounds
-        guard !base.isNull else { return .null }
-
-        if object is SpotlightObject {
-            return base.insetBy(dx: -4, dy: -4)
-        }
-        if let arrow = object as? ArrowObject {
-            let extra = max(arrow.headLength, arrow.style.lineWidth * 3) * 0.4 + arrow.style.lineWidth + 4
-            return base.insetBy(dx: -extra, dy: -extra)
-        }
-        if object is PixelateObject {
-            return base.insetBy(dx: -2, dy: -2)
-        }
-        if object is TextObject {
-            let extra = max(object.style.lineWidth, 8) + 4
-            return base.insetBy(dx: -extra, dy: -extra)
-        }
-        let extra = max(object.style.lineWidth, 4) + 4
-        return base.insetBy(dx: -extra, dy: -extra)
+        AnnotationRenderer.renderBounds(for: object)
     }
 
     internal func renderBounds(for object: any AnnotationObject) -> CGRect {

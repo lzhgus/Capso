@@ -125,7 +125,7 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
     }
 
     /// Whole pixels needed to fill the circle, with room for interpolation at the edge.
-    var sampleRect: CGRect {
+    public var sampleRect: CGRect {
         let half = radius / magnification + 2
         return CGRect(x: center.x - half, y: center.y - half, width: half * 2, height: half * 2).integral
     }
@@ -199,8 +199,8 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
 
         var result = base
 
-        // 1. Glass shadow + dark base fill (cached sprite).
-        if let glass = Self.cachedGlassSprite(radius: radius, scale: scale) {
+        // 1. Glass shadow + dark base fill (cached sprite, or uncached clamped-resolution fallback).
+        if let glass = Self.glassSpriteForCI(radius: radius, scale: scale) {
             let glassRect = ciCircle.insetBy(dx: -glass.pad, dy: -glass.pad)
             let sx = glassRect.width / max(1, glass.ciImage.extent.width)
             let sy = glassRect.height / max(1, glass.ciImage.extent.height)
@@ -236,8 +236,8 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
             result = maskedMagnified.composited(over: result)
         }
 
-        // 3. Crisp inner + colored outer ring (cached sprite).
-        if let ring = Self.cachedRingSprite(radius: radius, style: style, scale: scale) {
+        // 3. Crisp inner + colored outer ring (cached sprite, or uncached clamped-resolution fallback).
+        if let ring = Self.ringSpriteForCI(radius: radius, style: style, scale: scale) {
             let ringRect = ciCircle.insetBy(dx: -ring.pad, dy: -ring.pad)
             let sx = ringRect.width / max(1, ring.ciImage.extent.width)
             let sy = ringRect.height / max(1, ring.ciImage.extent.height)
@@ -250,23 +250,24 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
         return result.cropped(to: base.extent)
     }
 
-    private static func cachedGlassSprite(radius: CGFloat, scale: CGFloat) -> GlassSprite? {
-        guard radius > 0, radius <= 400, scale >= 0.25, scale <= 4 else { return nil }
-        let key = GlassSpriteKey(
-            radiusQuarterPx: Int((radius * 4).rounded()),
-            scaleHundredths: Int((scale * 100).rounded())
-        )
-        if let hit = glassSpriteCache.withLock({ entries -> GlassSprite? in
-            for entry in entries where entry.key == key { return entry }
-            return nil
-        }) {
-            return hit
-        }
+    private static let maxUncachedSpritePixelSpan = 2048
 
+    private static func rasterizeGlassSprite(
+        radius: CGFloat,
+        scale: CGFloat,
+        maxPixelSpan: Int? = nil
+    ) -> (image: CGImage, ciImage: CIImage, pad: CGFloat)? {
+        guard radius > 0, radius.isFinite else { return nil }
         // Shadow blur is 10 user-space units (10 * scale device pixels); 24 units clears >99.9% of Gaussian tail.
         let pad: CGFloat = 24
         let logicalSpan = (radius + pad) * 2
-        let pixelSpan = max(1, Int((logicalSpan * scale).rounded(.up)))
+        guard logicalSpan > 0, logicalSpan.isFinite else { return nil }
+
+        let safeScale = (scale.isFinite && scale > 0) ? scale : 1.0
+        var pixelSpan = max(1, Int((logicalSpan * safeScale).rounded(.up)))
+        if let maxPixelSpan, pixelSpan > maxPixelSpan {
+            pixelSpan = maxPixelSpan
+        }
         guard let spriteCtx = CGContext(
             data: nil,
             width: pixelSpan,
@@ -283,8 +284,101 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
         spriteCtx.setFillColor(Self.glassFillColor)
         spriteCtx.fillEllipse(in: CGRect(x: pad, y: pad, width: radius * 2, height: radius * 2))
         guard let image = spriteCtx.makeImage() else { return nil }
+        return (image, CIImage(cgImage: image), pad)
+    }
 
-        let sprite = GlassSprite(key: key, image: image, ciImage: CIImage(cgImage: image), pad: pad)
+    private static func rasterizeRingSprite(
+        radius: CGFloat,
+        style: StrokeStyle,
+        scale: CGFloat,
+        maxPixelSpan: Int? = nil
+    ) -> (image: CGImage, ciImage: CIImage, pad: CGFloat)? {
+        guard radius > 0, radius.isFinite else { return nil }
+        let pad: CGFloat = ceil(style.lineWidth * 0.5) + 3
+        let logicalSpan = (radius + pad) * 2
+        guard logicalSpan > 0, logicalSpan.isFinite else { return nil }
+
+        let safeScale = (scale.isFinite && scale > 0) ? scale : 1.0
+        var pixelSpan = max(1, Int((logicalSpan * safeScale).rounded(.up)))
+        if let maxPixelSpan, pixelSpan > maxPixelSpan {
+            pixelSpan = maxPixelSpan
+        }
+        guard let spriteCtx = CGContext(
+            data: nil,
+            width: pixelSpan,
+            height: pixelSpan,
+            bitsPerComponent: 8,
+            bytesPerRow: pixelSpan * 4,
+            space: Self.deviceRGB,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+
+        let actualScale = CGFloat(pixelSpan) / logicalSpan
+        spriteCtx.scaleBy(x: actualScale, y: actualScale)
+        let localCircle = CGRect(x: pad, y: pad, width: radius * 2, height: radius * 2)
+        spriteCtx.setStrokeColor(Self.innerRingColor)
+        spriteCtx.setLineWidth(0.5)
+        let inset = min(style.lineWidth / 2 + 0.25, radius)
+        spriteCtx.strokeEllipse(in: localCircle.insetBy(dx: inset, dy: inset))
+        spriteCtx.setAlpha(style.opacity)
+        spriteCtx.setStrokeColor(style.color.cgColor)
+        spriteCtx.setLineWidth(style.lineWidth)
+        spriteCtx.strokeEllipse(in: localCircle)
+        guard let image = spriteCtx.makeImage() else { return nil }
+        return (image, CIImage(cgImage: image), pad)
+    }
+
+    private static func glassSpriteForCI(radius: CGFloat, scale: CGFloat) -> (ciImage: CIImage, pad: CGFloat)? {
+        if let cached = cachedGlassSprite(radius: radius, scale: scale) {
+            return (cached.ciImage, cached.pad)
+        }
+        let clampedScale = max(0.25, min(scale.isFinite ? scale : 1.0, 4.0))
+        guard let uncached = rasterizeGlassSprite(
+            radius: radius,
+            scale: clampedScale,
+            maxPixelSpan: maxUncachedSpritePixelSpan
+        ) else {
+            return nil
+        }
+        return (uncached.ciImage, uncached.pad)
+    }
+
+    private static func ringSpriteForCI(
+        radius: CGFloat,
+        style: StrokeStyle,
+        scale: CGFloat
+    ) -> (ciImage: CIImage, pad: CGFloat)? {
+        if let cached = cachedRingSprite(radius: radius, style: style, scale: scale) {
+            return (cached.ciImage, cached.pad)
+        }
+        let clampedScale = max(0.25, min(scale.isFinite ? scale : 1.0, 4.0))
+        guard let uncached = rasterizeRingSprite(
+            radius: radius,
+            style: style,
+            scale: clampedScale,
+            maxPixelSpan: maxUncachedSpritePixelSpan
+        ) else {
+            return nil
+        }
+        return (uncached.ciImage, uncached.pad)
+    }
+
+    private static func cachedGlassSprite(radius: CGFloat, scale: CGFloat) -> GlassSprite? {
+        guard radius > 0, radius <= 400, scale >= 0.25, scale <= 4 else { return nil }
+        let key = GlassSpriteKey(
+            radiusQuarterPx: Int((radius * 4).rounded()),
+            scaleHundredths: Int((scale * 100).rounded())
+        )
+        if let hit = glassSpriteCache.withLock({ entries -> GlassSprite? in
+            for entry in entries where entry.key == key { return entry }
+            return nil
+        }) {
+            return hit
+        }
+
+        guard let rendered = rasterizeGlassSprite(radius: radius, scale: scale) else { return nil }
+
+        let sprite = GlassSprite(key: key, image: rendered.image, ciImage: rendered.ciImage, pad: rendered.pad)
         glassSpriteCache.withLock { entries in
             if entries.count >= maxGlassSpriteCacheEntries {
                 entries.removeFirst()
@@ -310,33 +404,9 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
             return hit
         }
 
-        let pad: CGFloat = ceil(style.lineWidth * 0.5) + 3
-        let logicalSpan = (radius + pad) * 2
-        let pixelSpan = max(1, Int((logicalSpan * scale).rounded(.up)))
-        guard let spriteCtx = CGContext(
-            data: nil,
-            width: pixelSpan,
-            height: pixelSpan,
-            bitsPerComponent: 8,
-            bytesPerRow: pixelSpan * 4,
-            space: Self.deviceRGB,
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else { return nil }
+        guard let rendered = rasterizeRingSprite(radius: radius, style: style, scale: scale) else { return nil }
 
-        let actualScale = CGFloat(pixelSpan) / logicalSpan
-        spriteCtx.scaleBy(x: actualScale, y: actualScale)
-        let localCircle = CGRect(x: pad, y: pad, width: radius * 2, height: radius * 2)
-        spriteCtx.setStrokeColor(Self.innerRingColor)
-        spriteCtx.setLineWidth(0.5)
-        let inset = min(style.lineWidth / 2 + 0.25, radius)
-        spriteCtx.strokeEllipse(in: localCircle.insetBy(dx: inset, dy: inset))
-        spriteCtx.setAlpha(style.opacity)
-        spriteCtx.setStrokeColor(style.color.cgColor)
-        spriteCtx.setLineWidth(style.lineWidth)
-        spriteCtx.strokeEllipse(in: localCircle)
-        guard let image = spriteCtx.makeImage() else { return nil }
-
-        let sprite = RingSprite(key: key, image: image, ciImage: CIImage(cgImage: image), pad: pad)
+        let sprite = RingSprite(key: key, image: rendered.image, ciImage: rendered.ciImage, pad: rendered.pad)
         ringSpriteCache.withLock { entries in
             if entries.count >= maxRingSpriteCacheEntries {
                 entries.removeFirst()

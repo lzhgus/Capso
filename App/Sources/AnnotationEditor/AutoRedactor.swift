@@ -93,10 +93,6 @@ final class AutoRedactor {
         return .redacted(rects.count)
     }
 
-    static func detectSensitiveRegions(from analysis: VisionImageAnalysisResult) -> [SensitiveRegion] {
-        analysis.sensitiveRegions
-    }
-
     private static func detectSensitiveRegions(in image: CGImage) async throws -> [SensitiveRegion] {
         do {
             let analysis = try await VisionImageAnalyzer.analyze(

@@ -8,6 +8,9 @@ import os
 import SharedKit
 import SwiftUI
 
+@_silgen_name("CFGetRetainCount")
+private func beautifyRawCFGetRetainCount(_ ptr: UnsafeRawPointer) -> CFIndex
+
 /// Pure GPU Metal / `CIContext` compositing engine for Beautify frames (solid, gradient,
 /// liquid-glass backdrops, continuous-squircle rounded corners, and dual-layer alpha-aware
 /// ambient + contact shadows). Caches GPU-resident source textures, working liquid-glass
@@ -118,6 +121,8 @@ public enum BeautifyGPUCompositor {
             let sourceID: ObjectIdentifier
             let width: Int
             let height: Int
+            let targetAspectThousandths: Int
+            let isDownsampledTier: Bool
         }
 
         private struct LiquidGlassEntry {
@@ -149,15 +154,69 @@ public enum BeautifyGPUCompositor {
             let downsample: CGFloat
         }
 
+        private final class PooledTextureBox: @unchecked Sendable {
+            let raw: Unmanaged<AnyObject>
+            let width: Int
+            let height: Int
+
+            init(texture: MTLTexture) {
+                self.raw = Unmanaged.passRetained(texture as AnyObject)
+                self.width = texture.width
+                self.height = texture.height
+            }
+
+            deinit {
+                raw.release()
+            }
+
+            var isIdleForReuse: Bool {
+                beautifyRawCFGetRetainCount(raw.toOpaque()) <= 1
+            }
+
+            func takeTexture() -> MTLTexture {
+                raw.takeUnretainedValue() as! MTLTexture
+            }
+        }
+
+        private final class PooledSurfaceBox: @unchecked Sendable {
+            let raw: Unmanaged<IOSurfaceRef>
+            let width: Int
+            let height: Int
+
+            init(surface: IOSurfaceRef) {
+                self.raw = Unmanaged.passRetained(surface)
+                self.width = IOSurfaceGetWidth(surface)
+                self.height = IOSurfaceGetHeight(surface)
+            }
+
+            deinit {
+                raw.release()
+            }
+
+            var isIdleForReuse: Bool {
+                guard beautifyRawCFGetRetainCount(raw.toOpaque()) <= 1 else {
+                    return false
+                }
+                return !IOSurfaceIsInUse(raw.takeUnretainedValue())
+            }
+
+            func takeSurface() -> IOSurfaceRef {
+                raw.takeUnretainedValue()
+            }
+        }
+
+        private static let maxPooledOutputs = 4
+
         private struct State {
             var cornerSprites: [CornerSprite] = []
             var liquidGlassEntries: [LiquidGlassEntry] = []
             var shadowEntry: ShadowCacheEntry?
-            var reusableTexture: MTLTexture?
-            /// 2-slot ping-pong ring so `CALayer.contents = surface` never tears while
-            /// WindowServer scans out the prior frame.
-            var reusableSurfaces: [IOSurfaceRef?] = [nil, nil]
-            var nextSurfaceSlot: Int = 0
+            /// Checked-in idle GPU textures; checked out exclusively during render and only
+            /// reused when no external consumer still holds a reference.
+            var idleTextures: [PooledTextureBox] = []
+            /// Checked-in idle `IOSurfaceRef`s; checked out exclusively during render and only
+            /// reused when neither WindowServer (`IOSurfaceIsInUse`) nor any caller retains them.
+            var idleSurfaces: [PooledSurfaceBox] = []
         }
 
         private let lock = NSLock()
@@ -196,9 +255,8 @@ public enum BeautifyGPUCompositor {
             state.cornerSprites.removeAll()
             state.liquidGlassEntries.removeAll()
             state.shadowEntry = nil
-            state.reusableTexture = nil
-            state.reusableSurfaces = [nil, nil]
-            state.nextSurfaceSlot = 0
+            state.idleTextures.removeAll()
+            state.idleSurfaces.removeAll()
             lock.unlock()
         }
 
@@ -249,10 +307,14 @@ public enum BeautifyGPUCompositor {
         /// Returns a cached working-resolution Liquid Glass `CIImage` (backed by a small GPU texture),
         /// avoiding re-running the backdrop blur on every padding / corner / shadow / ratio slider tick.
         fileprivate func liquidGlassBackdropCI(for contentImage: CGImage, targetSize: CGSize) -> (ciImage: CIImage, size: CGSize)? {
+            let safeHeight = max(1.0, targetSize.height)
+            let clampedAspect = min(1000.0, max(0.001, targetSize.width / safeHeight))
             let key = LiquidGlassKey(
                 sourceID: ObjectIdentifier(contentImage),
                 width: contentImage.width,
-                height: contentImage.height
+                height: contentImage.height,
+                targetAspectThousandths: Int((clampedAspect * 1000.0).rounded()),
+                isDownsampledTier: max(targetSize.width, targetSize.height) >= 320
             )
             lock.lock()
             if let idx = state.liquidGlassEntries.firstIndex(where: {
@@ -300,10 +362,10 @@ public enum BeautifyGPUCompositor {
                 workingSize: workingSize
             )
             lock.lock()
-            state.liquidGlassEntries.removeAll { $0.sourceImage === contentImage }
+            state.liquidGlassEntries.removeAll { $0.sourceImage === contentImage && $0.key == key }
             state.liquidGlassEntries.append(entry)
-            if state.liquidGlassEntries.count > 3 {
-                state.liquidGlassEntries.removeFirst()
+            if state.liquidGlassEntries.count > 4 {
+                state.liquidGlassEntries.removeFirst(state.liquidGlassEntries.count - 4)
             }
             lock.unlock()
             return (workingCI, workingSize)
@@ -477,6 +539,11 @@ public enum BeautifyGPUCompositor {
                 }
                 if encodedAny {
                     cmdBuf.commit()
+                    cmdBuf.waitUntilCompleted()
+                    if cmdBuf.status == .error {
+                        ambientSmall = rawAmbient
+                        contactSmall = rawContact
+                    }
                 }
             }
 
@@ -494,16 +561,22 @@ public enum BeautifyGPUCompositor {
             return (ambientSmall, contactSmall, pad, downsample)
         }
 
-        /// Returns a reusable `.private` GPU `MTLTexture` of size `(width, height)`, avoiding
-        /// per-tick VRAM allocation during interactive slider scrubbing.
-        fileprivate func reusableTexture(width: Int, height: Int) -> MTLTexture? {
+        /// Exclusively checks out an idle `.private` GPU `MTLTexture` of size `(width, height)`
+        /// when no external consumer retains it, or allocates a fresh texture otherwise.
+        fileprivate func checkoutTexture(width: Int, height: Int) -> MTLTexture? {
+            guard width > 0, height > 0 else { return nil }
             lock.lock()
-            if let tex = state.reusableTexture, tex.width == width, tex.height == height {
+            if let idx = state.idleTextures.firstIndex(where: {
+                $0.width == width && $0.height == height && $0.isIdleForReuse
+            }) {
+                let box = state.idleTextures.remove(at: idx)
+                let tex = box.takeTexture()
                 lock.unlock()
                 return tex
             }
             lock.unlock()
-            guard let device = AnnotationGPUContext.metalDevice, width > 0, height > 0 else { return nil }
+
+            guard let device = AnnotationGPUContext.metalDevice else { return nil }
             let desc = MTLTextureDescriptor.texture2DDescriptor(
                 pixelFormat: .bgra8Unorm,
                 width: width,
@@ -512,31 +585,59 @@ public enum BeautifyGPUCompositor {
             )
             desc.usage = [.shaderRead, .shaderWrite, .renderTarget]
             desc.storageMode = .private
-            guard let created = device.makeTexture(descriptor: desc) else { return nil }
-            lock.lock()
-            state.reusableTexture = created
-            lock.unlock()
-            return created
+            return device.makeTexture(descriptor: desc)
         }
 
-        /// Returns a ping-pong reusable `IOSurfaceRef` of size `(width, height)` for zero-copy
-        /// Metal <-> CALayer presentation without tearing a surface currently scanned out by WindowServer.
-        fileprivate func reusableSurface(width: Int, height: Int) -> IOSurfaceRef? {
+        fileprivate func returnTexture(_ texture: MTLTexture) {
+            let box = PooledTextureBox(texture: texture)
             lock.lock()
-            let slot = state.nextSurfaceSlot
-            state.nextSurfaceSlot = (slot + 1) & 1
-            if let surf = state.reusableSurfaces[slot],
-               IOSurfaceGetWidth(surf) == width,
-               IOSurfaceGetHeight(surf) == height {
-                lock.unlock()
-                return surf
+            // Evict mismatched dimensions when pool is full so steady-state size stays cached.
+            state.idleTextures.append(box)
+            if state.idleTextures.count > Self.maxPooledOutputs {
+                if let mismatchIdx = state.idleTextures.firstIndex(where: {
+                    $0.width != box.width || $0.height != box.height
+                }) {
+                    state.idleTextures.remove(at: mismatchIdx)
+                } else {
+                    state.idleTextures.removeFirst()
+                }
             }
             lock.unlock()
-            guard let created = AnnotationGPUContext.makeIOSurface(width: width, height: height) else { return nil }
+        }
+
+        /// Exclusively checks out an idle `IOSurfaceRef` of size `(width, height)` that is
+        /// neither retained by any external consumer nor in use by WindowServer/CoreAnimation,
+        /// or allocates a fresh surface otherwise.
+        fileprivate func checkoutSurface(width: Int, height: Int) -> IOSurfaceRef? {
+            guard width > 0, height > 0 else { return nil }
             lock.lock()
-            state.reusableSurfaces[slot] = created
+            if let idx = state.idleSurfaces.firstIndex(where: {
+                $0.width == width && $0.height == height && $0.isIdleForReuse
+            }) {
+                let box = state.idleSurfaces.remove(at: idx)
+                let surface = box.takeSurface()
+                lock.unlock()
+                return surface
+            }
             lock.unlock()
-            return created
+
+            return AnnotationGPUContext.makeIOSurface(width: width, height: height)
+        }
+
+        fileprivate func returnSurface(_ surface: IOSurfaceRef) {
+            let box = PooledSurfaceBox(surface: surface)
+            lock.lock()
+            state.idleSurfaces.append(box)
+            if state.idleSurfaces.count > Self.maxPooledOutputs {
+                if let mismatchIdx = state.idleSurfaces.firstIndex(where: {
+                    $0.width != box.width || $0.height != box.height
+                }) {
+                    state.idleSurfaces.remove(at: mismatchIdx)
+                } else {
+                    state.idleSurfaces.removeFirst()
+                }
+            }
+            lock.unlock()
         }
     }
 
@@ -642,8 +743,12 @@ public enum BeautifyGPUCompositor {
                 contact: parameters.contactShadow
             )
 
-            let targetPaddedW = imageRectCI.width + shadows.pad * 2
-            let targetPaddedH = imageRectCI.height + shadows.pad * 2
+            let contentScaleX = imageRectCI.width / contentSize.width
+            let contentScaleY = imageRectCI.height / contentSize.height
+            let scaledPadX = shadows.pad * contentScaleX
+            let scaledPadY = shadows.pad * contentScaleY
+            let targetPaddedW = imageRectCI.width + scaledPadX * 2
+            let targetPaddedH = imageRectCI.height + scaledPadY * 2
 
             func compositeShadow(_ smallShadow: CIImage?, spec: ShadowSpec?) {
                 guard let smallShadow, let spec else { return }
@@ -653,8 +758,8 @@ public enum BeautifyGPUCompositor {
                 let positioned = smallShadow
                     .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
                     .transformed(by: CGAffineTransform(
-                        translationX: imageRectCI.minX - shadows.pad,
-                        y: imageRectCI.minY - shadows.pad - spec.offsetY
+                        translationX: imageRectCI.minX - scaledPadX,
+                        y: imageRectCI.minY - scaledPadY - spec.offsetY
                     ))
                     .cropped(to: canvasRect)
                 composite = positioned.composited(over: composite).cropped(to: canvasRect)
@@ -703,17 +808,25 @@ public enum BeautifyGPUCompositor {
         let (finalCI, targetBounds) = scaledForPreview(rendered.image, extent: rendered.extent, maxDimension: maxDimension)
         let targetW = Int(targetBounds.width.rounded())
         let targetH = Int(targetBounds.height.rounded())
-        let reusable = cache.reusableTexture(width: targetW, height: targetH)
-        return AnnotationGPUContext.render(
+        let checkedOut = cache.checkoutTexture(width: targetW, height: targetH)
+        guard let renderedTexture = AnnotationGPUContext.render(
             finalCI,
             bounds: targetBounds,
             colorSpace: AnnotationGPUContext.sRGBColorSpace,
-            destination: reusable,
+            destination: checkedOut,
             waitUntilCompleted: waitUntilCompleted
-        )
+        ) else {
+            return nil
+        }
+        if waitUntilCompleted {
+            cache.returnTexture(renderedTexture)
+        }
+        return renderedTexture
     }
 
-    /// Renders directly into a reusable `IOSurfaceRef` for zero-copy `CALayer.contents` live preview.
+    /// Renders directly into a pooled or freshly allocated `IOSurfaceRef` for zero-copy
+    /// `CALayer.contents` live preview without aliasing any surface retained by a caller
+    /// or actively scanned out by WindowServer.
     public static func renderToIOSurface(
         contentImage: CGImage,
         parameters: Parameters,
@@ -732,7 +845,7 @@ public enum BeautifyGPUCompositor {
         let (finalCI, targetBounds) = scaledForPreview(rendered.image, extent: rendered.extent, maxDimension: maxDimension)
         let targetW = Int(targetBounds.width.rounded())
         let targetH = Int(targetBounds.height.rounded())
-        guard let surface = cache.reusableSurface(width: targetW, height: targetH) else {
+        guard let surface = cache.checkoutSurface(width: targetW, height: targetH) else {
             return nil
         }
         guard AnnotationGPUContext.render(
@@ -743,6 +856,7 @@ public enum BeautifyGPUCompositor {
         ) else {
             return nil
         }
+        cache.returnSurface(surface)
         return surface
     }
 

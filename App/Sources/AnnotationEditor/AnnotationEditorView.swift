@@ -420,7 +420,6 @@ struct AnnotationEditorView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
             if exportController.handleWindowWillClose(notification.object as? NSWindow) {
                 flushPendingBeautifyChanges()
-                BeautifyRenderer.clearGPUCache(for: sourceImage)
                 ocrLoader.cancel()
                 dragController.close()
             }
@@ -429,7 +428,6 @@ struct AnnotationEditorView: View {
             exportController.cancel()
             persistWidth(lineWidth, for: currentTool)
             flushPendingBeautifyChanges()
-            BeautifyRenderer.clearGPUCache(for: sourceImage)
             ocrLoader.cancel()
             dragController.close()
         }
@@ -822,7 +820,6 @@ struct AnnotationEditorView: View {
 
     private func commitCrop(newImage: CGImage?, newRect: CGRect?, newOutputSize: CGSize?) {
         if let newImage {
-            BeautifyRenderer.clearGPUCache(for: sourceImage)
             sourceImage = newImage
             liquidGlassBackdropCache = nil
             liquidGlassSourceVersion += 1

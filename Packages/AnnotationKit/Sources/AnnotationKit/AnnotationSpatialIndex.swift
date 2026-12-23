@@ -866,18 +866,6 @@ internal final class AnnotationSpatialIndex {
 
     @inline(__always)
     internal static func renderOutset(for object: any AnnotationObject) -> CGFloat {
-        if object is SpotlightObject {
-            return 4
-        }
-        if let arrow = object as? ArrowObject {
-            return max(arrow.headLength, arrow.style.lineWidth * 3) * 0.4 + arrow.style.lineWidth + 4
-        }
-        if object is PixelateObject {
-            return 2
-        }
-        if object is TextObject {
-            return max(object.style.lineWidth, 8) + 4
-        }
-        return max(object.style.lineWidth, 4) + 4
+        AnnotationRenderer.renderOutset(for: object)
     }
 }
