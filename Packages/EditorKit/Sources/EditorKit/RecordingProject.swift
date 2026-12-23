@@ -393,4 +393,19 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         let data = try Data(contentsOf: url)
         return try decoder.decode(RecordingProject.self, from: data)
     }
+
+    // MARK: - Copy-on-Write Storage Identity
+
+    /// Returns `true` when both arrays are empty or share the exact same backing CoW buffer,
+    /// enabling O(1) short-circuiting before deep element-by-element diffing or equality checks.
+    @inline(__always)
+    public static func arraysShareStorage<T>(_ lhs: [T], _ rhs: [T]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        if lhs.isEmpty { return true }
+        return lhs.withUnsafeBufferPointer { lBuf in
+            rhs.withUnsafeBufferPointer { rBuf in
+                lBuf.baseAddress == rBuf.baseAddress
+            }
+        }
+    }
 }

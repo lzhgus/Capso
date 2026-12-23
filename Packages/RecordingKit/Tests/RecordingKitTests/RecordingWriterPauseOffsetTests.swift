@@ -5,6 +5,7 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import os
+import ScreenCaptureKit
 import Testing
 @testable import RecordingKit
 
@@ -710,5 +711,25 @@ struct RecordingWriterPauseOffsetTests {
         #expect(output.isPaused)
         output.setPaused(false)
         #expect(!output.isPaused)
+    }
+
+    @Test("StreamOutput.isCompleteVideoFrame identifies complete vs non-complete attachments")
+    func streamOutputCompleteVideoFrameCheck() throws {
+        let completeBuf = try makeNV12VideoFrame(pts: .zero, duration: .invalid)
+        #expect(!StreamOutput.isCompleteVideoFrame(completeBuf))
+
+        let attachments = try #require(CMSampleBufferGetSampleAttachmentsArray(completeBuf, createIfNecessary: true))
+        let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+        let statusKey = Unmanaged.passUnretained(SCStreamFrameInfo.status.rawValue as CFString).toOpaque()
+
+        // Non-complete status (idle = 2) -> false.
+        let idleNum = NSNumber(value: SCFrameStatus.idle.rawValue)
+        CFDictionarySetValue(dict, statusKey, Unmanaged.passUnretained(idleNum).toOpaque())
+        #expect(!StreamOutput.isCompleteVideoFrame(completeBuf))
+
+        // Complete status -> true.
+        let completeNum = NSNumber(value: SCFrameStatus.complete.rawValue)
+        CFDictionarySetValue(dict, statusKey, Unmanaged.passUnretained(completeNum).toOpaque())
+        #expect(StreamOutput.isCompleteVideoFrame(completeBuf))
     }
 }

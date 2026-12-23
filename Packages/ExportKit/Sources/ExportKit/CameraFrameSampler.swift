@@ -1,5 +1,7 @@
 import AVFoundation
+import CoreGraphics
 import CoreImage
+import CoreMedia
 import os
 
 /// Reads the camera video alongside an export, one frame per requested source time.
@@ -9,7 +11,8 @@ import os
 final class CameraFrameSampler: Sendable {
     private struct Frame {
         let time: TimeInterval
-        let image: CIImage
+        let pixelBuffer: CVPixelBuffer
+        var cachedImage: CIImage?
     }
 
     private struct State {
@@ -33,9 +36,12 @@ final class CameraFrameSampler: Sendable {
     /// Restarts begin early, so that the frame on screen at the requested time is included.
     private static let preroll: TimeInterval = 1
 
+    private static let rec709ColorSpace = CGColorSpace(name: CGColorSpace.itur_709)
+
     private let asset: AVURLAsset
     private let transform: CGAffineTransform
     private let duration: TimeInterval
+    private let hasExplicitColorPrimaries: Bool
     private let state: OSAllocatedUnfairLock<State>
 
     init(url: URL) async throws {
@@ -45,6 +51,14 @@ final class CameraFrameSampler: Sendable {
         }
         state = OSAllocatedUnfairLock(uncheckedState: State(track: track))
         duration = try await asset.load(.duration).seconds
+        if let desc = (try? await track.load(.formatDescriptions))?.first {
+            hasExplicitColorPrimaries = CMFormatDescriptionGetExtension(
+                desc,
+                extensionKey: kCMFormatDescriptionExtension_ColorPrimaries
+            ) != nil
+        } else {
+            hasExplicitColorPrimaries = false
+        }
 
         // Track transforms are y-down, Core Image is y-up.
         let flip = CGAffineTransform(scaleX: 1, y: -1)
@@ -76,8 +90,32 @@ final class CameraFrameSampler: Sendable {
                 try? start(at: 0, &state)
                 advance(to: time, &state)
             }
-            return state.recent.last { $0.time <= time }?.image
+            guard let index = state.recent.lastIndex(where: { $0.time <= time }) else { return nil }
+            if let existing = state.recent[index].cachedImage {
+                return existing
+            }
+            let image = makeOrientedImage(from: state.recent[index].pixelBuffer)
+            state.recent[index].cachedImage = image
+            return image
         }
+    }
+
+    private func makeOrientedImage(from pixelBuffer: CVPixelBuffer) -> CIImage {
+        // Untagged SD NV12 buffers otherwise default to NTSC SMPTE-C primaries in CoreImage,
+        // shifting pure green toward yellow/red compared to Rec. 709 composition rendering.
+        let base: CIImage
+        if !hasExplicitColorPrimaries, let rec709 = Self.rec709ColorSpace {
+            base = CIImage(cvPixelBuffer: pixelBuffer, options: [.colorSpace: rec709])
+        } else {
+            base = CIImage(cvPixelBuffer: pixelBuffer)
+        }
+        if transform.isIdentity {
+            let origin = base.extent.origin
+            return origin == .zero ? base : base.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
+        }
+        let oriented = base.transformed(by: transform)
+        let origin = oriented.extent.origin
+        return origin == .zero ? oriented : oriented.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
     }
 
     private func start(at time: TimeInterval, _ state: inout State) throws {
@@ -87,10 +125,15 @@ final class CameraFrameSampler: Sendable {
         state.isFinished = true
 
         let reader = try AVAssetReader(asset: asset)
+        // Native NV12 (420YpCbCr8BiPlanarVideoRange) avoids VTPixelTransfer YUV->BGRA conversion
+        // and cuts camera decode memory bandwidth by 2.67x; CoreImage samples NV12 directly on GPU.
         let output = AVAssetReaderTrackOutput(track: state.track, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
         ])
-        output.alwaysCopiesSampleData = false
+        // Always copy decoded NV12 surfaces out of the VideoToolbox decoder pool because up to
+        // `cacheSize` (4) recent + 1 upcoming frames stay cached; pinning 5 hardware decoder
+        // surfaces can starve/deadlock VideoToolbox.
+        output.alwaysCopiesSampleData = true
         guard reader.canAdd(output) else { throw ExportError.frameExtractionFailed }
         reader.add(output)
         if time > 0 {
@@ -107,7 +150,7 @@ final class CameraFrameSampler: Sendable {
     private func advance(to time: TimeInterval, _ state: inout State) {
         while true {
             if state.upcoming == nil, !state.isFinished {
-                state.upcoming = nextFrame(from: state.output)
+                state.upcoming = autoreleasepool { nextFrame(from: state.output) }
                 state.isFinished = state.upcoming == nil
             }
             guard let frame = state.upcoming, frame.time <= time else { return }
@@ -124,10 +167,7 @@ final class CameraFrameSampler: Sendable {
         while let sample = output?.copyNextSampleBuffer() {
             let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
             guard time.isFinite, let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-            let image = CIImage(cvPixelBuffer: pixelBuffer).transformed(by: transform)
-            return Frame(time: time, image: image.transformed(
-                by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY)
-            ))
+            return Frame(time: time, pixelBuffer: pixelBuffer, cachedImage: nil)
         }
         return nil
     }

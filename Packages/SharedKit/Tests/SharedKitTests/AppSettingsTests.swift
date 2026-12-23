@@ -1086,4 +1086,193 @@ struct AppSettingsTests {
         #expect(!next.recordingSystemAudioEnabled)
         #expect(next.exportQuality == .web)
     }
+
+    // MARK: In-Memory Preference Cache & Notification Invalidation
+
+    @Test("External UserDefaults mutations immediately invalidate cached primitive and codable reads")
+    func externalDefaultsMutationsInvalidateCache() throws {
+        let suite = "test.cache.externalMutation.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(defaults: defaults)
+
+        // Prime cache across Bool, Int, Double, String, Enum, URL, and Codable types.
+        #expect(settings.showMagnifier == true)
+        #expect(settings.quickScreenshot == false)
+        #expect(settings.recordingFPS == 30)
+        #expect(settings.quickAccessAutoCloseInterval == 5)
+        #expect(settings.teleprompterSpeed == 40.0)
+        #expect(settings.keyPressOverlayOffsetX == nil)
+        #expect(settings.magnifierColorFormat == "hex")
+        #expect(settings.quickAccessPosition == .bottomLeft)
+        #expect(settings.capturePreset == .freeform)
+
+        // Mutate directly via the underlying UserDefaults handle (bypassing AppSettings setters).
+        defaults.set(false, forKey: "showMagnifier")
+        defaults.set(true, forKey: "quickScreenshot")
+        defaults.set(60, forKey: "recordingFPS.mp4")
+        defaults.set(12, forKey: "quickAccessAutoCloseInterval")
+        defaults.set(88.5, forKey: "teleprompterSpeed")
+        defaults.set(123.5, forKey: "keyPressOverlayOffsetX")
+        defaults.set("rgb", forKey: "magnifierColorFormat")
+        defaults.set(QuickAccessPosition.bottomRight.rawValue, forKey: "quickAccessPosition")
+        let customPreset = CapturePreset.aspectRatio(width: 16, height: 9, name: "HD")
+        defaults.set(try JSONEncoder().encode(customPreset), forKey: "capturePreset")
+        let customURL = URL(fileURLWithPath: "/tmp/capso-cache-test")
+        defaults.set(customURL, forKey: "exportLocation")
+
+        #expect(settings.showMagnifier == false)
+        #expect(settings.quickScreenshot == true)
+        #expect(settings.recordingFPS == 60)
+        #expect(settings.quickAccessAutoCloseInterval == 12)
+        #expect(settings.teleprompterSpeed == 88.5)
+        #expect(settings.keyPressOverlayOffsetX == 123.5)
+        #expect(settings.magnifierColorFormat == "rgb")
+        #expect(settings.quickAccessPosition == .bottomRight)
+        #expect(settings.capturePreset == customPreset)
+        #expect(settings.exportLocation == customURL)
+
+        // Removing individual keys or persistent domain also invalidates immediately.
+        defaults.removeObject(forKey: "showMagnifier")
+        defaults.removeObject(forKey: "keyPressOverlayOffsetX")
+        #expect(settings.showMagnifier == true)
+        #expect(settings.keyPressOverlayOffsetX == nil)
+
+        defaults.removePersistentDomain(forName: suite)
+        #expect(settings.recordingFPS == 30)
+        #expect(settings.magnifierColorFormat == "hex")
+        #expect(settings.quickAccessPosition == .bottomLeft)
+        #expect(settings.capturePreset == .freeform)
+    }
+
+    @Test("Isolated UserDefaults suites do not cross-contaminate AppSettings caches")
+    func isolatedSuitesDoNotCrossContaminate() throws {
+        let suiteA = "test.cache.suiteA.\(UUID().uuidString)"
+        let suiteB = "test.cache.suiteB.\(UUID().uuidString)"
+        let defaultsA = try #require(UserDefaults(suiteName: suiteA))
+        let defaultsB = try #require(UserDefaults(suiteName: suiteB))
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+
+        let settingsA = AppSettings(defaults: defaultsA)
+        let settingsB = AppSettings(defaults: defaultsB)
+
+        settingsA.showMagnifier = false
+        settingsA.recordingFPS = 60
+        settingsA.magnifierColorFormat = "hsl"
+
+        // Suite B must retain its own defaults and writes must not leak to Suite A.
+        #expect(settingsB.showMagnifier == true)
+        #expect(settingsB.recordingFPS == 30)
+        #expect(settingsB.magnifierColorFormat == "hex")
+
+        defaultsB.set("rgb", forKey: "magnifierColorFormat")
+        settingsB.recordingFPS = 30
+        #expect(settingsB.magnifierColorFormat == "rgb")
+        #expect(settingsA.magnifierColorFormat == "hsl")
+        #expect(settingsA.showMagnifier == false)
+        #expect(settingsA.recordingFPS == 60)
+    }
+
+    @Test("AppSettings deallocates without retaining itself via defaults observer")
+    func deallocatesCleanlyWithoutRetainCycle() throws {
+        let suite = "test.cache.deinit.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        weak var weakSettings: AppSettings?
+        do {
+            let settings = AppSettings(defaults: defaults)
+            weakSettings = settings
+            _ = settings.showMagnifier
+            settings.showMagnifier = false
+        }
+        #expect(weakSettings == nil)
+        // Mutating defaults after deinit must remain safe (observer removed).
+        defaults.set(true, forKey: "showMagnifier")
+    }
+
+    @Test("AppSettings cache handles concurrent reads and writes safely")
+    func concurrentReadsAndWrites() async throws {
+        let suite = "test.cache.concurrent.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(defaults: defaults)
+        await withTaskGroup(of: Void.self) { group in
+            for worker in 0..<4 {
+                group.addTask {
+                    for i in 0..<200 {
+                        if worker == 0 {
+                            settings.recordingFPS = (i % 2 == 0) ? 30 : 60
+                            settings.showMagnifier = (i % 2 == 0)
+                        } else {
+                            let fps = settings.recordingFPS
+                            #expect(fps == 30 || fps == 60)
+                            _ = settings.showMagnifier
+                            _ = settings.magnifierColorFormat
+                        }
+                    }
+                }
+            }
+        }
+        settings.recordingFPS = 60
+        settings.showMagnifier = false
+        #expect(settings.recordingFPS == 60)
+        #expect(settings.showMagnifier == false)
+    }
+
+    @Test("Distinct UserDefaults handles for the same suite stay coherent across AppSettings caches")
+    func distinctHandlesForSameSuiteStayCoherent() throws {
+        let suite = "test.cache.sameSuite.\(UUID().uuidString)"
+        let handleA = try #require(UserDefaults(suiteName: suite))
+        let handleB = try #require(UserDefaults(suiteName: suite))
+        defer { handleA.removePersistentDomain(forName: suite) }
+
+        let settingsA = AppSettings(defaults: handleA)
+        let settingsB = AppSettings(defaults: handleB)
+
+        // Prime both caches.
+        let cinema = CapturePreset.aspectRatio(width: 7, height: 3, name: "Cinema")
+        settingsA.capturePreset = cinema
+        settingsA.recordingFPS = 60
+        #expect(settingsB.capturePreset == cinema)
+        #expect(settingsB.recordingFPS == 60)
+
+        // Mutate through handle A and verify handle B sees the update immediately.
+        settingsA.capturePreset = .freeform
+        settingsA.recordingFPS = 30
+        #expect(settingsB.capturePreset == .freeform)
+        #expect(settingsB.recordingFPS == 30)
+    }
+
+    @Test("ASTRA2-APP-1: setTranslationAPIKey(_:for:) targets the explicit provider even after translationProvider switches")
+    func setTranslationAPIKeyForExplicitProvider() throws {
+        let suite = "test.translationAPIKey.explicitProvider.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = "com.awesomemacapps.capso.test.translation.\(UUID().uuidString)"
+        defer {
+            try? KeychainHelper(service: service).delete(account: TranslationProviderKind.openAICompatible.rawValue)
+            try? KeychainHelper(service: service).delete(account: TranslationProviderKind.deepL.rawValue)
+        }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.translationProvider = .openAICompatible
+        // Switch active provider to DeepL, then persist a captured OpenAI key explicitly for `.openAICompatible`.
+        settings.translationProvider = .deepL
+        try AppSettings.setTranslationAPIKey("  sk-openai-123  ", for: .openAICompatible, keychainService: service)
+
+        #expect(AppSettings.translationAPIKey(for: .openAICompatible, keychainService: service) == "sk-openai-123")
+        #expect(AppSettings.translationAPIKey(for: .deepL, keychainService: service) == nil)
+
+        // Clearing `.openAICompatible` with whitespace deletes only `.openAICompatible`.
+        try AppSettings.setTranslationAPIKey("dl-key-456", for: .deepL, keychainService: service)
+        try AppSettings.setTranslationAPIKey("   ", for: .openAICompatible, keychainService: service)
+        #expect(AppSettings.translationAPIKey(for: .openAICompatible, keychainService: service) == nil)
+        #expect(AppSettings.translationAPIKey(for: .deepL, keychainService: service) == "dl-key-456")
+    }
 }

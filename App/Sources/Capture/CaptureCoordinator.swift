@@ -2331,6 +2331,16 @@ final class CaptureCoordinator {
         overlay.model.onStart = { [weak self] in
             self?.beginScrollingCaptureLoop(config: config, metadata: metadata)
         }
+        overlay.model.onPreviewVisibilityChanged = { [weak self, weak overlay] isVisible in
+            guard isVisible, let self, let overlay,
+                  let controller = self.scrollCaptureController,
+                  let image = controller.currentPreviewImage else { return }
+            overlay.model.updatePreview(
+                image: image,
+                height: overlay.model.currentHeight,
+                frameCount: overlay.model.frameCount
+            )
+        }
         overlay.model.onDone = { [weak self] in self?.scrollCaptureController?.stop() }
         overlay.model.onCancel = { [weak self] in
             self?.scrollCaptureController?.cancel()
@@ -2348,8 +2358,15 @@ final class CaptureCoordinator {
             onProgress: { [weak self] progress in
                 schedule { [weak self] in
                     guard let self, self.scrollCaptureController === controller,
-                          let image = progress.previewImage ?? controller.currentPreviewImage else { return }
-                    self.longCaptureOverlay?.model.updatePreview(
+                          let overlay = self.longCaptureOverlay else { return }
+                    let image: CGImage?
+                    if overlay.model.previewVisible {
+                        image = progress.previewImage
+                            ?? (overlay.model.previewImage == nil ? controller.currentPreviewImage : nil)
+                    } else {
+                        image = nil
+                    }
+                    overlay.model.updatePreview(
                         image: image, height: progress.currentHeight, frameCount: progress.frameCount
                     )
                 }

@@ -3,23 +3,28 @@ import SharedKit
 
 public actor R2Destination: ShareDestination {
     private let config: ShareConfig
+    private let normalizedAccountID: String
     private let accessKey: String
     private let secretKey: String
     private let session: URLSession
     private let networkPolicy: NetworkPolicy
+    private let uploadOptions: S3UploadOptions
 
     public init(
         config: ShareConfig,
         accessKey: String,
         secretKey: String,
         session: URLSession? = nil,
-        networkPolicy: NetworkPolicy = .process
+        networkPolicy: NetworkPolicy = .process,
+        uploadOptions: S3UploadOptions = .default
     ) {
         self.config = config
+        self.normalizedAccountID = S3CompatibleHTTP.normalizeAccountID(config.accountID)
         self.accessKey = accessKey
         self.secretKey = secretKey
         self.session = session ?? ShareHTTP.defaultSession
         self.networkPolicy = networkPolicy
+        self.uploadOptions = uploadOptions
     }
 
     public nonisolated func publicURL(for key: String) -> URL {
@@ -29,7 +34,7 @@ public actor R2Destination: ShareDestination {
     public func upload(file: URL, key: String, contentType: String) async throws -> URL {
         let objectKey = config.objectKey(for: key)
         let target = S3CompatibleHTTP.r2Target(
-            accountID: config.accountID,
+            normalizedAccountID: normalizedAccountID,
             bucket: config.bucket,
             objectKey: objectKey
         )
@@ -42,7 +47,8 @@ public actor R2Destination: ShareDestination {
             secretAccessKey: secretKey,
             contentType: contentType,
             session: session,
-            networkPolicy: networkPolicy
+            networkPolicy: networkPolicy,
+            options: uploadOptions
         )
         return config.publicURL(forObjectKey: objectKey)
     }
@@ -50,7 +56,7 @@ public actor R2Destination: ShareDestination {
     public func delete(key: String) async throws {
         let objectKey = config.objectKey(for: key)
         let target = S3CompatibleHTTP.r2Target(
-            accountID: config.accountID,
+            normalizedAccountID: normalizedAccountID,
             bucket: config.bucket,
             objectKey: objectKey
         )

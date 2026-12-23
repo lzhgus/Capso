@@ -24,6 +24,13 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     private static let style: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
     private static let chromeHeight: CGFloat = 110
 
+    private struct ToolbarWidthCacheKey: Equatable {
+        let localeIdentifier: String
+        let toolOrderRaw: String
+        let hiddenToolsRaw: String
+    }
+    private static var cachedRedactionToolbarWidth: (key: ToolbarWidthCacheKey, width: CGFloat)?
+
     /// Shared export/save lock controller passed to `AnnotationEditorView` so
     /// asynchronous post-render saves (e.g. Overwrite Original) can keep
     /// editing disabled until disk persistence completes.
@@ -185,11 +192,25 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
 
         let hostingView = NSHostingView(rootView: view)
         self.contentView = hostingView
-        var redactionToolbar = view
-        redactionToolbar.measuresRedactionToolbar = true
+        let defaults = UserDefaults.standard
+        let widthCacheKey = ToolbarWidthCacheKey(
+            localeIdentifier: Locale.current.identifier,
+            toolOrderRaw: defaults.string(forKey: AppSettings.annotationToolOrderKey) ?? "",
+            hiddenToolsRaw: defaults.string(forKey: AppSettings.annotationHiddenToolsKey) ?? ""
+        )
+        let minimumToolbarWidth: CGFloat
+        if let cached = Self.cachedRedactionToolbarWidth, cached.key == widthCacheKey {
+            minimumToolbarWidth = cached.width
+        } else {
+            var redactionToolbar = view
+            redactionToolbar.measuresRedactionToolbar = true
+            let measured = NSHostingView(rootView: redactionToolbar).fittingSize.width
+            Self.cachedRedactionToolbarWidth = (widthCacheKey, measured)
+            minimumToolbarWidth = measured
+        }
         resizeAndCenter(
             preferredContentSize: imageContentSize,
-            minimumToolbarWidth: NSHostingView(rootView: redactionToolbar).fittingSize.width,
+            minimumToolbarWidth: minimumToolbarWidth,
             hostingView: hostingView
         )
     }

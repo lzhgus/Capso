@@ -90,21 +90,37 @@ public enum HTMLMotionValidator: Sendable {
     }
 
     /// Scans `html` and returns all detected offline-security violations.
+    ///
+    /// Uses single-pass comment stripping and provably-equivalent UTF-8 literal pre-filters
+    /// (preserving exact ICU Unicode case-folding semantics when non-ASCII bytes are present)
+    /// to avoid running regexes on offline templates that lack candidate tokens.
     public static func violations(in html: String) -> [HTMLMotionValidationViolation] {
+        guard !html.isEmpty else { return [] }
+
+        let cleaned = stripHTMLCommentsIfPresent(from: html)
+        let hints = scanHints(in: cleaned)
         var found: [HTMLMotionValidationViolation] = []
 
         // 1. Inspect external URL references in HTML attributes (src, href, srcset, poster, data, action, etc.).
         //    SVG namespace attributes (`xmlns="http://www.w3.org/2000/svg"`) are explicitly ignored.
-        found.append(contentsOf: scanExternalAttributes(in: html))
+        if hints.hasDoubleSlash && hints.hasEquals {
+            found.append(contentsOf: scanExternalAttributes(in: cleaned, hints: hints))
+        }
 
         // 2. Inspect <meta http-equiv="refresh" content="...url=https://...">
-        found.append(contentsOf: scanMetaRefresh(in: html))
+        if hints.hasDoubleSlash && (hints.hasASCIIFoldingUnicode || (hints.hasMetaOpen && hints.hasRefreshWord)) {
+            found.append(contentsOf: scanMetaRefresh(in: cleaned))
+        }
 
         // 3. Inspect CSS url(...) and @import rules across <style> blocks and inline style="..." attributes.
-        found.append(contentsOf: scanCSSExternalResources(in: html))
+        if hints.hasDoubleSlash && (hints.hasASCIIFoldingUnicode || hints.hasURLParen || hints.hasAtImport) {
+            found.append(contentsOf: scanCSSExternalResources(in: cleaned, hints: hints))
+        }
 
         // 4. Inspect executable <script> blocks (excluding JSON data scripts like capso-params).
-        found.append(contentsOf: scanExecutableScripts(in: html))
+        if hints.hasASCIIFoldingUnicode || (hints.hasScriptOpen && hints.hasScriptClose) {
+            found.append(contentsOf: scanExecutableScripts(in: cleaned))
+        }
 
         return found
     }
@@ -150,7 +166,7 @@ public enum HTMLMotionValidator: Sendable {
     )
 
     private static let cssImportRegex = try! NSRegularExpression(
-        pattern: #"@import\s+(?:url\(\s*)?(?:"([^"]*)"|'([^']*)'|([^\s;)]+))"# ,
+        pattern: #"@import\s+(?:url\(\s*)?(?:"([^"]*)"|'([^']*)'|([^\s;)]+))"#,
         options: [.caseInsensitive]
     )
 
@@ -184,7 +200,166 @@ public enum HTMLMotionValidator: Sendable {
         options: [.caseInsensitive]
     )
 
-    private static func stripHTMLComments(from html: String) -> String {
+    // MARK: - Provably-Equivalent UTF-8 Pre-Filter Needles
+
+    private static let commentOpenNeedle: [UInt8] = Array("<!--".utf8)
+    private static let commentCloseNeedle: [UInt8] = Array("-->".utf8)
+    private static let scriptOpenNeedle: [UInt8] = Array("<script".utf8)
+    private static let scriptCloseNeedle: [UInt8] = Array("</script>".utf8)
+    private static let styleOpenNeedle: [UInt8] = Array("<style".utf8)
+    private static let styleCloseNeedle: [UInt8] = Array("</style>".utf8)
+    private static let styleWordNeedle: [UInt8] = Array("style".utf8)
+    private static let metaOpenNeedle: [UInt8] = Array("<meta".utf8)
+    private static let refreshWordNeedle: [UInt8] = Array("refresh".utf8)
+    private static let urlParenNeedle: [UInt8] = Array("url(".utf8)
+    private static let atImportNeedle: [UInt8] = Array("@import".utf8)
+
+    private static let jsFetchNeedle: [UInt8] = Array("fetch".utf8)
+    private static let jsXHRNeedle: [UInt8] = Array("XMLHttpRequest".utf8)
+    private static let jsWSNeedle: [UInt8] = Array("WebSocket".utf8)
+    private static let jsESNeedle: [UInt8] = Array("EventSource".utf8)
+    private static let jsBeaconNeedle: [UInt8] = Array("sendBeacon".utf8)
+    private static let jsImportScriptsNeedle: [UInt8] = Array("importScripts".utf8)
+
+    private struct ScanHints {
+        /// True iff UTF-8 bytes contain any non-ASCII Unicode scalar whose ICU full case folding
+        /// maps to ASCII letters:
+        /// - U+00DF (`ß` -> `ss`, UTF-8 `C3 9F`)
+        /// - U+017F (`ſ` -> `s`, UTF-8 `C5 BF`)
+        /// - U+1E9E (`ẞ` -> `ss`, UTF-8 `E1 BA 9E`)
+        /// - U+212A (`K` -> `k`, UTF-8 `E2 84 AA`)
+        /// - U+FB00...U+FB06 (`ﬀ`..`ﬆ` -> `ff`/`fi`/`fl`/`ffi`/`ffl`/`st`, UTF-8 `EF AC 80..86`)
+        let hasASCIIFoldingUnicode: Bool
+        let hasDoubleSlash: Bool
+        let hasEquals: Bool
+        let hasScriptOpen: Bool
+        let hasScriptClose: Bool
+        let hasStyleOpen: Bool
+        let hasStyleClose: Bool
+        let hasStyleWord: Bool
+        let hasMetaOpen: Bool
+        let hasRefreshWord: Bool
+        let hasURLParen: Bool
+        let hasAtImport: Bool
+    }
+
+    @inline(__always)
+    private static func isASCIIFoldingUnicodeAt(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        index i: Int,
+        count: Int
+    ) -> Bool {
+        let b = buf[i]
+        switch b {
+        case 0xC3:
+            // U+00DF LATIN SMALL LETTER SHARP S (`ß`, C3 9F) folds to "ss".
+            return i + 1 < count && buf[i + 1] == 0x9F
+        case 0xC5:
+            // U+017F LATIN SMALL LETTER LONG S (`ſ`, C5 BF) folds to "s".
+            return i + 1 < count && buf[i + 1] == 0xBF
+        case 0xE1:
+            // U+1E9E LATIN CAPITAL LETTER SHARP S (`ẞ`, E1 BA 9E) folds to "ss".
+            return i + 2 < count && buf[i + 1] == 0xBA && buf[i + 2] == 0x9E
+        case 0xE2:
+            // U+212A KELVIN SIGN (`K`, E2 84 AA) folds to "k".
+            return i + 2 < count && buf[i + 1] == 0x84 && buf[i + 2] == 0xAA
+        case 0xEF:
+            // U+FB00...U+FB06 Latin ligatures (`ﬀ`..`ﬆ`, EF AC 80..86) fold to "ff"/"fi"/"fl"/"ffi"/"ffl"/"st".
+            return i + 2 < count && buf[i + 1] == 0xAC && buf[i + 2] >= 0x80 && buf[i + 2] <= 0x86
+        default:
+            return false
+        }
+    }
+
+    private static func scanHints(in text: String) -> ScanHints {
+        var copy = text
+        return copy.withUTF8 { buf in
+            let count = buf.count
+            var hasASCIIFoldingUnicode = false
+            var hasDoubleSlash = false
+            var hasEquals = false
+            var i = 0
+            while i < count {
+                let b = buf[i]
+                if b >= 0xC3 && isASCIIFoldingUnicodeAt(buf, index: i, count: count) {
+                    hasASCIIFoldingUnicode = true
+                }
+                if b == 0x3D { hasEquals = true }
+                if b == 0x2F && i + 1 < count && buf[i + 1] == 0x2F {
+                    hasDoubleSlash = true
+                }
+                i += 1
+            }
+
+            guard !hasASCIIFoldingUnicode else {
+                // Only rely on non-letter ASCII tokens (`//`, `=`) and run ICU case-insensitive regexes directly.
+                return ScanHints(
+                    hasASCIIFoldingUnicode: true,
+                    hasDoubleSlash: hasDoubleSlash,
+                    hasEquals: hasEquals,
+                    hasScriptOpen: true,
+                    hasScriptClose: true,
+                    hasStyleOpen: true,
+                    hasStyleClose: true,
+                    hasStyleWord: true,
+                    hasMetaOpen: true,
+                    hasRefreshWord: true,
+                    hasURLParen: true,
+                    hasAtImport: true
+                )
+            }
+
+            let hasScriptOpen = containsASCIICaseInsensitive(buf, needle: scriptOpenNeedle)
+            let hasScriptClose = hasScriptOpen && containsASCIICaseInsensitive(buf, needle: scriptCloseNeedle)
+            if !hasDoubleSlash {
+                return ScanHints(
+                    hasASCIIFoldingUnicode: false,
+                    hasDoubleSlash: false,
+                    hasEquals: hasEquals,
+                    hasScriptOpen: hasScriptOpen,
+                    hasScriptClose: hasScriptClose,
+                    hasStyleOpen: false,
+                    hasStyleClose: false,
+                    hasStyleWord: false,
+                    hasMetaOpen: false,
+                    hasRefreshWord: false,
+                    hasURLParen: false,
+                    hasAtImport: false
+                )
+            }
+
+            let hasStyleOpen = containsASCIICaseInsensitive(buf, needle: styleOpenNeedle)
+            let hasStyleClose = hasStyleOpen && containsASCIICaseInsensitive(buf, needle: styleCloseNeedle)
+            let hasStyleWord = hasEquals && containsASCIICaseInsensitive(buf, needle: styleWordNeedle)
+            let hasMetaOpen = containsASCIICaseInsensitive(buf, needle: metaOpenNeedle)
+            let hasRefreshWord = hasMetaOpen && containsASCIICaseInsensitive(buf, needle: refreshWordNeedle)
+            let hasURLParen = containsASCIICaseInsensitive(buf, needle: urlParenNeedle)
+            let hasAtImport = containsASCIICaseInsensitive(buf, needle: atImportNeedle)
+
+            return ScanHints(
+                hasASCIIFoldingUnicode: false,
+                hasDoubleSlash: true,
+                hasEquals: hasEquals,
+                hasScriptOpen: hasScriptOpen,
+                hasScriptClose: hasScriptClose,
+                hasStyleOpen: hasStyleOpen,
+                hasStyleClose: hasStyleClose,
+                hasStyleWord: hasStyleWord,
+                hasMetaOpen: hasMetaOpen,
+                hasRefreshWord: hasRefreshWord,
+                hasURLParen: hasURLParen,
+                hasAtImport: hasAtImport
+            )
+        }
+    }
+
+    private static func stripHTMLCommentsIfPresent(from html: String) -> String {
+        var copy = html
+        let hasCommentDelimiters: Bool = copy.withUTF8 { buf in
+            containsASCIIExact(buf, needle: commentOpenNeedle)
+                && containsASCIIExact(buf, needle: commentCloseNeedle)
+        }
+        guard hasCommentDelimiters else { return html }
         let range = NSRange(location: 0, length: (html as NSString).length)
         return htmlCommentRegex.stringByReplacingMatches(in: html, options: [], range: range, withTemplate: "")
     }
@@ -194,16 +369,24 @@ public enum HTMLMotionValidator: Sendable {
         return scriptBlockRegex.stringByReplacingMatches(in: html, options: [], range: range, withTemplate: "<script$1></script>")
     }
 
-    private static func scanExternalAttributes(in html: String) -> [HTMLMotionValidationViolation] {
-        // Strip comments and script bodies so JS strings aren't double-matched as HTML tags,
+    private static func scanExternalAttributes(
+        in cleaned: String,
+        hints: ScanHints
+    ) -> [HTMLMotionValidationViolation] {
+        // Strip script bodies so JS strings aren't double-matched as HTML tags,
         // while keeping <script src="https://..."> opening tags intact.
-        let cleaned = stripScriptBodies(from: stripHTMLComments(from: html))
-        let nsCleaned = cleaned as NSString
-        let range = NSRange(location: 0, length: nsCleaned.length)
+        let target: String
+        if hints.hasASCIIFoldingUnicode || (hints.hasScriptOpen && hints.hasScriptClose) {
+            target = stripScriptBodies(from: cleaned)
+        } else {
+            target = cleaned
+        }
+        let nsTarget = target as NSString
+        let range = NSRange(location: 0, length: nsTarget.length)
         var violations: [HTMLMotionValidationViolation] = []
 
-        for match in externalAttributeRegex.matches(in: cleaned, options: [], range: range) {
-            guard let rawValue = firstNonEmptyCapture(in: nsCleaned, match: match) else { continue }
+        for match in externalAttributeRegex.matches(in: target, options: [], range: range) {
+            guard let rawValue = firstNonEmptyCapture(in: nsTarget, match: match) else { continue }
             let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if hasExternalScheme(trimmed) {
                 violations.append(
@@ -218,8 +401,7 @@ public enum HTMLMotionValidator: Sendable {
         return violations
     }
 
-    private static func scanMetaRefresh(in html: String) -> [HTMLMotionValidationViolation] {
-        let cleaned = stripHTMLComments(from: html)
+    private static func scanMetaRefresh(in cleaned: String) -> [HTMLMotionValidationViolation] {
         let nsCleaned = cleaned as NSString
         let range = NSRange(location: 0, length: nsCleaned.length)
         var violations: [HTMLMotionValidationViolation] = []
@@ -239,51 +421,88 @@ public enum HTMLMotionValidator: Sendable {
         return violations
     }
 
-    private static func scanCSSExternalResources(in html: String) -> [HTMLMotionValidationViolation] {
-        let cleaned = stripHTMLComments(from: html)
+    private static func scanCSSExternalResources(
+        in cleaned: String,
+        hints: ScanHints
+    ) -> [HTMLMotionValidationViolation] {
         let nsCleaned = cleaned as NSString
         let fullRange = NSRange(location: 0, length: nsCleaned.length)
 
         var cssChunks: [String] = []
-        for match in styleBlockRegex.matches(in: cleaned, options: [], range: fullRange) {
-            if match.numberOfRanges > 1 {
-                cssChunks.append(nsCleaned.substring(with: match.range(at: 1)))
+        if hints.hasASCIIFoldingUnicode || (hints.hasStyleOpen && hints.hasStyleClose) {
+            for match in styleBlockRegex.matches(in: cleaned, options: [], range: fullRange) {
+                if match.numberOfRanges > 1 {
+                    cssChunks.append(nsCleaned.substring(with: match.range(at: 1)))
+                }
             }
         }
-        for match in inlineStyleAttrRegex.matches(in: cleaned, options: [], range: fullRange) {
-            if let value = firstNonEmptyCapture(in: nsCleaned, match: match) {
-                cssChunks.append(value)
+        if hints.hasASCIIFoldingUnicode || (hints.hasStyleWord && hints.hasEquals) {
+            for match in inlineStyleAttrRegex.matches(in: cleaned, options: [], range: fullRange) {
+                if let value = firstNonEmptyCapture(in: nsCleaned, match: match) {
+                    cssChunks.append(value)
+                }
             }
         }
 
         var violations: [HTMLMotionValidationViolation] = []
         for css in cssChunks {
+            var copy = css
+            let (hasDS, hasFolding, hasURL, hasImp): (Bool, Bool, Bool, Bool) = copy.withUTF8 { buf in
+                var folding = false
+                var doubleSlash = false
+                let count = buf.count
+                var i = 0
+                while i < count {
+                    let b = buf[i]
+                    if b >= 0xC3 && isASCIIFoldingUnicodeAt(buf, index: i, count: count) {
+                        folding = true
+                    }
+                    if b == 0x2F && i + 1 < count && buf[i + 1] == 0x2F {
+                        doubleSlash = true
+                    }
+                    i += 1
+                }
+                guard doubleSlash else { return (false, folding, false, false) }
+                guard !folding else { return (true, true, true, true) }
+                return (
+                    true,
+                    false,
+                    containsASCIICaseInsensitive(buf, needle: urlParenNeedle),
+                    containsASCIICaseInsensitive(buf, needle: atImportNeedle)
+                )
+            }
+            guard hasDS else { continue }
+
             let nsCSS = css as NSString
             let cssRange = NSRange(location: 0, length: nsCSS.length)
 
-            for match in cssURLRegex.matches(in: css, options: [], range: cssRange) {
-                if let urlValue = firstNonEmptyCapture(in: nsCSS, match: match),
-                   hasExternalScheme(urlValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                    violations.append(
-                        HTMLMotionValidationViolation(
-                            kind: .externalCSSResource,
-                            detail: "External URL in CSS url()",
-                            matchedSnippet: String(urlValue.prefix(120))
+            if hasFolding || hasURL {
+                for match in cssURLRegex.matches(in: css, options: [], range: cssRange) {
+                    if let urlValue = firstNonEmptyCapture(in: nsCSS, match: match),
+                       hasExternalScheme(urlValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                        violations.append(
+                            HTMLMotionValidationViolation(
+                                kind: .externalCSSResource,
+                                detail: "External URL in CSS url()",
+                                matchedSnippet: String(urlValue.prefix(120))
+                            )
                         )
-                    )
+                    }
                 }
             }
 
-            for match in cssImportRegex.matches(in: css, options: [], range: cssRange) {
-                if let importValue = firstNonEmptyCapture(in: nsCSS, match: match),
-                   hasExternalScheme(importValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                    violations.append(
-                        HTMLMotionValidationViolation(
-                            kind: .externalCSSResource,
-                            detail: "External URL in CSS @import",
-                            matchedSnippet: String(importValue.prefix(120))
+            if hasFolding || hasImp {
+                for match in cssImportRegex.matches(in: css, options: [], range: cssRange) {
+                    if let importValue = firstNonEmptyCapture(in: nsCSS, match: match),
+                       hasExternalScheme(importValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                        violations.append(
+                            HTMLMotionValidationViolation(
+                                kind: .externalCSSResource,
+                                detail: "External URL in CSS @import",
+                                matchedSnippet: String(importValue.prefix(120))
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -291,8 +510,7 @@ public enum HTMLMotionValidator: Sendable {
         return violations
     }
 
-    private static func scanExecutableScripts(in html: String) -> [HTMLMotionValidationViolation] {
-        let cleaned = stripHTMLComments(from: html)
+    private static func scanExecutableScripts(in cleaned: String) -> [HTMLMotionValidationViolation] {
         let nsCleaned = cleaned as NSString
         let fullRange = NSRange(location: 0, length: nsCleaned.length)
         var violations: [HTMLMotionValidationViolation] = []
@@ -310,33 +528,50 @@ public enum HTMLMotionValidator: Sendable {
                 }
             }
 
+            var bodyCopy = body
+            let (mayHaveCall, mayHaveURL): (Bool, Bool) = bodyCopy.withUTF8 { buf in
+                let call = containsASCIIExact(buf, needle: jsFetchNeedle)
+                    || containsASCIIExact(buf, needle: jsXHRNeedle)
+                    || containsASCIIExact(buf, needle: jsWSNeedle)
+                    || containsASCIIExact(buf, needle: jsESNeedle)
+                    || containsASCIIExact(buf, needle: jsBeaconNeedle)
+                    || containsASCIIExact(buf, needle: jsImportScriptsNeedle)
+                let url = containsColonDoubleSlash(buf)
+                return (call, url)
+            }
+            guard mayHaveCall || mayHaveURL else { continue }
+
             let nsBody = body as NSString
             let bodyRange = NSRange(location: 0, length: nsBody.length)
 
-            for callMatch in jsNetworkCallRegex.matches(in: body, options: [], range: bodyRange) {
-                let snippet = nsBody.substring(with: callMatch.range)
-                violations.append(
-                    HTMLMotionValidationViolation(
-                        kind: .externalScriptNetworkCall,
-                        detail: "Network API call disallowed in offline HTML motion script",
-                        matchedSnippet: snippet
+            if mayHaveCall {
+                for callMatch in jsNetworkCallRegex.matches(in: body, options: [], range: bodyRange) {
+                    let snippet = nsBody.substring(with: callMatch.range)
+                    violations.append(
+                        HTMLMotionValidationViolation(
+                            kind: .externalScriptNetworkCall,
+                            detail: "Network API call disallowed in offline HTML motion script",
+                            matchedSnippet: snippet
+                        )
                     )
-                )
+                }
             }
 
-            for urlMatch in jsExternalURLRegex.matches(in: body, options: [], range: bodyRange) {
-                let snippet = nsBody.substring(with: urlMatch.range)
-                // Allow standard XML/SVG namespace URI strings inside DOM helpers if present.
-                if snippet.lowercased().hasPrefix("http://www.w3.org/") {
-                    continue
-                }
-                violations.append(
-                    HTMLMotionValidationViolation(
-                        kind: .externalScriptURL,
-                        detail: "External URL inside executable script",
-                        matchedSnippet: String(snippet.prefix(120))
+            if mayHaveURL {
+                for urlMatch in jsExternalURLRegex.matches(in: body, options: [], range: bodyRange) {
+                    let snippet = nsBody.substring(with: urlMatch.range)
+                    // Allow standard XML/SVG namespace URI strings inside DOM helpers if present.
+                    if snippet.lowercased().hasPrefix("http://www.w3.org/") {
+                        continue
+                    }
+                    violations.append(
+                        HTMLMotionValidationViolation(
+                            kind: .externalScriptURL,
+                            detail: "External URL inside executable script",
+                            matchedSnippet: String(snippet.prefix(120))
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -344,6 +579,7 @@ public enum HTMLMotionValidator: Sendable {
     }
 
     private static func extractScriptType(from attributes: String) -> String? {
+        guard !attributes.isEmpty else { return nil }
         let nsAttrs = attributes as NSString
         let range = NSRange(location: 0, length: nsAttrs.length)
         guard let match = scriptTypeAttrRegex.firstMatch(in: attributes, options: [], range: range) else {
@@ -366,5 +602,79 @@ public enum HTMLMotionValidator: Sendable {
             }
         }
         return nil
+    }
+
+    // MARK: - Low-Level UTF-8 Substring Helpers
+
+    @inline(__always)
+    private static func asciiLower(_ b: UInt8) -> UInt8 {
+        (b >= 0x41 && b <= 0x5A) ? (b &+ 32) : b
+    }
+
+    private static func containsColonDoubleSlash(_ buf: UnsafeBufferPointer<UInt8>) -> Bool {
+        guard buf.count >= 3 else { return false }
+        var i = 0
+        let limit = buf.count - 2
+        while i < limit {
+            if buf[i] == 0x3A && buf[i + 1] == 0x2F && buf[i + 2] == 0x2F {
+                return true
+            }
+            i += 1
+        }
+        return false
+    }
+
+    private static func containsASCIIExact(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        needle: [UInt8]
+    ) -> Bool {
+        let nCount = needle.count
+        guard nCount > 0, buf.count >= nCount else { return false }
+        let first = needle[0]
+        let limit = buf.count - nCount
+        var i = 0
+        while i <= limit {
+            if buf[i] == first {
+                var matched = true
+                var j = 1
+                while j < nCount {
+                    if buf[i + j] != needle[j] {
+                        matched = false
+                        break
+                    }
+                    j += 1
+                }
+                if matched { return true }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    private static func containsASCIICaseInsensitive(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        needle: [UInt8]
+    ) -> Bool {
+        let nCount = needle.count
+        guard nCount > 0, buf.count >= nCount else { return false }
+        let first = needle[0]
+        let limit = buf.count - nCount
+        var i = 0
+        while i <= limit {
+            if asciiLower(buf[i]) == first {
+                var matched = true
+                var j = 1
+                while j < nCount {
+                    if asciiLower(buf[i + j]) != needle[j] {
+                        matched = false
+                        break
+                    }
+                    j += 1
+                }
+                if matched { return true }
+            }
+            i += 1
+        }
+        return false
     }
 }

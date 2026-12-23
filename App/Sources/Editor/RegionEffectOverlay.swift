@@ -75,10 +75,11 @@ struct RegionEffectOverlay: View {
     }
 
     private var activeTarget: ActiveTarget? {
-        if coordinator.isCropModeActive {
-            return .crop(coordinator.project.cropRect ?? .fullFrame)
+        let canvas = coordinator.canvasSlice
+        if canvas.isCropModeActive {
+            return .crop(canvas.cropRect ?? .fullFrame)
         }
-        guard let segment = coordinator.selectedEffectSegment,
+        guard let segment = coordinator.timelineSlice.selectedEffectSegment,
               let rect = segment.payload.regionRect else {
             return nil
         }

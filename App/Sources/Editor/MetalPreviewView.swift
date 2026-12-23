@@ -16,7 +16,9 @@ struct MetalPreviewView: NSViewRepresentable {
     let playerItem: AVPlayerItem
     let backgroundStyle: EditorKit.BackgroundStyle
     let zoomSegments: [ZoomSegment]
+    var zoomSegmentsRevision: UInt64? = nil
     let effectSegments: [RecordingEffectSegment]
+    var effectSegmentsRevision: UInt64? = nil
     let videoSize: CGSize
     var videoPreferredTransform: CGAffineTransform = .identity
     let cursorTimeline: SmoothedCursorTimeline?
@@ -35,8 +37,10 @@ struct MetalPreviewView: NSViewRepresentable {
     var cameraPlayer: AVPlayer?
     var cameraOverlay: CameraOverlayStyle = .default
     var keystrokeTimeline = KeystrokeTimeline(events: [])
+    var keystrokeTimelineRevision: UInt64? = nil
     var keystrokeOverlay: KeystrokeOverlayStyle = .default
     var captionTimeline = CaptionTimeline(cues: [])
+    var captionTimelineRevision: UInt64? = nil
     var captionStyle: CaptionStyle = .default
     /// Corner radius applied directly to the MTKView's CALayer so the
     /// Metal texture itself is clipped evenly on all four sides. SwiftUI's
@@ -121,8 +125,8 @@ struct MetalPreviewView: NSViewRepresentable {
                 aspectRatio: aspectRatio,
                 deviceFrame: deviceFrame
             )
-            renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
-            renderer.updateEffects(effectSegments)
+            renderer.updateZoom(segments: zoomSegments, frameSize: videoSize, revision: zoomSegmentsRevision)
+            renderer.updateEffects(effectSegments, revision: effectSegmentsRevision)
             renderer.updateSubtitles(
                 cues: subtitleCues,
                 style: subtitleStyle,
@@ -134,8 +138,8 @@ struct MetalPreviewView: NSViewRepresentable {
             renderer.updateCursor(image: cursorCIImage, sprites: cursorSpriteBank, provider: cursorOverlayProvider)
             renderer.updateMotionBlur(motionBlur, sourceFPS: sourceFPS)
             renderer.updateCameraOverlay(cameraOverlay)
-            renderer.updateKeystrokes(timeline: keystrokeTimeline, style: keystrokeOverlay)
-            renderer.updateCaptions(timeline: captionTimeline, style: captionStyle)
+            renderer.updateKeystrokes(timeline: keystrokeTimeline, style: keystrokeOverlay, revision: keystrokeTimelineRevision)
+            renderer.updateCaptions(timeline: captionTimeline, style: captionStyle, revision: captionTimelineRevision)
             renderer.updatePreferredFrameRate(nominalFrameRate: nominalFrameRate, in: view)
             renderer.syncPlaybackState(isPlaying: isPlaying, didSeek: false, settingsChanged: false, in: view)
             view.device = renderer.device
@@ -173,10 +177,10 @@ struct MetalPreviewView: NSViewRepresentable {
         ) {
             settingsChanged = true
         }
-        if renderer.updateZoom(segments: zoomSegments, frameSize: videoSize) {
+        if renderer.updateZoom(segments: zoomSegments, frameSize: videoSize, revision: zoomSegmentsRevision) {
             settingsChanged = true
         }
-        if renderer.updateEffects(effectSegments) {
+        if renderer.updateEffects(effectSegments, revision: effectSegmentsRevision) {
             settingsChanged = true
         }
         if renderer.updateSubtitles(
@@ -200,10 +204,10 @@ struct MetalPreviewView: NSViewRepresentable {
         if renderer.updateCameraOverlay(cameraOverlay) {
             settingsChanged = true
         }
-        if renderer.updateKeystrokes(timeline: keystrokeTimeline, style: keystrokeOverlay) {
+        if renderer.updateKeystrokes(timeline: keystrokeTimeline, style: keystrokeOverlay, revision: keystrokeTimelineRevision) {
             settingsChanged = true
         }
-        if renderer.updateCaptions(timeline: captionTimeline, style: captionStyle) {
+        if renderer.updateCaptions(timeline: captionTimeline, style: captionStyle, revision: captionTimelineRevision) {
             settingsChanged = true
         }
 

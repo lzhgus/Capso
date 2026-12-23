@@ -47,6 +47,40 @@ struct SubtitleFileCodecTests {
         expect(SubtitleFileCodec.parse(file), [(1.5, 3.2, "Tom & Jerry"), (62.5, 64, "Second")])
     }
 
+    @Test("Unicode whitespace (NBSP and ideographic space) around arrow and trailing VTT settings")
+    func unicodeWhitespaceInCueTiming() {
+        let nbsp = "\u{00A0}"
+        let ideographic = "\u{3000}"
+        let file = """
+        WEBVTT
+
+        00:00:01.500\(nbsp)-->\(nbsp)00:00:03.200\(nbsp)align:center position:50%
+        NBSP cue
+
+        00:00:04.000\(ideographic)-->\(ideographic)00:00:06.500\(ideographic)line:80%
+        Ideographic space cue
+        """
+        expect(
+            SubtitleFileCodec.parse(file),
+            [(1.5, 3.2, "NBSP cue"), (4.0, 6.5, "Ideographic space cue")]
+        )
+    }
+
+    @Test("Short compact timestamps without spaces around arrow are accepted")
+    func shortCompactTimestamps() {
+        let file = """
+        0:0-->0:1
+        Ultra short
+
+        0:00-->0:05
+        Compact
+
+        0:06 --> 0:09
+        Spaced short
+        """
+        expect(SubtitleFileCodec.parse(file), [(0, 1, "Ultra short"), (0, 5, "Compact"), (6, 9, "Spaced short")])
+    }
+
     @Test("Formatting is removed, other angle brackets stay")
     func tags() {
         let file = """

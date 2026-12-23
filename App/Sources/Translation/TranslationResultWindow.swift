@@ -91,7 +91,8 @@ final class TranslationResultWindow: NSPanel {
             onPinChanged:     { [weak self] isPinned in self?.onPinChanged?(isPinned) },
             onChangeLanguage: { [weak self] in self?.onChangeLanguage?() },
             onTranslationCompleted: { [weak self] in self?.translationDidComplete() },
-            height: height
+            height: height,
+            precomposedSourceText: sourceText
         )
         // Plain NSHostingView (no NSHostingController sizingOptions) — prevents
         // the window <=> SwiftUI layout feedback loop that was causing stack overflow.

@@ -17,23 +17,6 @@ public enum ClipboardPinContentReader {
     nonisolated private static let maxImagePixelCount = 40_000_000
     nonisolated private static let maxImageDimension = 32_768
 
-    private static let scriptStyleRegex = try! NSRegularExpression(
-        pattern: #"<(script|style)\b[^>]*>.*?</\1\s*>"#,
-        options: [.caseInsensitive, .dotMatchesLineSeparators]
-    )
-    private static let blockBreakRegex = try! NSRegularExpression(
-        pattern: #"<\s*(br\s*/?|/\s*(p|div|li|h[1-6]|tr))\s*>"#,
-        options: [.caseInsensitive, .dotMatchesLineSeparators]
-    )
-    private static let htmlTagRegex = try! NSRegularExpression(
-        pattern: #"<[^>]+>"#,
-        options: [.caseInsensitive, .dotMatchesLineSeparators]
-    )
-    private static let namedHTMLEntities: [String: String] = [
-        "amp": "&", "lt": "<", "gt": ">", "quot": "\"",
-        "apos": "'", "#39": "'", "nbsp": " ",
-    ]
-
     private enum ImageReadResult: Sendable {
         case image(CGImage)
         case tooLarge
@@ -92,16 +75,352 @@ public enum ClipboardPinContentReader {
     }
 
     private static func htmlText(fromHTML html: String) -> String? {
-        var text = replacingMatches(in: html, using: scriptStyleRegex, with: "")
-        text = replacingMatches(in: text, using: blockBreakRegex, with: "\n")
-        text = replacingMatches(in: text, using: htmlTagRegex, with: "")
-        text = decodeHTMLEntities(in: text)
+        guard !html.isEmpty else { return nil }
+        var htmlCopy = html
+        let decodedBytes: [UInt8] = htmlCopy.withUTF8 { utf8 in
+            let count = utf8.count
+            var out: [UInt8] = []
+            out.reserveCapacity(count)
 
-        let lines = text.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let result = lines.joined(separator: "\n")
-        return result.isEmpty ? nil : result
+            var i = 0
+            while i < count {
+                let b = utf8[i]
+                if b == 0x3C { // '<'
+                    // 1. Check for <script\b[^>]*>...</script\s*> or <style\b[^>]*>...</style\s*>
+                    if let afterBlock = matchScriptOrStyleBlock(utf8, at: i) {
+                        i = afterBlock
+                        continue
+                    }
+                    // 2. Find closing '>' for <[^>]+>
+                    var closeIdx = i + 1
+                    while closeIdx < count && utf8[closeIdx] != 0x3E { // '>'
+                        closeIdx += 1
+                    }
+                    if closeIdx < count && closeIdx > i + 1 {
+                        if isBlockBreakTag(utf8, start: i + 1, end: closeIdx) {
+                            out.append(0x0A) // '\n'
+                        }
+                        i = closeIdx + 1
+                        continue
+                    }
+                    out.append(b)
+                    i += 1
+                } else if b == 0x26 { // '&'
+                    if let nextIdx = decodeHTMLEntityAt(utf8, at: i, into: &out) {
+                        i = nextIdx
+                    } else {
+                        out.append(0x26)
+                        i += 1
+                    }
+                } else {
+                    out.append(b)
+                    i += 1
+                }
+            }
+            return out
+        }
+
+        return compactHTMLOutputLines(decodedBytes)
+    }
+
+    @inline(__always)
+    private static func asciiLower(_ b: UInt8) -> UInt8 {
+        (b >= 0x41 && b <= 0x5A) ? (b &+ 32) : b
+    }
+
+    @inline(__always)
+    private static func isASCIIWordChar(_ b: UInt8) -> Bool {
+        (b >= 0x41 && b <= 0x5A)
+            || (b >= 0x61 && b <= 0x7A)
+            || (b >= 0x30 && b <= 0x39)
+            || b == 0x5F
+    }
+
+    @inline(__always)
+    private static func isASCIIWhitespace(_ b: UInt8) -> Bool {
+        b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C
+    }
+
+    private static func matchASCIIPrefixCI(
+        _ utf8: UnsafeBufferPointer<UInt8>,
+        at index: Int,
+        _ literal: StaticString
+    ) -> Bool {
+        let len = literal.utf8CodeUnitCount
+        guard index + len <= utf8.count else { return false }
+        let ptr = literal.utf8Start
+        for j in 0..<len {
+            if asciiLower(utf8[index + j]) != ptr[j] { return false }
+        }
+        return true
+    }
+
+    private static func matchScriptOrStyleBlock(
+        _ utf8: UnsafeBufferPointer<UInt8>,
+        at openAngle: Int
+    ) -> Int? {
+        let count = utf8.count
+        let tagStart = openAngle + 1
+        let tagLiteral: StaticString
+        let tagLen: Int
+        if matchASCIIPrefixCI(utf8, at: tagStart, "script") {
+            tagLiteral = "script"
+            tagLen = 6
+        } else if matchASCIIPrefixCI(utf8, at: tagStart, "style") {
+            tagLiteral = "style"
+            tagLen = 5
+        } else {
+            return nil
+        }
+
+        let afterName = tagStart + tagLen
+        // Require word boundary \b after tag name.
+        if afterName < count && isASCIIWordChar(utf8[afterName]) {
+            return nil
+        }
+
+        // Find end of opening tag `[^>]*>`
+        var cursor = afterName
+        while cursor < count && utf8[cursor] != 0x3E {
+            cursor += 1
+        }
+        guard cursor < count else { return nil }
+        cursor += 1 // past '>'
+
+        // Find matching closing `</script\s*>` or `</style\s*>`
+        while cursor + 2 + tagLen < count {
+            if utf8[cursor] == 0x3C && utf8[cursor + 1] == 0x2F // "</"
+                && matchASCIIPrefixCI(utf8, at: cursor + 2, tagLiteral) {
+                var end = cursor + 2 + tagLen
+                while end < count && isASCIIWhitespace(utf8[end]) {
+                    end += 1
+                }
+                if end < count && utf8[end] == 0x3E { // '>'
+                    return end + 1
+                }
+            }
+            cursor += 1
+        }
+        return nil
+    }
+
+    /// Matches `<\s*(br\s*/?|/\s*(p|div|li|h[1-6]|tr))\s*>` given bytes inside `<...>`.
+    private static func isBlockBreakTag(
+        _ utf8: UnsafeBufferPointer<UInt8>,
+        start: Int,
+        end: Int
+    ) -> Bool {
+        var s = start
+        var e = end
+        while s < e && isASCIIWhitespace(utf8[s]) { s += 1 }
+        while e > s && isASCIIWhitespace(utf8[e - 1]) { e -= 1 }
+        guard s < e else { return false }
+
+        let first = utf8[s]
+        if first == 0x2F { // '/'
+            s += 1
+            while s < e && isASCIIWhitespace(utf8[s]) { s += 1 }
+            let len = e - s
+            if len == 1 {
+                return asciiLower(utf8[s]) == 0x70 // 'p'
+            } else if len == 2 {
+                let c0 = asciiLower(utf8[s])
+                let c1 = asciiLower(utf8[s + 1])
+                if c0 == 0x6C && c1 == 0x69 { return true } // "li"
+                if c0 == 0x74 && c1 == 0x72 { return true } // "tr"
+                if c0 == 0x68 && c1 >= 0x31 && c1 <= 0x36 { return true } // "h1".."h6"
+                return false
+            } else if len == 3 {
+                return asciiLower(utf8[s]) == 0x64
+                    && asciiLower(utf8[s + 1]) == 0x69
+                    && asciiLower(utf8[s + 2]) == 0x76 // "div"
+            }
+            return false
+        } else if asciiLower(first) == 0x62 && s + 1 < e && asciiLower(utf8[s + 1]) == 0x72 { // "br"
+            var rest = s + 2
+            while rest < e && isASCIIWhitespace(utf8[rest]) { rest += 1 }
+            if rest == e { return true }
+            if rest + 1 == e && utf8[rest] == 0x2F { return true } // "br/"
+            return false
+        }
+        return false
+    }
+
+    /// Decodes an HTML entity starting at `&` (`index`). Returns the index after `;` if decoded.
+    private static func decodeHTMLEntityAt(
+        _ utf8: UnsafeBufferPointer<UInt8>,
+        at index: Int,
+        into out: inout [UInt8]
+    ) -> Int? {
+        let count = utf8.count
+        let entityStart = index + 1
+        let limit = min(count, entityStart + 12)
+        var semi = -1
+        var cursor = entityStart
+        while cursor < limit {
+            let c = utf8[cursor]
+            if c == 0x3B { // ';'
+                semi = cursor
+                break
+            }
+            if c == 0x26 { // '&'
+                return nil
+            }
+            cursor += 1
+        }
+        guard semi > entityStart else { return nil }
+        let len = semi - entityStart
+
+        if utf8[entityStart] == 0x23 { // '#'
+            if len >= 2 && (utf8[entityStart + 1] == 0x78 || utf8[entityStart + 1] == 0x58) {
+                // Hex numeric entity: #x...
+                guard len > 2 else { return nil }
+                var value: UInt32 = 0
+                for j in (entityStart + 2)..<semi {
+                    let c = utf8[j]
+                    let digit: UInt32
+                    if c >= 0x30 && c <= 0x39 {
+                        digit = UInt32(c - 0x30)
+                    } else if c >= 0x41 && c <= 0x46 {
+                        digit = UInt32(c - 0x41 + 10)
+                    } else if c >= 0x61 && c <= 0x66 {
+                        digit = UInt32(c - 0x61 + 10)
+                    } else {
+                        return nil
+                    }
+                    if value > 0x10FFFF { return nil }
+                    value = (value << 4) | digit
+                }
+                guard let scalar = UnicodeScalar(value) else { return nil }
+                appendUTF8(scalar, to: &out)
+                return semi + 1
+            } else {
+                // Decimal numeric entity: #...
+                guard len >= 2 else { return nil }
+                var value: UInt32 = 0
+                for j in (entityStart + 1)..<semi {
+                    let c = utf8[j]
+                    guard c >= 0x30 && c <= 0x39 else { return nil }
+                    if value > 0x10FFFF { return nil }
+                    value = value * 10 + UInt32(c - 0x30)
+                }
+                guard let scalar = UnicodeScalar(value) else { return nil }
+                appendUTF8(scalar, to: &out)
+                return semi + 1
+            }
+        }
+
+        // Named entities (case-insensitive): amp, lt, gt, quot, apos, nbsp
+        switch len {
+        case 2:
+            let c0 = asciiLower(utf8[entityStart])
+            let c1 = asciiLower(utf8[entityStart + 1])
+            if c0 == 0x6C && c1 == 0x74 { out.append(0x3C); return semi + 1 } // lt -> '<'
+            if c0 == 0x67 && c1 == 0x74 { out.append(0x3E); return semi + 1 } // gt -> '>'
+        case 3:
+            if asciiLower(utf8[entityStart]) == 0x61
+                && asciiLower(utf8[entityStart + 1]) == 0x6D
+                && asciiLower(utf8[entityStart + 2]) == 0x70 { // amp
+                out.append(0x26)
+                return semi + 1
+            }
+        case 4:
+            let c0 = asciiLower(utf8[entityStart])
+            let c1 = asciiLower(utf8[entityStart + 1])
+            let c2 = asciiLower(utf8[entityStart + 2])
+            let c3 = asciiLower(utf8[entityStart + 3])
+            if c0 == 0x71 && c1 == 0x75 && c2 == 0x6F && c3 == 0x74 { out.append(0x22); return semi + 1 } // quot
+            if c0 == 0x61 && c1 == 0x70 && c2 == 0x6F && c3 == 0x73 { out.append(0x27); return semi + 1 } // apos
+            if c0 == 0x6E && c1 == 0x62 && c2 == 0x73 && c3 == 0x70 { out.append(0x20); return semi + 1 } // nbsp
+        default:
+            break
+        }
+        return nil
+    }
+
+    @inline(__always)
+    private static func appendUTF8(_ scalar: UnicodeScalar, to out: inout [UInt8]) {
+        let v = scalar.value
+        if v < 0x80 {
+            out.append(UInt8(v))
+        } else if v < 0x800 {
+            out.append(UInt8(0xC0 | (v >> 6)))
+            out.append(UInt8(0x80 | (v & 0x3F)))
+        } else if v < 0x10000 {
+            out.append(UInt8(0xE0 | (v >> 12)))
+            out.append(UInt8(0x80 | ((v >> 6) & 0x3F)))
+            out.append(UInt8(0x80 | (v & 0x3F)))
+        } else {
+            out.append(UInt8(0xF0 | (v >> 18)))
+            out.append(UInt8(0x80 | ((v >> 12) & 0x3F)))
+            out.append(UInt8(0x80 | ((v >> 6) & 0x3F)))
+            out.append(UInt8(0x80 | (v & 0x3F)))
+        }
+    }
+
+    /// Splits by newlines, trims each line's whitespace, drops empty lines, and joins with `\n`.
+    /// Handles both ASCII and Unicode newlines/whitespace in a single pass without per-line `String` allocations.
+    private static func compactHTMLOutputLines(_ bytes: [UInt8]) -> String? {
+        guard !bytes.isEmpty else { return nil }
+        var compacted: [UInt8] = []
+        compacted.reserveCapacity(bytes.count)
+        let count = bytes.count
+        var lineStart = 0
+
+        func flushLine(from rawStart: Int, to rawEnd: Int) {
+            var s = rawStart
+            var e = rawEnd
+            while s < e && isASCIIWhitespace(bytes[s]) { s += 1 }
+            while e > s && isASCIIWhitespace(bytes[e - 1]) { e -= 1 }
+            guard s < e else { return }
+
+            // Only invoke CharacterSet trimming if a boundary byte is non-ASCII (e.g. U+00A0 NBSP or U+3000).
+            if bytes[s] >= 0x80 || bytes[e - 1] >= 0x80 {
+                let trimmed = String(decoding: bytes[s..<e], as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return }
+                if !compacted.isEmpty {
+                    compacted.append(0x0A)
+                }
+                compacted.append(contentsOf: trimmed.utf8)
+                return
+            }
+
+            if !compacted.isEmpty {
+                compacted.append(0x0A)
+            }
+            compacted.append(contentsOf: bytes[s..<e])
+        }
+
+        var i = 0
+        while i < count {
+            let b = bytes[i]
+            if b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C {
+                flushLine(from: lineStart, to: i)
+                if b == 0x0D && i + 1 < count && bytes[i + 1] == 0x0A {
+                    i += 2
+                } else {
+                    i += 1
+                }
+                lineStart = i
+            } else if b == 0xC2 && i + 1 < count && bytes[i + 1] == 0x85 {
+                // U+0085 NEXT LINE (NEL)
+                flushLine(from: lineStart, to: i)
+                i += 2
+                lineStart = i
+            } else if b == 0xE2 && i + 2 < count && bytes[i + 1] == 0x80
+                && (bytes[i + 2] == 0xA8 || bytes[i + 2] == 0xA9) {
+                // U+2028 LINE SEPARATOR or U+2029 PARAGRAPH SEPARATOR
+                flushLine(from: lineStart, to: i)
+                i += 3
+                lineStart = i
+            } else {
+                i += 1
+            }
+        }
+        flushLine(from: lineStart, to: count)
+        guard !compacted.isEmpty else { return nil }
+        return String(decoding: compacted, as: UTF8.self)
     }
 
     static func fileListText(from pasteboard: NSPasteboard) -> String? {
@@ -129,74 +448,6 @@ public enum ClipboardPinContentReader {
             forClasses: [NSURL.self],
             options: options
         ) as? [URL] ?? []
-    }
-
-    private static func replacingMatches(
-        in string: String,
-        using expression: NSRegularExpression,
-        with replacement: String
-    ) -> String {
-        let range = NSRange(string.startIndex..., in: string)
-        return expression.stringByReplacingMatches(
-            in: string,
-            range: range,
-            withTemplate: replacement
-        )
-    }
-
-    private static func decodeHTMLEntities(in string: String) -> String {
-        var result = ""
-        result.reserveCapacity(string.count)
-        var index = string.startIndex
-        while index < string.endIndex {
-            guard string[index] == "&" else {
-                result.append(string[index])
-                index = string.index(after: index)
-                continue
-            }
-
-            let entityStart = string.index(after: index)
-            var cursor = entityStart
-            var semicolon: String.Index?
-            for _ in 0..<12 where cursor < string.endIndex {
-                if string[cursor] == ";" {
-                    semicolon = cursor
-                    break
-                }
-                if string[cursor] == "&" { break }
-                cursor = string.index(after: cursor)
-            }
-            guard let semicolon else {
-                result.append(string[index])
-                index = string.index(after: index)
-                continue
-            }
-
-            let entity = String(string[entityStart..<semicolon])
-            let decoded: String?
-            if let named = namedHTMLEntities[entity.lowercased()] {
-                decoded = named
-            } else if entity.lowercased().hasPrefix("#x"),
-                      let value = UInt32(entity.dropFirst(2), radix: 16),
-                      let scalar = UnicodeScalar(value) {
-                decoded = String(scalar)
-            } else if entity.hasPrefix("#"),
-                      let value = UInt32(entity.dropFirst()),
-                      let scalar = UnicodeScalar(value) {
-                decoded = String(scalar)
-            } else {
-                decoded = nil
-            }
-
-            if let decoded {
-                result.append(decoded)
-                index = string.index(after: semicolon)
-            } else {
-                result.append(string[index])
-                index = string.index(after: index)
-            }
-        }
-        return result
     }
 
     public static func render(

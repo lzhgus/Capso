@@ -129,7 +129,8 @@ struct SubtitlePanelView: EditorInspectorStyling {
     // MARK: - Zero-Config macOS Bilingual Translation
 
     private var bilingualSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let captions = coordinator.captionSlice
+        return VStack(alignment: .leading, spacing: 8) {
             sectionLabel("Bilingual Subtitles")
 
             settingCard {
@@ -142,7 +143,11 @@ struct SubtitlePanelView: EditorInspectorStyling {
                             .foregroundStyle(.tertiary)
                     }
                     Spacer()
-                    Toggle("", isOn: coordinator.undoableBinding(\.subtitleStyle.showBilingual))
+                    Toggle("", isOn: coordinator.undoableBinding(
+                        reading: captions,
+                        \.subtitleStyle.showBilingual,
+                        writing: \.subtitleStyle.showBilingual
+                    ))
                         .toggleStyle(.switch)
                         .controlSize(.small)
                 }
@@ -168,21 +173,21 @@ struct SubtitlePanelView: EditorInspectorStyling {
                         coordinator.startTranslation()
                     } label: {
                         HStack {
-                            if coordinator.isTranslatingSubtitles {
+                            if captions.isTranslatingSubtitles {
                                 ProgressView().controlSize(.small)
                             } else {
                                 Image(systemName: "translate")
                             }
-                            Text(coordinator.recordingText(coordinator.isTranslatingSubtitles ? "Translating…" : "Translate Cues"))
+                            Text(coordinator.recordingText(captions.isTranslatingSubtitles ? "Translating…" : "Translate Cues"))
                                 .font(.system(size: 12, weight: .medium))
                         }
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .disabled(coordinator.isTranslatingSubtitles || coordinator.project.subtitleCues.isEmpty)
+                    .disabled(captions.isTranslatingSubtitles || captions.subtitleCues.isEmpty)
 
-                    if let error = coordinator.translationError {
+                    if let error = captions.translationError {
                         Text(error)
                             .font(.system(size: 10.5))
                             .foregroundStyle(.orange)
@@ -197,7 +202,8 @@ struct SubtitlePanelView: EditorInspectorStyling {
     // MARK: - SRT Import / Export
 
     private var srtSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let captions = coordinator.captionSlice
+        return VStack(alignment: .leading, spacing: 8) {
             sectionLabel("SRT Subtitles")
 
             settingCard {
@@ -222,7 +228,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .disabled(coordinator.project.subtitleCues.isEmpty)
+                        .disabled(captions.subtitleCues.isEmpty)
                     }
 
                     if let msg = srtStatusMessage {
@@ -240,27 +246,37 @@ struct SubtitlePanelView: EditorInspectorStyling {
     // MARK: - Subtitle Style
 
     private var styleSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let captions = coordinator.captionSlice
+        let style = captions.subtitleStyle
+        return VStack(alignment: .leading, spacing: 8) {
             sectionLabel("Caption Style")
 
             settingCard {
                 HStack {
                     Text(coordinator.recordingText("Burn / Preview Captions"))
                         .font(.system(size: 12.5))
-                        .fixedSize(horizontal: false, vertical: coordinator.project.ownsSourceFile)
+                        .fixedSize(horizontal: false, vertical: coordinator.ownsSourceFile)
                     Spacer()
-                    Toggle("", isOn: coordinator.undoableBinding(\.subtitleStyle.enabled))
+                    Toggle("", isOn: coordinator.undoableBinding(
+                        reading: captions,
+                        \.subtitleStyle.enabled,
+                        writing: \.subtitleStyle.enabled
+                    ))
                         .toggleStyle(.switch)
                         .controlSize(.small)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
 
-                if coordinator.project.subtitleStyle.enabled {
+                if style.enabled {
                     cardDivider
 
                     inspectorPicker(Text("Position"), width: 150, style: .segmented) {
-                        Picker("", selection: coordinator.undoableBinding(\.subtitleStyle.position)) {
+                        Picker("", selection: coordinator.undoableBinding(
+                            reading: captions,
+                            \.subtitleStyle.position,
+                            writing: \.subtitleStyle.position
+                        )) {
                             Text(coordinator.recordingText("Top")).tag(SubtitlePosition.top)
                             Text("Center").tag(SubtitlePosition.center)
                             Text(coordinator.recordingText("Bottom")).tag(SubtitlePosition.bottom)
@@ -277,12 +293,16 @@ struct SubtitlePanelView: EditorInspectorStyling {
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Text("\(Int(coordinator.project.subtitleStyle.fontSize)) pt")
+                            Text("\(Int(style.fontSize)) pt")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(.tertiary)
                         }
                         Slider(
-                            value: coordinator.coalescedUndoBinding(\.subtitleStyle.fontSize),
+                            value: coordinator.coalescedUndoBinding(
+                                reading: captions,
+                                \.subtitleStyle.fontSize,
+                                writing: \.subtitleStyle.fontSize
+                            ),
                             in: 18...72,
                             step: 2,
                             onEditingChanged: coordinator.handleUndoableSliderEditingChanged
@@ -298,7 +318,11 @@ struct SubtitlePanelView: EditorInspectorStyling {
                         Text(coordinator.recordingText("Backdrop Pill"))
                             .font(.system(size: 12.5))
                         Spacer()
-                        Toggle("", isOn: coordinator.undoableBinding(\.subtitleStyle.backgroundEnabled))
+                        Toggle("", isOn: coordinator.undoableBinding(
+                            reading: captions,
+                            \.subtitleStyle.backgroundEnabled,
+                            writing: \.subtitleStyle.backgroundEnabled
+                        ))
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
@@ -311,7 +335,11 @@ struct SubtitlePanelView: EditorInspectorStyling {
                         Text(coordinator.recordingText("Drop Shadow"))
                             .font(.system(size: 12.5))
                         Spacer()
-                        Toggle("", isOn: coordinator.undoableBinding(\.subtitleStyle.shadowEnabled))
+                        Toggle("", isOn: coordinator.undoableBinding(
+                            reading: captions,
+                            \.subtitleStyle.shadowEnabled,
+                            writing: \.subtitleStyle.shadowEnabled
+                        ))
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
@@ -325,9 +353,11 @@ struct SubtitlePanelView: EditorInspectorStyling {
     // MARK: - Inline Cue Editor
 
     private var cueEditorSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let captions = coordinator.captionSlice
+        let cues = captions.subtitleCues
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                sectionLabel(Text(verbatim: coordinator.recordingText("Cues (%lld)", coordinator.project.subtitleCues.count)))
+                sectionLabel(Text(verbatim: coordinator.recordingText("Cues (%lld)", cues.count)))
                 Spacer()
                 Button {
                     coordinator.addSubtitleCue(at: coordinator.currentTime)
@@ -340,22 +370,21 @@ struct SubtitlePanelView: EditorInspectorStyling {
             }
 
             settingCard {
-                if coordinator.project.subtitleCues.isEmpty {
+                if cues.isEmpty {
                     Text(coordinator.recordingText("No subtitles yet. Transcribe speech, import an .srt file, or add a cue manually."))
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
                 } else {
-                    let cues = coordinator.project.subtitleCues
                     let lastCueID = cues.last?.id
-                    let showBilingual = coordinator.project.subtitleStyle.showBilingual
+                    let showBilingual = captions.subtitleStyle.showBilingual
                     LazyVStack(spacing: 0) {
                         ForEach(cues) { cue in
                             SubtitleCueRowView(
                                 coordinator: coordinator,
                                 cue: cue,
-                                isSelected: coordinator.selectedSubtitleCueID == cue.id,
+                                isSelected: captions.selectedSubtitleCueID == cue.id,
                                 showSecondary: showBilingual || cue.secondaryText != nil,
                                 isLast: cue.id == lastCueID
                             )

@@ -29,12 +29,16 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
     var onPreview: (() -> Void)?
     var canShowInFinder: () -> Bool = { true }
     var onShowInFinder: (() -> Void)? {
-        didSet { rebuildContextMenu() }
+        didSet { updateShowInFinderMenuVisibility() }
     }
     var onDismissedUnused: (() -> Void)?
 
     let delivery = CaptureDelivery()
     private let preferredFileState: QuickAccessPreferredFileState
+    private var showInFinderMenuItem: NSMenuItem?
+    private var showInFinderSeparator: NSMenuItem?
+    private var closeMenuItem: NSMenuItem?
+    private var isShowingFinderMenuItem = false
 
     var preferredFileURL: URL? {
         get { preferredFileState.url }
@@ -175,25 +179,54 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
 
     private func rebuildContextMenu() {
         guard let menu = contentView?.menu else { return }
+        if closeMenuItem != nil {
+            updateShowInFinderMenuVisibility()
+            return
+        }
         menu.removeAllItems()
-        func add(_ title: String, _ action: Selector) {
-            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        func add(_ title: String, _ action: Selector) -> NSMenuItem {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            return item
         }
 
-        add(String(localized: "Copy"), #selector(menuCopy))
-        add(String(localized: "Save"), #selector(menuSave))
-        add(String(localized: "Save As…"), #selector(menuSaveAs))
+        _ = add(String(localized: "Copy"), #selector(menuCopy))
+        _ = add(String(localized: "Save"), #selector(menuSave))
+        _ = add(String(localized: "Save As…"), #selector(menuSaveAs))
         menu.addItem(.separator())
-        add(String(localized: "Annotate"), #selector(menuAnnotate))
-        add(String(localized: "Extract Text"), #selector(menuOCR))
-        add(String(localized: "Translate"), #selector(menuTranslate))
-        add(String(localized: "Pin to Screen"), #selector(menuPin))
+        _ = add(String(localized: "Annotate"), #selector(menuAnnotate))
+        _ = add(String(localized: "Extract Text"), #selector(menuOCR))
+        _ = add(String(localized: "Translate"), #selector(menuTranslate))
+        _ = add(String(localized: "Pin to Screen"), #selector(menuPin))
         menu.addItem(.separator())
-        if onShowInFinder != nil, canShowInFinder() {
-            add(String(localized: "Show in Finder"), #selector(menuShowInFinder))
-            menu.addItem(.separator())
+
+        let finderItem = NSMenuItem(title: String(localized: "Show in Finder"), action: #selector(menuShowInFinder), keyEquivalent: "")
+        finderItem.target = self
+        self.showInFinderMenuItem = finderItem
+        self.showInFinderSeparator = NSMenuItem.separator()
+        self.isShowingFinderMenuItem = false
+
+        self.closeMenuItem = add(String(localized: "Close"), #selector(menuClose))
+        updateShowInFinderMenuVisibility()
+    }
+
+    private func updateShowInFinderMenuVisibility() {
+        guard let menu = contentView?.menu,
+              let finderItem = showInFinderMenuItem,
+              let finderSep = showInFinderSeparator,
+              let closeItem = closeMenuItem else { return }
+        let shouldShow = onShowInFinder != nil && canShowInFinder()
+        guard shouldShow != isShowingFinderMenuItem else { return }
+        if shouldShow {
+            let closeIndex = menu.index(of: closeItem)
+            guard closeIndex >= 0 else { return }
+            menu.insertItem(finderItem, at: closeIndex)
+            menu.insertItem(finderSep, at: closeIndex + 1)
+        } else {
+            if finderItem.menu === menu { menu.removeItem(finderItem) }
+            if finderSep.menu === menu { menu.removeItem(finderSep) }
         }
-        add(String(localized: "Close"), #selector(menuClose))
+        isShowingFinderMenuItem = shouldShow
     }
 
     @objc private func menuCopy() { onCopy?() }
@@ -207,7 +240,7 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
     @objc private func menuClose() { onClose?() }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        rebuildContextMenu()
+        updateShowInFinderMenuVisibility()
     }
 
     func menuWillOpen(_ menu: NSMenu) {

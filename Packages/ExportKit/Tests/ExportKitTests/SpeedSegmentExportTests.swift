@@ -149,7 +149,12 @@ struct SpeedSegmentExportTests {
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        return stride(from: 0, to: bytes.count, by: 4).map { (Int(bytes[$0]), Int(bytes[$0 + 1]), Int(bytes[$0 + 2])) }
+        var result: [(r: Int, g: Int, b: Int)] = []
+        result.reserveCapacity(bytes.count / 4)
+        for index in stride(from: 0, to: bytes.count, by: 4) {
+            result.append((Int(bytes[index]), Int(bytes[index + 1]), Int(bytes[index + 2])))
+        }
+        return result
     }
 
     private func isCenterRed(_ url: URL, at time: Double) async throws -> Bool {

@@ -90,6 +90,39 @@ struct MultiWindowCompositorTests {
         #expect(MultiWindowCompositor.composite(layers: []) == nil)
     }
 
+    @Test("prepareLayerImage template mask matches full-size Retina corners, inset edges, and opaque interior")
+    func prepareRetinaCornerMaskParity() {
+        // 600x400 px at 2x (300x200 pt) exercises the cached corner-template fast path.
+        let src = makeSolidImage(width: 600, height: 400, rgba: (0.2, 0.6, 0.9, 1))
+        let prepared = MultiWindowCompositor.prepareLayerImage(
+            src,
+            pointSize: CGSize(width: 300, height: 200),
+            cornerRadiusPoints: 16,
+            insetPoints: 0.75
+        )
+        #expect(prepared != nil)
+        guard let prepared else { return }
+
+        // All 4 outer corners are fully transparent.
+        for (x, y) in [(0, 0), (599, 0), (0, 399), (599, 399), (4, 4), (595, 395)] {
+            let p = samplePixel(prepared, x: x, y: y)
+            #expect(p.a < 0.05, "Expected transparent corner at (\(x), \(y)), got alpha=\(p.a)")
+        }
+        // Straight outer edge pixel (within 0.75pt = 1.5px inset) is clipped.
+        #expect(samplePixel(prepared, x: 300, y: 0).a < 0.05)
+        #expect(samplePixel(prepared, x: 300, y: 399).a < 0.05)
+        #expect(samplePixel(prepared, x: 0, y: 200).a < 0.05)
+        #expect(samplePixel(prepared, x: 599, y: 200).a < 0.05)
+        // Interior pixels stay fully opaque with preserved RGB.
+        for (x, y) in [(300, 200), (100, 100), (500, 300), (300, 10), (10, 200)] {
+            let p = samplePixel(prepared, x: x, y: y)
+            #expect(p.a > 0.98)
+            #expect(abs(p.r - 0.2) < 0.02)
+            #expect(abs(p.g - 0.6) < 0.02)
+            #expect(abs(p.b - 0.9) < 0.02)
+        }
+    }
+
     // MARK: - Helpers
 
     private func makeSolidImage(

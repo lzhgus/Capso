@@ -1,5 +1,6 @@
 // Packages/SharedKit/Sources/SharedKit/ImageFileOpenRequest.swift
 import Foundation
+import os
 import UniformTypeIdentifiers
 
 public enum ImageFileOpenRequest {
@@ -11,12 +12,42 @@ public enum ImageFileOpenRequest {
         return types
     }()
 
-    public static func isSupportedVideo(_ url: URL) -> Bool {
-        guard url.isFileURL,
-              let type = UTType(filenameExtension: url.pathExtension.lowercased()) else {
-            return false
+    private static let fastSupportedVideoExtensions: Set<String> = ["mov", "mp4", "m4v"]
+    private static let videoExtensionCache = OSAllocatedUnfairLock<[String: Bool]>(initialState: [:])
+    private static let packedVideoExtensionCache = OSAllocatedUnfairLock<[UInt64: Bool]>(initialState: [:])
+
+    private static let packedMOV = ImageFileReader.packStaticASCII("mov")
+    private static let packedMP4 = ImageFileReader.packStaticASCII("mp4")
+    private static let packedM4V = ImageFileReader.packStaticASCII("m4v")
+
+    @inline(__always)
+    private static func isFastSupportedVideoPacked(_ packed: UInt64) -> Bool {
+        packed == packedMOV || packed == packedMP4 || packed == packedM4V
+    }
+
+    private static func isSupportedVideoPacked(_ packed: UInt64, fallbackURL url: URL) -> Bool {
+        if packed == 0 { return false }
+        if isFastSupportedVideoPacked(packed) { return true }
+        if let cached = packedVideoExtensionCache.withLock({ $0[packed] }) {
+            return cached
         }
-        return supportedVideoContentTypes.contains { type.conforms(to: $0) }
+        let supported = isSupportedVideoExtension(url.pathExtension.lowercased())
+        packedVideoExtensionCache.withLock { cache in
+            if cache.count < 512 {
+                cache[packed] = supported
+            }
+        }
+        return supported
+    }
+
+    public static func isSupportedVideo(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        if let packed = ImageFileReader.packedASCIIExtension(of: url) {
+            return isSupportedVideoPacked(packed, fallbackURL: url)
+        }
+        let rawExt = url.pathExtension
+        guard !rawExt.isEmpty else { return false }
+        return isSupportedVideoExtension(rawExt.lowercased())
     }
 
     public static func partition(
@@ -25,16 +56,60 @@ public enum ImageFileOpenRequest {
         var imageFiles: [URL] = []
         var videoFiles: [URL] = []
         var remainder: [URL] = []
+        imageFiles.reserveCapacity(urls.count / 2)
         for url in urls {
-            if ImageFileReader.isSupported(url) {
-                imageFiles.append(url)
-            } else if isSupportedVideo(url) {
-                videoFiles.append(url)
-            } else {
+            guard url.isFileURL else {
                 remainder.append(url)
+                continue
+            }
+            if let packed = ImageFileReader.packedASCIIExtension(of: url) {
+                if packed == 0 {
+                    remainder.append(url)
+                } else if ImageFileReader.isSupportedPacked(packed, fallbackURL: url) {
+                    imageFiles.append(url)
+                } else if isSupportedVideoPacked(packed, fallbackURL: url) {
+                    videoFiles.append(url)
+                } else {
+                    remainder.append(url)
+                }
+            } else {
+                let rawExt = url.pathExtension
+                guard !rawExt.isEmpty else {
+                    remainder.append(url)
+                    continue
+                }
+                let ext = rawExt.lowercased()
+                if ImageFileReader.isSupportedExtension(ext) {
+                    imageFiles.append(url)
+                } else if isSupportedVideoExtension(ext) {
+                    videoFiles.append(url)
+                } else {
+                    remainder.append(url)
+                }
             }
         }
         return (imageFiles, videoFiles, remainder)
+    }
+
+    static func isSupportedVideoExtension(_ lowercasedExt: String) -> Bool {
+        if fastSupportedVideoExtensions.contains(lowercasedExt) {
+            return true
+        }
+        if let cached = videoExtensionCache.withLock({ $0[lowercasedExt] }) {
+            return cached
+        }
+        let supported: Bool
+        if let type = UTType(filenameExtension: lowercasedExt) {
+            supported = supportedVideoContentTypes.contains { type.conforms(to: $0) }
+        } else {
+            supported = false
+        }
+        videoExtensionCache.withLock { cache in
+            if cache.count < 512 {
+                cache[lowercasedExt] = supported
+            }
+        }
+        return supported
     }
 
     public static func partitionProjects(urls: [URL]) -> (projectFiles: [URL], remainder: [URL]) {

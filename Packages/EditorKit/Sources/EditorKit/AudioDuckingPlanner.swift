@@ -106,20 +106,30 @@ public enum AudioDuckingPlanner: Sendable {
         let enterThreshold = config.speechThresholdDBFS
         let exitThreshold = config.speechThresholdDBFS - max(0, config.hysteresisDB)
 
+        // Precompute linear amplitude thresholds once instead of calling `20 * log10` per bucket.
+        let enterAlwaysTrue = enterThreshold <= floorDBFS
+        let exitAlwaysFalse = exitThreshold <= floorDBFS
+        let enterLinear = enterAlwaysTrue ? 0.0 : pow(10.0, enterThreshold / 20.0)
+        let exitLinear = exitAlwaysFalse ? 0.0 : pow(10.0, exitThreshold / 20.0)
+        let minAmp = minAmplitude
+
         var rawWindows: [SpeechActivityWindow] = []
         var activeStartIndex: Int?
 
-        for (index, amplitude) in buckets.enumerated() {
-            let db = decibels(fromLinearAmplitude: amplitude)
-            if activeStartIndex == nil {
-                if db >= enterThreshold {
-                    activeStartIndex = index
+        buckets.withUnsafeBufferPointer { buf in
+            let count = buf.count
+            for index in 0..<count {
+                let mag = abs(buf[index])
+                if activeStartIndex == nil {
+                    if enterAlwaysTrue || (mag.isFinite && mag > minAmp && Double(mag) >= enterLinear) {
+                        activeStartIndex = index
+                    }
+                } else if !exitAlwaysFalse && (!mag.isFinite || mag <= minAmp || Double(mag) < exitLinear) {
+                    let start = Double(activeStartIndex!) * bucketDuration
+                    let end = Double(index) * bucketDuration
+                    rawWindows.append(SpeechActivityWindow(startTime: start, endTime: end))
+                    activeStartIndex = nil
                 }
-            } else if db < exitThreshold {
-                let start = Double(activeStartIndex!) * bucketDuration
-                let end = Double(index) * bucketDuration
-                rawWindows.append(SpeechActivityWindow(startTime: start, endTime: end))
-                activeStartIndex = nil
             }
         }
 

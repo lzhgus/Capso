@@ -3,6 +3,7 @@ import SharedKit
 
 public actor TencentCOSDestination: ShareDestination {
     private let config: ShareConfig
+    private let host: String
     private let secretID: String
     private let secretKey: String
     private let session: URLSession
@@ -16,6 +17,7 @@ public actor TencentCOSDestination: ShareDestination {
         networkPolicy: NetworkPolicy = .process
     ) {
         self.config = config
+        self.host = "\(config.bucket).cos.\(config.region).myqcloud.com"
         self.secretID = secretID
         self.secretKey = secretKey
         self.session = session ?? ShareHTTP.defaultSession
@@ -44,7 +46,6 @@ public actor TencentCOSDestination: ShareDestination {
     }
 
     private func signedRequest(method: String, objectKey: String, contentType: String?) throws -> URLRequest {
-        let host = "\(config.bucket).cos.\(config.region).myqcloud.com"
         let encodedKey = ShareConfig.encodeObjectKey(objectKey)
         guard let url = URL(string: "https://\(host)/\(encodedKey)") else {
             throw ShareError.notConfigured
@@ -52,10 +53,10 @@ public actor TencentCOSDestination: ShareDestination {
 
         let now = Int(Date().timeIntervalSince1970)
         let keyTime = "\(now);\(now + 3600)"
-        let signKey = ShareSigning.hex(ShareSigning.hmacSHA1(key: secretKey, message: keyTime))
+        let signKey = ShareSigning.hmacSHA1Hex(key: secretKey, message: keyTime)
         let httpString = "\(method.lowercased())\n/\(encodedKey)\n\n\n"
         let stringToSign = "sha1\n\(keyTime)\n\(ShareSigning.sha1Hex(httpString))\n"
-        let signature = ShareSigning.hex(ShareSigning.hmacSHA1(key: signKey, message: stringToSign))
+        let signature = ShareSigning.hmacSHA1Hex(key: signKey, message: stringToSign)
         let authorization = "q-sign-algorithm=sha1"
             + "&q-ak=\(secretID)"
             + "&q-sign-time=\(keyTime)"

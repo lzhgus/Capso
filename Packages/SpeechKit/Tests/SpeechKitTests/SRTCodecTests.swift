@@ -127,4 +127,76 @@ struct SRTCodecTests {
         #expect(abs(parsed[1].startTime - 6.25) < 1e-6)
         #expect(abs(parsed[1].endTime - 8.5) < 1e-6)
     }
+
+    @Test("rejects out-of-range huge hours, clamps extreme formatTimestamp/serialize inputs, and round-trips max supported timestamp")
+    func hugeHoursDoNotOverflowTrap() throws {
+        // Above maxSupportedHours (999_999) -> rejected cleanly so parse -> serialize can never overflow Int.
+        #expect(SRTCodec.parseTimestamp("1000000:00:00,000") == nil)
+        #expect(SRTCodec.parseTimestamp("99999999999999999:01:02,345") == nil)
+        #expect(SRTCodec.parseTimestamp("99999999999999999999999:00:00,000") == nil)
+
+        // SRT document containing huge timestamps skips those blocks cleanly.
+        let hugeSRT = """
+        1
+        99999999999999999:01:02,345 --> 99999999999999999:01:05,000
+        Overflow cue
+
+        2
+        00:00:01,000 --> 00:00:02,000
+        Safe cue
+        """
+        let parsedHuge = SRTCodec.parse(hugeSRT)
+        #expect(parsedHuge.count == 1)
+        #expect(parsedHuge[0].primaryText == "Safe cue")
+
+        // Extreme TimeInterval values in formatTimestamp and serialize must never trap.
+        #expect(SRTCodec.formatTimestamp(.nan) == "00:00:00,000")
+        #expect(SRTCodec.formatTimestamp(.infinity) == "00:00:00,000")
+        #expect(SRTCodec.formatTimestamp(-.infinity) == "00:00:00,000")
+        #expect(SRTCodec.formatTimestamp(Double.greatestFiniteMagnitude) == "999999:59:59,999")
+        #expect(SRTCodec.formatTimestamp(3_600_000_000.0) == "999999:59:59,999")
+        #expect(SRTCodec.formatTimestamp(1e20) == "999999:59:59,999")
+
+        let extremeCue = SubtitleCue(startTime: 1e20, endTime: Double.greatestFiniteMagnitude, primaryText: "Clamped")
+        let serializedExtreme = SRTCodec.serialize([extremeCue])
+        #expect(serializedExtreme.contains("999999:59:59,999 --> 999999:59:59,999"))
+
+        // Valid max timestamp round-trips parse -> serialize -> parse accurately.
+        let maxTimestamp = "999999:59:59,999"
+        let parsedMax = try #require(SRTCodec.parseTimestamp(maxTimestamp))
+        #expect(SRTCodec.formatTimestamp(parsedMax) == maxTimestamp)
+
+        let maxSRT = "1\n999999:59:58,500 --> 999999:59:59,999\nMax boundary cue\n"
+        let parsedMaxCues = SRTCodec.parse(maxSRT)
+        #expect(parsedMaxCues.count == 1)
+        let reserialized = SRTCodec.serialize(parsedMaxCues)
+        #expect(reserialized == maxSRT)
+        let reparsed = SRTCodec.parse(reserialized)
+        #expect(reparsed.count == 1)
+        #expect(abs(reparsed[0].startTime - parsedMaxCues[0].startTime) < 1e-6)
+        #expect(abs(reparsed[0].endTime - parsedMaxCues[0].endTime) < 1e-6)
+        #expect(reparsed[0].primaryText == "Max boundary cue")
+    }
+
+    @Test("handles Unicode horizontal whitespace (U+3000, U+00A0) in separator lines, timestamps, and cue text")
+    func unicodeHorizontalWhitespaceHandling() {
+        let srt = [
+            "\u{3000}1\u{00A0}",
+            "\u{3000}00:00:01,000\u{3000}-->\u{00A0}00:00:02,500\u{3000}X1:100",
+            "\u{3000}第一句字幕\u{00A0}",
+            "\u{3000}\u{00A0}",
+            "2",
+            "00:00:03,000 --> 00:00:04,500",
+            "第二句字幕",
+        ].joined(separator: "\n")
+
+        let parsed = SRTCodec.parse(srt)
+        #expect(parsed.count == 2)
+        #expect(parsed[0].primaryText == "第一句字幕")
+        #expect(abs(parsed[0].startTime - 1.0) < 1e-6)
+        #expect(abs(parsed[0].endTime - 2.5) < 1e-6)
+        #expect(parsed[1].primaryText == "第二句字幕")
+        #expect(abs(parsed[1].startTime - 3.0) < 1e-6)
+        #expect(abs(parsed[1].endTime - 4.5) < 1e-6)
+    }
 }

@@ -14,6 +14,7 @@ public enum MP4Exporter {
         timeRange: CMTimeRange? = nil,
         audioMix: [AudioTrackMix] = [],
         normalizeAudio: Bool = false,
+        precomputedNormalizationPlan: AudioNormalizationPlan? = nil,
         progress: (@Sendable (Double) -> Void)? = nil,
         status: (@Sendable (ExportStatus) -> Void)? = nil
     ) async throws -> URL {
@@ -24,6 +25,7 @@ public enum MP4Exporter {
             codec: codec,
             audioMix: audioMix,
             normalizeAudio: normalizeAudio,
+            precomputedNormalizationPlan: precomputedNormalizationPlan,
             destination: destination,
             progress: progress,
             status: status
@@ -179,9 +181,20 @@ public enum MP4Exporter {
                 let needsResize =
                     abs(targetSize.width - oriented.width) > 1.5 || abs(targetSize.height - oriented.height) > 1.5
 
-                if hasNonIdentityTransform && needsResize {
+                let nonEmptySegments = compVideo.segments.filter { !$0.isEmpty }
+                let hasMultiSegmentSplice = nonEmptySegments.count > 1
+                let hasTimeScaledSegments = nonEmptySegments.contains { segment in
+                    let srcDur = segment.timeMapping.source.duration.seconds
+                    let dstDur = segment.timeMapping.target.duration.seconds
+                    guard srcDur.isFinite, dstDur.isFinite, srcDur > 0, dstDur > 0 else { return true }
+                    return abs(srcDur - dstDur) > 1e-3
+                }
+
+                if (hasNonIdentityTransform && needsResize) || hasMultiSegmentSplice || hasTimeScaledSegments {
                     // Build an explicit orientation + scale video composition so rotated/flipped
-                    // clips are uniformly scaled into `targetSize` instead of cropped.
+                    // clips are uniformly scaled into `targetSize` instead of cropped, and so
+                    // multi-segment spliced / time-scaled (`scaleTimeRange`) tracks avoid
+                    // MediaToolbox `AVAssetReaderTrackOutput` `videomediaconverter` stalls under load.
                     let scaledComp = makeScaledTransformVideoComposition(
                         composition: built.composition,
                         videoTrack: compVideo,
@@ -247,7 +260,7 @@ public enum MP4Exporter {
                 audioSettings: AudioMixHelper.pcmMixSettings
             )
             audioOutput.audioMix = built.audioMix
-            audioOutput.alwaysCopiesSampleData = false
+            audioOutput.alwaysCopiesSampleData = built.applyNormalizationLimiter || abs(built.postMixAudioGain - 1.0) > 1e-4
             guard reader.canAdd(audioOutput) else {
                 throw ExportError.exportSessionFailed("Could not add audio mix output.")
             }
@@ -476,7 +489,7 @@ public enum MP4Exporter {
             audioSettings: AudioMixHelper.pcmMixSettings
         )
         audioOutput.audioMix = builtAudio.audioMix
-        audioOutput.alwaysCopiesSampleData = false
+        audioOutput.alwaysCopiesSampleData = abs(builtAudio.postMixGain - 1.0) > 1e-4
         guard reader.canAdd(audioOutput) else {
             throw ExportError.exportSessionFailed("Could not add audio mix output.")
         }

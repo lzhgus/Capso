@@ -22,6 +22,7 @@ enum SinglePassMP4Pipeline {
         codec: VideoCodec,
         audioMix: [AudioTrackMix] = [],
         normalizeAudio: Bool = false,
+        precomputedNormalizationPlan: AudioNormalizationPlan? = nil,
         destination: URL,
         progress: ProgressHandler?,
         status: StatusHandler?
@@ -58,6 +59,7 @@ enum SinglePassMP4Pipeline {
                     video: video,
                     audioTracks: audioTracks,
                     normalizeAudio: normalizeAudio,
+                    precomputedNormalizationPlan: precomputedNormalizationPlan,
                     range: playRange,
                     isFullRange: playRange == fullRange,
                     quality: quality,
@@ -71,6 +73,7 @@ enum SinglePassMP4Pipeline {
                     video: video,
                     audioTracks: audioTracks,
                     normalizeAudio: normalizeAudio,
+                    precomputedNormalizationPlan: precomputedNormalizationPlan,
                     keptRanges: clip(keptRanges, to: playRange),
                     speedSegments: speedSegments,
                     isFullRange: isUncut && playRange == fullRange,
@@ -107,6 +110,7 @@ enum SinglePassMP4Pipeline {
         video: SourceVideo,
         audioTracks: [MixTrack],
         normalizeAudio: Bool,
+        precomputedNormalizationPlan: AudioNormalizationPlan?,
         range: CMTimeRange,
         isFullRange: Bool,
         quality: ExportQuality,
@@ -151,7 +155,12 @@ enum SinglePassMP4Pipeline {
             video: (videoOutput, videoInput),
             audioTracks: audioTracks,
             normalizationGain: normalizeAudio
-                ? normalizationGain(for: asset, audioTracks: audioTracks, timeRange: readRange) : nil,
+                ? try await normalizationGain(
+                    for: asset,
+                    audioTracks: audioTracks,
+                    timeRange: readRange,
+                    precomputedPlan: precomputedNormalizationPlan
+                ) : nil,
             quality: quality,
             destination: destination,
             stage: .encoding,
@@ -167,6 +176,7 @@ enum SinglePassMP4Pipeline {
         video: SourceVideo,
         audioTracks: [MixTrack],
         normalizeAudio: Bool,
+        precomputedNormalizationPlan: AudioNormalizationPlan?,
         keptRanges: [TrimRegion.TimeRange],
         speedSegments: [RecordingEffectSegment],
         isFullRange: Bool,
@@ -198,10 +208,105 @@ enum SinglePassMP4Pipeline {
             timeline = built.timeline
         }
 
-        let contentSize = effects?.compositor.outputSize ?? video.displaySize
+        let contentSize = effects?.fullOutputSize ?? video.displaySize
         let targetSize = ExportEncodingProfile.targetDimensions(sourceSize: contentSize, quality: quality)
         let fps = effects?.frameRate(for: video, timeline: timeline)
             ?? (timeline.hasSpeedChanges ? video.steadyFPS : video.fps)
+
+        // Direct decoupled Metal + NV12 + CVPixelBufferPool fast path for composited MP4 exports
+        // (falls back automatically to AVMutableVideoComposition for rotated/retimed/non-Metal clips).
+        if let effects,
+           DirectMetalCompositedExporter.canUseDirectPipeline(
+               videoTrack: videoTrack,
+               preferredTransform: video.preferredTransform
+           ) {
+            let normGain: Float? = normalizeAudio
+                ? try await normalizationGain(
+                    for: workingAsset,
+                    audioTracks: workingAudio,
+                    timeRange: nil,
+                    precomputedPlan: precomputedNormalizationPlan
+                ) : nil
+
+            let audioConfig: DirectMetalCompositedExporter.AudioLaneConfig?
+            if workingAudio.contains(where: { $0.volume > 0 }) {
+                let mix: AVAudioMix?
+                if hasCustomVolume(workingAudio) {
+                    let mutableMix = AVMutableAudioMix()
+                    mutableMix.inputParameters = workingAudio.map { track, volume in
+                        let parameters = AVMutableAudioMixInputParameters(track: track)
+                        parameters.setVolume(volume, at: .zero)
+                        return parameters
+                    }
+                    mix = mutableMix
+                } else {
+                    mix = nil
+                }
+                audioConfig = DirectMetalCompositedExporter.AudioLaneConfig(
+                    tracks: workingAudio.map(\.track),
+                    audioMix: mix,
+                    audioTimePitchAlgorithm: .spectral,
+                    pcmSettings: [
+                        AVFormatIDKey: kAudioFormatLinearPCM,
+                        AVSampleRateKey: 48_000,
+                        AVNumberOfChannelsKey: 2,
+                        AVLinearPCMBitDepthKey: 32,
+                        AVLinearPCMIsFloatKey: true,
+                        AVLinearPCMIsNonInterleaved: false,
+                        AVLinearPCMIsBigEndianKey: false,
+                    ],
+                    aacSettings: [
+                        AVFormatIDKey: kAudioFormatMPEG4AAC,
+                        AVSampleRateKey: 48_000,
+                        AVNumberOfChannelsKey: 2,
+                        AVEncoderBitRateKey: ExportEncodingProfile.audioBitrate(quality: quality),
+                    ],
+                    postMixGain: normGain ?? 1.0,
+                    applySoftLimiter: normGain != nil
+                )
+            } else {
+                audioConfig = nil
+            }
+
+            let (renderCompositor, partitionedBlur) = effects.makeRenderContext(targetSize: targetSize)
+            let frameDuration = 1.0 / max(1, fps)
+            let resolvedTimeline = timeline
+            let fixedRate = effects.rendersAtFixedRate(resolvedTimeline)
+
+            try await DirectMetalCompositedExporter.exportMP4(
+                asset: workingAsset,
+                videoTrack: videoTrack,
+                sessionRange: CMTimeRange(start: .zero, duration: totalDuration),
+                targetSize: targetSize,
+                fps: fps,
+                fixedFrameRate: fixedRate,
+                quality: quality,
+                codec: codec,
+                colorProperties: FrameEffects.outputColorProperties,
+                audioConfig: audioConfig,
+                ciContext: ExportCIContext.shared,
+                destination: destination,
+                useRec709ColorSpace: true,
+                composeFrame: { sourceImage, outputTime, _ in
+                    effects.composeOutputFrame(
+                        sourceImage,
+                        compositor: renderCompositor,
+                        partitionedBlur: partitionedBlur,
+                        timeline: resolvedTimeline,
+                        outputTime: outputTime,
+                        frameDuration: frameDuration,
+                        targetSize: targetSize
+                    )
+                },
+                onProgress: { rawFraction in
+                    let mapped = min(0.95, 0.05 + 0.9 * rawFraction)
+                    progress?(mapped)
+                    status?(ExportStatus(stage: .compositing, fractionCompleted: mapped))
+                }
+            )
+            return
+        }
+
         let output: AVAssetReaderOutput
         var encodedSize = targetSize
         var transform = CGAffineTransform.identity
@@ -259,7 +364,12 @@ enum SinglePassMP4Pipeline {
             video: (output, input),
             audioTracks: workingAudio,
             normalizationGain: normalizeAudio
-                ? normalizationGain(for: workingAsset, audioTracks: workingAudio, timeRange: nil) : nil,
+                ? try await normalizationGain(
+                    for: workingAsset,
+                    audioTracks: workingAudio,
+                    timeRange: nil,
+                    precomputedPlan: precomputedNormalizationPlan
+                ) : nil,
             quality: quality,
             destination: destination,
             stage: effects == nil ? .encoding : .compositing,
@@ -349,9 +459,15 @@ enum SinglePassMP4Pipeline {
 
     /// - Returns: `nil` if the audio is already fine as it is, or none is audible.
     private static func normalizationGain(
-        for asset: AVAsset, audioTracks: [MixTrack], timeRange: CMTimeRange?
+        for asset: AVAsset,
+        audioTracks: [MixTrack],
+        timeRange: CMTimeRange?,
+        precomputedPlan: AudioNormalizationPlan? = nil
     ) async throws -> Float? {
         guard audioTracks.contains(where: { $0.volume > 0 }) else { return nil }
+        if let precomputedPlan {
+            return precomputedPlan.isIdentity ? nil : precomputedPlan.linearGain
+        }
         let mix = audioTracks.enumerated().map { index, entry in
             AudioTrackMix(id: index, label: "", volume: Double(entry.volume))
         }
@@ -471,11 +587,11 @@ private extension VideoCodec {
 
 // MARK: - TranscodeJob
 
-/// Drains reader outputs into writer inputs on a private queue.
+/// Event-driven reader-to-writer sample drainer on a private serial queue.
 ///
-/// `@unchecked Sendable`: the AVFoundation objects are only touched from `queue`
-/// until draining ends, and from the awaiting task after that. Only the
-/// lock-protected `cancelled` flag is shared.
+/// Uses `requestMediaDataWhenReady(on:)` + KVO on `writer.status` instead of `Thread.sleep`
+/// polling, eliminating backpressure stalls and applying audio gain/limiting in place with
+/// zero per-buffer heap allocations on contiguous `CMBlockBuffer`s.
 private final class TranscodeJob: @unchecked Sendable {
     typealias Lane = (output: AVAssetReaderOutput, input: AVAssetWriterInput)
 
@@ -489,6 +605,14 @@ private final class TranscodeJob: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.capso.export.drain", qos: .userInitiated)
     private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
+    // Owned strictly by `queue`.
+    private var activeLanes: Set<Int> = []
+    private var reported: Double = 0.0
+    private var completed = false
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var statusObservation: NSKeyValueObservation?
+    private var audioScratch: [Float] = []
+
     init(
         reader: AVAssetReader, writer: AVAssetWriter, lanes: [Lane], sessionRange: CMTimeRange, audioGain: Float?
     ) {
@@ -499,11 +623,21 @@ private final class TranscodeJob: @unchecked Sendable {
         self.audioGain = audioGain
     }
 
+    deinit {
+        statusObservation?.invalidate()
+    }
+
     func run(onProgress: @escaping @Sendable (Double) -> Void) async throws {
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                queue.async {
-                    continuation.resume(with: Result { try self.drain(onProgress: onProgress) })
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                queue.async { [self] in
+                    if self.completed || self.cancelled.withLock({ $0 }) {
+                        self.cancelOnQueue()
+                        cont.resume(throwing: ExportError.cancelled)
+                        return
+                    }
+                    self.continuation = cont
+                    self.startOnQueue(onProgress: onProgress)
                 }
             }
             await writer.finishWriting()
@@ -511,6 +645,9 @@ private final class TranscodeJob: @unchecked Sendable {
             guard writer.status == .completed else { throw writerError() }
         } onCancel: {
             cancelled.withLock { $0 = true }
+            queue.async { [self] in
+                self.cancelOnQueue()
+            }
         }
     }
 
@@ -526,45 +663,82 @@ private final class TranscodeJob: @unchecked Sendable {
         .exportSessionFailed(reader.error?.localizedDescription ?? "Reader failed")
     }
 
-    private func drain(onProgress: (Double) -> Void) throws {
-        do {
-            try checkCancelled()
-            guard writer.startWriting() else { throw writerError() }
-            guard reader.startReading() else { throw readerError() }
-            writer.startSession(atSourceTime: sessionRange.start)
-            try pump(onProgress: onProgress)
-            guard reader.status != .failed else { throw readerError() }
-            writer.endSession(atSourceTime: sessionRange.end)
-        } catch {
-            if reader.status == .reading { reader.cancelReading() }
-            if writer.status == .writing { writer.cancelWriting() }
-            throw error
+    private func startOnQueue(onProgress: @escaping @Sendable (Double) -> Void) {
+        guard !completed else { return }
+        if cancelled.withLock({ $0 }) {
+            cancelOnQueue()
+            return
+        }
+        guard writer.startWriting() else {
+            failOnQueue(writerError())
+            return
+        }
+        guard reader.startReading() else {
+            failOnQueue(readerError())
+            return
+        }
+        writer.startSession(atSourceTime: sessionRange.start)
+
+        activeLanes = Set(lanes.indices)
+        guard !activeLanes.isEmpty else {
+            finishSuccessfullyOnQueue()
+            return
+        }
+
+        statusObservation = writer.observe(\.status, options: [.new]) { [weak self] _, _ in
+            guard let self else { return }
+            self.queue.async { [self] in
+                guard !self.completed, self.writer.status != .writing else { return }
+                if self.writer.status == .cancelled || self.cancelled.withLock({ $0 }) {
+                    self.cancelOnQueue()
+                } else {
+                    self.failOnQueue(self.writerError())
+                }
+            }
+        }
+
+        for index in lanes.indices {
+            let lane = lanes[index]
+            lane.input.requestMediaDataWhenReady(on: queue) { [self] in
+                self.drainLaneOnQueue(index: index, onProgress: onProgress)
+            }
         }
     }
 
-    /// Pulls one sample per lane in turn so the reader's buffers stay balanced.
-    private func pump(onProgress: (Double) -> Void) throws {
-        var active = Set(lanes.indices)
-        var reported = 0.0
-        while !active.isEmpty {
-            try checkCancelled()
-            // A failed writer never becomes ready again, so waiting on it would hang.
-            guard writer.status == .writing else { throw writerError() }
-
-            var idle = true
-            for index in lanes.indices where active.contains(index) {
-                let lane = lanes[index]
-                guard lane.input.isReadyForMoreMediaData else { continue }
-                idle = false
-                try autoreleasepool {
-                    guard let sample = lane.output.copyNextSampleBuffer() else {
-                        lane.input.markAsFinished()
-                        active.remove(index)
-                        return
+    private func drainLaneOnQueue(index: Int, onProgress: (Double) -> Void) {
+        guard !completed, activeLanes.contains(index) else { return }
+        let lane = lanes[index]
+        while lane.input.isReadyForMoreMediaData {
+            if cancelled.withLock({ $0 }) {
+                cancelOnQueue()
+                return
+            }
+            guard writer.status == .writing else {
+                failOnQueue(writerError())
+                return
+            }
+            let keepGoing: Bool = autoreleasepool {
+                guard let sample = lane.output.copyNextSampleBuffer() else {
+                    lane.input.markAsFinished()
+                    activeLanes.remove(index)
+                    if activeLanes.isEmpty {
+                        finishSuccessfullyOnQueue()
                     }
-                    if index > 0, let audioGain { try applyGainAndLimiter(to: sample, gain: audioGain) }
-                    guard lane.input.append(sample) else { throw writerError() }
-                    guard index == 0 else { return }
+                    return false
+                }
+                if index > 0, let audioGain {
+                    AudioMixHelper.applyPostMixGainInPlace(
+                        audioGain,
+                        to: sample,
+                        applySoftLimiter: true,
+                        scratchBuffer: &audioScratch
+                    )
+                }
+                guard lane.input.append(sample) else {
+                    failOnQueue(writerError())
+                    return false
+                }
+                if index == 0 {
                     let elapsed = CMSampleBufferGetPresentationTimeStamp(sample) - sessionRange.start
                     let fraction = 0.05 + 0.9 * elapsed.seconds / sessionRange.duration.seconds
                     if fraction.isFinite, fraction >= reported + 0.01 {
@@ -572,27 +746,63 @@ private final class TranscodeJob: @unchecked Sendable {
                         onProgress(reported)
                     }
                 }
+                return true
             }
-            if idle { Thread.sleep(forTimeInterval: 0.001) }
+            if !keepGoing { return }
         }
     }
 
-    /// Changes the Float32 samples in place, keeping the buffer's timing and format.
-    private func applyGainAndLimiter(to sample: CMSampleBuffer, gain: Float) throws {
-        guard let data = CMSampleBufferGetDataBuffer(sample) else { return }
-        var samples = [Float](repeating: 0, count: CMBlockBufferGetDataLength(data) / MemoryLayout<Float>.size)
-        guard !samples.isEmpty else { return }
-        let byteCount = samples.count * MemoryLayout<Float>.size
-        var status = CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: byteCount, destination: &samples)
-        guard status == kCMBlockBufferNoErr else {
-            throw ExportError.exportSessionFailed("Could not read audio samples")
+    private func finishSuccessfullyOnQueue() {
+        guard !completed else { return }
+        completed = true
+        statusObservation?.invalidate()
+        statusObservation = nil
+        if reader.status == .failed {
+            if writer.status == .writing { writer.cancelWriting() }
+            let cont = continuation
+            continuation = nil
+            cont?.resume(throwing: readerError())
+            return
         }
-        samples.withUnsafeMutableBufferPointer { AudioGainLimiter.processBuffer($0, gain: gain) }
-        status = CMBlockBufferReplaceDataBytes(
-            with: samples, blockBuffer: data, offsetIntoDestination: 0, dataLength: byteCount
-        )
-        guard status == kCMBlockBufferNoErr else {
-            throw ExportError.exportSessionFailed("Could not write audio samples")
+        writer.endSession(atSourceTime: sessionRange.end)
+        let cont = continuation
+        continuation = nil
+        cont?.resume()
+    }
+
+    private func cancelOnQueue() {
+        guard !completed else { return }
+        completed = true
+        statusObservation?.invalidate()
+        statusObservation = nil
+        for index in activeLanes {
+            if writer.status == .writing {
+                lanes[index].input.markAsFinished()
+            }
         }
+        activeLanes.removeAll()
+        if reader.status == .reading { reader.cancelReading() }
+        if writer.status == .writing { writer.cancelWriting() }
+        let cont = continuation
+        continuation = nil
+        cont?.resume(throwing: ExportError.cancelled)
+    }
+
+    private func failOnQueue(_ error: Error) {
+        guard !completed else { return }
+        completed = true
+        statusObservation?.invalidate()
+        statusObservation = nil
+        for index in activeLanes {
+            if writer.status == .writing {
+                lanes[index].input.markAsFinished()
+            }
+        }
+        activeLanes.removeAll()
+        if reader.status == .reading { reader.cancelReading() }
+        if writer.status == .writing { writer.cancelWriting() }
+        let cont = continuation
+        continuation = nil
+        cont?.resume(throwing: error)
     }
 }

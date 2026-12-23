@@ -18,6 +18,7 @@ public enum M4AExporter {
         audioMix: AudioMixSettings = .default,
         trackMix: [AudioTrackMix] = [],
         normalizeAudio: Bool = false,
+        precomputedNormalizationPlan: AudioNormalizationPlan? = nil,
         mutedSourceRanges: [ClosedRange<TimeInterval>] = [],
         duckingRamps: [AudioVolumeRamp] = [],
         loudnessGainDB: Double? = nil,
@@ -49,6 +50,7 @@ public enum M4AExporter {
             audioMixSettings: audioMix,
             trackMix: trackMix,
             normalizeAudio: normalizeAudio,
+            precomputedNormalizationPlan: precomputedNormalizationPlan,
             mutedSourceRanges: mutedSourceRanges,
             duckingRamps: duckingRamps,
             loudnessGainDB: loudnessGainDB
@@ -90,7 +92,7 @@ public enum M4AExporter {
             audioSettings: AudioMixHelper.pcmMixSettings
         )
         audioOutput.audioMix = built.audioMix
-        audioOutput.alwaysCopiesSampleData = false
+        audioOutput.alwaysCopiesSampleData = built.applyNormalizationLimiter || abs(built.postMixAudioGain - 1.0) > 1e-4
         guard reader.canAdd(audioOutput) else {
             throw ExportError.exportSessionFailed("Could not add audio mix output for M4A export.")
         }

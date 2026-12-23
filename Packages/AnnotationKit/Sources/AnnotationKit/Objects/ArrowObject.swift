@@ -1,14 +1,49 @@
 // Packages/AnnotationKit/Sources/AnnotationKit/Objects/ArrowObject.swift
 import Foundation
 import CoreGraphics
+import Synchronization
 
-public final class ArrowObject: AnnotationObject, @unchecked Sendable {
+public final class ArrowObject: AnnotationObject, TrackedAnnotationObject, @unchecked Sendable {
     public let id = ObjectID()
-    public var style: StrokeStyle
-    public var start: CGPoint
-    public var end: CGPoint
-    public var controlPoint: CGPoint?
-    public var headLength: CGFloat = 15
+    internal let spatialTag = AnnotationMutationTracker.allocateTag()
+    private let _mutationRevision = Atomic<UInt64>(0)
+    internal var lastCapturedDragSessionID: UInt64 = 0
+
+    internal var mutationRevision: UInt64 {
+        _mutationRevision.load(ordering: .relaxed)
+    }
+
+    @inline(__always)
+    private func willMutate() {
+        AnnotationMutationTracker.willMutate(self)
+    }
+
+    @inline(__always)
+    private func didMutate() {
+        _mutationRevision.wrappingAdd(1, ordering: .relaxed)
+        AnnotationMutationTracker.didMutate(tag: spatialTag)
+    }
+
+    public var style: StrokeStyle {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var start: CGPoint {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var end: CGPoint {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var controlPoint: CGPoint? {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var headLength: CGFloat = 15 {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
 
     public init(start: CGPoint, end: CGPoint, style: StrokeStyle = StrokeStyle()) {
         self.start = start
@@ -28,11 +63,13 @@ public final class ArrowObject: AnnotationObject, @unchecked Sendable {
         let maxX = max(start.x, end.x) + hl
         let maxY = max(start.y, end.y) + hl
         if let controlPoint {
+            let cMinX = min(minX, controlPoint.x - hl)
+            let cMinY = min(minY, controlPoint.y - hl)
             return CGRect(
-                x: min(minX, controlPoint.x - hl),
-                y: min(minY, controlPoint.y - hl),
-                width: max(maxX, controlPoint.x + hl) - min(minX, controlPoint.x - hl),
-                height: max(maxY, controlPoint.y + hl) - min(minY, controlPoint.y - hl)
+                x: cMinX,
+                y: cMinY,
+                width: max(maxX, controlPoint.x + hl) - cMinX,
+                height: max(maxY, controlPoint.y + hl) - cMinY
             )
         }
         return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
@@ -41,24 +78,28 @@ public final class ArrowObject: AnnotationObject, @unchecked Sendable {
     public func hitTest(point: CGPoint, threshold: CGFloat) -> Bool {
         let maxDistance = threshold + style.lineWidth / 2
         guard bounds.insetBy(dx: -maxDistance, dy: -maxDistance).contains(point) else { return false }
+        let maxDistSq = maxDistance * maxDistance
         if let controlPoint {
-            return AnnotationGeometry.distanceToQuadraticCurve(
+            return AnnotationGeometry.distanceSquaredToQuadraticCurve(
                 point: point,
                 start: start,
                 control: controlPoint,
                 end: end
-            ) <= maxDistance
+            ) <= maxDistSq
         }
         if start == end {
-            return hypot(point.x - start.x, point.y - start.y) <= threshold
+            let dx = point.x - start.x
+            let dy = point.y - start.y
+            return dx * dx + dy * dy <= threshold * threshold
         }
-        return AnnotationGeometry.distanceToSegment(point: point, start: start, end: end) <= maxDistance
+        return AnnotationGeometry.distanceSquaredToSegment(point: point, start: start, end: end) <= maxDistSq
     }
 
     public func render(in ctx: CGContext) {
         ctx.saveGState()
-        ctx.setStrokeColor(style.color.cgColor)
-        ctx.setFillColor(style.color.cgColor)
+        let color = style.color.cgColor
+        ctx.setStrokeColor(color)
+        ctx.setFillColor(color)
         ctx.setLineWidth(style.lineWidth)
         ctx.setAlpha(style.opacity)
         let hl = effectiveHeadLength
@@ -101,7 +142,8 @@ public final class ArrowObject: AnnotationObject, @unchecked Sendable {
                 ctx.addLine(to: end)
             }
         } else {
-            ctx.addLines(between: shaftPoints(trimStart: trimStart, trimEnd: trimEnd))
+            let (points, _) = trimmedShaftPoints(trimStart: trimStart, trimEnd: trimEnd)
+            ctx.addLines(between: points)
         }
         ctx.strokePath()
         ctx.setLineDash(phase: 0, lengths: [])
@@ -109,22 +151,86 @@ public final class ArrowObject: AnnotationObject, @unchecked Sendable {
 
     /// The shaft as a polyline, shortened by `trimStart` / `trimEnd` along its length
     /// so it ends at the base of a solid head instead of poking through its tip.
-    private func shaftPoints(trimStart: CGFloat, trimEnd: CGFloat) -> [CGPoint] {
-        let points = AnnotationGeometry.curvePoints(start: start, control: controlPoint, end: end, count: controlPoint == nil ? 1 : 32)
-        var lengths: [CGFloat] = [0]
-        for (a, b) in zip(points, points.dropFirst()) { lengths.append(lengths.last! + hypot(b.x - a.x, b.y - a.y)) }
-        let total = lengths.last!
-        let from = min(trimStart, total / 2), to = max(total - trimEnd, from)
-        func point(at distance: CGFloat) -> CGPoint {
-            guard let i = lengths.firstIndex(where: { $0 >= distance }), i > 0 else { return points[0] }
-            let t = (distance - lengths[i - 1]) / max(lengths[i] - lengths[i - 1], .ulpOfOne)
-            return CGPoint(x: points[i - 1].x + (points[i].x - points[i - 1].x) * t,
-                           y: points[i - 1].y + (points[i].y - points[i - 1].y) * t)
+    /// Also returns the cumulative arc length at each returned vertex.
+    private func trimmedShaftPoints(trimStart: CGFloat, trimEnd: CGFloat) -> (points: [CGPoint], cumulative: [CGFloat]) {
+        guard let controlPoint else {
+            let dx = end.x - start.x
+            let dy = end.y - start.y
+            let total = (dx * dx + dy * dy).squareRoot()
+            guard total > 0 else { return ([start, start], [0, 0]) }
+            let from = min(trimStart, total * 0.5)
+            let to = max(total - trimEnd, from)
+            let invTotal = 1 / total
+            let p0 = CGPoint(x: start.x + dx * (from * invTotal), y: start.y + dy * (from * invTotal))
+            let p1 = CGPoint(x: start.x + dx * (to * invTotal), y: start.y + dy * (to * invTotal))
+            return ([p0, p1], [0, to - from])
         }
-        let inner = zip(points, lengths).filter { $0.1 > from && $0.1 < to }.map(\.0)
-        return [point(at: from)] + inner + [point(at: to)]
+
+        let segmentCount = 24
+        var samplePts = [CGPoint]()
+        samplePts.reserveCapacity(segmentCount + 1)
+        var lengths = [CGFloat]()
+        lengths.reserveCapacity(segmentCount + 1)
+
+        var prev = start
+        samplePts.append(start)
+        lengths.append(0)
+        var running: CGFloat = 0
+        let invN = 1 / CGFloat(segmentCount)
+        for i in 1...segmentCount {
+            let t = CGFloat(i) * invN
+            let u = 1 - t
+            let a = u * u
+            let b = 2 * u * t
+            let d = t * t
+            let p = CGPoint(
+                x: a * start.x + b * controlPoint.x + d * end.x,
+                y: a * start.y + b * controlPoint.y + d * end.y
+            )
+            let dx = p.x - prev.x
+            let dy = p.y - prev.y
+            running += (dx * dx + dy * dy).squareRoot()
+            samplePts.append(p)
+            lengths.append(running)
+            prev = p
+        }
+
+        let total = running
+        let from = min(trimStart, total * 0.5)
+        let to = max(total - trimEnd, from)
+
+        @inline(__always)
+        func interpolate(at distance: CGFloat) -> CGPoint {
+            for i in 1..<lengths.count where lengths[i] >= distance {
+                let segLen = max(lengths[i] - lengths[i - 1], .ulpOfOne)
+                let frac = (distance - lengths[i - 1]) / segLen
+                let p0 = samplePts[i - 1]
+                let p1 = samplePts[i]
+                return CGPoint(x: p0.x + (p1.x - p0.x) * frac, y: p0.y + (p1.y - p0.y) * frac)
+            }
+            return samplePts[0]
+        }
+
+        var outPoints = [CGPoint]()
+        outPoints.reserveCapacity(segmentCount + 2)
+        var outCum = [CGFloat]()
+        outCum.reserveCapacity(segmentCount + 2)
+
+        outPoints.append(interpolate(at: from))
+        outCum.append(0)
+        for i in 0..<samplePts.count {
+            let d = lengths[i]
+            if d > from && d < to {
+                outPoints.append(samplePts[i])
+                outCum.append(d - from)
+            }
+        }
+        outPoints.append(interpolate(at: to))
+        outCum.append(to - from)
+        return (outPoints, outCum)
     }
 
+    @inline(__always)
     private func headCorners(tip: CGPoint, angle: CGFloat, length: CGFloat, spread: CGFloat) -> (CGPoint, CGPoint) {
         (CGPoint(x: tip.x - length * cos(angle - spread), y: tip.y - length * sin(angle - spread)),
          CGPoint(x: tip.x - length * cos(angle + spread), y: tip.y - length * sin(angle + spread)))
@@ -141,21 +247,39 @@ public final class ArrowObject: AnnotationObject, @unchecked Sendable {
 
     /// A filled outline that is thin at the tail and as wide as the stroke near the head.
     private func fillTaperedShaft(in ctx: CGContext, headLength: CGFloat) {
-        let points = shaftPoints(trimStart: 0, trimEnd: headLength * 0.8)
-        let total = zip(points, points.dropFirst()).reduce(0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
-        guard total > 0 else { return }
-        var left: [CGPoint] = [], right: [CGPoint] = []
-        var travelled: CGFloat = 0
-        for (i, p) in points.enumerated() {
-            if i > 0 { travelled += hypot(p.x - points[i - 1].x, p.y - points[i - 1].y) }
-            let a = points[max(i - 1, 0)], b = points[min(i + 1, points.count - 1)]
-            let angle = atan2(b.y - a.y, b.x - a.x)
-            let progress = min(travelled / max(total, 1), 1)
+        let (points, cumulative) = trimmedShaftPoints(trimStart: 0, trimEnd: headLength * 0.8)
+        let count = points.count
+        guard count >= 2, let total = cumulative.last, total > 0 else { return }
+
+        let invTotal = 1 / max(total, 1)
+        var polygon = [CGPoint](repeating: .zero, count: count * 2)
+        let lastIdx = count - 1
+
+        for i in 0..<count {
+            let p = points[i]
+            let a = points[i > 0 ? i - 1 : 0]
+            let b = points[i < lastIdx ? i + 1 : lastIdx]
+            let tx = b.x - a.x
+            let ty = b.y - a.y
+            let lenSq = tx * tx + ty * ty
+            let nx: CGFloat
+            let ny: CGFloat
+            if lenSq > 0 {
+                let invLen = 1 / lenSq.squareRoot()
+                nx = -ty * invLen
+                ny = tx * invLen
+            } else {
+                nx = 0
+                ny = 1
+            }
+            let progress = min(cumulative[i] * invTotal, 1)
             let half = style.lineWidth * (0.15 + 0.85 * progress)
-            left.append(CGPoint(x: p.x - half * sin(angle), y: p.y + half * cos(angle)))
-            right.append(CGPoint(x: p.x + half * sin(angle), y: p.y - half * cos(angle)))
+            let ox = half * nx
+            let oy = half * ny
+            polygon[i] = CGPoint(x: p.x + ox, y: p.y + oy)
+            polygon[count * 2 - 1 - i] = CGPoint(x: p.x - ox, y: p.y - oy)
         }
-        ctx.addLines(between: left + right.reversed())
+        ctx.addLines(between: polygon)
         ctx.closePath()
         ctx.fillPath()
     }

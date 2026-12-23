@@ -305,9 +305,6 @@ final class CaptureOverlayWindow: NSPanel {
 
     func setFrozenBackground(_ image: CGImage) {
         overlayView.frozenBackground = image
-        // Pre-render the frozen image into the view's backing store
-        overlayView.needsDisplay = true
-        overlayView.displayIfNeeded()
     }
 
     /// Feed the area overlay the windows it can hover and click to snap to.

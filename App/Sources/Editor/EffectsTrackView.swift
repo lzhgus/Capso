@@ -25,33 +25,9 @@ struct EffectsTrackView: View {
         let endTime: TimeInterval
     }
 
-    private struct PartitionedLaneEffects {
-        var zoomAnd3D: [RecordingEffectSegment] = []
-        var blurAndSpotlight: [RecordingEffectSegment] = []
-        var motionAndStickers: [RecordingEffectSegment] = []
-
-        init(segments: [RecordingEffectSegment]) {
-            for segment in segments {
-                switch segment.kind {
-                case .zoom, .motion3d:
-                    zoomAnd3D.append(segment)
-                case .blur, .spotlight:
-                    blurAndSpotlight.append(segment)
-                case .htmlOverlay, .sticker:
-                    motionAndStickers.append(segment)
-                case .speed:
-                    // Speed segments are displayed on `cutSpeedFreezeLane` alongside cuts & freeze frames.
-                    break
-                }
-            }
-            zoomAnd3D.sort { $0.startTime < $1.startTime }
-            blurAndSpotlight.sort { $0.startTime < $1.startTime }
-            motionAndStickers.sort { $0.startTime < $1.startTime }
-        }
-    }
-
     var body: some View {
-        let lanes = PartitionedLaneEffects(segments: coordinator.project.effectSegments)
+        let timeline = coordinator.timelineSlice
+        let lanes = timeline.partitionedLaneEffects
         GeometryReader { geo in
             let trackWidth = max(1, geo.size.width - 12)
 
@@ -79,7 +55,7 @@ struct EffectsTrackView: View {
                     )
                 }
 
-                if let snapTime = coordinator.activeSnapGuideTime {
+                if let snapTime = timeline.activeSnapGuideTime {
                     let snapX = timeToX(snapTime, in: trackWidth)
                     Rectangle()
                         .fill(Color.yellow.opacity(0.85))
@@ -97,24 +73,25 @@ struct EffectsTrackView: View {
             }
         }
         .frame(height: laneHeight * 5 + laneGap * 4 + 12)
-        .animation(.default, value: coordinator.timelineStructureVersion)
+        .animation(.default, value: timeline.timelineStructureVersion)
     }
 
     // MARK: - Lane 1: Cut / Speed / Freeze
 
     private func cutSpeedFreezeLane(trackWidth: Double) -> some View {
-        ZStack(alignment: .leading) {
+        let timeline = coordinator.timelineSlice
+        return ZStack(alignment: .leading) {
             laneBackground(title: "Cut / Speed / Freeze")
 
-            ForEach(coordinator.timelineCuts) { cut in
+            ForEach(timeline.timelineCuts) { cut in
                 cutSegmentView(cut, trackWidth: trackWidth)
             }
 
-            ForEach(coordinator.project.speedSegments) { speed in
+            ForEach(timeline.speedSegments) { speed in
                 speedSegmentView(speed, trackWidth: trackWidth)
             }
 
-            ForEach(coordinator.project.freezeFrameSegments) { freeze in
+            ForEach(timeline.freezeFrameSegments) { freeze in
                 freezePinView(freeze, trackWidth: trackWidth)
             }
         }
@@ -168,7 +145,7 @@ struct EffectsTrackView: View {
     // MARK: - Lane 4: Subtitles
 
     private func subtitleCueHit(at x: Double, trackWidth: Double) -> SubtitleCue? {
-        for cue in coordinator.project.subtitleCues.reversed() {
+        for cue in coordinator.captionSlice.subtitleCues.reversed() {
             let startX = timeToX(cue.startTime, in: trackWidth)
             let endX = timeToX(cue.endTime, in: trackWidth)
             let width = max(24, endX - startX)
@@ -180,44 +157,55 @@ struct EffectsTrackView: View {
     }
 
     private func subtitlesLane(trackWidth: Double) -> some View {
-        let cues = coordinator.project.subtitleCues
-        let selectedID = coordinator.selectedSubtitleCueID
+        let captions = coordinator.captionSlice
+        let cues = captions.subtitleCues
+        let selectedID = captions.selectedSubtitleCueID
         let selectedCue = selectedID.flatMap { id in cues.first(where: { $0.id == id }) }
-        let duration = coordinator.duration
+        let duration = coordinator.playbackSlice.duration
         let blockHeight = laneHeight - 4
         let blockY = (laneHeight - blockHeight) / 2
 
         return ZStack(alignment: .leading) {
             laneBackground(title: "Subtitles")
 
-            // Draw all non-selected subtitle blocks in a single Canvas to avoid O(C)
-            // SwiftUI subview/gesture/hover churn on every drag or slider tick.
+            // Draw all non-selected subtitle blocks in a single Canvas with a batched
+            // Path fill/stroke and lightweight context clips (no per-cue offscreen layers).
             Canvas { context, size in
                 guard duration > 0, !cues.isEmpty else { return }
                 let fill = GraphicsContext.Shading.color(Color.green.opacity(0.52))
                 let stroke = GraphicsContext.Shading.color(Color.white.opacity(0.2))
+                let corner = CGSize(width: 4, height: 4)
+                var blocksPath = Path()
+                var labelItems: [(rect: CGRect, text: String)] = []
+
                 for cue in cues where cue.id != selectedID {
                     let startX = (cue.startTime / duration) * trackWidth
                     let endX = (cue.endTime / duration) * trackWidth
                     let width = max(24, endX - startX)
                     let rect = CGRect(x: startX, y: blockY, width: width, height: blockHeight)
-                    let path = Path(roundedRect: rect, cornerRadius: 4)
-                    context.fill(path, with: fill)
-                    context.stroke(path, with: stroke, lineWidth: 0.5)
+                    blocksPath.addRoundedRect(in: rect, cornerSize: corner)
                     if width > 32 && !cue.primaryText.isEmpty {
                         let textRect = rect.insetBy(dx: handleWidth + 2, dy: 0)
-                        context.drawLayer { layer in
-                            layer.clip(to: Path(textRect))
-                            let text = Text(cue.primaryText)
-                                .font(.system(size: 9, weight: .medium))
-                                .foregroundStyle(.white)
-                            layer.draw(
-                                text,
-                                at: CGPoint(x: textRect.midX, y: textRect.midY),
-                                anchor: .center
-                            )
+                        if textRect.width >= 8 {
+                            labelItems.append((textRect, cue.primaryText))
                         }
                     }
+                }
+                if !blocksPath.isEmpty {
+                    context.fill(blocksPath, with: fill)
+                    context.stroke(blocksPath, with: stroke, lineWidth: 0.5)
+                }
+                for item in labelItems {
+                    var clipped = context
+                    clipped.clip(to: Path(item.rect))
+                    let text = Text(item.text)
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.white)
+                    clipped.draw(
+                        text,
+                        at: CGPoint(x: item.rect.midX, y: item.rect.midY),
+                        anchor: .center
+                    )
                 }
             }
             .frame(height: laneHeight)
@@ -471,7 +459,7 @@ struct EffectsTrackView: View {
         )
 
         return Group {
-            if coordinator.project.ownsSourceFile {
+            if coordinator.ownsSourceFile {
                 pin.alignmentGuide(.leading) { size in
                     -max(0, min(trackWidth - size.width, x - size.width / 2))
                 }

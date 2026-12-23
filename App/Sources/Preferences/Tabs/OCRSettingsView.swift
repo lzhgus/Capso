@@ -7,8 +7,12 @@ struct TextAndTranslationSettingsView: View {
     @Bindable var viewModel: PreferencesViewModel
     @State private var translationLanguages: [(code: String, name: String)] = LanguagePreference.sortedLanguages()
     @State private var providerAPIKey: String = ""
+    @State private var apiKeyLoadTask: Task<Void, Never>?
+    @State private var isLoadingAPIKey = false
+    @State private var hasEditedAPIKey = false
     @State private var providerStatusMessage: LocalizedStringKey?
     @State private var isTestingProvider = false
+    @State private var providerTestGeneration: UInt64 = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -39,6 +43,11 @@ struct TextAndTranslationSettingsView: View {
                             }
                         }
                         .frame(width: 180)
+                        .onChange(of: viewModel.translationTargetLanguage) { _, _ in
+                            providerTestGeneration &+= 1
+                            isTestingProvider = false
+                            providerStatusMessage = nil
+                        }
                     }
                     SettingRow(
                         label: "Provider",
@@ -62,13 +71,27 @@ struct TextAndTranslationSettingsView: View {
                         .frame(width: 180)
                         .disabled(viewModel.isOfflineModeActive)
                         .onChange(of: viewModel.translationProvider) { _, _ in
+                            providerTestGeneration &+= 1
+                            isTestingProvider = false
                             loadProviderAPIKey()
+                        }
+                        .onChange(of: viewModel.isOfflineModeActive) { _, isOffline in
+                            providerTestGeneration &+= 1
+                            isTestingProvider = false
+                            if isOffline {
+                                apiKeyLoadTask?.cancel()
+                                apiKeyLoadTask = nil
+                                isLoadingAPIKey = false
+                                providerStatusMessage = nil
+                            } else {
+                                loadProviderAPIKey()
+                            }
                         }
                     }
                     if !viewModel.isOfflineModeActive && viewModel.translationProvider.requiresAPIKey {
                         SettingRow(label: "API Key", sublabel: "Stored in Keychain", showDivider: true) {
                             HStack(spacing: 8) {
-                                SecureField("API Key", text: $providerAPIKey)
+                                SecureField("API Key", text: providerAPIKeyBinding)
                                     .textFieldStyle(.roundedBorder)
                                     .frame(width: 180)
                                     .onSubmit(saveProviderAPIKey)
@@ -77,6 +100,7 @@ struct TextAndTranslationSettingsView: View {
                                 }
                                 .buttonStyle(.borderless)
                                 .help("Save API key")
+                                .disabled(isLoadingAPIKey)
                             }
                         }
                         if viewModel.translationProvider.supportsEndpoint {
@@ -84,6 +108,11 @@ struct TextAndTranslationSettingsView: View {
                                 TextField("", text: $viewModel.translationProviderEndpoint)
                                     .textFieldStyle(.roundedBorder)
                                     .frame(width: 260)
+                                    .onChange(of: viewModel.translationProviderEndpoint) { _, _ in
+                                        providerTestGeneration &+= 1
+                                        isTestingProvider = false
+                                        providerStatusMessage = nil
+                                    }
                             }
                         }
                         if viewModel.translationProvider.supportsModel {
@@ -91,6 +120,11 @@ struct TextAndTranslationSettingsView: View {
                                 TextField("", text: $viewModel.translationProviderModel)
                                     .textFieldStyle(.roundedBorder)
                                     .frame(width: 180)
+                                    .onChange(of: viewModel.translationProviderModel) { _, _ in
+                                        providerTestGeneration &+= 1
+                                        isTestingProvider = false
+                                        providerStatusMessage = nil
+                                    }
                             }
                         }
                         SettingRow(label: "Connection", sublabel: "Verify the current provider settings", showDivider: true) {
@@ -103,7 +137,7 @@ struct TextAndTranslationSettingsView: View {
                                     Label("Test Connection", systemImage: "network")
                                 }
                                 .controlSize(.small)
-                                .disabled(isTestingProvider)
+                                .disabled(isTestingProvider || isLoadingAPIKey)
                             }
                         }
                     }
@@ -140,22 +174,80 @@ struct TextAndTranslationSettingsView: View {
         .onAppear {
             loadProviderAPIKey()
         }
+        .onDisappear {
+            apiKeyLoadTask?.cancel()
+            apiKeyLoadTask = nil
+            isLoadingAPIKey = false
+            providerTestGeneration &+= 1
+            isTestingProvider = false
+        }
+    }
+
+    private var providerAPIKeyBinding: Binding<String> {
+        Binding(
+            get: { providerAPIKey },
+            set: { newValue in
+                providerAPIKey = newValue
+                hasEditedAPIKey = true
+                providerTestGeneration &+= 1
+                isTestingProvider = false
+                providerStatusMessage = nil
+                if isLoadingAPIKey {
+                    apiKeyLoadTask?.cancel()
+                    apiKeyLoadTask = nil
+                    isLoadingAPIKey = false
+                }
+            }
+        )
     }
 
     private func loadProviderAPIKey() {
+        apiKeyLoadTask?.cancel()
+        apiKeyLoadTask = nil
+        // Clear synchronously before async Keychain read so switching providers
+        // never exposes or persists the previous provider's key.
+        providerAPIKey = ""
+        hasEditedAPIKey = false
+        providerStatusMessage = nil
         guard !viewModel.isOfflineModeActive else {
-            providerAPIKey = ""
-            providerStatusMessage = nil
+            isLoadingAPIKey = false
             return
         }
-        providerAPIKey = viewModel.translationAPIKey()
-        providerStatusMessage = nil
+        let provider = viewModel.translationProvider
+        guard provider.requiresAPIKey else {
+            isLoadingAPIKey = false
+            return
+        }
+        isLoadingAPIKey = true
+        apiKeyLoadTask = Task {
+            let key = await Task.detached(priority: .userInitiated) {
+                AppSettings.translationAPIKey(for: provider) ?? ""
+            }.value
+            guard !Task.isCancelled,
+                  viewModel.translationProvider == provider,
+                  !viewModel.isOfflineModeActive else { return }
+            isLoadingAPIKey = false
+            guard !hasEditedAPIKey else { return }
+            providerAPIKey = key
+        }
     }
 
     private func saveProviderAPIKey() {
+        guard !isLoadingAPIKey, !viewModel.isOfflineModeActive else { return }
+        apiKeyLoadTask?.cancel()
+        apiKeyLoadTask = nil
+        let provider = viewModel.translationProvider
+        let trimmed = providerAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Never overwrite/delete Keychain credentials with an empty string unless the user explicitly edited the field.
+        if trimmed.isEmpty && !hasEditedAPIKey {
+            return
+        }
+        providerTestGeneration &+= 1
+        isTestingProvider = false
         do {
-            try viewModel.setTranslationAPIKey(providerAPIKey)
-            providerStatusMessage = providerAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            try AppSettings.setTranslationAPIKey(providerAPIKey, for: provider)
+            hasEditedAPIKey = false
+            providerStatusMessage = trimmed.isEmpty
                 ? "API key cleared"
                 : "API key saved"
         } catch {
@@ -164,18 +256,64 @@ struct TextAndTranslationSettingsView: View {
     }
 
     private func testProviderConnection() {
+        guard !isLoadingAPIKey, !viewModel.isOfflineModeActive else { return }
+        apiKeyLoadTask?.cancel()
+        apiKeyLoadTask = nil
+        // Freeze the complete test request configuration synchronously before launching the
+        // async task so mid-flight edits to provider, endpoint, model, or key cannot mix fields.
+        let capturedProvider = viewModel.translationProvider
+        let capturedAPIKey = providerAPIKey
+        let capturedEndpoint = viewModel.translationProviderEndpoint
+        let capturedModel = viewModel.translationProviderModel
+        let capturedTargetLanguage = viewModel.translationTargetLanguage
+        if hasEditedAPIKey {
+            // Persist edited credentials synchronously against the captured provider
+            // BEFORE launching any async task so switching providers mid-test can never
+            // write credentials to a newly selected provider.
+            do {
+                try AppSettings.setTranslationAPIKey(capturedAPIKey, for: capturedProvider)
+                hasEditedAPIKey = false
+            } catch {
+                providerStatusMessage = "API key could not be saved"
+                return
+            }
+        }
+        let capturedConfig = TranslationProviderConfiguration(
+            apiKey: capturedAPIKey,
+            endpoint: capturedEndpoint,
+            model: capturedModel
+        )
+        providerTestGeneration &+= 1
+        let capturedGeneration = providerTestGeneration
         isTestingProvider = true
         providerStatusMessage = nil
         Task {
             do {
-                try viewModel.setTranslationAPIKey(providerAPIKey)
-                try await viewModel.testTranslationProviderConnection()
+                try await viewModel.testTranslationProviderConnection(
+                    provider: capturedProvider,
+                    config: capturedConfig,
+                    targetLanguage: capturedTargetLanguage
+                )
                 await MainActor.run {
+                    guard providerTestGeneration == capturedGeneration,
+                          viewModel.translationProvider == capturedProvider,
+                          viewModel.translationProviderEndpoint == capturedEndpoint,
+                          viewModel.translationProviderModel == capturedModel,
+                          viewModel.translationTargetLanguage == capturedTargetLanguage,
+                          providerAPIKey == capturedAPIKey,
+                          !viewModel.isOfflineModeActive else { return }
                     providerStatusMessage = "Connection works"
                     isTestingProvider = false
                 }
             } catch {
                 await MainActor.run {
+                    guard providerTestGeneration == capturedGeneration,
+                          viewModel.translationProvider == capturedProvider,
+                          viewModel.translationProviderEndpoint == capturedEndpoint,
+                          viewModel.translationProviderModel == capturedModel,
+                          viewModel.translationTargetLanguage == capturedTargetLanguage,
+                          providerAPIKey == capturedAPIKey,
+                          !viewModel.isOfflineModeActive else { return }
                     providerStatusMessage = "Connection failed: \(error.localizedDescription)"
                     isTestingProvider = false
                 }

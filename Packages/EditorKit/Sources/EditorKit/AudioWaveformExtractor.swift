@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Foundation
 
@@ -19,15 +20,35 @@ public struct AudioWaveformData: Sendable, Equatable {
     public func mixedAmplitudes(
         audioTracks: [AudioTrackMix], gain: Float = 1.0, applyLimiter: Bool = false
     ) -> [Float] {
+        guard bucketCount > 0 else { return [] }
         var sums = [Float](repeating: 0, count: bucketCount)
         for (index, peaks) in trackPeaks.enumerated() {
-            let volume = audioTracks.first { $0.id == index }?.effectiveVolume ?? 1
+            var volume = audioTracks.first { $0.id == index }?.effectiveVolume ?? 1
             guard volume > 0 else { continue }
-            for (bucket, peak) in peaks.enumerated() { sums[bucket] += peak * volume }
+            let count = min(bucketCount, peaks.count)
+            guard count > 0 else { continue }
+            peaks.withUnsafeBufferPointer { pBuf in
+                sums.withUnsafeMutableBufferPointer { sBuf in
+                    guard let pBase = pBuf.baseAddress, let sBase = sBuf.baseAddress else { return }
+                    vDSP_vsma(pBase, 1, &volume, sBase, 1, sBase, 1, vDSP_Length(count))
+                }
+            }
         }
-        return sums.map { sum in
-            applyLimiter ? AudioGainLimiter.processSample(sum, gain: gain) : min(1, sum * gain)
+        if applyLimiter {
+            sums.withUnsafeMutableBufferPointer { buf in
+                AudioGainLimiter.processBuffer(buf, gain: gain)
+            }
+            return sums
         }
+        var g = gain
+        var high: Float = 1.0
+        var low: Float = -Float.greatestFiniteMagnitude
+        sums.withUnsafeMutableBufferPointer { sBuf in
+            guard let sBase = sBuf.baseAddress else { return }
+            vDSP_vsmul(sBase, 1, &g, sBase, 1, vDSP_Length(bucketCount))
+            vDSP_vclip(sBase, 1, &low, &high, sBase, 1, vDSP_Length(bucketCount))
+        }
+        return sums
     }
 
     /// How high (0–1) to draw an amplitude, so that quiet speech stays readable.
@@ -40,29 +61,13 @@ public struct AudioWaveformData: Sendable, Equatable {
 public enum AudioWaveformExtractor {
     /// - Returns: `.empty` if the recording has no audio.
     public static func extract(from assetURL: URL, bucketCount: Int = 240) async throws -> AudioWaveformData {
-        let asset = AVURLAsset(url: assetURL)
-        let tracks = try await asset.loadTracks(withMediaType: .audio)
-        let duration = try await asset.load(.duration).seconds
-        guard !tracks.isEmpty, bucketCount > 0, duration.isFinite, duration > 0 else { return .empty }
-
-        let channels = 2
-        let bucketsPerFrame = Double(bucketCount) / (duration * PCMReader.sampleRate)
-        var trackPeaks: [[Float]] = []
-        for track in tracks {
-            let output = AVAssetReaderTrackOutput(track: track, outputSettings: PCMReader.outputSettings(channels: channels))
-            let peaks = try await PCMReader.read(
-                output, of: asset, initialState: [Float](repeating: 0, count: bucketCount)
-            ) { peaks, firstFrame, samples in
-                for (offset, sample) in samples.enumerated() where sample.isFinite {
-                    let position = firstFrame + offset / channels
-                    guard position >= 0 else { continue }
-                    let bucket = Int(Double(position) * bucketsPerFrame)
-                    guard bucket < bucketCount else { break }
-                    peaks[bucket] = max(peaks[bucket], min(1, abs(sample)))
-                }
-            }
-            trackPeaks.append(peaks)
-        }
-        return AudioWaveformData(bucketCount: bucketCount, duration: duration, trackPeaks: trackPeaks)
+        let options = UnifiedAudioAnalysisOptions(
+            waveformBucketCount: bucketCount,
+            includeWaveform: true,
+            includeNormalization: false,
+            includeSilence: false,
+            includeRMSEnvelope: false
+        )
+        return try await UnifiedAudioAnalyzer.analyze(url: assetURL, options: options).waveform
     }
 }

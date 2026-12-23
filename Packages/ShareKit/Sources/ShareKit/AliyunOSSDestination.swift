@@ -3,6 +3,7 @@ import SharedKit
 
 public actor AliyunOSSDestination: ShareDestination {
     private let config: ShareConfig
+    private let host: String
     private let accessKeyID: String
     private let accessKeySecret: String
     private let session: URLSession
@@ -16,6 +17,7 @@ public actor AliyunOSSDestination: ShareDestination {
         networkPolicy: NetworkPolicy = .process
     ) {
         self.config = config
+        self.host = "\(config.bucket).\(Self.normalizedEndpoint(config.region))"
         self.accessKeyID = accessKeyID
         self.accessKeySecret = accessKeySecret
         self.session = session ?? ShareHTTP.defaultSession
@@ -44,7 +46,6 @@ public actor AliyunOSSDestination: ShareDestination {
     }
 
     private func signedRequest(method: String, objectKey: String, contentType: String?) throws -> URLRequest {
-        let host = "\(config.bucket).\(normalizedEndpoint(config.region))"
         let encodedKey = ShareConfig.encodeObjectKey(objectKey)
         guard let url = URL(string: "https://\(host)/\(encodedKey)") else {
             throw ShareError.notConfigured
@@ -55,9 +56,7 @@ public actor AliyunOSSDestination: ShareDestination {
         let resource = "/\(config.bucket)/\(objectKey)"
         let aclHeader = method == "PUT" ? "x-oss-object-acl:public-read\n" : ""
         let stringToSign = "\(method)\n\n\(contentTypeForSignature)\n\(date)\n\(aclHeader)\(resource)"
-        let signature = ShareSigning.base64(
-            ShareSigning.hmacSHA1(key: accessKeySecret, message: stringToSign)
-        )
+        let signature = ShareSigning.hmacSHA1Base64(key: accessKeySecret, message: stringToSign)
 
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -71,7 +70,7 @@ public actor AliyunOSSDestination: ShareDestination {
         return request
     }
 
-    private func normalizedEndpoint(_ raw: String) -> String {
+    private static func normalizedEndpoint(_ raw: String) -> String {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if value.hasPrefix("https://") {
             value.removeFirst("https://".count)

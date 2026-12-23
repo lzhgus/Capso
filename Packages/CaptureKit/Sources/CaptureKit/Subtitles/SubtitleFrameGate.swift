@@ -1,3 +1,4 @@
+import Accelerate
 import CoreGraphics
 import Foundation
 
@@ -58,6 +59,24 @@ public struct SubtitleFrameGate: Sendable {
     /// OCR, compact strip creation, and stack append have all completed so a
     /// cancelled or failed pass never suppresses the same subtitle on retry.
     public mutating func evaluate(_ bandCrop: CGImage) -> Evaluation {
+        let width = bandCrop.width
+        let height = bandCrop.height
+        guard width > 0, height > 0 else {
+            return Evaluation(shouldRecognize: true, pixels: nil, width: 0, height: 0, wasIdentical: false)
+        }
+
+        // Zero-write direct BGRA fast path: compare row-by-row directly against
+        // `previousPixels` without allocating a CGContext or touching `scratchPixels`
+        // when the frame is identical (90%+ of subtitle scan ticks).
+        if width == lastWidth,
+           height == lastHeight,
+           !previousPixels.isEmpty,
+           let directMatch = compareDirectBGRA(bandCrop, against: previousPixels, width: width, height: height) {
+            if directMatch {
+                return identicalEvaluation(width: width, height: height)
+            }
+        }
+
         guard let dimensions = rasterize(bandCrop, into: &scratchPixels) else {
             return Evaluation(
                 shouldRecognize: true,
@@ -81,25 +100,7 @@ public struct SubtitleFrameGate: Sendable {
                 }
             }
             if identical {
-                if forceRecheckInterval > 0, consecutiveIdenticalFrames + 1 >= forceRecheckInterval {
-                    // Defer resetting the recheck counter until commit so a
-                    // cancelled recheck retries on the next identical frame.
-                    return Evaluation(
-                        shouldRecognize: true,
-                        pixels: nil,
-                        width: dimensions.width,
-                        height: dimensions.height,
-                        wasIdentical: true
-                    )
-                }
-                consecutiveIdenticalFrames += 1
-                return Evaluation(
-                    shouldRecognize: false,
-                    pixels: nil,
-                    width: dimensions.width,
-                    height: dimensions.height,
-                    wasIdentical: true
-                )
+                return identicalEvaluation(width: dimensions.width, height: dimensions.height)
             }
         }
 
@@ -109,6 +110,28 @@ public struct SubtitleFrameGate: Sendable {
             width: dimensions.width,
             height: dimensions.height,
             wasIdentical: false
+        )
+    }
+
+    private mutating func identicalEvaluation(width: Int, height: Int) -> Evaluation {
+        if forceRecheckInterval > 0, consecutiveIdenticalFrames + 1 >= forceRecheckInterval {
+            // Defer resetting the recheck counter until commit so a
+            // cancelled recheck retries on the next identical frame.
+            return Evaluation(
+                shouldRecognize: true,
+                pixels: nil,
+                width: width,
+                height: height,
+                wasIdentical: true
+            )
+        }
+        consecutiveIdenticalFrames += 1
+        return Evaluation(
+            shouldRecognize: false,
+            pixels: nil,
+            width: width,
+            height: height,
+            wasIdentical: true
         )
     }
 
@@ -137,6 +160,46 @@ public struct SubtitleFrameGate: Sendable {
         return evaluation.shouldRecognize
     }
 
+    /// Returns `true`/`false` if `bandCrop` is an uncropped BGRA8888 `premultipliedFirst`
+    /// buffer that can be directly compared row-by-row (ignoring trailing row padding),
+    /// or `nil` when full rasterization is needed.
+    private func compareDirectBGRA(
+        _ bandCrop: CGImage,
+        against previous: [UInt8],
+        width: Int,
+        height: Int
+    ) -> Bool? {
+        guard bandCrop.bitsPerComponent == 8,
+              bandCrop.bitsPerPixel == 32,
+              !bandCrop.bitmapInfo.contains(.floatComponents),
+              bandCrop.bitmapInfo.contains(.byteOrder32Little),
+              bandCrop.alphaInfo == .premultipliedFirst,
+              bandCrop.colorSpace?.model == .rgb else {
+            return nil
+        }
+        let tightBPR = width * 4
+        guard previous.count == tightBPR * height,
+              bandCrop.bytesPerRow >= tightBPR,
+              let data = bandCrop.dataProvider?.data,
+              CFDataGetLength(data) == bandCrop.bytesPerRow * height,
+              let srcBase = CFDataGetBytePtr(data) else {
+            return nil
+        }
+        let srcBPR = bandCrop.bytesPerRow
+        return previous.withUnsafeBytes { prevRaw in
+            guard let prevBase = prevRaw.baseAddress else { return false }
+            if srcBPR == tightBPR {
+                return memcmp(prevBase, srcBase, tightBPR * height) == 0
+            }
+            for r in 0..<height {
+                if memcmp(prevBase.advanced(by: r * tightBPR), srcBase.advanced(by: r * srcBPR), tightBPR) != 0 {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
     private func rasterize(_ bandCrop: CGImage, into buffer: inout [UInt8]) -> (width: Int, height: Int)? {
         let width = bandCrop.width
         let height = bandCrop.height
@@ -148,6 +211,58 @@ public struct SubtitleFrameGate: Sendable {
 
         if buffer.count != byteCount {
             buffer = [UInt8](repeating: 0, count: byteCount)
+        }
+
+        // Fast path: direct copy / SIMD RGBA->BGRA permute for uncropped 8-bit 32bpp RGB buffers.
+        if bandCrop.bitsPerComponent == 8,
+           bandCrop.bitsPerPixel == 32,
+           !bandCrop.bitmapInfo.contains(.floatComponents),
+           bandCrop.colorSpace?.model == .rgb,
+           bandCrop.bytesPerRow >= bytesPerRow,
+           let data = bandCrop.dataProvider?.data,
+           CFDataGetLength(data) == bandCrop.bytesPerRow * height,
+           let srcBase = CFDataGetBytePtr(data) {
+            let srcBPR = bandCrop.bytesPerRow
+            let isLittle = bandCrop.bitmapInfo.contains(.byteOrder32Little)
+            let alphaInfo = bandCrop.alphaInfo
+
+            if isLittle, alphaInfo == .premultipliedFirst {
+                buffer.withUnsafeMutableBytes { dstRaw in
+                    let dstBase = dstRaw.baseAddress!
+                    if srcBPR == bytesPerRow {
+                        memcpy(dstBase, srcBase, byteCount)
+                    } else {
+                        for r in 0..<height {
+                            memcpy(dstBase.advanced(by: r * bytesPerRow), srcBase.advanced(by: r * srcBPR), bytesPerRow)
+                        }
+                    }
+                }
+                return (width, height)
+            }
+
+            if !isLittle, alphaInfo == .premultipliedLast {
+                let permuted: Bool = buffer.withUnsafeMutableBytes { dstRaw in
+                    var srcBuf = vImage_Buffer(
+                        data: UnsafeMutableRawPointer(mutating: srcBase),
+                        height: vImagePixelCount(height),
+                        width: vImagePixelCount(width),
+                        rowBytes: srcBPR
+                    )
+                    var dstBuf = vImage_Buffer(
+                        data: dstRaw.baseAddress!,
+                        height: vImagePixelCount(height),
+                        width: vImagePixelCount(width),
+                        rowBytes: bytesPerRow
+                    )
+                    var permuteMap: [UInt8] = [2, 1, 0, 3]
+                    return vImagePermuteChannels_ARGB8888(
+                        &srcBuf, &dstBuf, &permuteMap, vImage_Flags(kvImageNoFlags)
+                    ) == kvImageNoError
+                }
+                if permuted {
+                    return (width, height)
+                }
+            }
         }
 
         let colorSpace = bandCrop.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
@@ -166,8 +281,8 @@ public struct SubtitleFrameGate: Sendable {
                   ) else {
                 return false
             }
-            // Clear first so transparent regions are deterministic across buffer reuses.
-            context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+            // `.copy` overwrites every pixel (including transparent ones) without needing `clear`.
+            context.setBlendMode(.copy)
             context.draw(bandCrop, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }

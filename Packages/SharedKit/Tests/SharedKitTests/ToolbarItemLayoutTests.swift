@@ -27,6 +27,13 @@ struct ToolbarItemLayoutTests {
         #expect(layout.order(from: "d") == [.d, .a, .b, .c])
     }
 
+    @Test("External items in raw never drop missing defaultOrder items")
+    func externalItemsDoNotDropDefaultItems() {
+        let subsetLayout = ToolbarItemLayout<Item>(defaultOrder: [.a, .b])
+        #expect(subsetLayout.order(from: "c,d") == [.c, .d, .a, .b])
+        #expect(subsetLayout.order(from: "c,a,d") == [.c, .a, .d, .b])
+    }
+
     @Test("Order round-trips, and the default order is stored as empty")
     func orderRoundTrip() {
         let custom: [Item] = [.d, .b, .a, .c]

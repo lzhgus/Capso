@@ -3,6 +3,7 @@ import Carbon.HIToolbox
 import CoreGraphics
 import CoreServices
 import Foundation
+import os
 
 /// The extra key that, while Shift is held, grows a 1:1 selection from the
 /// original click as the center. Shift itself is not configurable.
@@ -141,67 +142,120 @@ public struct SquareCenterLockShortcut: Equatable, Sendable {
         return String(character)
     }
 
-    private static let layoutLock = NSLock()
-    private nonisolated(unsafe) static var cachedLayoutData: Data?
-    private nonisolated(unsafe) static var layoutObserverInstalled = false
+    private struct KeyboardLayoutCache: Sendable {
+        var layoutData: Data?
+        var kbdType: UInt32 = 0
+        var observerInstalled = false
+        /// Bitmask of cached entries for keyCodes 0..<128 (2 × 64 bits).
+        var fastMaskLow: UInt64 = 0
+        var fastMaskHigh: UInt64 = 0
+        var fastTable: [String?] = Array(repeating: nil, count: 128)
+        var overflowCache: [UInt16: String?] = [:]
 
-    private static func currentKeyboardLayoutDataLocked() -> Data? {
-        if !layoutObserverInstalled {
-            layoutObserverInstalled = true
+        mutating func invalidate() {
+            layoutData = nil
+            fastMaskLow = 0
+            fastMaskHigh = 0
+            for i in 0..<128 {
+                fastTable[i] = nil
+            }
+            overflowCache.removeAll(keepingCapacity: true)
+        }
+    }
+
+    private static let layoutCache = OSAllocatedUnfairLock(initialState: KeyboardLayoutCache())
+
+    private static func currentKeyboardLayoutDataLocked(
+        _ state: inout KeyboardLayoutCache
+    ) -> (data: Data, kbdType: UInt32)? {
+        if !state.observerInstalled {
+            state.observerInstalled = true
             DistributedNotificationCenter.default().addObserver(
                 forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
                 object: nil,
                 queue: nil
             ) { _ in
-                layoutLock.withLock { cachedLayoutData = nil }
+                layoutCache.withLock { $0.invalidate() }
             }
         }
-        if let cachedLayoutData {
-            return cachedLayoutData
+        if let existing = state.layoutData {
+            return (existing, state.kbdType)
         }
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
               let cfDataPtr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
             return nil
         }
         let data = Unmanaged<CFData>.fromOpaque(cfDataPtr).takeUnretainedValue() as Data
-        cachedLayoutData = data
-        return data
+        let kbdType = UInt32(LMGetKbdType())
+        state.layoutData = data
+        state.kbdType = kbdType
+        return (data, kbdType)
     }
 
     /// Layout-aware glyph for `keyCode` with no modifiers, so Shift+; records as
     /// ";" rather than ":". Shared with `EffectsKit` to avoid duplicating TIS calls.
     public static func unshiftedCharacter(for keyCode: UInt16) -> String? {
-        layoutLock.lock()
-        defer { layoutLock.unlock() }
+        layoutCache.withLock { state in
+            if keyCode < 128 {
+                let idx = Int(keyCode)
+                if idx < 64 {
+                    if (state.fastMaskLow & (UInt64(1) &<< idx)) != 0 {
+                        return state.fastTable[idx]
+                    }
+                } else {
+                    if (state.fastMaskHigh & (UInt64(1) &<< (idx - 64))) != 0 {
+                        return state.fastTable[idx]
+                    }
+                }
+            } else if let cached = state.overflowCache[keyCode] {
+                return cached
+            }
 
-        guard let data = currentKeyboardLayoutDataLocked() else { return nil }
-        return data.withUnsafeBytes { raw -> String? in
-            guard let base = raw.bindMemory(to: UCKeyboardLayout.self).baseAddress else {
-                return nil
+            guard let (data, kbdType) = currentKeyboardLayoutDataLocked(&state) else { return nil }
+            let translated: String? = data.withUnsafeBytes { raw -> String? in
+                guard let base = raw.bindMemory(to: UCKeyboardLayout.self).baseAddress else {
+                    return nil
+                }
+                var deadKeyState: UInt32 = 0
+                var chars: (UniChar, UniChar, UniChar, UniChar) = (0, 0, 0, 0)
+                var actualLength = 0
+                let status = withUnsafeMutablePointer(to: &chars) { tuplePtr -> OSStatus in
+                    tuplePtr.withMemoryRebound(to: UniChar.self, capacity: 4) { buf in
+                        UCKeyTranslate(
+                            base,
+                            keyCode,
+                            UInt16(kUCKeyActionDisplay),
+                            0,
+                            kbdType,
+                            OptionBits(kUCKeyTranslateNoDeadKeysBit),
+                            &deadKeyState,
+                            4,
+                            &actualLength,
+                            buf
+                        )
+                    }
+                }
+                guard status == noErr, actualLength > 0 else { return nil }
+                return withUnsafePointer(to: &chars) { tuplePtr -> String? in
+                    tuplePtr.withMemoryRebound(to: UniChar.self, capacity: 4) { buf in
+                        let result = String(utf16CodeUnits: buf, count: actualLength)
+                        return result.isEmpty ? nil : result
+                    }
+                }
             }
-            var deadKeyState: UInt32 = 0
-            var chars = [UniChar](repeating: 0, count: 4)
-            var actualLength = 0
-            let status = chars.withUnsafeMutableBufferPointer { buffer -> OSStatus in
-                var length = 0
-                let result = UCKeyTranslate(
-                    base,
-                    keyCode,
-                    UInt16(kUCKeyActionDisplay),
-                    0,
-                    UInt32(LMGetKbdType()),
-                    OptionBits(kUCKeyTranslateNoDeadKeysBit),
-                    &deadKeyState,
-                    buffer.count,
-                    &length,
-                    buffer.baseAddress
-                )
-                actualLength = length
-                return result
+
+            if keyCode < 128 {
+                let idx = Int(keyCode)
+                state.fastTable[idx] = translated
+                if idx < 64 {
+                    state.fastMaskLow |= (UInt64(1) &<< idx)
+                } else {
+                    state.fastMaskHigh |= (UInt64(1) &<< (idx - 64))
+                }
+            } else {
+                state.overflowCache[keyCode] = translated
             }
-            guard status == noErr, actualLength > 0 else { return nil }
-            let translated = String(utf16CodeUnits: chars, count: actualLength)
-            return translated.isEmpty ? nil : translated
+            return translated
         }
     }
 }

@@ -312,34 +312,72 @@ private final class SelfTimerPanel: NSPanel {
 
 // MARK: - Selection border view
 
-/// Draws a 2pt white border with a soft black outer shadow so the rect is
-/// visible on bright, dark, and busy backgrounds alike. Static — no marching
-/// ants — to keep the visual language quiet and consistent with the HUD.
+/// Draws a 2pt white border with a soft black outer shadow using GPU CALayers
+/// (zero backing-store allocation vs. a screen-sized CPU bitmap).
 private final class SelfTimerBorderView: NSView {
+    private static let disabledActions: [String: CAAction] = [
+        "position": NSNull(),
+        "bounds": NSNull(),
+        "frame": NSNull(),
+        "shadowPath": NSNull(),
+        "contentsScale": NSNull(),
+    ]
     private let inset: CGFloat
+    private let borderLayer = CALayer()
+    private var lastLayoutSize: CGSize = .zero
 
     init(frame: NSRect, inset: CGFloat) {
         self.inset = inset
         super.init(frame: frame)
         wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        setupBorderLayer()
     }
 
     required init?(coder: NSCoder) { nil }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let rect = bounds.insetBy(dx: inset, dy: inset)
+    override var wantsUpdateLayer: Bool { true }
 
-        ctx.saveGState()
-        ctx.setShadow(
-            offset: .zero,
-            blur: 4,
-            color: NSColor.black.withAlphaComponent(0.5).cgColor
+    override func updateLayer() {
+        syncBorderLayer()
+    }
+
+    override func layout() {
+        super.layout()
+        syncBorderLayer()
+    }
+
+    private func setupBorderLayer() {
+        guard let rootLayer = layer else { return }
+        rootLayer.actions = Self.disabledActions
+        borderLayer.actions = Self.disabledActions
+        borderLayer.backgroundColor = nil
+        borderLayer.borderColor = NSColor.white.cgColor
+        borderLayer.borderWidth = 2
+        borderLayer.shadowColor = NSColor.black.cgColor
+        borderLayer.shadowOpacity = 0.5
+        borderLayer.shadowOffset = .zero
+        borderLayer.shadowRadius = 4
+        rootLayer.addSublayer(borderLayer)
+        syncBorderLayer()
+    }
+
+    private func syncBorderLayer() {
+        let scale = max(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0, 1.0)
+        guard bounds.size != lastLayoutSize || borderLayer.contentsScale != scale else { return }
+        lastLayoutSize = bounds.size
+        // Match previous stroke(bounds.insetBy(dx: inset, dy: inset)) with lineWidth 2:
+        // outer edge sits at inset - 1pt from view bounds.
+        let frameRect = bounds.insetBy(dx: max(0, inset - 1), dy: max(0, inset - 1))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        borderLayer.contentsScale = scale
+        borderLayer.frame = frameRect
+        borderLayer.shadowPath = CaptureOverlayView.hollowFrameShadowPath(
+            for: CGRect(origin: .zero, size: frameRect.size),
+            borderWidth: 2
         )
-        ctx.setStrokeColor(NSColor.white.cgColor)
-        ctx.setLineWidth(2)
-        ctx.stroke(rect)
-        ctx.restoreGState()
+        CATransaction.commit()
     }
 }
 

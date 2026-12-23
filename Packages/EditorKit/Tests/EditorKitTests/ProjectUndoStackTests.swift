@@ -309,4 +309,196 @@ struct ProjectUndoStackTests {
         #expect(current.backgroundStyle.padding == 77)
         #expect(!stack.canRedo)
     }
+
+    @Test("Redo during active coalesced drag applies delta to baseline without leaking partial drag edits")
+    func redoDuringActiveCoalescedDragPreservesHistory() throws {
+        let dummyURL = URL(fileURLWithPath: "/tmp/undo-redo-drag.mov")
+        let projectID = UUID()
+        func makeProject(padding: Double, cursorScale: Double = 1.0) -> RecordingProject {
+            var bg = BackgroundStyle.default
+            bg.padding = padding
+            return RecordingProject(
+                id: projectID,
+                sourceVideoURL: dummyURL,
+                cursorScale: cursorScale,
+                videoDuration: 10,
+                videoSize: CGSize(width: 1920, height: 1080),
+                recordingAreaSize: CGSize(width: 1920, height: 1080),
+                backgroundStyle: bg
+            )
+        }
+
+        // History chain: S0 (pad=5, scale=1.0) -> S1 (pad=10, scale=1.0) -> S2 (pad=20, scale=1.0)
+        var stack = ProjectUndoStack(capacity: 10)
+        let s0 = makeProject(padding: 5, cursorScale: 1.0)
+        let s1 = makeProject(padding: 10, cursorScale: 1.0)
+        let s2 = makeProject(padding: 20, cursorScale: 1.0)
+
+        var current = s0
+        stack.recordDelta(from: current, to: s1)
+        current = s1
+        stack.recordDelta(from: current, to: s2)
+        current = s2
+
+        // 1. Undo back to S1 (redo stack holds S1 -> S2)
+        let undoToS1 = stack.undo(current: current)
+        current = try #require(undoToS1)
+        #expect(current == s1)
+        #expect(stack.canRedo)
+
+        // 2. Begin coalesced drag from S1 and mutate cursorScale to 2.5 (unrelated field)
+        stack.beginCoalescedEdit(current)
+        current.cursorScale = 2.5
+        #expect(stack.isCoalescing)
+
+        // 3. Trigger redo while drag is still active
+        let rawRedoResult = stack.redoWithDelta(current: current)
+        let redoResult = try #require(rawRedoResult)
+        current = redoResult.project
+        #expect(!stack.isCoalescing)
+        // Redone state must be exact S2 with ZERO leaked drag mutation (cursorScale == 1.0, padding == 20).
+        #expect(current == s2)
+        #expect(current.cursorScale == 1.0)
+        #expect(current.backgroundStyle.padding == 20)
+        // Returned delta must cover both canvas (padding) and cursor (cursorScale) transitions from pre-redo state.
+        #expect(redoResult.delta.changedSections.contains(.canvas))
+        #expect(redoResult.delta.changedSections.contains(.cursor))
+
+        // 4. Undo after redo cleanly restores pre-drag baseProject (S1) with ZERO leaked partial drag state.
+        let undoAfterRedo = stack.undo(current: current)
+        current = try #require(undoAfterRedo)
+        #expect(current == s1)
+        #expect(current.cursorScale == 1.0)
+        #expect(current.backgroundStyle.padding == 10)
+
+        // 5. Second undo cleanly restores original S0 with ZERO leaked drag edits.
+        let undoToS0 = stack.undo(current: current)
+        current = try #require(undoToS0)
+        #expect(current == s0)
+        #expect(current.cursorScale == 1.0)
+        #expect(current.backgroundStyle.padding == 5)
+        #expect(!stack.canUndo)
+
+        // 6. Same sequence when undoDeltas is initially empty (at S0) also restores S0 cleanly.
+        var emptyHistoryStack = ProjectUndoStack(capacity: 10)
+        var cur2 = s0
+        emptyHistoryStack.recordDelta(from: cur2, to: s1)
+        cur2 = s1
+        let rawUndoS0 = emptyHistoryStack.undo(current: cur2)
+        cur2 = try #require(rawUndoS0)
+        #expect(cur2 == s0)
+        #expect(!emptyHistoryStack.canUndo)
+
+        emptyHistoryStack.beginCoalescedEdit(cur2)
+        cur2.cursorScale = 3.0
+        let rawRedoFromS0 = emptyHistoryStack.redoWithDelta(current: cur2)
+        let redoFromS0 = try #require(rawRedoFromS0)
+        cur2 = redoFromS0.project
+        #expect(cur2 == s1)
+        #expect(redoFromS0.delta.changedSections.contains(.canvas))
+        #expect(redoFromS0.delta.changedSections.contains(.cursor))
+
+        let rawUndoAfterRedoS0 = emptyHistoryStack.undo(current: cur2)
+        cur2 = try #require(rawUndoAfterRedoS0)
+        #expect(cur2 == s0)
+        #expect(cur2.cursorScale == 1.0)
+        #expect(!emptyHistoryStack.canUndo)
+    }
+
+    @Test("undo(current:) skips unchanged pendingUndoSnapshot, pops prior real entry, and never pushes empty redo delta")
+    func undoSkipsEmptyPendingSnapshotAndPopsPriorRealEntry() throws {
+        let s0 = makeProject(trimEnd: 1.0)
+        let s1 = makeProject(trimEnd: 2.0)
+
+        var stack = ProjectUndoStack()
+        var current = s0
+        stack.recordDelta(from: current, to: s1)
+        current = s1
+
+        // Caller records a pre-mutation snapshot without mutating `current`.
+        stack.recordBeforeMutation(current)
+        #expect(stack.hasPendingSnapshot)
+
+        // Undo must discard the no-op pending snapshot and pop the real `s0 -> s1` entry.
+        let rawUndone = stack.undo(current: current)
+        let undone = try #require(rawUndone)
+        #expect(undone == s0)
+        #expect(!stack.hasPendingSnapshot)
+        #expect(!stack.canUndo)
+        #expect(stack.retainedRedoDeltas.count == 1)
+        #expect(stack.retainedRedoDeltas.allSatisfy { !$0.isEmpty })
+
+        // When ONLY an unchanged pending snapshot exists, undo returns nil and pushes no redo delta.
+        var singlePending = ProjectUndoStack()
+        singlePending.recordBeforeMutation(s0)
+        let singleUndo = singlePending.undo(current: s0)
+        #expect(singleUndo == nil)
+        #expect(!singlePending.hasPendingSnapshot)
+        #expect(!singlePending.canRedo)
+        #expect(singlePending.retainedRedoDeltas.isEmpty)
+    }
+
+    @Test("Redo on empty redo stack during active coalesced drag preserves coalescing baseline")
+    func redoOnEmptyStackPreservesActiveCoalescedDrag() throws {
+        let s0 = makeProject(trimEnd: 1.0)
+        var current = s0
+        var stack = ProjectUndoStack()
+
+        stack.beginCoalescedEdit(current)
+        current.trimRegions = [TrimRegion(startTime: 0, endTime: 4.5)]
+        #expect(stack.isCoalescing)
+        #expect(!stack.canRedo)
+
+        // Pressing Redo with nothing on redo stack must be a no-op and keep coalescing intact.
+        let emptyRedo1 = stack.redo(current: current)
+        let emptyRedo2 = stack.redoWithDelta(current: current)
+        #expect(emptyRedo1 == nil)
+        #expect(emptyRedo2 == nil)
+        #expect(stack.isCoalescing)
+
+        // Committing the drag still collapses into a single undo entry back to s0.
+        stack.commitCoalescedEdit(current: current)
+        #expect(!stack.isCoalescing)
+        let rawRestored = stack.undo(current: current)
+        let restored = try #require(rawRestored)
+        #expect(restored == s0)
+    }
+
+    @Test("Compacting unchanged pendingUndoSnapshot never pushes phantom empty deltas")
+    func compactingUnchangedPendingSnapshotSkipsEmptyDeltas() throws {
+        let project = makeProject(duration: 10, trimEnd: 1.0)
+        var mutated = project
+        mutated.backgroundStyle.padding = 42.0
+
+        // 1. recordBeforeMutation followed by recordDelta(from:to:) with unchanged previousProject
+        var stack1 = ProjectUndoStack()
+        stack1.recordBeforeMutation(project)
+        stack1.recordDelta(from: project, to: mutated)
+        #expect(stack1.retainedUndoDeltas.count == 1)
+        #expect(stack1.retainedUndoDeltas.allSatisfy { !$0.isEmpty })
+
+        // 2. recordBeforeMutation followed by recordDelta(_:previousProject:) with unchanged previousProject
+        var stack2 = ProjectUndoStack()
+        stack2.recordBeforeMutation(project)
+        let delta = ProjectDelta.diff(from: project, to: mutated)
+        stack2.recordDelta(delta, previousProject: project)
+        #expect(stack2.retainedUndoDeltas.count == 1)
+        #expect(stack2.retainedUndoDeltas.allSatisfy { !$0.isEmpty })
+
+        // 3. recordBeforeMutation followed by beginCoalescedEdit with identical baseline
+        var stack3 = ProjectUndoStack()
+        stack3.recordBeforeMutation(project)
+        stack3.beginCoalescedEdit(project)
+        #expect(stack3.retainedUndoDeltas.isEmpty)
+        stack3.commitCoalescedEdit(current: mutated)
+        #expect(stack3.retainedUndoDeltas.count == 1)
+        #expect(stack3.retainedUndoDeltas.allSatisfy { !$0.isEmpty })
+
+        // 4. Duplicate recordBeforeMutation with identical snapshot never pushes an empty delta
+        var stack4 = ProjectUndoStack()
+        stack4.recordBeforeMutation(project)
+        stack4.recordBeforeMutation(project)
+        #expect(stack4.retainedUndoDeltas.isEmpty)
+        #expect(stack4.hasPendingSnapshot)
+    }
 }

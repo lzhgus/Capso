@@ -18,6 +18,7 @@ final class KeyPressOverlayWindow: NSPanel {
     private let settings: AppSettings
     /// Capture region in AppKit global coordinates (bottom-left origin).
     private let recordingFrame: CGRect
+    private var bezels: [KeyPressBezelView] = []
     private var currentBezel: KeyPressBezelView?
     private let margin: CGFloat = KeyPressOverlayPlacement.defaultMargin
     private let bezelSpacing: CGFloat = 10
@@ -95,11 +96,11 @@ final class KeyPressOverlayWindow: NSPanel {
     func hideAndClose() {
         flushPendingOffsetIfNeeded()
         NSObject.cancelPreviousPerformRequests(withTarget: self)
-        if let subviews = contentView?.subviews {
-            for bezel in subviews.compactMap({ $0 as? KeyPressBezelView }) {
-                bezel.cancelFade()
-            }
+        for bezel in bezels {
+            bezel.cancelFade()
         }
+        bezels.removeAll()
+        currentBezel = nil
         orderOut(nil)
         close()
     }
@@ -146,20 +147,23 @@ final class KeyPressOverlayWindow: NSPanel {
             if self.currentBezel === bezel {
                 self.currentBezel = nil
             }
+            self.bezels.removeAll { $0 === bezel }
             bezel.removeFromSuperview()
             self.layoutBezels()
         }
         contentView.addSubview(bezel)
+        bezels.append(bezel)
         currentBezel = bezel
         bezel.scheduleFadeOut(delay: fadeDelay, duration: fadeDuration)
 
         // Drop oldest if too many.
-        let bezels = contentView.subviews.compactMap { $0 as? KeyPressBezelView }
         if bezels.count > maxBezels {
-            for old in bezels.prefix(bezels.count - maxBezels) {
+            let overflow = bezels.count - maxBezels
+            for old in bezels.prefix(overflow) {
                 old.cancelFade()
                 old.removeFromSuperview()
             }
+            bezels.removeFirst(overflow)
         }
     }
 
@@ -185,7 +189,6 @@ final class KeyPressOverlayWindow: NSPanel {
 
     private func layoutBezels() {
         guard let contentView else { return }
-        let bezels = contentView.subviews.compactMap { $0 as? KeyPressBezelView }
         guard !bezels.isEmpty else {
             let size = KeyPressOverlayPlacement.defaultSize
             applyClampedFrame(CGRect(origin: frame.origin, size: size))
@@ -323,12 +326,11 @@ private final class KeyPressBezelView: NSView {
     func append(_ text: String, maxWidth: CGFloat) {
         label.stringValue += text
         recomputeMeasuredSize(maxWidth: maxWidth)
-        needsDisplay = true
     }
 
     private func recomputeMeasuredSize(maxWidth: CGFloat) {
         label.sizeToFit()
-        let fitting = label.fittingSize
+        let fitting = label.frame.size
         let clampedLabelWidth = min(fitting.width, max(40, maxWidth - paddingH * 2))
         let size = NSSize(
             width: clampedLabelWidth + paddingH * 2,

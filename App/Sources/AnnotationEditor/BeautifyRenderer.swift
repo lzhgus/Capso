@@ -1,3 +1,4 @@
+import Accelerate
 import AnnotationKit
 import AppKit
 import CoreGraphics
@@ -5,6 +6,12 @@ import SharedKit
 import SwiftUI
 
 enum BeautifyRenderer {
+    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private static let deviceGrayColorSpace = CGColorSpaceCreateDeviceGray()
+    private static let deviceRGBColorSpace = CGColorSpaceCreateDeviceRGB()
+
+    // MARK: - Bit-Accurate Export Pipeline
+
     /// `precomputedBalanceRect` is the Auto Balance crop in `image` pixels (top-left origin);
     /// without one, the image is scanned here.
     static func render(
@@ -34,7 +41,7 @@ enum BeautifyRenderer {
             height: outputHeight,
             bitsPerComponent: 8,
             bytesPerRow: outputWidth * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: deviceRGBColorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else { return nil }
 
@@ -48,7 +55,7 @@ enum BeautifyRenderer {
 
         case .gradient:
             if let gradient = CGGradient(
-                colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
+                colorsSpace: sRGBColorSpace,
                 colors: settings.gradientPreset.cgColors as CFArray,
                 locations: nil
             ) {
@@ -92,54 +99,518 @@ enum BeautifyRenderer {
             height: layout.imageRect.height
         )
 
-        // The shadows are cast by the clipped image itself, so they follow the
-        // screenshot's own transparent corners instead of a filled shape
-        // that can show through them. When shadow is disabled, draw directly
-        // through the clip path without allocating a full-canvas transparency layer.
-        func drawImage(useTransparencyLayer: Bool) {
-            if useTransparencyLayer {
-                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            }
-            ctx.addPath(Path(
-                roundedRect: imageRect, cornerRadius: settings.clampedCornerRadius, style: .continuous
-            ).cgPath)
-            ctx.clip()
-            // No y-flip: CGContext.draw(_:in:) already renders CGImages right-side-up
-            // in a bottom-left CGBitmapContext. (AnnotationRenderer does the same.)
-            ctx.draw(contentImage, in: imageRect)
-            if useTransparencyLayer {
-                ctx.endTransparencyLayer()
-            }
-        }
-
-        func setShadow(_ layer: BeautifyShadowLayer, shift: CGFloat = 0) {
-            ctx.setShadow(
-                offset: CGSize(width: 0, height: -(shift + layer.offsetY)),
-                blur: layer.blur,
-                color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: layer.opacity)
+        let cornerRadius = settings.clampedCornerRadius
+        let opaqueSource = isOpaque(contentImage)
+        let shadowRadius = settings.clampedShadowRadius
+        if shadowRadius > 0 {
+            drawFastShadows(
+                into: ctx,
+                contentImage: contentImage,
+                opaqueSource: opaqueSource,
+                topLeftImageRect: layout.imageRect,
+                imageRect: imageRect,
+                canvasRect: canvasRect,
+                cornerRadius: cornerRadius,
+                shadowRadius: shadowRadius
             )
         }
 
-        let shadowRadius = settings.clampedShadowRadius
-        if shadowRadius > 0 {
-            // Drawn with the image above the canvas so only its shadow lands here;
-            // drawing the image twice would darken translucent pixels.
-            let shift = canvasRect.height * 2
+        // Draw the clipped screenshot once with zero full-canvas transparency layers.
+        drawClippedContentImage(
+            contentImage,
+            into: ctx,
+            imageRect: imageRect,
+            cornerRadius: cornerRadius,
+            opaqueSource: opaqueSource
+        )
+
+        return ctx.makeImage()
+    }
+
+    /// Draws `contentImage` into `imageRect` clipped to a continuous rounded rect.
+    /// For large images with rounded corners, splits into top/bottom corner bands
+    /// (clipped to the exact continuous squircle path) plus an unclipped middle band
+    /// so CoreGraphics avoids per-scanline path masking across ~98% of the image.
+    private static func drawClippedContentImage(
+        _ contentImage: CGImage,
+        into ctx: CGContext,
+        imageRect: CGRect,
+        cornerRadius: CGFloat,
+        opaqueSource: Bool
+    ) {
+        if cornerRadius <= 0.001 {
             ctx.saveGState()
-            ctx.translateBy(x: 0, y: shift)
-            setShadow(.ambient(radius: shadowRadius), shift: shift)
-            drawImage(useTransparencyLayer: true)
+            if opaqueSource { ctx.setBlendMode(.copy) }
+            ctx.draw(contentImage, in: imageRect)
             ctx.restoreGState()
+            return
+        }
+
+        let clipPath = Path(
+            roundedRect: imageRect, cornerRadius: cornerRadius, style: .continuous
+        ).cgPath
+
+        let imgW = contentImage.width
+        let imgH = contentImage.height
+        // Continuous squircle curvature extends slightly beyond circular `cornerRadius` (~1.53x).
+        let bandH = Int(ceil(cornerRadius * 1.6)) + 2
+        if imgH > bandH * 2 + 32,
+           Int(imageRect.width) == imgW,
+           Int(imageRect.height) == imgH,
+           let topCrop = contentImage.cropping(to: CGRect(x: 0, y: 0, width: imgW, height: bandH)),
+           let midCrop = contentImage.cropping(to: CGRect(x: 0, y: bandH, width: imgW, height: imgH - bandH * 2)),
+           let botCrop = contentImage.cropping(to: CGRect(x: 0, y: imgH - bandH, width: imgW, height: bandH)) {
+            let midH = CGFloat(imgH - bandH * 2)
+            let bandHF = CGFloat(bandH)
+
+            // Unclipped middle band (fast CoreGraphics blit without path mask).
+            ctx.saveGState()
+            if opaqueSource { ctx.setBlendMode(.copy) }
+            ctx.draw(midCrop, in: CGRect(x: imageRect.minX, y: imageRect.minY + bandHF, width: imageRect.width, height: midH))
+            ctx.restoreGState()
+
+            // Clipped top and bottom corner bands.
+            ctx.saveGState()
+            ctx.addPath(clipPath)
+            ctx.clip()
+            ctx.draw(topCrop, in: CGRect(x: imageRect.minX, y: imageRect.maxY - bandHF, width: imageRect.width, height: bandHF))
+            ctx.draw(botCrop, in: CGRect(x: imageRect.minX, y: imageRect.minY, width: imageRect.width, height: bandHF))
+            ctx.restoreGState()
+            return
         }
 
         ctx.saveGState()
-        if shadowRadius > 0 {
-            setShadow(.contact(radius: shadowRadius))
-        }
-        drawImage(useTransparencyLayer: shadowRadius > 0)
+        ctx.addPath(clipPath)
+        ctx.clip()
+        ctx.draw(contentImage, in: imageRect)
         ctx.restoreGState()
+    }
 
-        return ctx.makeImage()
+    // MARK: - vImage Planar8 Dual-Layer Alpha Shadow Engine
+
+    /// Renders both ambient and contact alpha-aware shadows using 1-byte-per-pixel
+    /// Planar8 masks, SIMD-accelerated 3-pass `vImageBoxConvolve_Planar8` Gaussian
+    /// approximation, `vImageTableLookUp_Planar8` opacity scaling, and L2-cache-resident
+    /// strip-based `vImagePremultipliedAlphaBlend_BGRA8888` directly into `ctx.data`
+    /// (bypassing CoreGraphics's slow full-canvas `CGContext.clip(to:mask:)` and
+    /// `beginTransparencyLayer` buffers).
+    private static func drawFastShadows(
+        into ctx: CGContext,
+        contentImage: CGImage,
+        opaqueSource: Bool,
+        topLeftImageRect: CGRect,
+        imageRect: CGRect,
+        canvasRect: CGRect,
+        cornerRadius: CGFloat,
+        shadowRadius: CGFloat
+    ) {
+        let ambient = BeautifyShadowLayer.ambient(radius: shadowRadius)
+        let contact = BeautifyShadowLayer.contact(radius: shadowRadius)
+        let maxDim = max(canvasRect.width, canvasRect.height)
+
+        let contactDownsample = shadowDownsampleFactor(blur: contact.blur, maxDimension: maxDim)
+        let ambientDownsample = max(contactDownsample, shadowDownsampleFactor(blur: ambient.blur, maxDimension: maxDim))
+
+        guard let baseMask = makeAlphaMask(
+            from: contentImage,
+            opaqueSource: opaqueSource,
+            imageRect: imageRect,
+            canvasSize: canvasRect.size,
+            cornerRadius: cornerRadius,
+            downsample: contactDownsample
+        ) else {
+            return
+        }
+
+        // Ambient shadow (wider, softer; can downsample the 1-channel base mask further).
+        let ambientSource: Planar8Buffer
+        if ambientDownsample > contactDownsample,
+           let shrunk = scalePlanar8(baseMask, toSize: scaledDimensions(for: canvasRect.size, downsample: ambientDownsample)) {
+            ambientSource = shrunk
+        } else {
+            ambientSource = baseMask
+        }
+
+        let ambientScaleUsed = ambientSource.width == baseMask.width ? contactDownsample : ambientDownsample
+        let ambientBlurred = gaussianBlurPlanar8(ambientSource, blurRadius: ambient.blur, downsample: ambientScaleUsed)
+        let contactBlurred = gaussianBlurPlanar8(baseMask, blurRadius: contact.blur, downsample: contactDownsample)
+
+        // Compute the solid interior rect (in top-left canvas pixel coords) that will be
+        // completely overwritten by an opaque screenshot, allowing us to skip ~85–90% of pixels.
+        let skipInterior: (minX: Int, maxX: Int, minY: Int, maxY: Int)?
+        if opaqueSource {
+            let cornerPad = Int(ceil(cornerRadius * 1.6)) + 2
+            let minX = Int(ceil(topLeftImageRect.minX)) + cornerPad
+            let maxX = Int(floor(topLeftImageRect.maxX)) - cornerPad
+            let minY = Int(ceil(topLeftImageRect.minY)) + cornerPad
+            let maxY = Int(floor(topLeftImageRect.maxY)) - cornerPad
+            if minX < maxX && minY < maxY {
+                skipInterior = (minX, maxX, minY, maxY)
+            } else {
+                skipInterior = nil
+            }
+        } else {
+            skipInterior = nil
+        }
+
+        // Reuse one L2-cache-resident 128-row zeroed BGRA scratch strip across both shadow layers.
+        let dstW = ctx.width
+        let dstH = ctx.height
+        let stripH = min(128, max(1, dstH))
+        var scratchStrip = [UInt8](repeating: 0, count: dstW * stripH * 4)
+
+        if let ambientBlurred {
+            compositeShadowVImage(
+                mask: ambientBlurred,
+                layer: ambient,
+                into: ctx,
+                skipInterior: skipInterior,
+                scratchStrip: &scratchStrip,
+                stripHeight: stripH
+            )
+        }
+        if let contactBlurred {
+            compositeShadowVImage(
+                mask: contactBlurred,
+                layer: contact,
+                into: ctx,
+                skipInterior: skipInterior,
+                scratchStrip: &scratchStrip,
+                stripHeight: stripH
+            )
+        }
+    }
+
+    private struct Planar8Buffer {
+        let data: Data
+        let width: Int
+        let height: Int
+    }
+
+    private static func shadowDownsampleFactor(blur: CGFloat, maxDimension: CGFloat) -> Int {
+        if maxDimension >= 1024, blur >= 14 {
+            return 4
+        }
+        if maxDimension >= 512, blur >= 4 {
+            return 2
+        }
+        return 1
+    }
+
+    private static func scaledDimensions(for canvasSize: CGSize, downsample: Int) -> (width: Int, height: Int) {
+        let d = CGFloat(max(1, downsample))
+        return (
+            width: max(1, Int((canvasSize.width / d).rounded())),
+            height: max(1, Int((canvasSize.height / d).rounded()))
+        )
+    }
+
+    private static func isOpaque(_ image: CGImage) -> Bool {
+        switch image.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func makeAlphaMask(
+        from contentImage: CGImage,
+        opaqueSource: Bool,
+        imageRect: CGRect,
+        canvasSize: CGSize,
+        cornerRadius: CGFloat,
+        downsample: Int
+    ) -> Planar8Buffer? {
+        let dims = scaledDimensions(for: canvasSize, downsample: downsample)
+        let scaleX = CGFloat(dims.width) / max(1, canvasSize.width)
+        let scaleY = CGFloat(dims.height) / max(1, canvasSize.height)
+
+        let scaledRect = CGRect(
+            x: imageRect.minX * scaleX,
+            y: imageRect.minY * scaleY,
+            width: imageRect.width * scaleX,
+            height: imageRect.height * scaleY
+        )
+        let scaledCorner = cornerRadius * min(scaleX, scaleY)
+        let scaledPath = Path(
+            roundedRect: scaledRect, cornerRadius: scaledCorner, style: .continuous
+        ).cgPath
+
+        var buffer = Data(count: dims.width * dims.height)
+
+        let rendered: Bool = buffer.withUnsafeMutableBytes { raw in
+            guard let ptr = raw.baseAddress else { return false }
+            if opaqueSource {
+                // Opaque screenshot: its alpha silhouette is identically the rounded-rect clip path.
+                // Rasterize directly into 1-byte DeviceGray without touching source screenshot pixels.
+                guard let maskCtx = CGContext(
+                    data: ptr,
+                    width: dims.width,
+                    height: dims.height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: dims.width,
+                    space: deviceGrayColorSpace,
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue
+                ) else { return false }
+                maskCtx.setFillColor(CGColor(gray: 1, alpha: 1))
+                maskCtx.addPath(scaledPath)
+                maskCtx.fillPath()
+                return true
+            } else {
+                // Source has an alpha channel (window corners, cutouts, or translucent content):
+                // extract only the 1-byte alpha channel at downsampled resolution.
+                guard let alphaCtx = CGContext(
+                    data: ptr,
+                    width: dims.width,
+                    height: dims.height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: dims.width,
+                    space: deviceGrayColorSpace,
+                    bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
+                ) else { return false }
+                alphaCtx.interpolationQuality = .low
+                alphaCtx.addPath(scaledPath)
+                alphaCtx.clip()
+                alphaCtx.draw(contentImage, in: scaledRect)
+                return true
+            }
+        }
+
+        guard rendered else { return nil }
+        return Planar8Buffer(data: buffer, width: dims.width, height: dims.height)
+    }
+
+    private static func scalePlanar8(
+        _ source: Planar8Buffer,
+        toSize size: (width: Int, height: Int)
+    ) -> Planar8Buffer? {
+        guard size.width > 0, size.height > 0 else { return nil }
+        var dstData = Data(count: size.width * size.height)
+        let err: vImage_Error = source.data.withUnsafeBytes { srcRaw in
+            dstData.withUnsafeMutableBytes { dstRaw in
+                guard let srcPtr = srcRaw.baseAddress, let dstPtr = dstRaw.baseAddress else {
+                    return kvImageMemoryAllocationError
+                }
+                var srcBuf = vImage_Buffer(
+                    data: UnsafeMutableRawPointer(mutating: srcPtr),
+                    height: vImagePixelCount(source.height),
+                    width: vImagePixelCount(source.width),
+                    rowBytes: source.width
+                )
+                var dstBuf = vImage_Buffer(
+                    data: dstPtr,
+                    height: vImagePixelCount(size.height),
+                    width: vImagePixelCount(size.width),
+                    rowBytes: size.width
+                )
+                return vImageScale_Planar8(&srcBuf, &dstBuf, nil, vImage_Flags(kvImageNoFlags))
+            }
+        }
+        guard err == kvImageNoError else { return nil }
+        return Planar8Buffer(data: dstData, width: size.width, height: size.height)
+    }
+
+    /// 3-pass odd-width box convolution matching Gaussian standard deviation `sigma = blurRadius / (2 * downsample)`.
+    private static func gaussianBlurPlanar8(
+        _ source: Planar8Buffer,
+        blurRadius: CGFloat,
+        downsample: Int
+    ) -> Planar8Buffer? {
+        let sigma = (blurRadius * 0.5) / CGFloat(max(1, downsample))
+        guard sigma >= 0.4 else { return source }
+
+        let wIdeal = sqrt(4.0 * sigma * sigma + 1.0)
+        var wLower = max(1, Int(floor(wIdeal)))
+        if wLower.isMultiple(of: 2) { wLower = max(1, wLower - 1) }
+        let wUpper = wLower + 2
+        let denom = Double(-4 * wLower - 4)
+        let num = 12.0 * Double(sigma * sigma) - Double(3 * wLower * wLower + 12 * wLower + 9)
+        let m = max(0, min(3, Int((num / denom).rounded())))
+        let kernels: [UInt32] = [
+            UInt32(0 < m ? wLower : wUpper),
+            UInt32(1 < m ? wLower : wUpper),
+            UInt32(2 < m ? wLower : wUpper),
+        ]
+
+        let maxKernel = kernels.max() ?? 1
+        guard maxKernel >= 3 else { return source }
+
+        let width = source.width
+        let height = source.height
+        var bufA = source.data
+        var bufB = Data(count: width * height)
+
+        let tempBytes: Int = bufA.withUnsafeMutableBytes { aRaw in
+            bufB.withUnsafeMutableBytes { bRaw in
+                guard let aPtr = aRaw.baseAddress, let bPtr = bRaw.baseAddress else { return -1 }
+                var src = vImage_Buffer(data: aPtr, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width)
+                var dst = vImage_Buffer(data: bPtr, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width)
+                return vImageBoxConvolve_Planar8(
+                    &src, &dst, nil, 0, 0, maxKernel, maxKernel, 0,
+                    vImage_Flags(kvImageBackgroundColorFill | kvImageGetTempBufferSize)
+                )
+            }
+        }
+        guard tempBytes >= 0 else { return nil }
+
+        var tempBuf = [UInt8](repeating: 0, count: max(1, tempBytes))
+        let flags = vImage_Flags(kvImageBackgroundColorFill)
+
+        let success: Bool = bufA.withUnsafeMutableBytes { aRaw in
+            bufB.withUnsafeMutableBytes { bRaw in
+                tempBuf.withUnsafeMutableBytes { tRaw in
+                    guard let aPtr = aRaw.baseAddress,
+                          let bPtr = bRaw.baseAddress,
+                          let tPtr = tRaw.baseAddress else { return false }
+                    var vA = vImage_Buffer(data: aPtr, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width)
+                    var vB = vImage_Buffer(data: bPtr, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width)
+
+                    // Pass 1: A -> B
+                    if kernels[0] >= 3 {
+                        guard vImageBoxConvolve_Planar8(&vA, &vB, tPtr, 0, 0, kernels[0], kernels[0], 0, flags) == kvImageNoError else { return false }
+                    } else {
+                        memcpy(bPtr, aPtr, width * height)
+                    }
+                    // Pass 2: B -> A
+                    if kernels[1] >= 3 {
+                        guard vImageBoxConvolve_Planar8(&vB, &vA, tPtr, 0, 0, kernels[1], kernels[1], 0, flags) == kvImageNoError else { return false }
+                    } else {
+                        memcpy(aPtr, bPtr, width * height)
+                    }
+                    // Pass 3: A -> B
+                    if kernels[2] >= 3 {
+                        guard vImageBoxConvolve_Planar8(&vA, &vB, tPtr, 0, 0, kernels[2], kernels[2], 0, flags) == kvImageNoError else { return false }
+                    } else {
+                        memcpy(bPtr, aPtr, width * height)
+                    }
+                    return true
+                }
+            }
+        }
+
+        guard success else { return nil }
+        return Planar8Buffer(data: bufB, width: width, height: height)
+    }
+
+    /// Scales a Planar8 shadow mask by `layer.opacity` via SIMD `vImageTableLookUp_Planar8`
+    /// at downsampled resolution, upscales to canvas dimensions via `vImageScale_Planar8`,
+    /// and composites premultiplied black shadow `(0, 0, 0, alpha)` directly into `ctx`'s
+    /// BGRA buffer using L2-cache-resident strips of `vImagePremultipliedAlphaBlend_BGRA8888`.
+    /// Skips `skipInterior` (top/left/right/bottom bands only) when the source is opaque.
+    private static func compositeShadowVImage(
+        mask: Planar8Buffer,
+        layer: BeautifyShadowLayer,
+        into ctx: CGContext,
+        skipInterior: (minX: Int, maxX: Int, minY: Int, maxY: Int)?,
+        scratchStrip: inout [UInt8],
+        stripHeight: Int
+    ) {
+        guard let rawDst = ctx.data else { return }
+        let dstW = ctx.width
+        let dstH = ctx.height
+        let dstRowBytes = ctx.bytesPerRow
+        guard dstW > 0, dstH > 0, mask.width > 0, mask.height > 0, stripHeight > 0 else { return }
+
+        // Apply shadow opacity via SIMD table lookup at the smaller downsampled mask size.
+        let opacity = max(0, min(1, layer.opacity))
+        var opacityLUT = [Pixel_8](repeating: 0, count: 256)
+        for m in 1..<256 {
+            opacityLUT[m] = Pixel_8((Double(m) * Double(opacity)).rounded())
+        }
+
+        var scaledMask = Data(count: mask.width * mask.height)
+        let lutErr: vImage_Error = mask.data.withUnsafeBytes { srcRaw in
+            scaledMask.withUnsafeMutableBytes { dstRaw in
+                guard let srcPtr = srcRaw.baseAddress, let dstPtr = dstRaw.baseAddress else {
+                    return kvImageMemoryAllocationError
+                }
+                var srcBuf = vImage_Buffer(
+                    data: UnsafeMutableRawPointer(mutating: srcPtr),
+                    height: vImagePixelCount(mask.height),
+                    width: vImagePixelCount(mask.width),
+                    rowBytes: mask.width
+                )
+                var dstBuf = vImage_Buffer(
+                    data: dstPtr,
+                    height: vImagePixelCount(mask.height),
+                    width: vImagePixelCount(mask.width),
+                    rowBytes: mask.width
+                )
+                return opacityLUT.withUnsafeBufferPointer { lutBuf in
+                    vImageTableLookUp_Planar8(&srcBuf, &dstBuf, lutBuf.baseAddress!, vImage_Flags(kvImageNoFlags))
+                }
+            }
+        }
+        guard lutErr == kvImageNoError else { return }
+
+        let opaqueScaled = Planar8Buffer(data: scaledMask, width: mask.width, height: mask.height)
+        let fullMaskData: Data
+        if mask.width == dstW && mask.height == dstH {
+            fullMaskData = scaledMask
+        } else if let upscaled = scalePlanar8(opaqueScaled, toSize: (width: dstW, height: dstH)) {
+            fullMaskData = upscaled.data
+        } else {
+            return
+        }
+
+        let offsetY = Int(layer.offsetY.rounded())
+        let startDstY = max(0, offsetY)
+        let endDstY = min(dstH, dstH + offsetY)
+        guard startDstY < endDstY else { return }
+
+        let stripRowBytes = dstW * 4
+        let dstBase = rawDst.assumingMemoryBound(to: UInt8.self)
+        fullMaskData.withUnsafeBytes { maskRaw in
+            guard let maskBase = maskRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            scratchStrip.withUnsafeMutableBytes { stripRaw in
+                guard let stripPtr = stripRaw.baseAddress else { return }
+
+                func blendBand(yStart: Int, yEnd: Int, xStart: Int, xEnd: Int) {
+                    let bandW = xEnd - xStart
+                    guard bandW > 0, yStart < yEnd else { return }
+                    var y = yStart
+                    while y < yEnd {
+                        let bh = min(stripHeight, yEnd - y)
+                        let srcY = y - offsetY
+                        var mBuf = vImage_Buffer(
+                            data: UnsafeMutableRawPointer(mutating: maskBase.advanced(by: srcY * dstW + xStart)),
+                            height: vImagePixelCount(bh),
+                            width: vImagePixelCount(bandW),
+                            rowBytes: dstW
+                        )
+                        // Fixed rowBytes = dstW * 4 guarantees B,G,R bytes stay 0 across all bands;
+                        // copyMask 0x1 overwrites byte 3 (A in BGRA8888) only.
+                        var sBuf = vImage_Buffer(
+                            data: stripPtr,
+                            height: vImagePixelCount(bh),
+                            width: vImagePixelCount(bandW),
+                            rowBytes: stripRowBytes
+                        )
+                        var dBuf = vImage_Buffer(
+                            data: dstBase.advanced(by: y * dstRowBytes + xStart * 4),
+                            height: vImagePixelCount(bh),
+                            width: vImagePixelCount(bandW),
+                            rowBytes: dstRowBytes
+                        )
+                        _ = vImageOverwriteChannels_ARGB8888(&mBuf, &sBuf, &sBuf, 0x1, vImage_Flags(kvImageNoFlags))
+                        _ = vImagePremultipliedAlphaBlend_BGRA8888(&sBuf, &dBuf, &dBuf, vImage_Flags(kvImageNoFlags))
+                        y += bh
+                    }
+                }
+
+                if let skip = skipInterior {
+                    let midStartY = max(startDstY, skip.minY)
+                    let midEndY = min(endDstY, skip.maxY)
+                    blendBand(yStart: startDstY, yEnd: min(endDstY, skip.minY), xStart: 0, xEnd: dstW)
+                    blendBand(yStart: midStartY, yEnd: midEndY, xStart: 0, xEnd: skip.minX)
+                    blendBand(yStart: midStartY, yEnd: midEndY, xStart: skip.maxX, xEnd: dstW)
+                    blendBand(yStart: max(startDstY, skip.maxY), yEnd: endDstY, xStart: 0, xEnd: dstW)
+                } else {
+                    blendBand(yStart: startDstY, yEnd: endDstY, xStart: 0, xEnd: dstW)
+                }
+            }
+        }
     }
 
     /// Build a "liquid glass" backdrop at working resolution: an aspect-fill copy

@@ -64,6 +64,51 @@ struct CursorShapeDetectorTests {
         #expect(CursorShapeDetector.classify(NSCursor(image: image, hotSpot: NSPoint(x: 16, y: 16))) == .arrow)
         #expect(CursorShapeDetector.classify(.zoomIn) == .arrow)
     }
+
+    @Test("downsampleDirectToScratch rejects unnamed calibrated/ICC color spaces while allowing DeviceRGB and sRGB")
+    func downsampleDirectRejectsUnnamedNonDeviceRGBProfiles() throws {
+        func make32x32Image(colorSpace: CGColorSpace) throws -> CGImage {
+            let pixels = [UInt8](repeating: 128, count: 32 * 32 * 4)
+            let data = try #require(CFDataCreate(nil, pixels, pixels.count))
+            let provider = try #require(CGDataProvider(data: data))
+            return try #require(CGImage(
+                width: 32,
+                height: 32,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: 32 * 4,
+                space: colorSpace,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+            ))
+        }
+
+        let deviceRGB = CGColorSpaceCreateDeviceRGB()
+        let sRGB = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let displayP3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let whitePoint: [CGFloat] = [0.9505, 1.0, 1.0890]
+        let gamma: [CGFloat] = [1.8, 1.8, 1.8]
+        let matrix: [CGFloat] = [
+            0.60974, 0.31111, 0.01947,
+            0.20528, 0.62567, 0.06087,
+            0.14919, 0.06322, 0.74457,
+        ]
+        let unnamedCalibrated = try #require(CGColorSpace(
+            calibratedRGBWhitePoint: whitePoint,
+            blackPoint: nil,
+            gamma: gamma,
+            matrix: matrix
+        ))
+        #expect(unnamedCalibrated.name == nil)
+
+        #expect(CursorShapeDetector.downsampleDirectToScratch(try make32x32Image(colorSpace: deviceRGB)))
+        #expect(CursorShapeDetector.downsampleDirectToScratch(try make32x32Image(colorSpace: sRGB)))
+        #expect(!CursorShapeDetector.downsampleDirectToScratch(try make32x32Image(colorSpace: displayP3)))
+        #expect(!CursorShapeDetector.downsampleDirectToScratch(try make32x32Image(colorSpace: unnamedCalibrated)))
+    }
 }
 
 @Suite("Cursor shape recording")

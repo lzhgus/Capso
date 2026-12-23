@@ -96,8 +96,16 @@ final class CaptureOverlayView: NSView {
     /// it; here it is the pixel source for the magnifier.
     var frozenBackground: CGImage? {
         didSet {
-            if layersConfigured {
+            // Invalidate lazily — CaptureMagnifierSampler is only constructed on
+            // first magnifier pixel sample for this display (avoids eager
+            // CGDataProviderCopyData on non-hovered displays or when disabled).
+            magnifierPixelSampler = nil
+            cachedMagnifierSample = nil
+            cachedMagnifierPixelKey = nil
+            if layersConfigured && window?.isVisible == true {
                 syncLayers()
+            } else if frozenBackground == nil && layersConfigured {
+                hideMagnifier()
             }
         }
     }
@@ -124,7 +132,10 @@ final class CaptureOverlayView: NSView {
     private static let dimensionFont = NSFont.safeMonospacedSystemFont(ofSize: 12, weight: .medium)
     private static let dimensionBadgeFont = NSFont.safeMonospacedSystemFont(ofSize: 10, weight: .semibold)
     private static let coordinateFont = NSFont.safeMonospacedSystemFont(ofSize: 11, weight: .regular)
+    private static let magnifierValueFont = NSFont.safeMonospacedSystemFont(ofSize: 10.5, weight: .medium)
+    private static let magnifierHintFont = NSFont.safeSystemFont(ofSize: 9.5, weight: .regular)
     private static let deviceRGBColorSpace = CGColorSpaceCreateDeviceRGB()
+    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     private static let presetBadgeNameAttributes: [NSAttributedString.Key: Any] = [
         .font: NSFont.safeSystemFont(ofSize: 12, weight: .semibold),
@@ -211,6 +222,15 @@ final class CaptureOverlayView: NSView {
     private let dimensionBadgePillLayer = CALayer()
     private let dimensionBadgeTextLayer = CATextLayer()
     private let magnifierLayer = CALayer()
+    private let magnifierGridContainerLayer = CALayer()
+    private let magnifierPixelsLayer = CALayer()
+    private let magnifierGridLinesLayer = CALayer()
+    private let magnifierCenterOuterLayer = CALayer()
+    private let magnifierCenterInnerLayer = CALayer()
+    private let magnifierCoordsTextLayer = CATextLayer()
+    private let magnifierSwatchLayer = CALayer()
+    private let magnifierColorTextLayer = CATextLayer()
+    private let magnifierHintTextLayer = CATextLayer()
 
     private var windowHighlightLayers: [CALayer] = []
     private var reticleArmLayers: [CALayer] = []
@@ -307,6 +327,33 @@ final class CaptureOverlayView: NSView {
     private var cachedCoordinateLabelKey: CoordinateLabelCacheKey?
     private var cachedCoordinateLabelSize: CGSize = .zero
     private var coordinateTextSizeByLength: [Int: CGSize] = [:]
+
+    // Magnifier GPU layer & O(1) pixel sampler caches
+    private struct MagnifierPixelCacheKey: Equatable {
+        let imageID: ObjectIdentifier
+        let x: Int
+        let y: Int
+    }
+    private struct MagnifierColorCacheKey: Equatable {
+        let sample: MagnifierPixelSample
+        let format: MagnifierColorFormat
+    }
+    private static var magnifierCheckerboardCache: [CGFloat: CGImage] = [:]
+    private static var magnifierGridLinesCache: [CGFloat: CGImage] = [:]
+    private var magnifierPixelSampler: CaptureMagnifierSampler?
+    private var cachedMagnifierSample: (x: Int, y: Int, sample: MagnifierPixelSample)?
+    private var cachedMagnifierPixelKey: MagnifierPixelCacheKey?
+    private var cachedMagnifierCardSize: CGSize?
+    private var cachedMagnifierIsDragging: Bool?
+    private var cachedMagnifierCoordText: (x: Int, y: Int)?
+    private var cachedMagnifierColorKey: MagnifierColorCacheKey?
+    private var cachedMagnifierIsDark: Bool?
+    private var cachedMagnifierBackdropScale: CGFloat = 0
+    private var magnifierTextWidthByLength: [Int: CGFloat] = [:]
+
+    // O(1) spatial grid window hit-test index (rebuilt on candidate/display change)
+    private var availableWindowIndex = WindowHitTestIndex()
+    private var snapCandidateIndex = WindowHitTestIndex()
 
     private(set) var presetBadgeRenderCount = 0
     private(set) var bottomHintBadgeRenderCount = 0
@@ -430,6 +477,7 @@ final class CaptureOverlayView: NSView {
         cachedScreenObjectID = nil
         cachedDisplayID = nil
         cachedVisibleScreenRect = nil
+        rebuildWindowHitTestIndices()
     }
 
     func resetSelection() {
@@ -456,6 +504,7 @@ final class CaptureOverlayView: NSView {
     func setWindowSnapCandidates(_ windows: [WindowInfo], animated: Bool = false) {
         let previousHoveredID = hoveredWindowID
         windowSnapCandidates = windows
+        snapCandidateIndex = WindowHitTestIndex(windows: windows, displayBounds: currentScreenDisplayBoundsForIndex())
         // The list can arrive asynchronously with the pointer already resting
         // somewhere: resolve the hover immediately so the highlight shows up
         // without requiring a mouse move.
@@ -561,8 +610,10 @@ final class CaptureOverlayView: NSView {
         switch mode {
         case .windowSelection(let windows):
             self.availableWindows = windows
+            self.availableWindowIndex = WindowHitTestIndex(windows: windows, displayBounds: currentScreenDisplayBoundsForIndex())
         case .area:
             self.availableWindows = []
+            self.availableWindowIndex = WindowHitTestIndex()
         }
         syncLayers()
     }
@@ -775,11 +826,103 @@ final class CaptureOverlayView: NSView {
         rootLayer.addSublayer(coordinateLabelLayer)
         rootLayer.addSublayer(presetBadgeLayer)
         rootLayer.addSublayer(bottomHintBadgeLayer)
-        magnifierLayer.actions = Self.disabledLayerActions
-        magnifierLayer.isHidden = true
+        configureMagnifierLayerTree()
         rootLayer.addSublayer(magnifierLayer)
 
         applyBackingScaleIfNeeded(currentBackingScale)
+    }
+
+    private func configureMagnifierLayerTree() {
+        let cell = Self.magnifierCell
+        let gridLength = Self.magnifierGridLength
+
+        magnifierLayer.actions = Self.disabledLayerActions
+        magnifierLayer.isHidden = true
+        magnifierLayer.cornerRadius = 10
+        magnifierLayer.cornerCurve = .circular
+        magnifierLayer.backgroundColor = NSColor(srgbRed: 22 / 255, green: 22 / 255, blue: 26 / 255, alpha: 0.92).cgColor
+        magnifierLayer.borderWidth = 0.5
+        magnifierLayer.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        magnifierLayer.shadowColor = NSColor.black.cgColor
+        magnifierLayer.shadowOpacity = 0.4
+        magnifierLayer.shadowOffset = CGSize(width: 0, height: -3)
+        magnifierLayer.shadowRadius = 12
+
+        magnifierGridContainerLayer.actions = Self.disabledLayerActions
+        magnifierGridContainerLayer.cornerRadius = 5
+        magnifierGridContainerLayer.cornerCurve = .circular
+        magnifierGridContainerLayer.masksToBounds = true
+        magnifierGridContainerLayer.contentsGravity = .resize
+
+        magnifierPixelsLayer.actions = Self.disabledLayerActions
+        magnifierPixelsLayer.magnificationFilter = .nearest
+        magnifierPixelsLayer.minificationFilter = .nearest
+        magnifierPixelsLayer.contentsGravity = .resize
+
+        magnifierGridLinesLayer.actions = Self.disabledLayerActions
+        magnifierGridLinesLayer.frame = CGRect(x: 0, y: 0, width: gridLength, height: gridLength)
+        magnifierGridLinesLayer.contentsGravity = .resize
+
+        let centerCell = CGRect(
+            x: gridLength / 2 - cell / 2,
+            y: gridLength / 2 - cell / 2,
+            width: cell,
+            height: cell
+        )
+        magnifierCenterOuterLayer.actions = Self.disabledLayerActions
+        magnifierCenterOuterLayer.backgroundColor = nil
+        magnifierCenterOuterLayer.borderWidth = 1.0
+        magnifierCenterOuterLayer.frame = centerCell.insetBy(dx: -2.0, dy: -2.0)
+
+        magnifierCenterInnerLayer.actions = Self.disabledLayerActions
+        magnifierCenterInnerLayer.backgroundColor = nil
+        magnifierCenterInnerLayer.borderWidth = 1.0
+        magnifierCenterInnerLayer.frame = centerCell.insetBy(dx: -1.0, dy: -1.0)
+
+        magnifierGridContainerLayer.addSublayer(magnifierPixelsLayer)
+        magnifierGridContainerLayer.addSublayer(magnifierGridLinesLayer)
+        magnifierGridContainerLayer.addSublayer(magnifierCenterOuterLayer)
+        magnifierGridContainerLayer.addSublayer(magnifierCenterInnerLayer)
+
+        magnifierCoordsTextLayer.actions = Self.disabledLayerActions
+        magnifierCoordsTextLayer.font = Self.magnifierValueFont
+        magnifierCoordsTextLayer.fontSize = Self.magnifierValueFont.pointSize
+        magnifierCoordsTextLayer.foregroundColor = NSColor.white.withAlphaComponent(0.7).cgColor
+        magnifierCoordsTextLayer.alignmentMode = .left
+        magnifierCoordsTextLayer.isWrapped = false
+
+        magnifierSwatchLayer.actions = Self.disabledLayerActions
+        magnifierSwatchLayer.cornerRadius = 5
+        magnifierSwatchLayer.cornerCurve = .circular
+        magnifierSwatchLayer.borderWidth = 1.0
+        magnifierSwatchLayer.borderColor = NSColor.white.withAlphaComponent(0.7).cgColor
+
+        magnifierColorTextLayer.actions = Self.disabledLayerActions
+        magnifierColorTextLayer.font = Self.magnifierValueFont
+        magnifierColorTextLayer.fontSize = Self.magnifierValueFont.pointSize
+        magnifierColorTextLayer.foregroundColor = NSColor.white.cgColor
+        magnifierColorTextLayer.alignmentMode = .left
+        magnifierColorTextLayer.isWrapped = false
+
+        magnifierHintTextLayer.actions = Self.disabledLayerActions
+        magnifierHintTextLayer.font = Self.magnifierHintFont
+        magnifierHintTextLayer.fontSize = Self.magnifierHintFont.pointSize
+        magnifierHintTextLayer.foregroundColor = NSColor.white.withAlphaComponent(0.55).cgColor
+        magnifierHintTextLayer.alignmentMode = .left
+        magnifierHintTextLayer.isWrapped = false
+        let hintString = String(localized: "⌘C Copy · ⇥ Format")
+        let hintAttrs: [NSAttributedString.Key: Any] = [.font: Self.magnifierHintFont]
+        let hintWidth = (hintString as NSString).size(withAttributes: hintAttrs).width
+        if hintWidth > gridLength && hintWidth > 0 {
+            magnifierHintTextLayer.fontSize = Self.magnifierHintFont.pointSize * gridLength / hintWidth
+        }
+        magnifierHintTextLayer.string = hintString
+
+        magnifierLayer.addSublayer(magnifierGridContainerLayer)
+        magnifierLayer.addSublayer(magnifierCoordsTextLayer)
+        magnifierLayer.addSublayer(magnifierSwatchLayer)
+        magnifierLayer.addSublayer(magnifierColorTextLayer)
+        magnifierLayer.addSublayer(magnifierHintTextLayer)
     }
 
     private func configureReticleLayer() {
@@ -868,6 +1011,16 @@ final class CaptureOverlayView: NSView {
         windowLabelLayer.contentsScale = scale
         presetBadgeLayer.contentsScale = scale
         bottomHintBadgeLayer.contentsScale = scale
+        magnifierLayer.contentsScale = scale
+        magnifierGridContainerLayer.contentsScale = scale
+        magnifierPixelsLayer.contentsScale = scale
+        magnifierGridLinesLayer.contentsScale = scale
+        magnifierCenterOuterLayer.contentsScale = scale
+        magnifierCenterInnerLayer.contentsScale = scale
+        magnifierCoordsTextLayer.contentsScale = scale
+        magnifierSwatchLayer.contentsScale = scale
+        magnifierColorTextLayer.contentsScale = scale
+        magnifierHintTextLayer.contentsScale = scale
     }
 
     private func refreshAppearanceColors() {
@@ -2104,9 +2257,25 @@ final class CaptureOverlayView: NSView {
                   viewPoint: point,
                   viewBounds: bounds,
                   imageSize: CGSize(width: image.width, height: image.height)
-              ),
-              let sample = CaptureMagnifier.samplePixel(in: image, x: pixel.x, y: pixel.y) else { return nil }
-        return (pixel.x, pixel.y, sample)
+              ) else { return nil }
+        if let cached = cachedMagnifierSample, cached.x == pixel.x, cached.y == pixel.y {
+            return cached
+        }
+        let sampler: CaptureMagnifierSampler
+        if let existing = magnifierPixelSampler {
+            sampler = existing
+        } else {
+            let created = CaptureMagnifierSampler(image: image)
+            magnifierPixelSampler = created
+            sampler = created
+        }
+        guard let sample = sampler.samplePixel(x: pixel.x, y: pixel.y)
+                ?? CaptureMagnifier.samplePixel(in: image, x: pixel.x, y: pixel.y) else {
+            return nil
+        }
+        let result = (pixel.x, pixel.y, sample)
+        cachedMagnifierSample = result
+        return result
     }
 
     /// Tab switches the color format and ⌘C (or ⇧⌘C) copies the color under
@@ -2170,45 +2339,82 @@ final class CaptureOverlayView: NSView {
 
     private func hideMagnifier() {
         magnifierLayer.isHidden = true
-        magnifierLayer.contents = nil
+        magnifierPixelsLayer.contents = nil
+        cachedMagnifierPixelKey = nil
+    }
+
+    private static func magnifierCheckerboardImage(scale: CGFloat) -> CGImage? {
+        if let cached = magnifierCheckerboardCache[scale] {
+            return cached
+        }
+        let gridSize = CaptureMagnifier.defaultGridSize
+        let cell = Self.magnifierCell
+        let gridLength = Self.magnifierGridLength
+        let rendered = renderLayerImage(
+            pointSize: CGSize(width: gridLength, height: gridLength),
+            scale: scale
+        ) { context, localRect in
+            context.setFillColor(NSColor(white: 0.10, alpha: 1).cgColor)
+            context.fill(localRect)
+            context.setFillColor(NSColor(white: 0.16, alpha: 1).cgColor)
+            for row in 0..<gridSize {
+                for column in 0..<gridSize where (row + column).isMultiple(of: 2) {
+                    context.fill(CGRect(
+                        x: CGFloat(column) * cell,
+                        y: CGFloat(row) * cell,
+                        width: cell,
+                        height: cell
+                    ))
+                }
+            }
+        }
+        if let img = rendered.image {
+            if magnifierCheckerboardCache.count >= 4 {
+                magnifierCheckerboardCache.removeAll(keepingCapacity: true)
+            }
+            magnifierCheckerboardCache[scale] = img
+        }
+        return rendered.image
+    }
+
+    private static func magnifierGridLinesImage(scale: CGFloat) -> CGImage? {
+        if let cached = magnifierGridLinesCache[scale] {
+            return cached
+        }
+        let gridSize = CaptureMagnifier.defaultGridSize
+        let cell = Self.magnifierCell
+        let gridLength = Self.magnifierGridLength
+        let rendered = renderLayerImage(
+            pointSize: CGSize(width: gridLength, height: gridLength),
+            scale: scale
+        ) { context, localRect in
+            context.setStrokeColor(NSColor.white.withAlphaComponent(0.08).cgColor)
+            context.setLineWidth(0.5)
+            for index in 1..<gridSize {
+                let position = CGFloat(index) * cell
+                context.move(to: CGPoint(x: position, y: localRect.minY))
+                context.addLine(to: CGPoint(x: position, y: localRect.maxY))
+                context.move(to: CGPoint(x: localRect.minX, y: position))
+                context.addLine(to: CGPoint(x: localRect.maxX, y: position))
+            }
+            context.strokePath()
+        }
+        if let img = rendered.image {
+            if magnifierGridLinesCache.count >= 4 {
+                magnifierGridLinesCache.removeAll(keepingCapacity: true)
+            }
+            magnifierGridLinesCache[scale] = img
+        }
+        return rendered.image
     }
 
     private func updateMagnifier(at point: NSPoint, scale: CGFloat) {
-        guard isMagnifierEnabled, frozenBackground != nil, magnifierPixel(at: point) != nil else {
+        guard isMagnifierEnabled,
+              let image = frozenBackground,
+              let pixel = magnifierPixel(at: point) else {
             hideMagnifier()
             return
         }
-        let card = magnifierFrame(at: point)
-        let shadowPad: CGFloat = 18
-        let layerFrame = card.insetBy(dx: -shadowPad, dy: -shadowPad)
-        let pixelWidth = max(1, Int(ceil(layerFrame.width * scale)))
-        let pixelHeight = max(1, Int(ceil(layerFrame.height * scale)))
-        guard let ctx = CGContext(
-            data: nil,
-            width: pixelWidth,
-            height: pixelHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: Self.deviceRGBColorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else {
-            hideMagnifier()
-            return
-        }
-        ctx.scaleBy(x: scale, y: scale)
-        ctx.translateBy(x: -layerFrame.minX, y: -layerFrame.minY)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-        drawMagnifier(at: point, in: ctx)
-        NSGraphicsContext.restoreGraphicsState()
-        magnifierLayer.contents = ctx.makeImage()
-        magnifierLayer.contentsScale = scale
-        magnifierLayer.frame = layerFrame
-        magnifierLayer.isHidden = false
-    }
-
-    private func drawMagnifier(at point: NSPoint, in context: CGContext) {
-        guard isMagnifierEnabled, let image = frozenBackground, let pixel = magnifierPixel(at: point) else { return }
 
         let cell = Self.magnifierCell
         let gridLength = Self.magnifierGridLength
@@ -2216,142 +2422,164 @@ final class CaptureOverlayView: NSView {
         let rowHeight = Self.magnifierRowHeight
         let card = magnifierFrame(at: point)
 
-        context.saveGState()
-        defer { context.restoreGState() }
-
-        let cardPath = CGPath(roundedRect: card, cornerWidth: 10, cornerHeight: 10, transform: nil)
-        context.saveGState()
-        context.setShadow(offset: CGSize(width: 0, height: -3), blur: 12, color: NSColor.black.withAlphaComponent(0.4).cgColor)
-        context.setFillColor(NSColor(srgbRed: 22 / 255, green: 22 / 255, blue: 26 / 255, alpha: 0.92).cgColor)
-        context.addPath(cardPath)
-        context.fillPath()
-        context.restoreGState()
-        context.setStrokeColor(NSColor.white.withAlphaComponent(0.22).cgColor)
-        context.setLineWidth(0.5)
-        context.addPath(cardPath)
-        context.strokePath()
-
-        let grid = CGRect(
-            x: card.minX + padding,
-            y: card.maxY - padding - gridLength,
-            width: gridLength,
-            height: gridLength
-        )
-        drawMagnifierGrid(image: image, pixel: pixel, in: grid, cell: cell, context: context)
-
-        var rowY = grid.minY - 5 - rowHeight
-        let valueFont = NSFont.safeMonospacedSystemFont(ofSize: 10.5, weight: .medium)
-        let coordinates = "\(Int(point.x)), \(Int(bounds.height - point.y))"
-        drawMagnifierText(
-            coordinates, font: valueFont, color: .white.withAlphaComponent(0.7),
-            in: CGRect(x: grid.minX, y: rowY, width: gridLength, height: rowHeight)
-        )
-
-        rowY -= rowHeight
-        let swatch = CGRect(x: grid.minX + 0.5, y: rowY + (rowHeight - 10) / 2, width: 10, height: 10)
-        context.setFillColor(pixel.sample.color.cgColor)
-        context.fillEllipse(in: swatch)
-        context.setStrokeColor(NSColor.white.withAlphaComponent(0.7).cgColor)
-        context.setLineWidth(1)
-        context.strokeEllipse(in: swatch)
-        drawMagnifierText(
-            pixel.sample.formatted(as: magnifierColorFormat), font: valueFont, color: .white,
-            in: CGRect(x: swatch.maxX + 5, y: rowY, width: grid.maxX - swatch.maxX - 5, height: rowHeight)
-        )
-
-        if !isDragging {
-            rowY -= rowHeight
-            drawMagnifierText(
-                String(localized: "⌘C Copy · ⇥ Format"),
-                font: NSFont.safeSystemFont(ofSize: 9.5, weight: .regular), color: .white.withAlphaComponent(0.55),
-                in: CGRect(x: grid.minX, y: rowY, width: gridLength, height: rowHeight)
-            )
+        if cachedMagnifierBackdropScale != scale {
+            cachedMagnifierBackdropScale = scale
+            magnifierGridContainerLayer.contents = Self.magnifierCheckerboardImage(scale: scale)
+            magnifierGridLinesLayer.contents = Self.magnifierGridLinesImage(scale: scale)
         }
-    }
 
-    private func drawMagnifierGrid(
-        image: CGImage,
-        pixel: (x: Int, y: Int, sample: MagnifierPixelSample),
-        in grid: CGRect,
-        cell: CGFloat,
-        context: CGContext
-    ) {
-        let gridSize = CaptureMagnifier.defaultGridSize
-        context.saveGState()
-        context.addPath(CGPath(roundedRect: grid, cornerWidth: 5, cornerHeight: 5, transform: nil))
-        context.clip()
+        if cachedMagnifierCardSize != card.size || cachedMagnifierIsDragging != isDragging {
+            cachedMagnifierCardSize = card.size
+            cachedMagnifierIsDragging = isDragging
+            let localCardBounds = CGRect(origin: .zero, size: card.size)
+            magnifierLayer.shadowPath = CGPath(
+                roundedRect: localCardBounds,
+                cornerWidth: 10,
+                cornerHeight: 10,
+                transform: nil
+            )
+            let gridFrame = CGRect(
+                x: padding,
+                y: card.height - padding - gridLength,
+                width: gridLength,
+                height: gridLength
+            )
+            magnifierGridContainerLayer.frame = gridFrame
 
-        // Checkerboard for cells past the edge of the display.
-        context.setFillColor(NSColor(white: 0.10, alpha: 1).cgColor)
-        context.fill(grid)
-        context.setFillColor(NSColor(white: 0.16, alpha: 1).cgColor)
-        for row in 0..<gridSize {
-            for column in 0..<gridSize where (row + column).isMultiple(of: 2) {
-                context.fill(CGRect(
-                    x: grid.minX + CGFloat(column) * cell, y: grid.minY + CGFloat(row) * cell,
-                    width: cell, height: cell
-                ))
+            var rowY = gridFrame.minY - 5 - rowHeight
+            let textHeight = ceil(Self.magnifierValueFont.ascender - Self.magnifierValueFont.descender + 2)
+            let textYOffset = floor((rowHeight - textHeight) / 2)
+            magnifierCoordsTextLayer.frame = CGRect(
+                x: gridFrame.minX,
+                y: rowY + textYOffset,
+                width: gridLength,
+                height: textHeight
+            )
+
+            rowY -= rowHeight
+            magnifierSwatchLayer.frame = CGRect(
+                x: gridFrame.minX + 0.5,
+                y: rowY + (rowHeight - 10) / 2,
+                width: 10,
+                height: 10
+            )
+            let colorTextX = gridFrame.minX + 15.5
+            magnifierColorTextLayer.frame = CGRect(
+                x: colorTextX,
+                y: rowY + textYOffset,
+                width: gridFrame.maxX - colorTextX,
+                height: textHeight
+            )
+
+            if !isDragging {
+                rowY -= rowHeight
+                let hintHeight = ceil(Self.magnifierHintFont.ascender - Self.magnifierHintFont.descender + 2)
+                magnifierHintTextLayer.frame = CGRect(
+                    x: gridFrame.minX,
+                    y: rowY + floor((rowHeight - hintHeight) / 2),
+                    width: gridLength,
+                    height: hintHeight
+                )
+                magnifierHintTextLayer.isHidden = false
+            } else {
+                magnifierHintTextLayer.isHidden = true
             }
         }
 
-        let region = CaptureMagnifier.cropRegion(
-            centerX: pixel.x, centerY: pixel.y, imageSize: CGSize(width: image.width, height: image.height)
-        )
-        let offset = CaptureMagnifier.cropOffset(of: region, centerX: pixel.x, centerY: pixel.y)
-        if let pixels = image.cropping(to: region) {
-            context.interpolationQuality = .none
-            context.draw(pixels, in: CGRect(
-                x: grid.minX + offset.x * cell,
-                y: grid.maxY - (offset.y + region.height) * cell,
+        if magnifierLayer.frame != card {
+            magnifierLayer.frame = card
+        }
+
+        let pixelKey = MagnifierPixelCacheKey(imageID: ObjectIdentifier(image), x: pixel.x, y: pixel.y)
+        if cachedMagnifierPixelKey != pixelKey {
+            cachedMagnifierPixelKey = pixelKey
+            let imageSize = CGSize(width: image.width, height: image.height)
+            let region = CaptureMagnifier.cropRegion(
+                centerX: pixel.x,
+                centerY: pixel.y,
+                imageSize: imageSize
+            )
+            let offset = CaptureMagnifier.cropOffset(of: region, centerX: pixel.x, centerY: pixel.y)
+            magnifierPixelsLayer.contents = image.cropping(to: region)
+            magnifierPixelsLayer.frame = CGRect(
+                x: offset.x * cell,
+                y: gridLength - (offset.y + region.height) * cell,
                 width: region.width * cell,
                 height: region.height * cell
-            ))
+            )
         }
 
-        context.setStrokeColor(NSColor.white.withAlphaComponent(0.08).cgColor)
-        context.setLineWidth(0.5)
-        for index in 1..<gridSize {
-            let position = CGFloat(index) * cell
-            context.move(to: CGPoint(x: grid.minX + position, y: grid.minY))
-            context.addLine(to: CGPoint(x: grid.minX + position, y: grid.maxY))
-            context.move(to: CGPoint(x: grid.minX, y: grid.minY + position))
-            context.addLine(to: CGPoint(x: grid.maxX, y: grid.minY + position))
+        let isDark = pixel.sample.isDark
+        if cachedMagnifierIsDark != isDark {
+            cachedMagnifierIsDark = isDark
+            let inner: NSColor = isDark ? .white : .black
+            let outer: NSColor = isDark ? .black : .white
+            magnifierCenterOuterLayer.borderColor = outer.withAlphaComponent(0.8).cgColor
+            magnifierCenterInnerLayer.borderColor = inner.cgColor
         }
-        context.strokePath()
 
-        let center = CGRect(x: grid.midX - cell / 2, y: grid.midY - cell / 2, width: cell, height: cell)
-        let inner: NSColor = pixel.sample.isDark ? .white : .black
-        let outer: NSColor = pixel.sample.isDark ? .black : .white
-        context.setLineWidth(1)
-        context.setStrokeColor(outer.withAlphaComponent(0.8).cgColor)
-        context.stroke(center.insetBy(dx: -1.5, dy: -1.5))
-        context.setStrokeColor(inner.cgColor)
-        context.stroke(center.insetBy(dx: -0.5, dy: -0.5))
-        context.restoreGState()
+        let coordX = Int(point.x)
+        let coordY = Int(bounds.height - point.y)
+        if cachedMagnifierCoordText?.x != coordX || cachedMagnifierCoordText?.y != coordY {
+            cachedMagnifierCoordText = (coordX, coordY)
+            magnifierCoordsTextLayer.string = "\(coordX), \(coordY)"
+        }
+
+        let format = magnifierColorFormat
+        let colorKey = MagnifierColorCacheKey(sample: pixel.sample, format: format)
+        if cachedMagnifierColorKey != colorKey {
+            cachedMagnifierColorKey = colorKey
+            magnifierSwatchLayer.backgroundColor = pixel.sample.color.cgColor
+            let formatted = pixel.sample.formatted(as: format)
+            let availableWidth = gridLength - 15.5
+            let measuredWidth = measuredMagnifierValueWidth(for: formatted)
+            let targetFontSize = (measuredWidth > availableWidth && measuredWidth > 0)
+                ? Self.magnifierValueFont.pointSize * availableWidth / measuredWidth
+                : Self.magnifierValueFont.pointSize
+            if magnifierColorTextLayer.fontSize != targetFontSize {
+                magnifierColorTextLayer.fontSize = targetFontSize
+            }
+            magnifierColorTextLayer.string = formatted
+        }
+
+        magnifierLayer.isHidden = false
     }
 
-    /// Draws one line, shrinking text that is wider than its row.
-    private func drawMagnifierText(_ text: String, font: NSFont, color: NSColor, in rect: CGRect) {
-        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-        var size = (text as NSString).size(withAttributes: attributes)
-        if size.width > rect.width {
-            attributes[.font] = font.withSize(font.pointSize * rect.width / size.width)
-            size = (text as NSString).size(withAttributes: attributes)
+    private func measuredMagnifierValueWidth(for text: String) -> CGFloat {
+        let len = text.count
+        if let cached = magnifierTextWidthByLength[len] {
+            return cached
         }
-        (text as NSString).draw(at: NSPoint(x: rect.minX, y: rect.midY - size.height / 2), withAttributes: attributes)
+        let width = (text as NSString).size(withAttributes: [.font: Self.magnifierValueFont]).width
+        magnifierTextWidthByLength[len] = width
+        return width
     }
 
     // MARK: - Window Hit Testing
 
-    /// Find which window contains the given screen-coordinate point.
-    private func windowUnderCursor(at screenPoint: CGPoint) -> WindowInfo? {
-        // Windows are in z-order from front to back; return the first (topmost) match
-        for window in hitTestWindows {
-            if window.frame.contains(screenPoint) {
-                return window
-            }
+    private func currentScreenDisplayBoundsForIndex() -> CGRect? {
+        guard let screen = window?.screen else { return nil }
+        return currentDisplayBounds(for: screen)
+    }
+
+    private func rebuildWindowHitTestIndices() {
+        let displayBounds = currentScreenDisplayBoundsForIndex()
+        if !availableWindows.isEmpty {
+            availableWindowIndex = WindowHitTestIndex(windows: availableWindows, displayBounds: displayBounds)
         }
-        return nil
+        if !windowSnapCandidates.isEmpty {
+            snapCandidateIndex = WindowHitTestIndex(windows: windowSnapCandidates, displayBounds: displayBounds)
+        }
+    }
+
+    private var activeHitTestIndex: WindowHitTestIndex {
+        if case .windowSelection = mode { return availableWindowIndex }
+        return snapCandidateIndex
+    }
+
+    /// Find which window contains the given screen-coordinate point in O(1) via spatial grid.
+    private func windowUnderCursor(at screenPoint: CGPoint) -> WindowInfo? {
+        activeHitTestIndex.window(at: screenPoint)
     }
 
     /// Windows that participate in hit testing for the current mode: the
@@ -2362,7 +2590,7 @@ final class CaptureOverlayView: NSView {
     }
 
     func windowInfo(for id: CGWindowID) -> WindowInfo? {
-        hitTestWindows.first { $0.id == id }
+        activeHitTestIndex.windowInfo(for: id)
     }
 
     private func windowAtViewPoint(_ point: NSPoint) -> WindowInfo? {
@@ -2683,7 +2911,7 @@ final class CaptureOverlayView: NSView {
         if let screen = window?.screen, NSMouseInRect(NSEvent.mouseLocation, screen.frame, false) { return }
         currentMouseLocation = nil
         refreshWindowSnapHover()
-        needsDisplay = true
+        syncLayers()
     }
 
     private func refreshWindowHover() {
@@ -3006,5 +3234,157 @@ final class CaptureOverlayView: NSView {
 private extension MagnifierPixelSample {
     var color: NSColor {
         NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
+    }
+}
+
+/// Flat CSR 16×16 display-scoped spatial grid for cache-friendly O(1) front-to-back window hit testing.
+private struct WindowHitTestIndex {
+    private static let gridCols = 16
+    private static let gridRows = 16
+
+    private let allWindows: [WindowInfo]
+    private let frames: [CGRect]
+    private let windowsByID: [CGWindowID: WindowInfo]
+    private let gridMinX: CGFloat
+    private let gridMinY: CGFloat
+    private let gridMaxX: CGFloat
+    private let gridMaxY: CGFloat
+    private let invCellWidth: CGFloat
+    private let invCellHeight: CGFloat
+    private let cellOffsets: [Int32]
+    private let cellEntries: [Int32]
+    private let hasGrid: Bool
+
+    init() {
+        self.allWindows = []
+        self.frames = []
+        self.windowsByID = [:]
+        self.gridMinX = 0
+        self.gridMinY = 0
+        self.gridMaxX = 0
+        self.gridMaxY = 0
+        self.invCellWidth = 0
+        self.invCellHeight = 0
+        self.cellOffsets = []
+        self.cellEntries = []
+        self.hasGrid = false
+    }
+
+    init(windows: [WindowInfo], displayBounds: CGRect?) {
+        self.allWindows = windows
+        var flatFrames: [CGRect] = []
+        flatFrames.reserveCapacity(windows.count)
+        var byID: [CGWindowID: WindowInfo] = [:]
+        byID.reserveCapacity(windows.count)
+        for w in windows {
+            flatFrames.append(w.frame)
+            byID[w.id] = w
+        }
+        self.frames = flatFrames
+        self.windowsByID = byID
+
+        guard let bounds = displayBounds, bounds.width > 0, bounds.height > 0, !windows.isEmpty else {
+            self.gridMinX = 0
+            self.gridMinY = 0
+            self.gridMaxX = 0
+            self.gridMaxY = 0
+            self.invCellWidth = 0
+            self.invCellHeight = 0
+            self.cellOffsets = []
+            self.cellEntries = []
+            self.hasGrid = false
+            return
+        }
+
+        let cols = Self.gridCols
+        let rows = Self.gridRows
+        let cellCount = cols * rows
+        let invW = CGFloat(cols) / bounds.width
+        let invH = CGFloat(rows) / bounds.height
+
+        // Pass 1: count entries per cell
+        var counts = Array(repeating: Int32(0), count: cellCount)
+        var ranges: [(index: Int32, minCol: Int, maxCol: Int, minRow: Int, maxRow: Int)] = []
+        ranges.reserveCapacity(windows.count)
+        for (index, frame) in flatFrames.enumerated() {
+            let clipped = frame.intersection(bounds)
+            guard !clipped.isNull, !clipped.isEmpty else { continue }
+            let minCol = max(0, min(cols - 1, Int((clipped.minX - bounds.minX) * invW)))
+            let maxCol = max(0, min(cols - 1, Int((clipped.maxX - bounds.minX) * invW)))
+            let minRow = max(0, min(rows - 1, Int((clipped.minY - bounds.minY) * invH)))
+            let maxRow = max(0, min(rows - 1, Int((clipped.maxY - bounds.minY) * invH)))
+            ranges.append((Int32(index), minCol, maxCol, minRow, maxRow))
+            for row in minRow...maxRow {
+                let rowOffset = row * cols
+                for col in minCol...maxCol {
+                    counts[rowOffset + col] &+= 1
+                }
+            }
+        }
+
+        // Prefix sums -> CSR offsets
+        var offsets = Array(repeating: Int32(0), count: cellCount + 1)
+        var total: Int32 = 0
+        for i in 0..<cellCount {
+            offsets[i] = total
+            total &+= counts[i]
+        }
+        offsets[cellCount] = total
+
+        // Pass 2: scatter window indices in exact front-to-back z-order
+        var entries = Array(repeating: Int32(0), count: Int(total))
+        var cursor = offsets
+        for item in ranges {
+            for row in item.minRow...item.maxRow {
+                let rowOffset = row * cols
+                for col in item.minCol...item.maxCol {
+                    let cell = rowOffset + col
+                    let pos = Int(cursor[cell])
+                    entries[pos] = item.index
+                    cursor[cell] &+= 1
+                }
+            }
+        }
+
+        self.gridMinX = bounds.minX
+        self.gridMinY = bounds.minY
+        self.gridMaxX = bounds.maxX
+        self.gridMaxY = bounds.maxY
+        self.invCellWidth = invW
+        self.invCellHeight = invH
+        self.cellOffsets = offsets
+        self.cellEntries = entries
+        self.hasGrid = true
+    }
+
+    func window(at screenPoint: CGPoint) -> WindowInfo? {
+        let px = screenPoint.x
+        let py = screenPoint.y
+        if hasGrid && px >= gridMinX && px < gridMaxX && py >= gridMinY && py < gridMaxY {
+            let col = min(Self.gridCols - 1, Int((px - gridMinX) * invCellWidth))
+            let row = min(Self.gridRows - 1, Int((py - gridMinY) * invCellHeight))
+            let cell = row * Self.gridCols + col
+            let start = Int(cellOffsets[cell])
+            let end = Int(cellOffsets[cell + 1])
+            var i = start
+            while i < end {
+                let idx = Int(cellEntries[i])
+                if frames[idx].contains(screenPoint) {
+                    return allWindows[idx]
+                }
+                i &+= 1
+            }
+            return nil
+        }
+        for i in 0..<frames.count {
+            if frames[i].contains(screenPoint) {
+                return allWindows[i]
+            }
+        }
+        return nil
+    }
+
+    func windowInfo(for id: CGWindowID) -> WindowInfo? {
+        windowsByID[id]
     }
 }

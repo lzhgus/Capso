@@ -97,12 +97,18 @@ public enum SubtitleFormat: String, Sendable {
 public enum SubtitleFileCodec {
     /// Recognizes the format by itself. Whatever isn't a valid cue is skipped.
     public static func parse(_ content: String) -> [CaptionCue] {
-        let content = content
-            .replacingOccurrences(of: "\u{FEFF}", with: "")
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        let isVTT = content.hasPrefix("WEBVTT")
-        let lines = content.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        var normalized = content
+        if normalized.utf8.contains(0xEF) && normalized.contains("\u{FEFF}") {
+            normalized = normalized.replacingOccurrences(of: "\u{FEFF}", with: "")
+        }
+        if normalized.utf8.contains(UInt8(ascii: "\r")) {
+            normalized = normalized
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+        }
+        let isVTT = normalized.hasPrefix("WEBVTT")
+        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { trimHorizontalWhitespace($0) }
 
         var cues: [CaptionCue] = []
         var index = 0
@@ -112,7 +118,7 @@ public enum SubtitleFileCodec {
                 continue
             }
             index += 1
-            var text: [String] = []
+            var text: [Substring] = []
             while index < lines.count, !lines[index].isEmpty, timing(lines[index]) == nil {
                 text.append(lines[index])
                 index += 1
@@ -121,10 +127,14 @@ public enum SubtitleFileCodec {
             if index < lines.count, !lines[index].isEmpty, let last = text.last, last.allSatisfy(isDigit) {
                 text.removeLast()
             }
-            let cue = CaptionCue(
-                startTime: start, endTime: end,
-                text: text.map { plainText($0, isVTT: isVTT) }.filter { !$0.isEmpty }.joined(separator: "\n")
-            )
+            var plainLines: [String] = []
+            plainLines.reserveCapacity(text.count)
+            for line in text {
+                let cleaned = plainText(line, isVTT: isVTT)
+                if !cleaned.isEmpty { plainLines.append(cleaned) }
+            }
+            let joined = plainLines.count == 1 ? plainLines[0] : plainLines.joined(separator: "\n")
+            let cue = CaptionCue(startTime: start, endTime: end, text: joined)
             if cue.isShowable { cues.append(cue) }
         }
         return cues.sorted { $0.startTime < $1.startTime }
@@ -167,27 +177,186 @@ public enum SubtitleFileCodec {
 
     // MARK: - Times
 
-    /// Reads `start --> end`, ignoring any settings behind it.
-    private static func timing(_ line: String) -> (start: TimeInterval, end: TimeInterval)? {
-        guard let arrow = line.range(of: "-->"),
-              let start = seconds(line[..<arrow.lowerBound].trimmingCharacters(in: .whitespaces)),
-              let endField = line[arrow.upperBound...].split(whereSeparator: \.isWhitespace).first,
-              let end = seconds(String(endField)) else { return nil }
+    @inline(__always)
+    private static func trimHorizontalWhitespace(_ s: Substring) -> Substring {
+        var start = s.startIndex
+        var end = s.endIndex
+        let utf8 = s.utf8
+        while start < end {
+            let b = utf8[start]
+            if b == 0x20 || b == 0x09 {
+                start = utf8.index(after: start)
+            } else if b >= 0x80 && s[start].isWhitespace {
+                start = s.index(after: start)
+            } else {
+                break
+            }
+        }
+        while end > start {
+            let prevUTF8 = utf8.index(before: end)
+            let b = utf8[prevUTF8]
+            if b == 0x20 || b == 0x09 {
+                end = prevUTF8
+            } else if b >= 0x80 {
+                let prevChar = s.index(before: end)
+                if s[prevChar].isWhitespace {
+                    end = prevChar
+                } else {
+                    break
+                }
+            } else {
+                break
+            }
+        }
+        return s[start..<end]
+    }
+
+    /// Reads `start --> end`, ignoring any settings behind it, without Foundation NSString bridging.
+    private static func timing(_ line: Substring) -> (start: TimeInterval, end: TimeInterval)? {
+        let utf8 = line.utf8
+        guard utf8.count >= 9 else { return nil } // minimum: "0:0-->0:0"
+        // Fast UTF-8 scan for "-->"
+        var idx = utf8.startIndex
+        let endIdx = utf8.endIndex
+        var arrowStart: String.Index?
+        while idx < endIdx {
+            if utf8[idx] == 0x2D { // '-'
+                let i1 = utf8.index(after: idx)
+                if i1 < endIdx && utf8[i1] == 0x2D {
+                    let i2 = utf8.index(after: i1)
+                    if i2 < endIdx && utf8[i2] == 0x3E { // '>'
+                        arrowStart = idx
+                        break
+                    }
+                }
+            }
+            idx = utf8.index(after: idx)
+        }
+        guard let arrowLower = arrowStart else { return nil }
+        let arrowUpper = utf8.index(arrowLower, offsetBy: 3)
+
+        let startSlice = trimHorizontalWhitespace(line[..<arrowLower])
+        guard let start = seconds(startSlice) else { return nil }
+
+        // Extract first non-whitespace token after "-->" (ASCII fast path + Unicode whitespace parity
+        // with `split(whereSeparator: \.isWhitespace)`, e.g. U+00A0 NBSP / U+3000 ideographic space).
+        var endTokenStart = arrowUpper
+        while endTokenStart < endIdx {
+            let b = utf8[endTokenStart]
+            if b == 0x20 || b == 0x09 || (b >= 0x0A && b <= 0x0D) {
+                endTokenStart = utf8.index(after: endTokenStart)
+            } else if b >= 0x80 && line[endTokenStart].isWhitespace {
+                endTokenStart = line.index(after: endTokenStart)
+            } else {
+                break
+            }
+        }
+        var endTokenEnd = endTokenStart
+        while endTokenEnd < endIdx {
+            let b = utf8[endTokenEnd]
+            if b == 0x20 || b == 0x09 || (b >= 0x0A && b <= 0x0D) {
+                break
+            } else if b >= 0x80 {
+                if line[endTokenEnd].isWhitespace {
+                    break
+                }
+                endTokenEnd = line.index(after: endTokenEnd)
+            } else {
+                endTokenEnd = utf8.index(after: endTokenEnd)
+            }
+        }
+        guard endTokenStart < endTokenEnd,
+              let end = seconds(line[endTokenStart..<endTokenEnd]) else { return nil }
         return (start, end)
     }
 
-    /// Reads `HH:MM:SS,mmm`, with either decimal separator and optional hours.
-    private static func seconds(_ timestamp: String) -> TimeInterval? {
-        let fields = timestamp.replacingOccurrences(of: ",", with: ".").components(separatedBy: ":")
-        guard (2...3).contains(fields.count),
-              fields.dropLast().allSatisfy({ (1...4).contains($0.count) && $0.allSatisfy(isDigit) }),
-              let last = fields.last, last.first.map(isDigit) == true,
-              last.allSatisfy({ isDigit($0) || $0 == "." }), let seconds = Double(last), seconds < 60
-        else { return nil }
-        let values = fields.dropLast().compactMap(Double.init)
-        guard let minutes = values.last, minutes < 60 || values.count == 1 else { return nil }
-        let hours = values.count == 2 ? values[0] : 0
-        return hours * 3600 + minutes * 60 + seconds
+    /// Zero-allocation ASCII parser for `HH:MM:SS,mmm` (with `,` or `.` and optional hours).
+    private static func seconds(_ timestamp: Substring) -> TimeInterval? {
+        let utf8 = timestamp.utf8
+        guard !utf8.isEmpty else { return nil }
+
+        // Split on ':' into 2 or 3 numeric parts directly over UTF-8 indices.
+        let part1Start = utf8.startIndex
+        var colon1: String.Index?
+        var colon2: String.Index?
+        var idx = part1Start
+        let end = utf8.endIndex
+        while idx < end {
+            if utf8[idx] == 0x3A { // ':'
+                if colon1 == nil {
+                    colon1 = idx
+                } else if colon2 == nil {
+                    colon2 = idx
+                } else {
+                    return nil // > 3 fields
+                }
+            }
+            idx = utf8.index(after: idx)
+        }
+        guard let c1 = colon1 else { return nil }
+
+        @inline(__always)
+        func parseIntField(_ from: String.Index, _ to: String.Index) -> Double? {
+            var count = 0
+            var value = 0
+            var cur = from
+            while cur < to {
+                let b = utf8[cur]
+                guard b >= 0x30 && b <= 0x39 else { return nil }
+                value = value * 10 + Int(b - 0x30)
+                count += 1
+                if count > 4 { return nil }
+                cur = utf8.index(after: cur)
+            }
+            guard count >= 1 else { return nil }
+            return Double(value)
+        }
+
+        @inline(__always)
+        func parseSecondsField(_ from: String.Index, _ to: String.Index) -> Double? {
+            guard from < to else { return nil }
+            let first = utf8[from]
+            guard first >= 0x30 && first <= 0x39 else { return nil }
+            var intPart: Double = 0
+            var fracPart: Double = 0
+            var fracScale: Double = 0.1
+            var sawDecimal = false
+            var cur = from
+            while cur < to {
+                let b = utf8[cur]
+                if b >= 0x30 && b <= 0x39 {
+                    let digit = Double(b - 0x30)
+                    if sawDecimal {
+                        fracPart += digit * fracScale
+                        fracScale *= 0.1
+                    } else {
+                        intPart = intPart * 10 + digit
+                    }
+                } else if b == 0x2E || b == 0x2C { // '.' or ','
+                    guard !sawDecimal else { return nil }
+                    sawDecimal = true
+                } else {
+                    return nil
+                }
+                cur = utf8.index(after: cur)
+            }
+            let total = intPart + fracPart
+            return total < 60 ? total : nil
+        }
+
+        if let c2 = colon2 {
+            // HH:MM:SS.mmm
+            guard let hours = parseIntField(part1Start, c1),
+                  let minutes = parseIntField(utf8.index(after: c1), c2),
+                  minutes < 60,
+                  let secs = parseSecondsField(utf8.index(after: c2), end) else { return nil }
+            return hours * 3600 + minutes * 60 + secs
+        } else {
+            // MM:SS.mmm
+            guard let minutes = parseIntField(part1Start, c1),
+                  let secs = parseSecondsField(utf8.index(after: c1), end) else { return nil }
+            return minutes * 60 + secs
+        }
     }
 
     private static func isDigit(_ character: Character) -> Bool { ("0"..."9").contains(character) }
@@ -209,20 +378,31 @@ public enum SubtitleFileCodec {
     /// `&` comes first, so that the other entities aren't escaped again.
     private static let entities = [("&", "&amp;"), ("<", "&lt;"), (">", "&gt;")]
 
-    private static func plainText(_ line: String, isVTT: Bool) -> String {
-        var text = line.replacingOccurrences(
-            // Known tags only, as `<` may just as well be part of the text. The rest are WebVTT's
-            // karaoke times and the positioning codes some SubRip files have.
-            of: #"</?(?:i|b|u|s|em|strong|font|span|c|v|lang|ruby|rt|br)(?:[\s./][^<>]*)?>|<[\d:.]+>|\{\\[^}]*\}"#,
-            with: "", options: [.regularExpression, .caseInsensitive]
-        )
-        if isVTT {
+    /// Precompiled tag/karaoke/SubRip-positioning regex (avoids recompiling NSRegularExpression on every line).
+    private static let tagStripRegex = try! NSRegularExpression(
+        pattern: #"</?(?:i|b|u|s|em|strong|font|span|c|v|lang|ruby|rt|br)(?:[\s./][^<>]*)?>|<[\d:.]+>|\{\\[^}]*\}"#,
+        options: [.caseInsensitive]
+    )
+
+    private static func plainText(_ line: Substring, isVTT: Bool) -> String {
+        let utf8 = line.utf8
+        let hasMarkup = utf8.contains(UInt8(ascii: "<")) || utf8.contains(UInt8(ascii: "{"))
+        let hasEntity = isVTT && utf8.contains(UInt8(ascii: "&"))
+        if !hasMarkup && !hasEntity {
+            return String(trimHorizontalWhitespace(line))
+        }
+        var text = String(line)
+        if hasMarkup {
+            let range = NSRange(location: 0, length: (text as NSString).length)
+            text = tagStripRegex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "")
+        }
+        if hasEntity {
             text = text.replacingOccurrences(of: "&nbsp;", with: "\u{A0}")
             for (character, entity) in entities.reversed() {
                 text = text.replacingOccurrences(of: entity, with: character)
             }
         }
-        return text.trimmingCharacters(in: .whitespaces)
+        return String(trimHorizontalWhitespace(text[...]))
     }
 }
 
@@ -232,15 +412,54 @@ public struct CaptionTimeline: Sendable, Equatable {
     /// In order of their start, without those that would never be visible.
     public let cues: [CaptionCue]
 
+    /// `prefixMaxEnd[i]` is the maximum `endTime` across `cues[0...i]`, allowing
+    /// `O(log N)` queries with exact last-start-wins semantics even when cues overlap.
+    private let prefixMaxEnd: [TimeInterval]
+
+    public static func == (lhs: CaptionTimeline, rhs: CaptionTimeline) -> Bool {
+        lhs.cues == rhs.cues
+    }
+
     public init(cues: [CaptionCue]) {
-        self.cues = cues.filter(\.isShowable).sorted { $0.startTime < $1.startTime }
+        let sorted = cues.filter(\.isShowable).sorted { $0.startTime < $1.startTime }
+        self.cues = sorted
+        var maxEnds = [TimeInterval](repeating: -.infinity, count: sorted.count)
+        var runningMax = -TimeInterval.infinity
+        for i in sorted.indices {
+            if sorted[i].endTime > runningMax { runningMax = sorted[i].endTime }
+            maxEnds[i] = runningMax
+        }
+        self.prefixMaxEnd = maxEnds
     }
 
     public var isEmpty: Bool { cues.isEmpty }
 
     /// Where cues overlap, the one that starts last is shown.
     public func activeCue(at time: TimeInterval) -> CaptionCue? {
-        cues.last { $0.startTime <= time && time < $0.endTime }
+        guard !cues.isEmpty, time.isFinite, cues[0].startTime <= time else { return nil }
+
+        // Binary search for the largest index `lo` with `cues[lo].startTime <= time`.
+        var lo = 0
+        var hi = cues.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if cues[mid].startTime <= time {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+
+        // Walk backward only while an earlier cue can still reach `time`.
+        // For non-overlapping cues this executes at most 1 iteration (0 in gaps).
+        var index = lo
+        while index >= 0 && prefixMaxEnd[index] > time {
+            if cues[index].endTime > time {
+                return cues[index]
+            }
+            index -= 1
+        }
+        return nil
     }
 }
 

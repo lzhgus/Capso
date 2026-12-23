@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Foundation
 
@@ -22,7 +23,7 @@ public enum SilenceDetector {
     public static let minimumRemainingDuration: TimeInterval = 0.2
 
     private static let minimumCutDuration: TimeInterval = 0.1
-    private static let silentDecibels = -160.0
+    static let silentDecibels = -160.0
 
     /// - Parameter windowDecibels: Loudness of consecutive windows of `config.windowDuration`,
     ///   starting at 0.
@@ -83,14 +84,35 @@ public enum SilenceDetector {
             counts: [Int](repeating: 0, count: windowCount)
         )
 
+        let invSamplesPerWindow = 1.0 / samplesPerWindow
         let maybeResult = try await PCMReader.readMix(
             of: asset, audioTracks: audioTracks, channels: 1, initialState: initial
         ) { state, firstSample, samples in
-            for (offset, sample) in samples.enumerated() {
-                let window = Int((Double(firstSample + offset) / samplesPerWindow).rounded(.down))
-                guard state.energies.indices.contains(window) else { continue }
-                state.energies[window] += Double(sample) * Double(sample)
-                state.counts[window] += 1
+            guard let base = samples.baseAddress, !samples.isEmpty else { return }
+            let endSample = firstSample + samples.count
+            guard endSample > 0 else { return }
+
+            let clampedStart = max(0, firstSample)
+            let firstWin = Int((Double(clampedStart) * invSamplesPerWindow).rounded(.down))
+            guard firstWin < windowCount else { return }
+            let lastWin = min(windowCount - 1, Int((Double(endSample - 1) * invSamplesPerWindow).rounded(.down)))
+
+            for window in firstWin...lastWin {
+                var wStart = max(clampedStart, Int((Double(window) * samplesPerWindow).rounded(.down)))
+                while wStart < endSample && Int((Double(wStart) * invSamplesPerWindow).rounded(.down)) < window {
+                    wStart += 1
+                }
+                var wEnd = min(endSample, Int((Double(window + 1) * samplesPerWindow).rounded(.up)))
+                while wEnd > wStart && Int((Double(wEnd - 1) * invSamplesPerWindow).rounded(.down)) > window {
+                    wEnd -= 1
+                }
+                let count = wEnd - wStart
+                guard count > 0 else { continue }
+
+                var sumSq: Float = 0
+                vDSP_svesq(base.advanced(by: wStart - firstSample), 1, &sumSq, vDSP_Length(count))
+                state.energies[window] += Double(sumSq)
+                state.counts[window] += count
             }
         }
         guard let result = maybeResult else { return [] }

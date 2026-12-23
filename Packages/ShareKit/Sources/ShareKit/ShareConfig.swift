@@ -27,12 +27,15 @@ public struct ShareConfig: Sendable {
     public let urlPrefix: String  // normalized: no trailing slash
     public let bucket: String
     public let fields: [String: String]
+    private let normalizedPathPrefix: String
 
     public init(provider: ShareProvider, urlPrefix: String, bucket: String, fields: [String: String]) {
         self.provider = provider
         self.urlPrefix = ShareConfig.normalizePrefix(urlPrefix)
         self.bucket = bucket
-        self.fields = fields.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let trimmedFields = fields.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        self.fields = trimmedFields
+        self.normalizedPathPrefix = ShareConfig.normalizePathPrefix(trimmedFields["pathPrefix"])
     }
 
     public var accountID: String {
@@ -56,8 +59,8 @@ public struct ShareConfig: Sendable {
     }
 
     public func nonEmpty(_ key: String) -> String? {
-        let raw = value(key).trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? nil : raw
+        guard let raw = fields[key], !raw.isEmpty else { return nil }
+        return raw
     }
 
     public func validateForUpload() throws {
@@ -73,7 +76,7 @@ public struct ShareConfig: Sendable {
     }
 
     public func objectKey(for key: String) -> String {
-        ShareConfig.normalizePathPrefix(pathPrefix) + key
+        normalizedPathPrefix.isEmpty ? key : normalizedPathPrefix + key
     }
 
     public func publicURL(forObjectKey key: String) -> URL {
@@ -119,8 +122,60 @@ public struct ShareConfig: Sendable {
         return value.isEmpty ? "" : "\(value)/"
     }
 
+    /// Lookup table for ASCII bytes permitted unescaped in an object key (`[A-Za-z0-9\-._~/]`).
+    private static let asciiObjectKeyAllowed: [UInt8] = {
+        var table = [UInt8](repeating: 0, count: 128)
+        for c in UInt8(ascii: "A")...UInt8(ascii: "Z") { table[Int(c)] = 1 }
+        for c in UInt8(ascii: "a")...UInt8(ascii: "z") { table[Int(c)] = 1 }
+        for c in UInt8(ascii: "0")...UInt8(ascii: "9") { table[Int(c)] = 1 }
+        table[Int(UInt8(ascii: "-"))] = 1
+        table[Int(UInt8(ascii: "."))] = 1
+        table[Int(UInt8(ascii: "_"))] = 1
+        table[Int(UInt8(ascii: "~"))] = 1
+        table[Int(UInt8(ascii: "/"))] = 1
+        return table
+    }()
+
+    private static let upperHexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
+
     public static func encodeObjectKey(_ key: String) -> String {
-        key.split(separator: "/", omittingEmptySubsequences: false)
+        let utf8 = key.utf8
+        var extraBytes = 0
+        var hasNonASCII = false
+        for byte in utf8 {
+            if byte >= 0x80 {
+                hasNonASCII = true
+                break
+            }
+            if asciiObjectKeyAllowed[Int(byte)] == 0 {
+                extraBytes &+= 2
+            }
+        }
+
+        if !hasNonASCII {
+            // Zero-allocation fast path when every byte is already URL-safe ASCII or '/'.
+            if extraBytes == 0 {
+                return key
+            }
+            let outCount = utf8.count + extraBytes
+            return String(unsafeUninitializedCapacity: outCount) { dst in
+                var i = 0
+                for byte in utf8 {
+                    if asciiObjectKeyAllowed[Int(byte)] != 0 {
+                        dst[i] = byte
+                        i &+= 1
+                    } else {
+                        dst[i] = 0x25 /* '%' */
+                        dst[i &+ 1] = upperHexDigits[Int(byte >> 4)]
+                        dst[i &+ 2] = upperHexDigits[Int(byte & 0x0F)]
+                        i &+= 3
+                    }
+                }
+                return i
+            }
+        }
+
+        return key.split(separator: "/", omittingEmptySubsequences: false)
             .map { String($0).sharePercentEncoded() }
             .joined(separator: "/")
     }

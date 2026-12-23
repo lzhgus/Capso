@@ -13,7 +13,8 @@ public final class ShareCoordinator {
     /// Read when each upload starts; when `true` the link is copied right away
     /// instead of after the upload finishes.
     private let copiesLinkWhenUploadStarts: @MainActor () -> Bool
-    private var uploadQueue: [UploadRequest] = []
+    private var uploadQueue: [UploadRequest?] = []
+    private var uploadQueueHead = 0
     private var activeUpload: ActiveUpload?
     private var cancelledPendingIDs: Set<UUID> = []
     private var isProcessingQueue = false
@@ -135,10 +136,12 @@ public final class ShareCoordinator {
     }
 
     private func cancelUpload(id: UUID) {
-        if let index = uploadQueue.firstIndex(where: { $0.id == id }) {
-            let removed = uploadQueue.remove(at: index)
-            removed.continuation.resume(throwing: CancellationError())
-            return
+        for index in uploadQueueHead..<uploadQueue.count {
+            if let item = uploadQueue[index], item.id == id {
+                uploadQueue[index] = nil
+                item.continuation.resume(throwing: CancellationError())
+                return
+            }
         }
         if let activeUpload, activeUpload.id == id {
             activeUpload.wasCancelled = true
@@ -158,11 +161,23 @@ public final class ShareCoordinator {
         defer {
             activeUpload = nil
             isProcessingQueue = false
+            uploadQueue.removeAll(keepingCapacity: true)
+            uploadQueueHead = 0
             cancelledPendingIDs.removeAll()
         }
 
-        while !uploadQueue.isEmpty {
-            let request = uploadQueue.removeFirst()
+        while uploadQueueHead < uploadQueue.count {
+            let maybeRequest = uploadQueue[uploadQueueHead]
+            uploadQueue[uploadQueueHead] = nil
+            uploadQueueHead &+= 1
+            if uploadQueueHead == uploadQueue.count {
+                uploadQueue.removeAll(keepingCapacity: true)
+                uploadQueueHead = 0
+            } else if uploadQueueHead >= 32 {
+                uploadQueue.removeFirst(uploadQueueHead)
+                uploadQueueHead = 0
+            }
+            guard let request = maybeRequest else { continue }
             if request.cancellationFlag.isCancelled {
                 request.continuation.resume(throwing: CancellationError())
                 continue

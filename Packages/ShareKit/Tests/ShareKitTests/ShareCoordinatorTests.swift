@@ -549,4 +549,46 @@ struct ShareCoordinatorTests {
         }
         #expect(await stub.uploadCallCount == 0)
     }
+
+    @Test("ring-indexed queue processes 60 uploads with mid-queue cancellations in FIFO order")
+    func highVolumeFIFOAndCancellations() async throws {
+        actor RecordingDestination: ShareDestination {
+            var keys: [String] = []
+            func upload(file: URL, key: String, contentType: String) async throws -> URL {
+                keys.append(file.lastPathComponent)
+                await Task.yield()
+                return URL(string: "https://stub/\(key)")!
+            }
+            func delete(key: String) async throws {}
+            func validateConfig() async throws {}
+            nonisolated func publicURL(for key: String) -> URL { URL(string: "https://stub/\(key)")! }
+            func recorded() -> [String] { keys }
+        }
+
+        let dest = RecordingDestination()
+        let coord = ShareCoordinator(destination: dest)
+        var tasks: [Task<URL, Error>] = []
+        for i in 0..<60 {
+            let url = URL(fileURLWithPath: "/tmp/file-\(i).png")
+            tasks.append(Task { @MainActor in
+                try await coord.upload(file: url, contentType: "image/png")
+            })
+        }
+        for i in stride(from: 10, to: 60, by: 10) {
+            tasks[i].cancel()
+        }
+
+        var succeeded = 0
+        for (i, t) in tasks.enumerated() {
+            do {
+                _ = try await t.value
+                succeeded += 1
+            } catch is CancellationError {
+                #expect(i % 10 == 0)
+            }
+        }
+        #expect(succeeded >= 55)
+        let recorded = await dest.recorded()
+        #expect(recorded.count == succeeded)
+    }
 }

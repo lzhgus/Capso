@@ -126,10 +126,61 @@ public enum TextRecognizer {
         }
     }
 
-    private static let urlPattern: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"https?://[^\s]+"#,
-        options: .caseInsensitive
-    )
+    /// Fast pure-Swift UTF-8 check equivalent to `https?://[^\s]+` (case-insensitive).
+    static func containsHTTPURL(_ text: String) -> Bool {
+        if let found = text.utf8.withContiguousStorageIfAvailable({ containsHTTPURLUTF8($0, in: text) }) {
+            return found
+        }
+        var copy = text
+        return copy.withUTF8 { containsHTTPURLUTF8($0, in: text) }
+    }
+
+    private static func containsHTTPURLUTF8(_ buf: UnsafeBufferPointer<UInt8>, in text: String) -> Bool {
+        let n = buf.count
+        // Minimum match: "http://x" (8 bytes)
+        guard n >= 8, let base = buf.baseAddress else { return false }
+
+        var i = 0
+        let limit = n - 7
+        while i < limit {
+            let b = base[i]
+            if b == 0x68 || b == 0x48 { // 'h' or 'H'
+                let b1 = base[i + 1]
+                let b2 = base[i + 2]
+                let b3 = base[i + 3]
+                if (b1 == 0x74 || b1 == 0x54)
+                    && (b2 == 0x74 || b2 == 0x54)
+                    && (b3 == 0x70 || b3 == 0x50) {
+                    var afterScheme = i + 4
+                    if afterScheme < n && (base[afterScheme] == 0x73 || base[afterScheme] == 0x53) {
+                        afterScheme &+= 1
+                    }
+                    if afterScheme + 3 < n
+                        && base[afterScheme] == 0x3A // ':'
+                        && base[afterScheme + 1] == 0x2F // '/'
+                        && base[afterScheme + 2] == 0x2F { // '/'
+                        let nextByte = base[afterScheme + 3]
+                        if nextByte < 0x80 {
+                            // ASCII non-whitespace: printable 0x21...0x7E or non-whitespace control char
+                            if nextByte != 0x20 && nextByte != 0x09 && nextByte != 0x0A
+                                && nextByte != 0x0D && nextByte != 0x0B && nextByte != 0x0C {
+                                return true
+                            }
+                        } else {
+                            // Non-ASCII scalar immediately after "://" — check Unicode whitespace property.
+                            let utf8Idx = text.utf8.index(text.utf8.startIndex, offsetBy: afterScheme + 3)
+                            if let scalar = text.unicodeScalars[utf8Idx...].first,
+                               !scalar.properties.isWhitespace {
+                                return true
+                            }
+                        }
+                    }
+                }
+            }
+            i &+= 1
+        }
+        return false
+    }
 
     private static let cachedFastLanguages: [String] = {
         let request = VNRecognizeTextRequest()
@@ -183,30 +234,35 @@ public enum TextRecognizer {
             onRequestCreated: onRequestCreated,
             performRequest: performRequest
         ) { observations in
-            var regions: [TextRegion] = []
-            regions.reserveCapacity(observations.count)
-            for observation in observations {
-                guard let candidate = observation.topCandidates(1).first else { continue }
-
-                let text = candidate.string
-                var isURL = false
-                if detectURLs, let urlPattern = Self.urlPattern {
-                    let range = NSRange(text.startIndex..., in: text)
-                    isURL = urlPattern.firstMatch(in: text, range: range) != nil
-                }
-
-                regions.append(TextRegion(
-                    text: text,
-                    boundingBox: pixelRect(fromVision: observation.boundingBox, imageSize: imageSize),
-                    confidence: candidate.confidence,
-                    isURL: isURL
-                ))
-            }
-
-            // Sort top-to-bottom with strict weak ordering, then cluster rows
-            // within a 10px Y tolerance and sort each row left-to-right.
-            return sortTopToBottomLeftToRight(regions, rowTolerance: 10)
+            Self.regions(from: observations, imageSize: imageSize, detectURLs: detectURLs)
         }
+    }
+
+    /// Maps `VNRecognizedTextObservation`s into sorted pixel-coordinate `[TextRegion]`s.
+    static func regions(
+        from observations: [VNRecognizedTextObservation],
+        imageSize: CGSize,
+        detectURLs: Bool
+    ) -> [TextRegion] {
+        var regions: [TextRegion] = []
+        regions.reserveCapacity(observations.count)
+        for observation in observations {
+            guard let candidate = observation.topCandidates(1).first else { continue }
+
+            let text = candidate.string
+            let isURL = detectURLs && Self.containsHTTPURL(text)
+
+            regions.append(TextRegion(
+                text: text,
+                boundingBox: pixelRect(fromVision: observation.boundingBox, imageSize: imageSize),
+                confidence: candidate.confidence,
+                isURL: isURL
+            ))
+        }
+
+        // Sort top-to-bottom with strict weak ordering, then cluster rows
+        // within a 10px Y tolerance and sort each row left-to-right.
+        return sortTopToBottomLeftToRight(regions, rowTolerance: 10)
     }
 
     /// Converts Vision's bottom-left normalized coords to top-left image coords.
@@ -315,29 +371,46 @@ public enum TextRecognizer {
         _ regions: [TextRegion],
         rowTolerance: CGFloat
     ) -> [TextRegion] {
-        guard regions.count > 1 else { return regions }
-        let byY = regions.sorted {
-            if $0.boundingBox.minY != $1.boundingBox.minY {
-                return $0.boundingBox.minY < $1.boundingBox.minY
+        let count = regions.count
+        guard count > 1 else { return regions }
+
+        // Sort lightweight POD (minY, minX, index) tuples to avoid swapping 72-byte
+        // TextRegion structs with ARC-managed Strings during O(N log N) comparisons.
+        struct SortEntry {
+            let minY: CGFloat
+            let minX: CGFloat
+            let index: Int
+        }
+
+        var entries: [SortEntry] = []
+        entries.reserveCapacity(count)
+        for i in 0..<count {
+            let box = regions[i].boundingBox
+            entries.append(SortEntry(minY: box.minY, minX: box.minX, index: i))
+        }
+
+        entries.sort {
+            if $0.minY != $1.minY { return $0.minY < $1.minY }
+            return $0.minX < $1.minX
+        }
+
+        var rowStart = 0
+        while rowStart < count {
+            let anchorY = entries[rowStart].minY
+            var rowEnd = rowStart + 1
+            while rowEnd < count && (entries[rowEnd].minY - anchorY) < rowTolerance {
+                rowEnd &+= 1
             }
-            return $0.boundingBox.minX < $1.boundingBox.minX
+            if rowEnd - rowStart > 1 {
+                entries[rowStart..<rowEnd].sort { $0.minX < $1.minX }
+            }
+            rowStart = rowEnd
         }
 
         var ordered: [TextRegion] = []
-        ordered.reserveCapacity(byY.count)
-        var rowStart = 0
-        while rowStart < byY.count {
-            let anchorY = byY[rowStart].boundingBox.minY
-            var rowEnd = rowStart + 1
-            while rowEnd < byY.count && (byY[rowEnd].boundingBox.minY - anchorY) < rowTolerance {
-                rowEnd += 1
-            }
-            if rowEnd - rowStart > 1 {
-                ordered.append(contentsOf: byY[rowStart..<rowEnd].sorted { $0.boundingBox.minX < $1.boundingBox.minX })
-            } else {
-                ordered.append(byY[rowStart])
-            }
-            rowStart = rowEnd
+        ordered.reserveCapacity(count)
+        for i in 0..<count {
+            ordered.append(regions[entries[i].index])
         }
         return ordered
     }
@@ -369,11 +442,10 @@ public enum TextRecognizer {
 }
 
 final class OneShotContinuation<Value: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Value, Error>?
+    private let state: OSAllocatedUnfairLock<CheckedContinuation<Value, Error>?>
 
     init(_ continuation: CheckedContinuation<Value, Error>) {
-        self.continuation = continuation
+        self.state = OSAllocatedUnfairLock(initialState: continuation)
     }
 
     @discardableResult
@@ -391,51 +463,71 @@ final class OneShotContinuation<Value: Sendable>: @unchecked Sendable {
     }
 
     private func takeContinuation() -> CheckedContinuation<Value, Error>? {
-        lock.lock()
-        defer { lock.unlock() }
-
-        let continuation = continuation
-        self.continuation = nil
-        return continuation
+        state.withLock { continuation in
+            let current = continuation
+            continuation = nil
+            return current
+        }
     }
 }
 
 final class VisionRequestCancellationState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
-    private weak var request: VNRequest?
-    private var cancelContinuation: (@Sendable () -> Void)?
+    private struct WeakRequestBox {
+        weak var request: VNRequest?
+    }
+
+    private struct State {
+        var cancelled = false
+        var requests: [WeakRequestBox] = []
+        var cancelContinuation: (@Sendable () -> Void)?
+    }
+
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
     var isCancelled: Bool {
-        lock.withLock { cancelled }
+        state.withLockUnchecked { $0.cancelled }
     }
 
     func attach(request: VNRequest, cancelContinuation: @escaping @Sendable () -> Void) -> Bool {
-        lock.withLock {
-            guard !cancelled else { return false }
-            self.request = request
-            self.cancelContinuation = cancelContinuation
+        attach(requests: [request], cancelContinuation: cancelContinuation)
+    }
+
+    func attach(requests: [VNRequest], cancelContinuation: @escaping @Sendable () -> Void) -> Bool {
+        state.withLockUnchecked { s in
+            guard !s.cancelled else { return false }
+            s.requests = requests.map { WeakRequestBox(request: $0) }
+            s.cancelContinuation = cancelContinuation
+            return true
+        }
+    }
+
+    func updateRequests(_ requests: [VNRequest]) -> Bool {
+        state.withLockUnchecked { s in
+            guard !s.cancelled else { return false }
+            s.requests = requests.map { WeakRequestBox(request: $0) }
             return true
         }
     }
 
     func detach() {
-        lock.withLock {
-            self.request = nil
-            self.cancelContinuation = nil
+        state.withLockUnchecked { s in
+            s.requests.removeAll(keepingCapacity: false)
+            s.cancelContinuation = nil
         }
     }
 
     func cancel() {
-        let (pendingRequest, pendingCancel): (VNRequest?, (@Sendable () -> Void)?) = lock.withLock {
-            cancelled = true
-            let currentRequest = self.request
-            let currentCancel = self.cancelContinuation
-            self.request = nil
-            self.cancelContinuation = nil
-            return (currentRequest, currentCancel)
+        let (pendingRequests, pendingCancel): ([VNRequest], (@Sendable () -> Void)?) = state.withLockUnchecked { s in
+            s.cancelled = true
+            let currentRequests = s.requests.compactMap(\.request)
+            let currentCancel = s.cancelContinuation
+            s.requests.removeAll(keepingCapacity: false)
+            s.cancelContinuation = nil
+            return (currentRequests, currentCancel)
         }
-        pendingRequest?.cancel()
+        for req in pendingRequests {
+            req.cancel()
+        }
         pendingCancel?()
     }
 }
@@ -468,14 +560,16 @@ final class VisionConcurrencyLimiter: @unchecked Sendable {
     }
 
     private struct Waiter {
-        let id: UUID
+        let id: UInt64
         let continuation: CheckedContinuation<Permit, Error>
     }
 
     private struct State {
         var activeCount = 0
         var peakActiveCount = 0
+        var nextWaiterID: UInt64 = 0
         var waiters: [Waiter] = []
+        var waiterHead = 0
     }
 
     let maxConcurrent: Int
@@ -503,7 +597,10 @@ final class VisionConcurrencyLimiter: @unchecked Sendable {
             return immediate
         }
 
-        let waiterID = UUID()
+        let waiterID: UInt64 = state.withLock { s in
+            s.nextWaiterID &+= 1
+            return s.nextWaiterID
+        }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 enum Decision {
@@ -536,8 +633,14 @@ final class VisionConcurrencyLimiter: @unchecked Sendable {
             }
         } onCancel: {
             let cancelledWaiter: Waiter? = self.state.withLock { s in
-                guard let idx = s.waiters.firstIndex(where: { $0.id == waiterID }) else { return nil }
-                return s.waiters.remove(at: idx)
+                guard s.waiterHead < s.waiters.count,
+                      let idx = s.waiters[s.waiterHead...].firstIndex(where: { $0.id == waiterID }) else { return nil }
+                let removed = s.waiters.remove(at: idx)
+                if s.waiterHead >= s.waiters.count {
+                    s.waiters.removeAll(keepingCapacity: true)
+                    s.waiterHead = 0
+                }
+                return removed
             }
             cancelledWaiter?.continuation.resume(throwing: CancellationError())
         }
@@ -545,8 +648,17 @@ final class VisionConcurrencyLimiter: @unchecked Sendable {
 
     fileprivate func releasePermit() {
         let nextWaiter: Waiter? = state.withLock { s in
-            if !s.waiters.isEmpty {
-                return s.waiters.removeFirst()
+            if s.waiterHead < s.waiters.count {
+                let next = s.waiters[s.waiterHead]
+                s.waiterHead += 1
+                if s.waiterHead >= s.waiters.count {
+                    s.waiters.removeAll(keepingCapacity: true)
+                    s.waiterHead = 0
+                } else if s.waiterHead >= 32 && s.waiterHead * 2 >= s.waiters.count {
+                    s.waiters.removeFirst(s.waiterHead)
+                    s.waiterHead = 0
+                }
+                return next
             }
             s.activeCount = max(0, s.activeCount - 1)
             return nil

@@ -93,6 +93,7 @@ public enum ExportCompositionBuilder {
         audioMixSettings: AudioMixSettings = .default,
         trackMix: [AudioTrackMix] = [],
         normalizeAudio: Bool = false,
+        precomputedNormalizationPlan: AudioNormalizationPlan? = nil,
         mutedSourceRanges: [ClosedRange<TimeInterval>] = [],
         duckingRamps: [AudioVolumeRamp] = [],
         duckingRampsInSourceTime: Bool = true,
@@ -131,13 +132,13 @@ public enum ExportCompositionBuilder {
         let frameStepSeconds: TimeInterval
 
         if let sourceVideo = sourceVideoTracks.first {
-            naturalSize = try await sourceVideo.load(.naturalSize)
-            preferredTransform = try await sourceVideo.load(.preferredTransform)
-            let loadedFPS = try await sourceVideo.load(.nominalFrameRate)
+            let (loadedNaturalSize, loadedTransform, loadedFPS, loadedTimeRange, minFrameDuration) =
+                try await sourceVideo.load(.naturalSize, .preferredTransform, .nominalFrameRate, .timeRange, .minFrameDuration)
+            naturalSize = loadedNaturalSize
+            preferredTransform = loadedTransform
             nominalFPS = loadedFPS > 0 ? loadedFPS : 30.0
-            sourceVideoTimeRange = try await sourceVideo.load(.timeRange)
+            sourceVideoTimeRange = loadedTimeRange
 
-            let minFrameDuration = try await sourceVideo.load(.minFrameDuration)
             if minFrameDuration.isValid,
                !minFrameDuration.isIndefinite,
                minFrameDuration.seconds.isFinite,
@@ -485,11 +486,17 @@ public enum ExportCompositionBuilder {
                 )
             }
             if mixInputs.contains(where: { $0.effectiveVolume > 0 }) {
-                do {
-                    let plan = try await AudioNormalizer.analyze(asset: composition, audioTracks: mixInputs)
-                    resolvedLoudnessDB = plan.isIdentity ? nil : 20.0 * log10(Double(plan.linearGain))
-                } catch is CancellationError {
-                    throw ExportError.cancelled
+                if let precomputedNormalizationPlan {
+                    resolvedLoudnessDB = precomputedNormalizationPlan.isIdentity
+                        ? nil
+                        : 20.0 * log10(Double(precomputedNormalizationPlan.linearGain))
+                } else {
+                    do {
+                        let plan = try await AudioNormalizer.analyze(asset: composition, audioTracks: mixInputs)
+                        resolvedLoudnessDB = plan.isIdentity ? nil : 20.0 * log10(Double(plan.linearGain))
+                    } catch is CancellationError {
+                        throw ExportError.cancelled
+                    }
                 }
             } else {
                 resolvedLoudnessDB = nil

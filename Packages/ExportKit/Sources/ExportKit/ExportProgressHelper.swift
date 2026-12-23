@@ -339,15 +339,19 @@ enum VideoCodecSettings {
         size: CGSize,
         fps: Double,
         quality: ExportQuality,
-        requestedCodec: VideoCodec
+        requestedCodec: VideoCodec,
+        colorProperties: [String: Any]? = nil
     ) throws -> (input: AVAssetWriterInput, resolvedCodec: VideoCodec) {
         let initialCodec = resolvedCodec(for: requestedCodec)
-        let initialSettings = videoOutputSettings(
+        var initialSettings = videoOutputSettings(
             size: size,
             fps: fps,
             quality: quality,
             codec: initialCodec
         )
+        if let colorProperties {
+            initialSettings[AVVideoColorPropertiesKey] = colorProperties
+        }
 
         if writer.canApply(outputSettings: initialSettings, forMediaType: .video) {
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: initialSettings)
@@ -357,12 +361,15 @@ enum VideoCodecSettings {
 
         // Safe fallback to H.264 if HEVC settings were rejected by the writer.
         if initialCodec != .h264 {
-            let fallbackSettings = videoOutputSettings(
+            var fallbackSettings = videoOutputSettings(
                 size: size,
                 fps: fps,
                 quality: quality,
                 codec: .h264
             )
+            if let colorProperties {
+                fallbackSettings[AVVideoColorPropertiesKey] = colorProperties
+            }
             if writer.canApply(outputSettings: fallbackSettings, forMediaType: .video) {
                 let input = AVAssetWriterInput(mediaType: .video, outputSettings: fallbackSettings)
                 input.expectsMediaDataInRealTime = false

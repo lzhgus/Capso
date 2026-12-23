@@ -641,7 +641,9 @@ struct CursorTelemetryHotpathTests {
         let (telemetry, _) = makeHookedTelemetry()
         telemetry.start()
         telemetry.stop()
-        #expect(telemetry.exportData().events.isEmpty)
+        // If the live cursor happens to lie inside the 1000×1000 recording rect, start() records
+        // at most a single initial start sample before stop() tears down capture.
+        #expect(telemetry.exportData().events.count <= 1)
     }
 }
 
@@ -1079,7 +1081,11 @@ struct CursorTelemetryKeystrokeTests {
     @Test("A keystroke alone triggers the next incremental save")
     func incrementalSave() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: url) }
+        let jURL = CursorTelemetry.journalURL(for: url)
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: jURL)
+        }
         let telemetry = makeTelemetry()
         #expect(telemetry.saveIfChanged(to: url))
         #expect(!telemetry.saveIfChanged(to: url))
@@ -1087,5 +1093,510 @@ struct CursorTelemetryKeystrokeTests {
         #expect(telemetry.saveIfChanged(to: url))
         #expect(!telemetry.saveIfChanged(to: url))
         #expect(try CursorTelemetry.load(from: url).keystrokes?.map(\.label) == ["a"])
+    }
+}
+
+@Suite("CursorTelemetry append-only journal & crash recovery")
+struct CursorTelemetryJournalTests {
+    private let rect = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+
+    @Test("Periodic saves append strictly O(delta) to .journal without rewriting base .cursor.json")
+    func incrementalAppendWithoutRewritingBase() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-journal-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("session.cursor.json")
+        let jURL = CursorTelemetry.journalURL(for: url)
+
+        let telemetry = CursorTelemetry(recordingRect: rect, moveThrottleInterval: 0, fallbackHooks: nil, initialStartTime: 100.0)
+        telemetry.applyTapHealthUpdate(isHealthy: true)
+
+        // Initial tick creates base .cursor.json, no journal sidecar yet.
+        #expect(telemetry.saveIfChanged(to: url))
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        #expect(!FileManager.default.fileExists(atPath: jURL.path))
+        let baseDataInitial = try Data(contentsOf: url)
+
+        // Tick 1: append 3 cursor events + 2 keystrokes (including escaped JSON characters & Unicode).
+        telemetry.updateShape(.iBeam, at: 101.0, globalPoint: CGPoint(x: 192, y: 108))
+        telemetry.addEvent(timestamp: 101.5, globalPoint: CGPoint(x: 960, y: 540), type: .leftClick)
+        telemetry.addEvent(timestamp: 102.0, globalPoint: CGPoint(x: 1920, y: 1080), type: .mouseUp)
+        telemetry.addKeystroke(timestamp: 101.6, label: "⌘⇧\"\\\n\tS", isCommand: true)
+        telemetry.addKeystroke(timestamp: 101.8, label: "英数", isCommand: false)
+
+        #expect(telemetry.saveIfChanged(to: url))
+        #expect(FileManager.default.fileExists(atPath: jURL.path))
+        // Base file must NOT have been rewritten!
+        #expect(try Data(contentsOf: url) == baseDataInitial)
+        let journalSizeTick1 = try Data(contentsOf: jURL).count
+        #expect(journalSizeTick1 > 0)
+
+        // Pause & resume AFTER already-flushed events must NOT force a base rewrite.
+        telemetry.pause(at: 103.0)
+        telemetry.addEvent(timestamp: 104.0, globalPoint: CGPoint(x: 100, y: 100), type: .move) // dropped during pause
+        telemetry.resume(at: 108.0) // 5.0s pause
+        telemetry.addEvent(timestamp: 109.0, globalPoint: CGPoint(x: 480, y: 270), type: .rightClick) // video t = 4.0s
+
+        #expect(telemetry.saveIfChanged(to: url))
+        #expect(try Data(contentsOf: url) == baseDataInitial)
+        #expect(try Data(contentsOf: jURL).count > journalSizeTick1)
+
+        // Crash recovery load BEFORE stop() transparently replays .journal onto base.
+        let recovered = try CursorTelemetry.load(from: url)
+        let expected = telemetry.exportData()
+        #expect(recovered.recordingAreaWidth == expected.recordingAreaWidth)
+        #expect(recovered.recordingAreaHeight == expected.recordingAreaHeight)
+        #expect(recovered.events.count == expected.events.count)
+        for i in expected.events.indices {
+            #expect(abs(recovered.events[i].timestamp - expected.events[i].timestamp) < 1e-9)
+            #expect(abs(recovered.events[i].x - expected.events[i].x) < 1e-9)
+            #expect(abs(recovered.events[i].y - expected.events[i].y) < 1e-9)
+            #expect(recovered.events[i].type == expected.events[i].type)
+            #expect(recovered.events[i].shape == expected.events[i].shape)
+        }
+        #expect(recovered.keystrokes == expected.keystrokes)
+
+        // stop() compacts base + .journal into canonical .cursor.json and deletes .journal.
+        telemetry.stop()
+        #expect(!FileManager.default.fileExists(atPath: jURL.path))
+        let compacted = try CursorTelemetry.load(from: url)
+        #expect(compacted.events.count == expected.events.count)
+        #expect(compacted.keystrokes == expected.keystrokes)
+        // Verify canonical file is valid standalone JSON decodable by Foundation JSONDecoder.
+        let viaFoundation = try JSONDecoder().decode(CursorTelemetryData.self, from: Data(contentsOf: url))
+        #expect(viaFoundation.events.count == expected.events.count)
+        #expect(viaFoundation.keystrokes == expected.keystrokes)
+    }
+
+    @Test("Crash recovery tolerates truncated trailing journal lines after SIGKILL / power loss")
+    func crashRecoveryToleratesTruncatedTrailingLine() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-journal-crash-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("crashed.cursor.json")
+        let jURL = CursorTelemetry.journalURL(for: url)
+
+        let telemetry = CursorTelemetry(recordingRect: rect, moveThrottleInterval: 0, fallbackHooks: nil, initialStartTime: 10.0)
+        #expect(telemetry.saveIfChanged(to: url))
+
+        for i in 1...10 {
+            telemetry.addEvent(
+                timestamp: 10.0 + Double(i) * 0.25,
+                globalPoint: CGPoint(x: Double(i * 100), y: Double(i * 50)),
+                type: i % 3 == 0 ? .leftClick : .move
+            )
+        }
+        #expect(telemetry.saveIfChanged(to: url))
+
+        // Simulate SIGKILL / power loss mid-write by appending a partial unterminated JSON line.
+        var journalBytes = try Data(contentsOf: jURL)
+        journalBytes.append(Data(#"["e",99.123,0.45,0.67,"leftCl"#.utf8))
+        try journalBytes.write(to: jURL)
+
+        let recovered = try CursorTelemetry.load(from: url)
+        #expect(recovered.events.count == 10)
+        #expect(abs(recovered.events.last!.timestamp - 2.5) < 1e-9)
+
+        // Also simulate truncation mid-line WITH a trailing garbage newline after corruption.
+        var corrupted = try Data(contentsOf: jURL)
+        corrupted.append(Data("\n{\"broken\":true\n".utf8))
+        try corrupted.write(to: jURL)
+
+        let recovered2 = try CursorTelemetry.load(from: url)
+        #expect(recovered2.events.count == 10)
+
+        // compactJournal(at:) heals the files into a clean canonical .cursor.json and deletes .journal.
+        try CursorTelemetry.compactJournal(at: url)
+        #expect(!FileManager.default.fileExists(atPath: jURL.path))
+        let afterCompact = try CursorTelemetry.load(from: url)
+        #expect(afterCompact.events.count == 10)
+    }
+
+    @Test("save() removes any stale .journal sidecar and retroactive pause rewrites cleanly")
+    func saveRemovesJournalAndRetroactivePauseRewritesBase() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-journal-retro-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("retro.cursor.json")
+        let jURL = CursorTelemetry.journalURL(for: url)
+
+        let telemetry = CursorTelemetry(recordingRect: rect, moveThrottleInterval: 0, fallbackHooks: nil, initialStartTime: 0.0)
+        #expect(telemetry.saveIfChanged(to: url))
+        telemetry.addEvent(timestamp: 1.0, globalPoint: CGPoint(x: 100, y: 100), type: .move)
+        telemetry.addEvent(timestamp: 3.0, globalPoint: CGPoint(x: 200, y: 200), type: .leftClick)
+        #expect(telemetry.saveIfChanged(to: url))
+        #expect(FileManager.default.fileExists(atPath: jURL.path))
+
+        // Retroactive pause at t=2.0 cuts the already-flushed event at t=3.0.
+        telemetry.pause(at: 2.0)
+        #expect(telemetry.saveIfChanged(to: url))
+        #expect(!FileManager.default.fileExists(atPath: jURL.path))
+        let loaded = try CursorTelemetry.load(from: url)
+        #expect(loaded.events.map(\.timestamp) == [1.0])
+
+        // Explicit save() always clears any leftover .journal sidecar.
+        try Data("[\"e\",5,0.5,0.5,\"move\"]\n".utf8).write(to: jURL)
+        try CursorTelemetry.save(loaded, to: url)
+        #expect(!FileManager.default.fileExists(atPath: jURL.path))
+        #expect(try CursorTelemetry.load(from: url).events.map(\.timestamp) == [1.0])
+    }
+
+    @Test("stopAndExportData performs zero disk I/O while stop compacts active journal")
+    func stopAndExportDataIsZeroIO() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-journal-zeroio-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("zeroio.cursor.json")
+        let jURL = CursorTelemetry.journalURL(for: url)
+
+        let telemetry = CursorTelemetry(recordingRect: rect, moveThrottleInterval: 0, fallbackHooks: nil, initialStartTime: 0.0)
+        #expect(telemetry.saveIfChanged(to: url))
+        let baseSnapshot = try Data(contentsOf: url)
+
+        telemetry.addEvent(timestamp: 1.0, globalPoint: CGPoint(x: 100, y: 100), type: .move)
+        #expect(telemetry.saveIfChanged(to: url))
+        #expect(FileManager.default.fileExists(atPath: jURL.path))
+        let journalBefore = try Data(contentsOf: jURL)
+
+        telemetry.addEvent(timestamp: 2.0, globalPoint: CGPoint(x: 200, y: 200), type: .leftClick)
+        let exported = telemetry.stopAndExportData()
+        #expect(exported.events.count == 2)
+        // stopAndExportData() must NOT rewrite base or compact/modify .journal synchronously.
+        #expect(try Data(contentsOf: url) == baseSnapshot)
+        #expect(try Data(contentsOf: jURL) == journalBefore)
+    }
+
+    @Test("Concurrent pause/resume and incremental saves stay consistent with exportData()")
+    func concurrentPauseResumeJournalParity() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-journal-concurrent-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("concurrent.cursor.json")
+
+        let telemetry = CursorTelemetry(recordingRect: rect, moveThrottleInterval: 0, fallbackHooks: nil, initialStartTime: 100.0)
+        telemetry.applyTapHealthUpdate(isHealthy: true)
+        #expect(telemetry.saveIfChanged(to: url))
+
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for cycle in 0..<20 {
+                    let base = 100.0 + Double(cycle) * 10.0
+                    for i in 0..<25 {
+                        telemetry.addEvent(
+                            timestamp: base + Double(i) * 0.1,
+                            globalPoint: CGPoint(x: Double(i * 40), y: Double(cycle * 20)),
+                            type: i % 5 == 0 ? .leftClick : .move
+                        )
+                    }
+                    telemetry.pause(at: base + 3.0)
+                    telemetry.addEvent(timestamp: base + 4.0, globalPoint: CGPoint(x: 50, y: 50), type: .move)
+                    telemetry.resume(at: base + 6.0)
+                    telemetry.addEvent(timestamp: base + 7.0, globalPoint: CGPoint(x: 500, y: 500), type: .rightClick)
+                }
+            }
+            group.addTask {
+                for _ in 0..<40 {
+                    _ = telemetry.saveIfChanged(to: url)
+                    try? await Task.sleep(for: .milliseconds(1))
+                }
+            }
+        }
+
+        _ = telemetry.saveIfChanged(to: url)
+        let recovered = try CursorTelemetry.load(from: url)
+        let expected = telemetry.exportData()
+        #expect(recovered.events.count == expected.events.count)
+        for i in expected.events.indices {
+            #expect(abs(recovered.events[i].timestamp - expected.events[i].timestamp) < 1e-9)
+            #expect(recovered.events[i].type == expected.events[i].type)
+        }
+    }
+
+    @Test("Journal compaction is crash-idempotent if old .journal survives after atomic base rewrite")
+    func crashIdempotentCompactionWithSurvivingJournal() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-journal-idempotent-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("idempotent.cursor.json")
+        let jURL = CursorTelemetry.journalURL(for: url)
+
+        let telemetry = CursorTelemetry(recordingRect: rect, moveThrottleInterval: 0, fallbackHooks: nil, initialStartTime: 10.0)
+        telemetry.applyTapHealthUpdate(isHealthy: true)
+
+        // Base file written with 1 initial event + 1 keystroke.
+        telemetry.addEvent(timestamp: 10.5, globalPoint: CGPoint(x: 100, y: 100), type: .move)
+        telemetry.addKeystroke(timestamp: 10.6, label: "a", isCommand: false)
+        #expect(telemetry.saveIfChanged(to: url))
+
+        // Delta batch 1
+        telemetry.addEvent(timestamp: 11.0, globalPoint: CGPoint(x: 200, y: 200), type: .leftClick)
+        telemetry.addKeystroke(timestamp: 11.1, label: "⌘S", isCommand: true)
+        #expect(telemetry.saveIfChanged(to: url))
+
+        // Delta batch 2
+        telemetry.addEvent(timestamp: 12.0, globalPoint: CGPoint(x: 300, y: 300), type: .mouseUp)
+        telemetry.addKeystroke(timestamp: 12.1, label: "b", isCommand: false)
+        #expect(telemetry.saveIfChanged(to: url))
+
+        let savedJournal = try Data(contentsOf: jURL)
+        let expected = telemetry.exportData()
+        #expect(expected.events.count == 3)
+        #expect(expected.keystrokes?.count == 3)
+
+        // Compact base + journal into canonical base file.
+        try CursorTelemetry.compactJournal(at: url)
+        #expect(!FileManager.default.fileExists(atPath: jURL.path))
+
+        // Simulate crash / removeItem failure right after atomic base write: restore old .journal intact!
+        try savedJournal.write(to: jURL)
+
+        let loadedAfterCrash = try CursorTelemetry.load(from: url)
+        #expect(loadedAfterCrash.events.count == expected.events.count)
+        #expect(loadedAfterCrash.keystrokes == expected.keystrokes)
+        for i in expected.events.indices {
+            #expect(abs(loadedAfterCrash.events[i].timestamp - expected.events[i].timestamp) < 1e-9)
+            #expect(loadedAfterCrash.events[i].type == expected.events[i].type)
+        }
+
+        // Repeating compactJournal again with the surviving journal also remains idempotent.
+        try CursorTelemetry.compactJournal(at: url)
+        #expect(!FileManager.default.fileExists(atPath: jURL.path))
+        let loadedFinal = try CursorTelemetry.load(from: url)
+        #expect(loadedFinal.events.count == expected.events.count)
+        #expect(loadedFinal.keystrokes == expected.keystrokes)
+    }
+
+    @Test("removeTelemetryFiles removes both canonical .cursor.json and .journal sidecar")
+    func removeTelemetryFilesDeletesPair() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-journal-cleanup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("session.cursor.json")
+        let jURL = CursorTelemetry.journalURL(for: url)
+
+        let telemetry = CursorTelemetry(recordingRect: rect, moveThrottleInterval: 0, fallbackHooks: nil, initialStartTime: 0.0)
+        #expect(telemetry.saveIfChanged(to: url))
+        telemetry.addKeystroke(timestamp: 1.0, label: "secret", isCommand: false)
+        #expect(telemetry.saveIfChanged(to: url))
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        #expect(FileManager.default.fileExists(atPath: jURL.path))
+
+        CursorTelemetry.removeTelemetryFiles(at: url)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(!FileManager.default.fileExists(atPath: jURL.path))
+
+        // Calling again when neither file exists is a safe no-op.
+        CursorTelemetry.removeTelemetryFiles(at: url)
+    }
+
+    @Test("ASTRA2-PKG-8: retroactive pause + failed journal unlink never resurrects excluded events")
+    func retroactivePauseFailedUnlinkDoesNotResurrectExcludedEvent() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-journal-gen-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("retro-gen.cursor.json")
+        let jURL = CursorTelemetry.journalURL(for: url)
+
+        let telemetry = CursorTelemetry(recordingRect: rect, moveThrottleInterval: 0, fallbackHooks: nil, initialStartTime: 0.0)
+        // Base snapshot written with 0 events at generation G1.
+        #expect(telemetry.saveIfChanged(to: url))
+
+        // Flush events at t=1.0 and t=3.0 (plus keystroke at t=3.0) to .journal under G1.
+        telemetry.addEvent(timestamp: 1.0, globalPoint: CGPoint(x: 100, y: 100), type: .move)
+        telemetry.addEvent(timestamp: 3.0, globalPoint: CGPoint(x: 200, y: 200), type: .leftClick)
+        telemetry.addKeystroke(timestamp: 3.0, label: "secret", isCommand: false)
+        #expect(telemetry.saveIfChanged(to: url))
+        let staleJournalFromG1 = try Data(contentsOf: jURL)
+        #expect(!staleJournalFromG1.isEmpty)
+
+        // Retroactive pause at t=2.0 excludes t=3.0 event & keystroke; rewriteBase writes G2.
+        telemetry.pause(at: 2.0)
+        #expect(telemetry.saveIfChanged(to: url))
+        #expect(!FileManager.default.fileExists(atPath: jURL.path))
+
+        // Simulate crash / failed unlink leaving the old G1 .journal intact on disk alongside G2 base!
+        try staleJournalFromG1.write(to: jURL)
+
+        let loaded = try CursorTelemetry.load(from: url)
+        #expect(loaded.events.map(\.timestamp) == [1.0])
+        #expect(loaded.keystrokes == nil)
+
+        // Also test alignOrigin dropping earlier events + failed unlink leaving stale journal on disk.
+        let url2 = dir.appendingPathComponent("align-gen.cursor.json")
+        let jURL2 = CursorTelemetry.journalURL(for: url2)
+        let t2 = CursorTelemetry(recordingRect: rect, moveThrottleInterval: 0, fallbackHooks: nil, initialStartTime: 0.0)
+        #expect(t2.saveIfChanged(to: url2))
+        t2.addEvent(timestamp: 1.0, globalPoint: CGPoint(x: 100, y: 100), type: .move)
+        t2.addEvent(timestamp: 5.0, globalPoint: CGPoint(x: 300, y: 300), type: .leftClick)
+        #expect(t2.saveIfChanged(to: url2))
+        let staleAlignJournal = try Data(contentsOf: jURL2)
+
+        t2.alignOrigin(toHostTime: 4.0)
+        #expect(t2.saveIfChanged(to: url2))
+        try staleAlignJournal.write(to: jURL2)
+
+        let loadedAligned = try CursorTelemetry.load(from: url2)
+        #expect(loadedAligned.events.map(\.timestamp) == [1.0])
+        #expect(loadedAligned.events.map(\.type) == [.leftClick])
+    }
+
+    @Test("ASTRA2-PKG-8: replayJournal rejects impossible forward gaps while preserving legacy compatibility")
+    func replayJournalRejectsForwardGapsAndKeepsLegacyCompatibility() throws {
+        let baseWithOneEvent = CursorTelemetryData(
+            recordingAreaWidth: 1920,
+            recordingAreaHeight: 1080,
+            events: [CursorEvent(timestamp: 1.0, x: 0.1, y: 0.1, type: .move)],
+            keystrokes: nil,
+            journalGeneration: nil
+        )
+
+        // 1. Legacy watermark-free journal replays onto legacy base.
+        let legacyNoWatermark = Data("[\"e\",2.0,0.2,0.2,\"leftClick\"]\n[\"k\",2.5,\"a\",false]\n".utf8)
+        let replayedNoWatermark = CursorTelemetryCodec.replayJournal(legacyNoWatermark, onto: baseWithOneEvent)
+        #expect(replayedNoWatermark.events.map(\.timestamp) == [1.0, 2.0])
+        #expect(replayedNoWatermark.keystrokes?.map(\.label) == ["a"])
+
+        // 2. Legacy 2-field watermark journal replays and deduplicates overlapping prefix.
+        let legacyTwoField = Data("[\"w\",0,0]\n[\"e\",1.0,0.1,0.1,\"move\"]\n[\"e\",3.0,0.3,0.3,\"rightClick\"]\n".utf8)
+        let replayedTwoField = CursorTelemetryCodec.replayJournal(legacyTwoField, onto: baseWithOneEvent)
+        #expect(replayedTwoField.events.map(\.timestamp) == [1.0, 3.0])
+
+        // 3. Impossible forward gap (evStart=5 > events.count=1) must be rejected.
+        let forwardGapEvent = Data("[\"w\",5,0]\n[\"e\",9.0,0.9,0.9,\"leftClick\"]\n".utf8)
+        let afterEvGap = CursorTelemetryCodec.replayJournal(forwardGapEvent, onto: baseWithOneEvent)
+        #expect(afterEvGap.events.map(\.timestamp) == [1.0])
+
+        let forwardGapKeystroke = Data("[\"w\",1,2]\n[\"k\",9.0,\"leak\",false]\n".utf8)
+        let afterKsGap = CursorTelemetryCodec.replayJournal(forwardGapKeystroke, onto: baseWithOneEvent)
+        #expect(afterKsGap.keystrokes == nil)
+    }
+
+    @Test("NEON2-PKG-5: restarting CursorTelemetry resets flushed exported counts so new session watermarks start at 0")
+    @MainActor
+    func restartResetsFlushedExportedCounts() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-journal-restart-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url1 = dir.appendingPathComponent("session1.cursor.json")
+        let url2 = dir.appendingPathComponent("session2.cursor.json")
+        let jURL2 = CursorTelemetry.journalURL(for: url2)
+
+        // Use an off-screen recording rect so `start()`'s live cursor sample is outside the rect.
+        let offscreenRect = CGRect(x: -50_000, y: -50_000, width: 100, height: 100)
+        let insidePoint = CGPoint(x: -49_950, y: -49_950)
+        let noOpHooks = CursorTelemetry.FallbackMonitorHooks(install: { (nil, nil) }, remove: { _, _ in })
+        let telemetry = CursorTelemetry(recordingRect: offscreenRect, moveThrottleInterval: 0, fallbackHooks: noOpHooks, initialStartTime: 0.0)
+        telemetry.makeEventTap = { _, _ in nil }
+        telemetry.addEvent(timestamp: 1.0, globalPoint: insidePoint, type: .move)
+        telemetry.addKeystroke(timestamp: 1.0, label: "a", isCommand: false)
+        #expect(telemetry.saveIfChanged(to: url1))
+        telemetry.stop()
+
+        // Starting a fresh session resets flushed exported counts; aligning origin past session 1
+        // ensures base starts with 0 exported events/keystrokes so the delta journal watermark MUST
+        // start at `["w",0,0,...]`.
+        telemetry.start()
+        let futureOrigin = ProcessInfo.processInfo.systemUptime + 1000.0
+        telemetry.alignOrigin(toHostTime: futureOrigin)
+        #expect(telemetry.saveIfChanged(to: url2))
+        telemetry.addEvent(timestamp: futureOrigin + 1.0, globalPoint: insidePoint, type: .leftClick)
+        telemetry.addKeystroke(timestamp: futureOrigin + 1.5, label: "b", isCommand: false)
+        #expect(telemetry.saveIfChanged(to: url2))
+
+        let journalText = try String(contentsOf: jURL2, encoding: .utf8)
+        #expect(journalText.hasPrefix("[\"w\",0,0,"))
+        let loaded2 = try CursorTelemetry.load(from: url2)
+        #expect(loaded2.events.count == 1)
+        #expect(loaded2.events.first?.type == .leftClick)
+        #expect(loaded2.keystrokes?.map(\.label) == ["b"])
+        telemetry.stop()
+    }
+
+    @Test("ASTRA3-4: gen-1 batch followed by gen-2 batch in same journal recovers ONLY gen-2 onto gen-2 base")
+    func mixedGenerationJournalRecoversMatchingBatchOnly() throws {
+        let baseGen2 = CursorTelemetryData(
+            recordingAreaWidth: 1920,
+            recordingAreaHeight: 1080,
+            events: [CursorEvent(timestamp: 1.0, x: 0.1, y: 0.1, type: .move)],
+            keystrokes: nil,
+            journalGeneration: 2
+        )
+        let mixedJournal = Data(
+            """
+            ["w",0,0,1]
+            ["e",1.5,0.2,0.2,"leftClick"]
+            ["k",1.5,"stale-gen1",false]
+            ["w",1,0,2]
+            ["e",2.5,0.4,0.4,"rightClick"]
+            ["k",2.5,"fresh-gen2",false]
+
+            """.utf8
+        )
+        let recovered = CursorTelemetryCodec.replayJournal(mixedJournal, onto: baseGen2)
+        #expect(recovered.events.map(\.timestamp) == [1.0, 2.5])
+        #expect(recovered.events.map(\.type) == [.move, .rightClick])
+        #expect(recovered.keystrokes?.map(\.label) == ["fresh-gen2"])
+        #expect(recovered.journalGeneration == 2)
+    }
+
+    @Test("ASTRA3-5: watermark-free and 2-field watermark stale journals do NOT replay onto generation-stamped base")
+    func unversionedJournalsDoNotReplayOntoGenerationStampedBase() throws {
+        let stampedBase = CursorTelemetryData(
+            recordingAreaWidth: 1920,
+            recordingAreaHeight: 1080,
+            events: [CursorEvent(timestamp: 1.0, x: 0.1, y: 0.1, type: .move)],
+            keystrokes: nil,
+            journalGeneration: 7
+        )
+
+        // 1. Watermark-free stale journal must be ignored completely.
+        let watermarkFree = Data(
+            """
+            ["e",2.0,0.2,0.2,"leftClick"]
+            ["k",2.0,"stale-unversioned",false]
+
+            """.utf8
+        )
+        let afterWatermarkFree = CursorTelemetryCodec.replayJournal(watermarkFree, onto: stampedBase)
+        #expect(afterWatermarkFree.events.map(\.timestamp) == [1.0])
+        #expect(afterWatermarkFree.keystrokes == nil)
+
+        // 2. Legacy 2-field watermark (no generation) must be ignored on a generation-stamped base.
+        let twoFieldWatermark = Data(
+            """
+            ["w",1,0]
+            ["e",3.0,0.3,0.3,"rightClick"]
+            ["k",3.0,"stale-2field",false]
+
+            """.utf8
+        )
+        let afterTwoField = CursorTelemetryCodec.replayJournal(twoFieldWatermark, onto: stampedBase)
+        #expect(afterTwoField.events.map(\.timestamp) == [1.0])
+        #expect(afterTwoField.keystrokes == nil)
+
+        // 3. Unversioned prefix followed by a matching gen-7 batch ignores prefix and recovers gen-7.
+        let unversionedThenGen7 = Data(
+            """
+            ["e",2.0,0.2,0.2,"leftClick"]
+            ["w",1,0]
+            ["e",3.0,0.3,0.3,"leftClick"]
+            ["w",1,0,7]
+            ["e",4.0,0.4,0.4,"rightClick"]
+            ["k",4.0,"valid-gen7",true]
+
+            """.utf8
+        )
+        let afterMixed = CursorTelemetryCodec.replayJournal(unversionedThenGen7, onto: stampedBase)
+        #expect(afterMixed.events.map(\.timestamp) == [1.0, 4.0])
+        #expect(afterMixed.keystrokes?.map(\.label) == ["valid-gen7"])
     }
 }

@@ -40,6 +40,29 @@ public final class ClickHighlightWindow: NSPanel {
         self.contentView = contentView
     }
 
+    private static let clickDiameter: CGFloat = 40
+    private static let circlePath = CGPath(
+        ellipseIn: CGRect(x: 0, y: 0, width: clickDiameter, height: clickDiameter),
+        transform: nil
+    )
+    private static let pulseAnimation: CAAnimationGroup = {
+        let scaleAnim = CABasicAnimation(keyPath: "transform.scale")
+        scaleAnim.fromValue = 1.0
+        scaleAnim.toValue = 2.0
+
+        let opacityAnim = CABasicAnimation(keyPath: "opacity")
+        opacityAnim.fromValue = 1.0
+        opacityAnim.toValue = 0.0
+
+        let group = CAAnimationGroup()
+        group.animations = [scaleAnim, opacityAnim]
+        group.duration = 0.3
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        group.isRemovedOnCompletion = false
+        group.fillMode = .forwards
+        return group
+    }()
+
     /// Show a click highlight at the given point.
     /// `point` is in global CG screen coordinates (top-left origin of primary display).
     public func showClick(at point: CGPoint) {
@@ -53,7 +76,7 @@ public final class ClickHighlightWindow: NSPanel {
         let localX = point.x - displayBounds.origin.x
         let localY = displayBounds.size.height - (point.y - displayBounds.origin.y)
 
-        let diameter: CGFloat = 40
+        let diameter = Self.clickDiameter
         let circleRect = CGRect(
             x: localX - diameter / 2,
             y: localY - diameter / 2,
@@ -62,34 +85,17 @@ public final class ClickHighlightWindow: NSPanel {
         )
 
         let circle = CAShapeLayer()
-        circle.path = CGPath(ellipseIn: CGRect(origin: .zero, size: circleRect.size), transform: nil)
+        circle.path = Self.circlePath
         circle.fillColor = NSColor.systemBlue.withAlphaComponent(0.35).cgColor
         circle.frame = circleRect
 
         layer.addSublayer(circle)
 
-        // Scale animation: 1.0 → 2.0
-        let scaleAnim = CABasicAnimation(keyPath: "transform.scale")
-        scaleAnim.fromValue = 1.0
-        scaleAnim.toValue = 2.0
-
-        // Opacity animation: 1.0 → 0.0
-        let opacityAnim = CABasicAnimation(keyPath: "opacity")
-        opacityAnim.fromValue = 1.0
-        opacityAnim.toValue = 0.0
-
-        let group = CAAnimationGroup()
-        group.animations = [scaleAnim, opacityAnim]
-        group.duration = 0.3
-        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        group.isRemovedOnCompletion = false
-        group.fillMode = .forwards
-
         CATransaction.begin()
         CATransaction.setCompletionBlock {
             circle.removeFromSuperlayer()
         }
-        circle.add(group, forKey: "clickPulse")
+        circle.add(Self.pulseAnimation, forKey: "clickPulse")
         CATransaction.commit()
     }
 

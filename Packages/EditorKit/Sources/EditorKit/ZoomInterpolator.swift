@@ -228,34 +228,101 @@ public struct ZoomInterpolator: Sendable {
     /// Where segments overlap, the later-starting one wins: earlier segments are
     /// cut into the parts before and after it. The result is sorted and disjoint.
     static func resolvingOverlaps(_ segments: [ZoomSegment]) -> [ZoomSegment] {
-        let sorted = segments.sorted { $0.startTime < $1.startTime }
+        guard segments.count > 1 else { return segments }
+
+        var isSorted = true
+        for i in 1..<segments.count where segments[i].startTime < segments[i - 1].startTime {
+            isSorted = false
+            break
+        }
+        let sorted = isSorted ? segments : segments.sorted { $0.startTime < $1.startTime }
+
         var resolved: [ZoomSegment] = []
         resolved.reserveCapacity(sorted.count)
-        var nextResolved: [ZoomSegment] = []
-        nextResolved.reserveCapacity(sorted.count)
 
         for segment in sorted {
-            nextResolved.removeAll(keepingCapacity: true)
-            for earlier in resolved {
-                if earlier.endTime <= segment.startTime || segment.endTime <= earlier.startTime {
-                    nextResolved.append(earlier)
-                    continue
+            // O(1) fast path: disjoint tail append (most common case).
+            if resolved.isEmpty || resolved[resolved.count - 1].endTime <= segment.startTime {
+                resolved.append(segment)
+                continue
+            }
+
+            // Degenerate inverted segment fallback preserves exact legacy behavior.
+            if segment.endTime < segment.startTime {
+                var nextResolved: [ZoomSegment] = []
+                nextResolved.reserveCapacity(resolved.count + 2)
+                for earlier in resolved {
+                    if earlier.endTime <= segment.startTime || segment.endTime <= earlier.startTime {
+                        nextResolved.append(earlier)
+                        continue
+                    }
+                    if earlier.startTime < segment.startTime {
+                        var before = earlier
+                        before.endTime = segment.startTime
+                        nextResolved.append(before)
+                    }
+                    if segment.endTime < earlier.endTime {
+                        var after = earlier
+                        after.startTime = segment.endTime
+                        nextResolved.append(after)
+                    }
                 }
-                if earlier.startTime < segment.startTime {
-                    var before = earlier
-                    before.endTime = segment.startTime
-                    nextResolved.append(before)
-                }
-                if segment.endTime < earlier.endTime {
-                    var after = earlier
-                    after.startTime = segment.endTime
-                    nextResolved.append(after)
+                nextResolved.append(segment)
+                nextResolved.sort { $0.startTime < $1.startTime }
+                resolved = nextResolved
+                continue
+            }
+
+            // `resolved` is sorted and disjoint (both `startTime` and `endTime` are non-decreasing).
+            // Binary search for the first segment with `endTime > segment.startTime`.
+            var lo = 0
+            var hi = resolved.count
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                if resolved[mid].endTime <= segment.startTime {
+                    lo = mid + 1
+                } else {
+                    hi = mid
                 }
             }
-            nextResolved.append(segment)
-            swap(&resolved, &nextResolved)
+            let firstOverlap = lo
+
+            // Binary search for the first segment at or after `firstOverlap` with `startTime >= segment.endTime`.
+            var lo2 = firstOverlap
+            var hi2 = resolved.count
+            while lo2 < hi2 {
+                let mid = lo2 + (hi2 - lo2) / 2
+                if resolved[mid].startTime < segment.endTime {
+                    lo2 = mid + 1
+                } else {
+                    hi2 = mid
+                }
+            }
+            let firstAfter = lo2
+
+            var replacement: [ZoomSegment] = []
+            replacement.reserveCapacity(3)
+
+            if firstOverlap < firstAfter {
+                let firstSeg = resolved[firstOverlap]
+                if firstSeg.startTime < segment.startTime {
+                    var before = firstSeg
+                    before.endTime = segment.startTime
+                    replacement.append(before)
+                }
+                replacement.append(segment)
+                let lastSeg = resolved[firstAfter - 1]
+                if segment.endTime < lastSeg.endTime {
+                    var after = lastSeg
+                    after.startTime = segment.endTime
+                    replacement.append(after)
+                }
+                resolved.replaceSubrange(firstOverlap..<firstAfter, with: replacement)
+            } else {
+                resolved.insert(segment, at: firstOverlap)
+            }
         }
-        return resolved.sorted { $0.startTime < $1.startTime }
+        return resolved
     }
 
     /// Whether the segment after `index` starts right when (or just after) the one at `index` ends.
@@ -341,7 +408,11 @@ enum EditorEasing {
     /// Slow start and slow finish.
     static func easeInOutCubic(_ t: Double) -> Double {
         let t = min(max(t, 0), 1)
-        return t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
+        if t < 0.5 {
+            return 4 * t * t * t
+        }
+        let u = -2 * t + 2
+        return 1 - (u * u * u) * 0.5
     }
 
     /// Immediate responsive start with smooth deceleration into the target.

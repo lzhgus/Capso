@@ -7,17 +7,18 @@ struct RecordingEditorView: View {
     var onEditedChanged: (Bool) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var animate: Bool { !coordinator.project.ownsSourceFile || !reduceMotion }
+    private var animate: Bool { !coordinator.ownsSourceFile || !reduceMotion }
 
     var body: some View {
+        let canvas = coordinator.canvasSlice
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 ZStack(alignment: .top) {
                     EditorPreviewView(coordinator: coordinator)
                         .padding(16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .animation(animate ? .easeInOut(duration: 0.2) : nil, value: coordinator.project.backgroundStyle.enabled)
-                        .animation(animate ? .easeInOut(duration: 0.15) : nil, value: coordinator.project.backgroundStyle.shadowEnabled)
+                        .animation(animate ? .easeInOut(duration: 0.2) : nil, value: canvas.backgroundEnabled)
+                        .animation(animate ? .easeInOut(duration: 0.15) : nil, value: canvas.backgroundShadowEnabled)
 
                     if let banner = coordinator.lastExportBanner, !coordinator.isExporting {
                         exportCompletionBanner(banner)
@@ -58,7 +59,7 @@ struct RecordingEditorView: View {
             await coordinator.translationBridge.handleTranslationTask(session: session)
         }
         .onChange(of: coordinator.hasUnsavedRecording, initial: true) { _, edited in
-            if coordinator.project.ownsSourceFile { onEditedChanged(edited) }
+            if coordinator.ownsSourceFile { onEditedChanged(edited) }
         }
         .onAppear {
             coordinator.translationBridge.markAttached(true)
@@ -130,7 +131,7 @@ struct RecordingEditorView: View {
                 Text(coordinator.exportMessage)
                     .font(.system(size: 13, weight: .medium))
 
-                if !coordinator.project.ownsSourceFile {
+                if !coordinator.ownsSourceFile {
                     Text("The editor will stay open so you can export additional formats.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)

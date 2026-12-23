@@ -180,6 +180,110 @@ struct MotionKitTests {
         }
     }
 
+    @Test("validator pre-filters preserve exact ICU regex parity including Unicode case-folding and vertical-tab URLs")
+    func validatorPreFiltersPreserveExactParity() throws {
+        let cases: [(name: String, html: String)] = [
+            (
+                "Unicode long-s (U+017F) attribute name folding to src",
+                "<img \u{017F}rc=\"https://evil.com/long-s.png\">"
+            ),
+            (
+                "Unicode long-s (U+017F) script tag folding to script",
+                "<\u{017F}cript>fetch(\"https://evil.com/long-s\")</\u{017F}cript>"
+            ),
+            (
+                "Unicode long-s (U+017F) style tag folding to style",
+                "<\u{017F}tyle>body{background:url(https://evil.com/long-s.png)}</\u{017F}tyle>"
+            ),
+            (
+                "Unicode ligature U+FB06 opening style tag folding to st",
+                "<\u{FB06}yle>body{background:url(https://evil.com/lig-open.png)}</style>"
+            ),
+            (
+                "Unicode ligature U+FB06 closing style tag folding to st",
+                "<style>body{background:url(https://evil.com/lig-close.png)}</\u{FB06}yle>"
+            ),
+            (
+                "Unicode ligature U+FB05 opening style tag with @import",
+                "<\u{FB05}yle>@import \"https://evil.com/lig-import.css\";</style>"
+            ),
+            (
+                "Unicode ligature U+FB06 inline style attribute",
+                "<div \u{FB06}yle=\"background:url(https://evil.com/lig-inline.png)\"></div>"
+            ),
+            (
+                "Unicode ligature U+FB05 inline style attribute",
+                "<div \u{FB05}yle=\"background:url(//evil.com/lig-inline2.png)\"></div>"
+            ),
+            (
+                "Vertical tab U+000B before external URL in src attribute",
+                "<img src=\"\u{000B}https://evil.com/vtab.png\">"
+            ),
+            (
+                "Meta refresh external HTTPS redirect",
+                #"<meta http-equiv="refresh" content="0; url= https://evil.com/redirect">"#
+            ),
+            (
+                "Meta refresh external protocol-relative redirect",
+                #"<meta http-equiv="refresh" content="0, //evil.com/redirect">"#
+            ),
+            (
+                "CSS inline style url() and style block @import",
+                #"<div style="background:url(https://evil.com/a.png)"></div><style>@import "https://evil.com/b.css";</style>"#
+            ),
+            (
+                "Unescaped quote inside CSS property before url()",
+                #"<style>p{--label:\";background:url(https://evil.com/a.png)}</style>"#
+            ),
+            (
+                "SVG nested title with external img",
+                #"<svg><title><img src="https://evil.com/a.png"></title></svg>"#
+            ),
+        ]
+
+        for testCase in cases {
+            let found = HTMLMotionValidator.violations(in: testCase.html)
+            #expect(!found.isEmpty, "Expected violation for \(testCase.name)")
+            #expect(throws: HTMLMotionValidationError.self) {
+                try HTMLMotionValidator.validate(html: testCase.html)
+            }
+        }
+
+        // Benign meta refresh & custom-element cases match main baseline exactly (C9-2, C10-1, C11-1, C12-1).
+        let benignMetaRefreshCases = [
+            #"<meta http-equiv="refresh" content="60" data-token="//8A">"#,
+            #"<meta http-equiv="refresh" content="60" data-note="content=//8A">"#,
+            #"<meta http-equiv="refresh" content="0;url=#slide=//8A">"#,
+            #"<meta http-equiv="refresh" content="0;url=/local?next=//evil.com">"#,
+            #"<meta name="description" data-http-equiv="refresh" content="0;url=//example.org">"#,
+            #"<meta name="description" data-note="http-equiv=refresh" content="0;url=//example.org">"#,
+            #"<meta-card http-equiv="refresh" content="0;url=//example.org"></meta-card>"#,
+        ]
+        for benignMetaRefresh in benignMetaRefreshCases {
+            #expect(HTMLMotionValidator.violations(in: benignMetaRefresh).isEmpty, "Unexpected violation for \(benignMetaRefresh)")
+            try HTMLMotionValidator.validate(html: benignMetaRefresh)
+        }
+
+        // Benign HTML with JSON params, SVG xmlns, comments, and Unicode text remains allowed.
+        let benignHTML = """
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <!-- <img src="https://evil.com/commented.png"> -->
+          <script type="application/json" id="capso-params">
+            [{"key":"label","label":"Label","kind":"text","defaultValue":"https://docs.example.com"}]
+          </script>
+        </head>
+        <body>
+          <svg xmlns="http://www.w3.org/2000/svg"><text>こんにちは</text></svg>
+          <script>window.capsoOnSeek = function(t, d) { if (t > 0) document.body.dataset.t = String(t); };</script>
+        </body>
+        </html>
+        """
+        #expect(HTMLMotionValidator.violations(in: benignHTML).isEmpty)
+        try HTMLMotionValidator.validate(html: benignHTML)
+    }
+
     @Test("validator accepts clean offline templates with inline SVG and data URIs")
     func validatorAcceptsOfflineTemplates() throws {
         let cleanHTML = """
@@ -1003,6 +1107,619 @@ struct MotionKitTests {
         #expect(await rasterizer.pendingSlotWaiterCountForTesting() == 0)
 
         await rasterizer.shutdown()
+    }
+
+    // MARK: - Phase 3: Synchronous Lock-Guarded cachedFrame + Batch Frame-Strip Pre-Render
+
+    @Test("cachedFrame returns nil on miss, hits synchronously off-MainActor, respects scale/params/shutdown")
+    func synchronousCachedFrameFastPath() async throws {
+        let rasterizer = HTMLMotionRasterizer(maxCacheEntries: 32, quantizationFPS: 60.0, maxPoolSize: 1)
+        let canvasSize = CGSize(width: 400, height: 225)
+        let payload = HTMLOverlayPayload(
+            templateID: BuiltInMotionTemplates.titleCardID,
+            parameters: [
+                "title": .string("Sync Hit"),
+                "subtitle": .string("Zero MainActor Hop"),
+                "alignment": .string("center"),
+            ],
+            rect: .fullFrame
+        )
+
+        // 1. Cache miss returns nil synchronously without creating a slot or counting a raster miss.
+        #expect(rasterizer.cachedFrame(payload: payload, localTime: 1.0, duration: 3.5, canvasSize: canvasSize) == nil)
+        let statsAfterMissProbe = await rasterizer.stats()
+        #expect(statsAfterMissProbe.cacheHits == 0)
+        #expect(statsAfterMissProbe.cacheMisses == 0)
+        #expect(statsAfterMissProbe.snapshotCount == 0)
+        #expect(await rasterizer.activeSlotCountForTesting() == 0)
+
+        // 2. Render at 1.0x and 0.5x outputScale.
+        let fullFrame = try await rasterizer.renderFrame(
+            payload: payload,
+            localTime: 1.0,
+            duration: 3.5,
+            canvasSize: canvasSize,
+            outputScale: 1.0
+        )
+        let halfFrame = try await rasterizer.renderFrame(
+            payload: payload,
+            localTime: 1.0,
+            duration: 3.5,
+            canvasSize: canvasSize,
+            outputScale: 0.5
+        )
+        #expect(fullFrame.extent.width == 400)
+        #expect(halfFrame.extent.width == 200)
+
+        // 3. Probe synchronously from a detached background thread (proving zero MainActor requirement).
+        let detachedWidths: (CGFloat?, CGFloat?, CGFloat?, CGFloat?) = await Task.detached {
+            let hitFull = rasterizer.cachedFrame(
+                payload: payload,
+                localTime: 1.001, // same 1/60s bucket as 1.0
+                duration: 3.5,
+                canvasSize: canvasSize,
+                outputScale: 1.0
+            )
+            let hitHalf = rasterizer.cachedFrame(
+                payload: payload,
+                localTime: 1.0,
+                duration: 3.5,
+                canvasSize: canvasSize,
+                outputScale: 0.5
+            )
+            let missQuarter = rasterizer.cachedFrame(
+                payload: payload,
+                localTime: 1.0,
+                duration: 3.5,
+                canvasSize: canvasSize,
+                outputScale: 0.25
+            )
+            var alteredPayload = payload
+            alteredPayload.parameters["title"] = .string("Different Title")
+            let missParams = rasterizer.cachedFrame(
+                payload: alteredPayload,
+                localTime: 1.0,
+                duration: 3.5,
+                canvasSize: canvasSize,
+                outputScale: 1.0
+            )
+            return (
+                hitFull?.extent.width,
+                hitHalf?.extent.width,
+                missQuarter?.extent.width,
+                missParams?.extent.width
+            )
+        }.value
+
+        #expect(detachedWidths.0 == 400)
+        #expect(detachedWidths.1 == 200)
+        #expect(detachedWidths.2 == nil)
+        #expect(detachedWidths.3 == nil)
+
+        // 4. Verify hit stats increased with zero extra snapshots.
+        let statsAfterSyncHits = await rasterizer.stats()
+        #expect(statsAfterSyncHits.cacheHits == 2)
+        #expect(statsAfterSyncHits.snapshotCount == 2)
+
+        // 5. Memory pressure invalidates cachedFrame immediately.
+        await rasterizer.simulateMemoryPressureForTesting()
+        #expect(rasterizer.cachedFrame(payload: payload, localTime: 1.0, duration: 3.5, canvasSize: canvasSize) == nil)
+
+        // 6. Re-warm with custom HTML, confirm hit, then confirm shutdown invalidates cachedFrame immediately.
+        let customHTML = """
+        <!DOCTYPE html>
+        <html>
+        <head><style>html,body{margin:0;background:transparent;}</style></head>
+        <body><div style="width:100px;height:50px;background:#1188cc;">custom</div></body>
+        </html>
+        """
+        let customPayload = HTMLOverlayPayload(
+            templateID: "custom-sync-test",
+            customHTMLContent: customHTML,
+            rect: .fullFrame
+        )
+        _ = try await rasterizer.renderFrame(payload: customPayload, localTime: 0.5, duration: 2.0, canvasSize: canvasSize)
+        #expect(rasterizer.cachedFrame(payload: customPayload, localTime: 0.5, duration: 2.0, canvasSize: canvasSize) != nil)
+
+        await rasterizer.shutdown()
+        #expect(rasterizer.cachedFrame(payload: customPayload, localTime: 0.5, duration: 2.0, canvasSize: canvasSize) == nil)
+    }
+
+    @Test("batch renderFrames and prewarmFrames match single-frame pixels, skip cached, and deduplicate buckets")
+    func batchRenderFramesAndPrewarmParity() async throws {
+        let batchRasterizer = HTMLMotionRasterizer(maxCacheEntries: 64, quantizationFPS: 60.0, maxPoolSize: 1)
+        let singleRasterizer = HTMLMotionRasterizer(maxCacheEntries: 64, quantizationFPS: 60.0, maxPoolSize: 1)
+        let canvasSize = CGSize(width: 320, height: 180)
+        let payload = HTMLOverlayPayload(
+            templateID: BuiltInMotionTemplates.titleCardID,
+            parameters: [
+                "title": .string("Batch Strip"),
+                "subtitle": .string("Deterministic"),
+                "alignment": .string("center"),
+            ],
+            rect: .fullFrame
+        )
+
+        // Empty strip returns [] without allocating any WebView slot.
+        let empty = try await batchRasterizer.renderFrames(
+            payload: payload,
+            localTimes: [],
+            duration: 3.5,
+            canvasSize: canvasSize
+        )
+        #expect(empty.isEmpty)
+        #expect(await batchRasterizer.activeSlotCountForTesting() == 0)
+
+        // Prewarm 3 frames first (0.0, 0.5, 1.0).
+        try await batchRasterizer.prewarmFrames(
+            payload: payload,
+            localTimes: [0.0, 0.5, 1.0],
+            duration: 3.5,
+            canvasSize: canvasSize
+        )
+        let statsAfterPrewarm = await batchRasterizer.stats()
+        #expect(statsAfterPrewarm.snapshotCount == 3)
+        #expect(statsAfterPrewarm.cachedFrameCount == 3)
+        #expect(await batchRasterizer.activeSlotCountForTesting() == 1)
+
+        // Every prewarmed frame must now hit synchronously via cachedFrame.
+        for t in [0.0, 0.5, 1.0] {
+            let cached = batchRasterizer.cachedFrame(
+                payload: payload,
+                localTime: t,
+                duration: 3.5,
+                canvasSize: canvasSize
+            )
+            #expect(cached != nil, "Prewarmed frame at t=\(t) must hit cachedFrame synchronously")
+        }
+
+        // Now request a partially-cached strip with a duplicate quantization bucket:
+        // 0.0 (cached), 0.5 (cached), 1.001 (same bucket as 1.0 -> cached), 1.5 (new), 1.501 (same bucket as 1.5 -> deduped), 2.0 (new).
+        let stripTimes: [TimeInterval] = [0.0, 0.5, 1.001, 1.5, 1.501, 2.0]
+        let stripFrames = try await batchRasterizer.renderFrames(
+            payload: payload,
+            localTimes: stripTimes,
+            duration: 3.5,
+            canvasSize: canvasSize
+        )
+        #expect(stripFrames.count == stripTimes.count)
+
+        let statsAfterStrip = await batchRasterizer.stats()
+        // Only 2 new unique buckets (1.5 and 2.0) should have been snapshotted (3 + 2 = 5).
+        #expect(statsAfterStrip.snapshotCount == 5)
+        #expect(statsAfterStrip.cachedFrameCount == 5)
+
+        // Pixel-for-pixel parity against independent single-frame renderFrame calls.
+        for (idx, t) in [0.0, 1.5, 2.0].enumerated() {
+            let batchIndex = idx == 0 ? 0 : (idx == 1 ? 3 : 5)
+            let reference = try await singleRasterizer.renderFrame(
+                payload: payload,
+                localTime: t,
+                duration: 3.5,
+                canvasSize: canvasSize
+            )
+            let batchBytes = try renderToRGBABytes(stripFrames[batchIndex], width: 320, height: 180)
+            let refBytes = try renderToRGBABytes(reference, width: 320, height: 180)
+            let diff = meanAbsolutePixelDifference(batchBytes, refBytes)
+            #expect(diff < 0.01, "Batch frame at t=\(t) must match single-frame output, got diff=\(diff)")
+        }
+
+        // Fully-cached strip must return all frames with 0 new snapshots.
+        let fullyCached = try await batchRasterizer.renderFrames(
+            payload: payload,
+            localTimes: stripTimes,
+            duration: 3.5,
+            canvasSize: canvasSize
+        )
+        #expect(fullyCached.count == stripTimes.count)
+        let statsAfterFullHit = await batchRasterizer.stats()
+        #expect(statsAfterFullHit.snapshotCount == 5)
+
+        await batchRasterizer.shutdown()
+        await singleRasterizer.shutdown()
+
+        await #expect(throws: HTMLMotionRasterizerError.rasterizerShutDown) {
+            _ = try await batchRasterizer.renderFrames(
+                payload: payload,
+                localTimes: [0.0, 0.5],
+                duration: 3.5,
+                canvasSize: canvasSize
+            )
+        }
+        await #expect(throws: HTMLMotionRasterizerError.rasterizerShutDown) {
+            try await batchRasterizer.prewarmFrames(
+                payload: payload,
+                localTimes: [0.0, 0.5],
+                duration: 3.5,
+                canvasSize: canvasSize
+            )
+        }
+    }
+
+    private final class OneShotSignal: @unchecked Sendable {
+        private let state = OSAllocatedUnfairLock<(fired: Bool, continuation: CheckedContinuation<Void, Never>?)>(
+            initialState: (false, nil)
+        )
+
+        func signal() {
+            let cont = state.withLock { s -> CheckedContinuation<Void, Never>? in
+                guard !s.fired else { return nil }
+                s.fired = true
+                let c = s.continuation
+                s.continuation = nil
+                return c
+            }
+            cont?.resume()
+        }
+
+        func wait() async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let alreadyFired = state.withLock { s -> Bool in
+                    if s.fired { return true }
+                    s.continuation = continuation
+                    return false
+                }
+                if alreadyFired {
+                    continuation.resume()
+                }
+            }
+        }
+    }
+
+    @Test("batch renderFrames supports mid-strip cancellation cleanly and releases pooled slot")
+    func batchRenderFramesSupportsCancellation() async throws {
+        let firstFrameOrExit = OneShotSignal()
+        let rasterizer = HTMLMotionRasterizer(
+            maxCacheEntries: 32,
+            quantizationFPS: 60.0,
+            maxPoolSize: 1,
+            onStripFrameCaptured: { completedCount in
+                guard completedCount == 1 else { return }
+                firstFrameOrExit.signal()
+            }
+        )
+        let slowHTML = """
+        <!DOCTYPE html>
+        <html>
+        <head><style>html,body{margin:0;background:transparent;}</style></head>
+        <body>
+          <div style="width:100px;height:50px;background:#338844;">strip</div>
+          <script>
+            window.capso = {
+              applyParams: function() {},
+              seek: function() {},
+              settle: function() { return new Promise(function(resolve) { setTimeout(function() { resolve(true); }, 60); }); }
+            };
+          </script>
+        </body>
+        </html>
+        """
+        let payload = HTMLOverlayPayload(
+            templateID: "slow-batch-cancel",
+            customHTMLContent: slowHTML,
+            rect: .fullFrame
+        )
+        let canvasSize = CGSize(width: 160, height: 90)
+        let times = (0..<20).map { Double($0) * 0.2 }
+
+        let batchTask = Task {
+            defer { firstFrameOrExit.signal() }
+            return try await rasterizer.renderFrames(
+                payload: payload,
+                localTimes: times,
+                duration: 5.0,
+                canvasSize: canvasSize
+            )
+        }
+
+        await firstFrameOrExit.wait()
+        batchTask.cancel()
+
+        await #expect(throws: CancellationError.self) {
+            _ = try await batchTask.value
+        }
+
+        let statsAfterCancel = await rasterizer.stats()
+        #expect(
+            statsAfterCancel.snapshotCount >= 1 && statsAfterCancel.snapshotCount < times.count,
+            "Cancelled batch must capture at least 1 frame and stop before all \(times.count) frames, got \(statsAfterCancel.snapshotCount)"
+        )
+        #expect(await rasterizer.pendingSlotWaiterCountForTesting() == 0)
+
+        // Rasterizer remains healthy and slot is released for subsequent renders.
+        let followUp = try await rasterizer.renderFrame(
+            payload: payload,
+            localTime: 3.8,
+            duration: 5.0,
+            canvasSize: canvasSize
+        )
+        #expect(Int(followUp.extent.width) == 160)
+
+        await rasterizer.shutdown()
+    }
+
+    @Test("batch renderFrames pre-first-frame failure wakes continuation promptly and surfaces error")
+    func batchRenderFramesPreFirstFrameFailureSurfacesErrorPromptly() async throws {
+        let firstFrameOrExit = OneShotSignal()
+        let capturedCount = OSAllocatedUnfairLock(initialState: 0)
+        let rasterizer = HTMLMotionRasterizer(
+            maxCacheEntries: 32,
+            quantizationFPS: 60.0,
+            maxPoolSize: 1,
+            onStripFrameCaptured: { completedCount in
+                capturedCount.withLock { $0 = completedCount }
+                if completedCount == 1 {
+                    firstFrameOrExit.signal()
+                }
+            }
+        )
+        let failingHTML = """
+        <!DOCTYPE html>
+        <html>
+        <head><style>html,body{margin:0;background:transparent;}</style></head>
+        <body>
+          <script>
+            window.capso = {
+              applyParams: function() { throw new Error('pre-first-frame applyParams failure'); },
+              seek: function() {}
+            };
+          </script>
+        </body>
+        </html>
+        """
+        let payload = HTMLOverlayPayload(
+            templateID: "failing-before-first-frame",
+            customHTMLContent: failingHTML,
+            rect: .fullFrame
+        )
+        let canvasSize = CGSize(width: 160, height: 90)
+        let times = [0.0, 0.5, 1.0]
+
+        let batchTask = Task {
+            defer { firstFrameOrExit.signal() }
+            return try await rasterizer.renderFrames(
+                payload: payload,
+                localTimes: times,
+                duration: 2.0,
+                canvasSize: canvasSize
+            )
+        }
+
+        // Must wake immediately when batchTask fails before capturing any frame (never hang).
+        await firstFrameOrExit.wait()
+
+        await #expect(throws: HTMLMotionRasterizerError.self) {
+            _ = try await batchTask.value
+        }
+        #expect(capturedCount.withLock { $0 } == 0)
+        #expect(await rasterizer.pendingSlotWaiterCountForTesting() == 0)
+
+        await rasterizer.shutdown()
+    }
+
+    @Test("failed seek after applyParams invalidates slot appliedParamsHash so prior params re-apply cleanly")
+    func failedSeekInvalidatesAppliedParamsHash() async throws {
+        let rasterizer = HTMLMotionRasterizer(maxCacheEntries: 32, quantizationFPS: 60.0, maxPoolSize: 1)
+        let html = """
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <script id="capso-params" type="application/json">
+            [{ "key": "color", "label": "Color", "kind": "text", "defaultValue": "red" }]
+          </script>
+          <style>html,body{margin:0;width:100%;height:100%;background:transparent;}#box{width:100%;height:100%;}</style>
+        </head>
+        <body>
+          <div id="box"></div>
+          <script>
+            var currentColor = 'red';
+            window.capsoOnParams = function(params) {
+              currentColor = params.color || 'red';
+              document.getElementById('box').style.backgroundColor = (currentColor === 'blue') ? 'rgb(0,0,255)' : 'rgb(255,0,0)';
+            };
+            window.capsoOnSeek = function(t, d) {
+              if (currentColor === 'blue' && Math.abs(t - 0.5) < 0.02) {
+                throw new Error('simulated seek failure after DOM mutation');
+              }
+            };
+          </script>
+        </body>
+        </html>
+        """
+        let canvasSize = CGSize(width: 64, height: 64)
+        let redPayload = HTMLOverlayPayload(
+            templateID: "param-invalidation-test",
+            customHTMLContent: html,
+            parameters: ["color": .string("red")],
+            rect: .fullFrame
+        )
+        let bluePayload = HTMLOverlayPayload(
+            templateID: "param-invalidation-test",
+            customHTMLContent: html,
+            parameters: ["color": .string("blue")],
+            rect: .fullFrame
+        )
+
+        // 1. Render red at t = 0.0 -> slot caches appliedParamsHash = hash(red)
+        let redFrame0 = try await rasterizer.renderFrame(
+            payload: redPayload,
+            localTime: 0.0,
+            duration: 2.0,
+            canvasSize: canvasSize
+        )
+        let rgba0 = try renderToRGBABytes(redFrame0, width: 64, height: 64)
+        let centerIdx = (32 * 64 + 32) * 4
+        #expect(rgba0[centerIdx] > 200 && rgba0[centerIdx + 2] < 50, "Expected red pixel on initial render")
+
+        // 2. Render blue at t = 0.5 -> applyParams mutates DOM to blue, then seek throws
+        await #expect(throws: HTMLMotionRasterizerError.self) {
+            _ = try await rasterizer.renderFrame(
+                payload: bluePayload,
+                localTime: 0.5,
+                duration: 2.0,
+                canvasSize: canvasSize
+            )
+        }
+
+        // 3. Render red again at an uncached timestamp t = 1.0 on the same pooled slot.
+        // Slot must NOT assume appliedParamsHash is still red; it must re-apply red over the mutated blue DOM.
+        let redFrame1 = try await rasterizer.renderFrame(
+            payload: redPayload,
+            localTime: 1.0,
+            duration: 2.0,
+            canvasSize: canvasSize
+        )
+        let rgba1 = try renderToRGBABytes(redFrame1, width: 64, height: 64)
+        let recoveredRed = rgba1[centerIdx]
+        let recoveredBlue = rgba1[centerIdx + 2]
+        #expect(
+            recoveredRed > 200 && recoveredBlue < 50,
+            "Expected red pixel after recovering from failed blue seek, got R=\(recoveredRed) B=\(recoveredBlue)"
+        )
+
+        await rasterizer.shutdown()
+    }
+
+    @Test("prewarmFrames streams into cacheStore and enforces maxCacheBytes budget on every frame")
+    func prewarmFramesEnforcesMaxCacheBytesAtEveryStep() async throws {
+        let canvasSize = CGSize(width: 160, height: 90)
+        // Each 160x90 RGBA8/BGRA8 frame is 160 * 90 * 4 = 57,600 bytes.
+        // Allow at most 3 frames in cache while prewarming 10 unique frames.
+        let frameBytes = 160 * 90 * 4
+        let maxCacheBytes = frameBytes * 3
+        let stepObservations = OSAllocatedUnfairLock<[(step: Int, snapshots: Int, cachedFrames: Int, cachedBytes: Int)]>(
+            initialState: []
+        )
+        let rasterizerRef = OSAllocatedUnfairLock<HTMLMotionRasterizer?>(initialState: nil)
+
+        let rasterizer = HTMLMotionRasterizer(
+            maxCacheEntries: 64,
+            maxCacheBytes: maxCacheBytes,
+            quantizationFPS: 60.0,
+            maxPoolSize: 1,
+            onStripFrameCaptured: { completedCount in
+                guard let r = rasterizerRef.withLock({ $0 }) else { return }
+                let snap = r.statsSnapshotForTesting()
+                stepObservations.withLock {
+                    $0.append((completedCount, snap.snapshotCount, snap.cachedFrameCount, snap.cachedBytes))
+                }
+            }
+        )
+        rasterizerRef.withLock { $0 = rasterizer }
+
+        let payload = HTMLOverlayPayload(
+            templateID: BuiltInMotionTemplates.titleCardID,
+            parameters: ["title": .string("Byte Cap Prewarm")],
+            rect: .fullFrame
+        )
+        let times = (0..<10).map { Double($0) * 0.25 }
+
+        try await rasterizer.prewarmFrames(
+            payload: payload,
+            localTimes: times,
+            duration: 3.0,
+            canvasSize: canvasSize
+        )
+
+        let observations = stepObservations.withLock { $0 }
+        #expect(observations.count == times.count)
+        for obs in observations {
+            // Streaming insertion: snapshotCount advances on every single frame (not deferred to end),
+            // and cachedBytes / cachedFrameCount stay strictly within the LRU byte budget at every step.
+            #expect(obs.snapshots == obs.step, "Expected streaming store at step \(obs.step), got snapshotCount=\(obs.snapshots)")
+            #expect(obs.cachedBytes <= maxCacheBytes, "Step \(obs.step) cachedBytes \(obs.cachedBytes) exceeded budget \(maxCacheBytes)")
+            #expect(obs.cachedFrames <= 3, "Step \(obs.step) cachedFrames \(obs.cachedFrames) exceeded 3-frame byte budget")
+        }
+
+        let stats = await rasterizer.stats()
+        #expect(stats.snapshotCount == times.count)
+        #expect(stats.cachedBytes <= maxCacheBytes)
+        #expect(stats.cachedFrameCount <= 3)
+        // Most recent frames should be resident while earliest frames were evicted during streaming prewarm.
+        #expect(rasterizer.cachedFrame(payload: payload, localTime: times.first!, duration: 3.0, canvasSize: canvasSize) == nil)
+        #expect(rasterizer.cachedFrame(payload: payload, localTime: times.last!, duration: 3.0, canvasSize: canvasSize) != nil)
+
+        rasterizerRef.withLock { $0 = nil }
+        await rasterizer.shutdown()
+    }
+
+    @Test("webViewWebContentProcessDidTerminate resets slot state and next render recovers cleanly")
+    func webContentProcessTerminationResetsSlotAndRecovers() async throws {
+        let rasterizer = HTMLMotionRasterizer(maxCacheEntries: 16, quantizationFPS: 60.0, maxPoolSize: 1)
+        let canvasSize = CGSize(width: 240, height: 135)
+        let payload = HTMLOverlayPayload(
+            templateID: BuiltInMotionTemplates.titleCardID,
+            parameters: ["title": .string("Jetsam Recovery"), "alignment": .string("center")],
+            rect: .fullFrame
+        )
+
+        let before = try await rasterizer.renderFrame(
+            payload: payload,
+            localTime: 1.0,
+            duration: 3.0,
+            canvasSize: canvasSize
+        )
+        #expect(Int(before.extent.width) == 240)
+
+        await rasterizer.simulateWebContentProcessTerminationForTesting()
+
+        // Next render at an uncached timestamp must reload HTML & re-apply params without error.
+        let after = try await rasterizer.renderFrame(
+            payload: payload,
+            localTime: 1.5,
+            duration: 3.0,
+            canvasSize: canvasSize
+        )
+        #expect(Int(after.extent.width) == 240)
+        #expect(Int(after.extent.height) == 135)
+        let rgba = try renderToRGBABytes(after, width: 240, height: 135)
+        let centerAlpha = alphaAt(x: 120, y: 67, width: 240, rgba: rgba)
+        #expect(centerAlpha > 150, "Expected rendered title card after WebContent process termination recovery")
+
+        await rasterizer.shutdown()
+    }
+
+    @Test("HTMLFrameRasterizing default implementations preserve compatibility for minimal actor conformers")
+    func protocolDefaultsPreserveExternalConformerCompatibility() async throws {
+        actor MinimalActorRasterizer: HTMLFrameRasterizing {
+            private(set) var callCount = 0
+
+            func renderFrame(
+                payload: HTMLOverlayPayload,
+                localTime: TimeInterval,
+                duration: TimeInterval,
+                canvasSize: CGSize
+            ) async throws -> CIImage {
+                callCount += 1
+                return CIImage(color: .red).cropped(to: CGRect(origin: .zero, size: canvasSize))
+            }
+        }
+
+        let minimal = MinimalActorRasterizer()
+        let existential: any HTMLFrameRasterizing = minimal
+        let payload = HTMLOverlayPayload(templateID: BuiltInMotionTemplates.titleCardID)
+        let canvas = CGSize(width: 100, height: 50)
+
+        #expect(existential.cachedFrame(payload: payload, localTime: 0.5, duration: 2.0, canvasSize: canvas) == nil)
+        #expect(existential.cachedFrame(payload: payload, localTime: 0.5, duration: 2.0, canvasSize: canvas, outputScale: 0.5) == nil)
+
+        let frames = try await existential.renderFrames(
+            payload: payload,
+            localTimes: [0.0, 0.5, 1.0],
+            duration: 2.0,
+            canvasSize: canvas
+        )
+        #expect(frames.count == 3)
+        #expect(await minimal.callCount == 3)
+
+        try await existential.prewarmFrames(
+            payload: payload,
+            localTimes: [1.5, 2.0],
+            duration: 2.0,
+            canvasSize: canvas,
+            outputScale: 0.5
+        )
+        #expect(await minimal.callCount == 5)
     }
 
     // MARK: - Pixel Inspection Helpers

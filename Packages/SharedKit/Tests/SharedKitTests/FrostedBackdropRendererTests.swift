@@ -119,6 +119,75 @@ struct FrostedBackdropRendererTests {
         #expect(tallStrip.height == 200)
     }
 
+    @Test("contrast adjustment preserves transparent (0,0,0,0) pixels and valid premultiplied alpha")
+    func contrastPreservesTransparentPixels() throws {
+        // 1. Fully transparent source image at contrast = 0.95 must stay (0,0,0,0), never RGB > A.
+        let transparentCtx = try #require(CGContext(
+            data: nil,
+            width: 32,
+            height: 32,
+            bitsPerComponent: 8,
+            bytesPerRow: 32 * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        transparentCtx.clear(CGRect(x: 0, y: 0, width: 32, height: 32))
+        let transparentSource = try #require(transparentCtx.makeImage())
+
+        let renderedTransparent = try #require(FrostedBackdropRenderer.render(
+            from: transparentSource,
+            targetSize: CGSize(width: 32, height: 32),
+            overshoot: 1.0,
+            saturation: 1.9,
+            contrast: 0.95,
+            blurRadius: 0
+        ))
+        let tData = try #require(renderedTransparent.dataProvider?.data)
+        let tPtr = try #require(CFDataGetBytePtr(tData))
+        let tBPR = renderedTransparent.bytesPerRow
+        for y in 0..<renderedTransparent.height {
+            for x in 0..<renderedTransparent.width {
+                let off = y * tBPR + x * 4
+                #expect(tPtr[off] == 0 && tPtr[off + 1] == 0 && tPtr[off + 2] == 0 && tPtr[off + 3] == 0)
+            }
+        }
+
+        // 2. Opaque source (.noneSkipLast) with overshoot < 1.0 leaves transparent margin pixels
+        //    which must also stay (0,0,0,0) at contrast = 0.95.
+        let opaquePixels = [UInt8](repeating: 200, count: 32 * 32 * 4)
+        let opaqueData = try #require(CFDataCreate(nil, opaquePixels, opaquePixels.count))
+        let opaqueProvider = try #require(CGDataProvider(data: opaqueData))
+        let opaqueSource = try #require(CGImage(
+            width: 32,
+            height: 32,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: 32 * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: opaqueProvider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ))
+        let renderedInset = try #require(FrostedBackdropRenderer.render(
+            from: opaqueSource,
+            targetSize: CGSize(width: 64, height: 64),
+            overshoot: 0.5,
+            saturation: 1.5,
+            contrast: 0.95,
+            blurRadius: 0
+        ))
+        let iData = try #require(renderedInset.dataProvider?.data)
+        let iPtr = try #require(CFDataGetBytePtr(iData))
+        let iBPR = renderedInset.bytesPerRow
+        // Corner pixel (0, 0) is well inside the transparent margin.
+        #expect(iPtr[0] == 0 && iPtr[1] == 0 && iPtr[2] == 0 && iPtr[3] == 0)
+        // Center pixel (32, 32) is opaque.
+        let centerOff = 32 * iBPR + 32 * 4
+        #expect(iPtr[centerOff + 3] == 255)
+    }
+
     private func makeCGImage(width: Int, height: Int) throws -> CGImage {
         let ctx = try #require(CGContext(
             data: nil,

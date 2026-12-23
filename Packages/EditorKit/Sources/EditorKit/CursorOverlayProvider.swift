@@ -18,6 +18,7 @@ public final class CursorOverlayProvider: Sendable {
 
     /// Normalized distance below which two positions count as the same.
     private static let stillDistance = 0.0005
+    private static let stillDistanceSq = stillDistance * stillDistance
 
     /// Click ripple: grows in while the button goes down, holds while it's
     /// held, then widens and fades after release.
@@ -247,7 +248,9 @@ public final class CursorOverlayProvider: Sendable {
         // The cursor changing shape under a still mouse isn't activity.
         guard event.type == .move, event.shape != nil, index > 0 else { return true }
         let previous = sortedEvents[index - 1]
-        return hypot(event.x - previous.x, event.y - previous.y) > Self.stillDistance
+        let dx = event.x - previous.x
+        let dy = event.y - previous.y
+        return (dx * dx + dy * dy) > Self.stillDistanceSq
     }
 
     private static func computeIdleGaps(
@@ -425,10 +428,11 @@ public final class CursorOverlayProvider: Sendable {
         }
 
         if alpha < 1 {
-            let vector = { (i: Int) in CIVector(values: (0..<4).map { $0 == i ? alpha : 0 }, count: 4) }
             image = image.applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": vector(0), "inputGVector": vector(1),
-                "inputBVector": vector(2), "inputAVector": vector(3),
+                "inputRVector": CIVector(x: alpha, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: alpha, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: alpha, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: alpha),
             ])
         }
         return image

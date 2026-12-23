@@ -29,19 +29,22 @@ public actor AudioAnalysisStore {
         public let duckingPlanCount: Int
         public let loudnessMeasurementCount: Int
         public let peakConcurrentReaders: Int
+        public let normalizationPlanCount: Int
 
         public init(
             metadataLoadCount: Int,
             micEnvelopeExtractionCount: Int,
             duckingPlanCount: Int,
             loudnessMeasurementCount: Int,
-            peakConcurrentReaders: Int
+            peakConcurrentReaders: Int,
+            normalizationPlanCount: Int = 0
         ) {
             self.metadataLoadCount = metadataLoadCount
             self.micEnvelopeExtractionCount = micEnvelopeExtractionCount
             self.duckingPlanCount = duckingPlanCount
             self.loudnessMeasurementCount = loudnessMeasurementCount
             self.peakConcurrentReaders = peakConcurrentReaders
+            self.normalizationPlanCount = normalizationPlanCount
         }
     }
 
@@ -125,6 +128,35 @@ public actor AudioAnalysisStore {
         let microphoneMuted: Bool
         let duckingEnabled: Bool
         let ramps: [QuantizedRampKey]
+    }
+
+    private struct QuantizedTrackMixKey: Hashable, Sendable {
+        let id: Int
+        let volumeThousandths: Int
+        let isMuted: Bool
+
+        init(_ track: AudioTrackMix) {
+            self.id = track.id
+            self.volumeThousandths = AudioAnalysisStore.quantizedMilli(track.volume, fallback: 1.0)
+            self.isMuted = track.isMuted
+        }
+    }
+
+    private struct QuantizedTimeRangeKey: Hashable, Sendable {
+        let startMillis: Int
+        let endMillis: Int
+
+        init(start: TimeInterval, end: TimeInterval) {
+            self.startMillis = AudioAnalysisStore.quantizedMilli(start, fallback: 0)
+            self.endMillis = AudioAnalysisStore.quantizedMilli(end, fallback: 0)
+        }
+    }
+
+    private struct NormalizationPlanKey: Hashable, Sendable {
+        let assetKey: AssetKey
+        let trackMixes: [QuantizedTrackMixKey]
+        let keptRanges: [QuantizedTimeRangeKey]?
+        let timeRange: QuantizedTimeRangeKey?
     }
 
     private struct SendableAssetBox: @unchecked Sendable {
@@ -233,11 +265,13 @@ public actor AudioAnalysisStore {
     private var micEnvelopeCache: [MicEnvelopeKey: MicEnvelope] = [:]
     private var duckingRampsCache: [DuckingRampsKey: [AudioVolumeRamp]] = [:]
     private var loudnessCache: [LoudnessMeasurementKey: AudioMixHelper.PreMixLoudnessMeasurement] = [:]
+    private var normalizationPlanCache: [NormalizationPlanKey: AudioNormalizationPlan] = [:]
 
     // Single-flight registries
     private var inFlightMetadata = SingleFlightTable<AssetKey, TrackMetadata?>()
     private var inFlightMicEnvelope = SingleFlightTable<MicEnvelopeKey, MicEnvelope?>()
     private var inFlightLoudness = SingleFlightTable<LoudnessMeasurementKey, AudioMixHelper.PreMixLoudnessMeasurement>()
+    private var inFlightNormalizationPlan = SingleFlightTable<NormalizationPlanKey, AudioNormalizationPlan>()
 
     // Bounded reader concurrency semaphore
     private var activeReaders: Int = 0
@@ -249,6 +283,7 @@ public actor AudioAnalysisStore {
     private var duckingPlanCount: Int = 0
     private var loudnessMeasurementCount: Int = 0
     private var peakConcurrentReaders: Int = 0
+    private var normalizationPlanCount: Int = 0
 
     public init(
         mediaAnalyzer: TimelineMediaAnalyzer = TimelineMediaAnalyzer(),
@@ -278,7 +313,8 @@ public actor AudioAnalysisStore {
             micEnvelopeExtractionCount: micEnvelopeExtractionCount,
             duckingPlanCount: duckingPlanCount,
             loudnessMeasurementCount: loudnessMeasurementCount,
-            peakConcurrentReaders: peakConcurrentReaders
+            peakConcurrentReaders: peakConcurrentReaders,
+            normalizationPlanCount: normalizationPlanCount
         )
     }
 
@@ -291,6 +327,7 @@ public actor AudioAnalysisStore {
         inFlightMetadata.cancelAll()
         inFlightMicEnvelope.cancelAll()
         inFlightLoudness.cancelAll()
+        inFlightNormalizationPlan.cancelAll()
 
         let waiters = readerWaiters
         readerWaiters.removeAll()
@@ -302,6 +339,7 @@ public actor AudioAnalysisStore {
         micEnvelopeCache.removeAll()
         duckingRampsCache.removeAll()
         loudnessCache.removeAll()
+        normalizationPlanCache.removeAll()
         mediaAnalyzer.clearCache()
     }
 
@@ -812,6 +850,221 @@ public actor AudioAnalysisStore {
         let completed = inFlightLoudness.complete(key: key, entryID: entryID, result: result)
         if completed, generation == cacheGeneration, case .success(let measurement) = result {
             loudnessCache[key] = measurement
+        }
+    }
+
+    // MARK: - Level 5: Cached Single-Flight AudioNormalizationPlan (Export Handoff)
+
+    /// Computes or returns the cached `AudioNormalizationPlan` for an asset and audio mix
+    /// configuration so subsequent exports can pass `precomputedNormalizationPlan` and skip
+    /// the redundant full-file `AudioNormalizer.analyze` pass.
+    public nonisolated func normalizationPlan(
+        for asset: AVAsset,
+        audioTracks: [AudioTrackMix] = [],
+        keptRanges: [TrimRegion.TimeRange]? = nil,
+        timeRange: CMTimeRange? = nil
+    ) async throws -> AudioNormalizationPlan {
+        try await resolveNormalizationPlan(
+            assetBox: SendableAssetBox(asset: asset),
+            audioTracks: audioTracks,
+            keptRanges: keptRanges,
+            timeRange: timeRange
+        )
+    }
+
+    /// Convenience URL overload for `normalizationPlan(for:audioTracks:keptRanges:timeRange:)`.
+    public nonisolated func normalizationPlan(
+        for url: URL,
+        audioTracks: [AudioTrackMix] = [],
+        keptRanges: [TrimRegion.TimeRange]? = nil,
+        timeRange: CMTimeRange? = nil
+    ) async throws -> AudioNormalizationPlan {
+        try await normalizationPlan(
+            for: AVURLAsset(url: url),
+            audioTracks: audioTracks,
+            keptRanges: keptRanges,
+            timeRange: timeRange
+        )
+    }
+
+    /// Returns a previously computed `AudioNormalizationPlan` if already cached, without
+    /// triggering any disk or `AVAssetReader` I/O.
+    public func cachedNormalizationPlan(
+        for asset: AVAsset,
+        audioTracks: [AudioTrackMix] = [],
+        keptRanges: [TrimRegion.TimeRange]? = nil,
+        timeRange: CMTimeRange? = nil
+    ) -> AudioNormalizationPlan? {
+        let key = makeNormalizationPlanKey(
+            asset: asset,
+            audioTracks: audioTracks,
+            keptRanges: keptRanges,
+            timeRange: timeRange
+        )
+        return normalizationPlanCache[key]
+    }
+
+    /// Convenience URL overload for `cachedNormalizationPlan(for:audioTracks:keptRanges:timeRange:)`.
+    public func cachedNormalizationPlan(
+        for url: URL,
+        audioTracks: [AudioTrackMix] = [],
+        keptRanges: [TrimRegion.TimeRange]? = nil,
+        timeRange: CMTimeRange? = nil
+    ) -> AudioNormalizationPlan? {
+        cachedNormalizationPlan(
+            for: AVURLAsset(url: url),
+            audioTracks: audioTracks,
+            keptRanges: keptRanges,
+            timeRange: timeRange
+        )
+    }
+
+    /// Stores a precomputed `AudioNormalizationPlan` (for example produced by
+    /// `EditorKit.UnifiedAudioAnalyzer`) into the cache so subsequent editor queries and
+    /// export handoffs skip re-reading the asset.
+    public func cacheNormalizationPlan(
+        _ plan: AudioNormalizationPlan,
+        for asset: AVAsset,
+        audioTracks: [AudioTrackMix] = [],
+        keptRanges: [TrimRegion.TimeRange]? = nil,
+        timeRange: CMTimeRange? = nil
+    ) {
+        let key = makeNormalizationPlanKey(
+            asset: asset,
+            audioTracks: audioTracks,
+            keptRanges: keptRanges,
+            timeRange: timeRange
+        )
+        normalizationPlanCache[key] = plan
+    }
+
+    /// Convenience URL overload for `cacheNormalizationPlan(_:for:audioTracks:keptRanges:timeRange:)`.
+    public func cacheNormalizationPlan(
+        _ plan: AudioNormalizationPlan,
+        for url: URL,
+        audioTracks: [AudioTrackMix] = [],
+        keptRanges: [TrimRegion.TimeRange]? = nil,
+        timeRange: CMTimeRange? = nil
+    ) {
+        cacheNormalizationPlan(
+            plan,
+            for: AVURLAsset(url: url),
+            audioTracks: audioTracks,
+            keptRanges: keptRanges,
+            timeRange: timeRange
+        )
+    }
+
+    private func makeNormalizationPlanKey(
+        asset: AVAsset,
+        audioTracks: [AudioTrackMix],
+        keptRanges: [TrimRegion.TimeRange]?,
+        timeRange: CMTimeRange?
+    ) -> NormalizationPlanKey {
+        let sortedMix = audioTracks
+            .sorted { $0.id < $1.id }
+            .map(QuantizedTrackMixKey.init)
+        let mappedKept = keptRanges?.map { QuantizedTimeRangeKey(start: $0.start, end: $0.end) }
+        let mappedRange = timeRange.map {
+            QuantizedTimeRangeKey(start: $0.start.seconds, end: $0.end.seconds)
+        }
+        return NormalizationPlanKey(
+            assetKey: AssetKey(asset: asset),
+            trackMixes: sortedMix,
+            keptRanges: mappedKept,
+            timeRange: mappedRange
+        )
+    }
+
+    private func resolveNormalizationPlan(
+        assetBox: SendableAssetBox,
+        audioTracks: [AudioTrackMix],
+        keptRanges: [TrimRegion.TimeRange]?,
+        timeRange: CMTimeRange?
+    ) async throws -> AudioNormalizationPlan {
+        try Task.checkCancellation()
+        let key = makeNormalizationPlanKey(
+            asset: assetBox.asset,
+            audioTracks: audioTracks,
+            keptRanges: keptRanges,
+            timeRange: timeRange
+        )
+        if let cached = normalizationPlanCache[key] {
+            return cached
+        }
+
+        let waiterID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<AudioNormalizationPlan, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if let cached = normalizationPlanCache[key] {
+                    continuation.resume(returning: cached)
+                    return
+                }
+                let entry: SingleFlightEntry<AudioNormalizationPlan>
+                if let existing = inFlightNormalizationPlan.entries[key] {
+                    entry = existing
+                } else {
+                    normalizationPlanCount += 1
+                    let entryID = UUID()
+                    let generation = cacheGeneration
+                    let task = Task<AudioNormalizationPlan, Error> { [weak self] in
+                        guard let self else { throw CancellationError() }
+                        let result: Result<AudioNormalizationPlan, Error>
+                        do {
+                            try await self.acquireReaderPermit()
+                            do {
+                                try Task.checkCancellation()
+                                let plan = try await AudioNormalizer.analyze(
+                                    asset: assetBox.asset,
+                                    audioTracks: audioTracks,
+                                    keptRanges: keptRanges,
+                                    timeRange: timeRange
+                                )
+                                await self.releaseReaderPermit()
+                                result = .success(plan)
+                            } catch {
+                                await self.releaseReaderPermit()
+                                throw error
+                            }
+                        } catch {
+                            result = .failure(error)
+                        }
+                        await self.completeNormalizationPlan(
+                            key: key,
+                            entryID: entryID,
+                            generation: generation,
+                            result: result
+                        )
+                        return try result.get()
+                    }
+                    let created = SingleFlightEntry(id: entryID, task: task)
+                    inFlightNormalizationPlan.entries[key] = created
+                    entry = created
+                }
+                entry.addWaiter(waiterID, continuation: continuation)
+            }
+        } onCancel: {
+            Task { await self.cancelNormalizationPlanWaiter(key: key, waiterID: waiterID) }
+        }
+    }
+
+    private func cancelNormalizationPlanWaiter(key: NormalizationPlanKey, waiterID: UUID) {
+        inFlightNormalizationPlan.unregisterWaiter(key: key, waiterID: waiterID)
+    }
+
+    private func completeNormalizationPlan(
+        key: NormalizationPlanKey,
+        entryID: UUID,
+        generation: UInt64,
+        result: Result<AudioNormalizationPlan, Error>
+    ) {
+        let completed = inFlightNormalizationPlan.complete(key: key, entryID: entryID, result: result)
+        if completed, generation == cacheGeneration, case .success(let plan) = result {
+            normalizationPlanCache[key] = plan
         }
     }
 

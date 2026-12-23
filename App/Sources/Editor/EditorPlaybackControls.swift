@@ -8,9 +8,10 @@ import ExportKit
 struct EditorPlaybackControls: View {
     @Bindable var coordinator: EditorCoordinator
 
-    private var isRecording: Bool { coordinator.project.ownsSourceFile }
+    private var isRecording: Bool { coordinator.ownsSourceFile }
 
     var body: some View {
+        let playback = coordinator.playbackSlice
         HStack(spacing: 8) {
             // Transport Controls
             HStack(spacing: 2) {
@@ -25,7 +26,7 @@ struct EditorPlaybackControls: View {
                 .help(coordinator.recordingText("Previous Frame (←)"))
 
                 Button(action: { coordinator.togglePlayback() }) {
-                    Image(systemName: coordinator.isPlaying ? "pause.fill" : "play.fill")
+                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 14, weight: .medium))
                         .frame(width: 28, height: 24)
                         .contentShape(Rectangle())
@@ -428,7 +429,7 @@ private struct PlaybackCurrentTimeText: View {
     let coordinator: EditorCoordinator
 
     var body: some View {
-        Text(coordinator.formatTime(coordinator.currentTime))
+        Text(coordinator.formatTime(coordinator.playbackSlice.currentTime))
             .font(.system(size: 12, weight: .medium, design: .monospaced))
             .foregroundStyle(.secondary)
     }

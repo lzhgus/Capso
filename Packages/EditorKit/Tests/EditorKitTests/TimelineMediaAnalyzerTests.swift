@@ -5,6 +5,7 @@ import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
+import os
 import Testing
 @testable import EditorKit
 
@@ -361,5 +362,162 @@ struct TimelineMediaAnalyzerTests {
 
         let trackB = AudioWaveformTrack(trackID: 2, trackIndex: 1, duration: 2.0, peaks: [0.5, 0.3, 0.9, 0.4])
         #expect(TimelineMediaAnalyzer.combineWaveformPeaks(from: [trackA, trackB]) == [0.5, 0.8, 0.9, 0.4])
+    }
+
+    @Test("Truncated/corrupt audio media throws instead of caching empty or partial waveforms")
+    func corruptAudioReadThrowsAndNeverCaches() async throws {
+        // Build a fast-start (moov-first) QuickTime movie so asset.load(.duration) and
+        // loadTracks(withMediaType: .audio) succeed from the intact header, while truncating
+        // the trailing mdat sample data forces AVAssetReader to fail during waveform decoding.
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-corrupt-analyzer-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("corrupt.mov")
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        writer.shouldOptimizeForNetworkUse = true
+
+        let sampleRate: Double = 44_100
+        let aacSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 128_000,
+        ]
+        let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
+        audioInput.expectsMediaDataInRealTime = false
+        writer.add(audioInput)
+        #expect(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+
+        let totalSamples = Int(sampleRate * 3.0)
+        let chunkFrames = 4096
+        var cursor = 0
+        while cursor < totalSamples {
+            if audioInput.isReadyForMoreMediaData {
+                let count = min(chunkFrames, totalSamples - cursor)
+                let samples = (0..<count).map { i in
+                    Float(0.5 * sin(2.0 * Double.pi * 440.0 * Double(cursor + i) / sampleRate))
+                }
+                let pts = CMTime(value: CMTimeValue(cursor), timescale: CMTimeScale(sampleRate))
+                let buf = try makePCMSampleBuffer(samples: samples, sampleRate: sampleRate, pts: pts)
+                #expect(audioInput.append(buf))
+                cursor += count
+            } else {
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+        }
+        audioInput.markAsFinished()
+        await writer.finishWriting()
+        #expect(writer.status == .completed)
+
+        // Truncate the second half of the file (inside mdat) while keeping the front moov atom intact.
+        let fullData = try Data(contentsOf: url)
+        #expect(fullData.count > 4096)
+        let truncated = fullData.prefix(fullData.count / 2)
+        try truncated.write(to: url, options: .atomic)
+
+        let analyzer = TimelineMediaAnalyzer()
+        let options = TimelineMediaAnalysisOptions(
+            extractThumbnails: false,
+            extractWaveforms: true
+        )
+
+        // First call must throw on reader failure.
+        await #expect(throws: (any Error).self) {
+            _ = try await analyzer.analyze(url: url, options: options)
+        }
+
+        // Second call must STILL throw (proving no partial/empty result was stored in the cache).
+        await #expect(throws: (any Error).self) {
+            _ = try await analyzer.analyze(url: url, options: options)
+        }
+
+        await #expect(throws: (any Error).self) {
+            _ = try await analyzer.extractWaveforms(url: url, bucketCount: 200)
+        }
+    }
+
+    @Test("canAdd(output) failure throws instead of fabricating or caching silent waveforms")
+    func readerCanAddFailureThrowsAndNeverCachesSilentWaveforms() async throws {
+        let url = try await makeSyntheticVideoURL(duration: 1.5)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        // 1. Real AVAssetReader.canAdd(output) == false (track belonging to a different AVAsset) throws.
+        let otherURL = try await makeSyntheticVideoURL(duration: 1.0)
+        defer { try? FileManager.default.removeItem(at: otherURL) }
+        let asset = AVURLAsset(url: url)
+        let foreignAsset = AVURLAsset(url: otherURL)
+        let foreignTracks = try await foreignAsset.loadTracks(withMediaType: .audio)
+        let foreignTrack = try #require(foreignTracks.first)
+        #expect(throws: (any Error).self) {
+            _ = try TimelineMediaAnalyzer.extractMultiTrackWaveformsForTesting(
+                asset: asset,
+                tracks: [foreignTrack],
+                duration: 1.5,
+                bucketCount: 200
+            )
+        }
+
+        // 2. End-to-end analyze(url:) throws when canAdd(output) rejects a track and does NOT poison cache
+        //    with silent waveforms; once canAdd succeeds, real non-zero waveform peaks are extracted.
+        let shouldReject = OSAllocatedUnfairLock(initialState: true)
+        let analyzer = TimelineMediaAnalyzer(
+            maxCacheEntries: 8,
+            canAddOutput: { reader, output in
+                if shouldReject.withLock({ $0 }) {
+                    return false
+                }
+                return reader.canAdd(output)
+            }
+        )
+        let options = TimelineMediaAnalysisOptions(extractThumbnails: false, extractWaveforms: true)
+
+        await #expect(throws: (any Error).self) {
+            _ = try await analyzer.analyze(url: url, options: options)
+        }
+
+        shouldReject.withLock { $0 = false }
+        let recovered = try await analyzer.analyze(url: url, options: options)
+        #expect(recovered.waveforms.count == 2)
+        #expect(recovered.waveforms[0].peaks.contains { $0 > 0.5 })
+    }
+
+    @Test("ASTRA3-8: repointing a symlink to a different video target invalidates TimelineMediaAnalyzer cache")
+    func symlinkTargetReplacementInvalidatesCache() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-symlink-analyzer-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let targetA = try await makeSyntheticVideoURL(duration: 1.0)
+        let targetB = try await makeSyntheticVideoURL(duration: 2.5)
+        defer {
+            try? FileManager.default.removeItem(at: targetA)
+            try? FileManager.default.removeItem(at: targetB)
+        }
+
+        let symlinkURL = dir.appendingPathComponent("active-source.mov")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: targetA)
+
+        let analyzer = TimelineMediaAnalyzer()
+        let options = TimelineMediaAnalysisOptions(
+            extractThumbnails: false,
+            extractWaveforms: true
+        )
+
+        let first = try await analyzer.analyze(url: symlinkURL, options: options)
+        #expect(abs(first.duration - 1.0) < 0.15)
+        #expect(first.waveforms.count == 2)
+
+        // Atomically repoint symlink from targetA (1.0s) to targetB (2.5s) at the exact same URL.
+        try FileManager.default.removeItem(at: symlinkURL)
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: targetB)
+
+        let second = try await analyzer.analyze(url: symlinkURL, options: options)
+        #expect(abs(second.duration - 2.5) < 0.15,
+                "Expected cache miss returning targetB duration (~2.5s), got \(second.duration)s")
+        #expect(second.waveforms.count == 2)
     }
 }

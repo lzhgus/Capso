@@ -1265,6 +1265,71 @@ final class AnnotationEditorJitterTests: XCTestCase {
         XCTAssertTrue(emittedRects.isEmpty)
     }
 
+    func testImageTransformsRespectParentBackedCroppingSubImages() throws {
+        // Build a 10x10 parent image with a distinct green block at top-left (0..<5, 0..<5)
+        // and a distinct red block at bottom-right (5..<10, 5..<10) in top-left image coords.
+        let parentW = 10
+        let parentH = 10
+        var raw = [UInt8](repeating: 0, count: parentW * parentH * 4)
+        for y in 0..<parentH {
+            for x in 0..<parentW {
+                let idx = (y * parentW + x) * 4
+                // BGRA8 premultipliedFirst + byteOrder32Little
+                if x < 5 && y < 5 {
+                    raw[idx + 0] = 0; raw[idx + 1] = 255; raw[idx + 2] = 0; raw[idx + 3] = 255 // green
+                } else if x >= 5 && y >= 5 {
+                    raw[idx + 0] = 0; raw[idx + 1] = 0; raw[idx + 2] = 255; raw[idx + 3] = 255 // red
+                } else {
+                    raw[idx + 0] = 255; raw[idx + 1] = 0; raw[idx + 2] = 0; raw[idx + 3] = 255 // blue
+                }
+            }
+        }
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(raw) as CFData))
+        let parent = try XCTUnwrap(CGImage(
+            width: parentW,
+            height: parentH,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: parentW * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ))
+
+        // Crop out the bottom-right 5x5 red quadrant only (parent-backed sub-image, non-zero origin).
+        let cropped = try XCTUnwrap(parent.cropping(to: CGRect(x: 5, y: 5, width: 5, height: 5)))
+        let rotated = try XCTUnwrap(ImageTransforms.rotate90CCW(cropped))
+        let flipped = try XCTUnwrap(ImageTransforms.flipHorizontal(cropped))
+
+        for (label, result) in [("rotate90CCW", rotated), ("flipHorizontal", flipped)] {
+            XCTAssertEqual(result.width, 5)
+            XCTAssertEqual(result.height, 5)
+            var outBytes = [UInt8](repeating: 0, count: 5 * 5 * 4)
+            let outCtx = try XCTUnwrap(CGContext(
+                data: &outBytes,
+                width: 5,
+                height: 5,
+                bitsPerComponent: 8,
+                bytesPerRow: 5 * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            ))
+            outCtx.draw(result, in: CGRect(x: 0, y: 0, width: 5, height: 5))
+            // Every pixel of the transformed red crop must remain pure red (B=0, G=0, R=255, A=255),
+            // never reading the parent's top-left green origin.
+            for p in 0..<25 {
+                let idx = p * 4
+                XCTAssertEqual(outBytes[idx + 0], 0, "\(label) pixel \(p) B mismatch")
+                XCTAssertEqual(outBytes[idx + 1], 0, "\(label) pixel \(p) G mismatch")
+                XCTAssertEqual(outBytes[idx + 2], 255, "\(label) pixel \(p) R mismatch")
+                XCTAssertEqual(outBytes[idx + 3], 255, "\(label) pixel \(p) A mismatch")
+            }
+        }
+    }
+
     private static func makeSolidCGImage(width: Int, height: Int) throws -> CGImage {
         let ctx = try XCTUnwrap(CGContext(
             data: nil,

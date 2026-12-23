@@ -671,8 +671,11 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         for preferredURL: URL,
         reservedPaths: Set<String>
     ) -> URL {
+        let directory = preferredURL.deletingLastPathComponent()
+        let canonicalParent = directory.resolvingSymlinksInPath().standardizedFileURL.path
+
         func isAvailable(_ url: URL) -> Bool {
-            let canonical = Self.canonicalFilePath(for: url)
+            let canonical = "\(canonicalParent)/\(url.lastPathComponent)"
             return !reservedPaths.contains(canonical)
                 && !fileManager.fileExists(atPath: url.path)
         }
@@ -681,7 +684,6 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
             return preferredURL
         }
 
-        let directory = preferredURL.deletingLastPathComponent()
         let baseName = preferredURL.deletingPathExtension().lastPathComponent
         let pathExtension = preferredURL.pathExtension
 
@@ -730,7 +732,8 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
             return paths
         }
 
-        let resolvedDirectory = directory.resolvingSymlinksInPath()
+        let resolvedDirectory = directory.resolvingSymlinksInPath().standardizedFileURL
+        let resolvedDirPath = resolvedDirectory.path
         let fileURLs = try fileManager.contentsOfDirectory(
             at: resolvedDirectory,
             includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
@@ -739,8 +742,9 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         onPruneDirectoryScan?()
 
         var staleCandidates: [(url: URL, canonicalPath: String)] = []
+        staleCandidates.reserveCapacity(fileURLs.count)
         for fileURL in fileURLs where Self.prunableExtensions.contains(fileURL.pathExtension.lowercased()) {
-            let canonicalPath = Self.canonicalFilePath(for: fileURL)
+            let canonicalPath = "\(resolvedDirPath)/\(fileURL.lastPathComponent)"
             guard !initialPreservedPaths.contains(canonicalPath) else { continue }
 
             let values = try fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
@@ -753,30 +757,26 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
 
         guard !staleCandidates.isEmpty else { return [] }
 
-        var removed: [URL] = []
-        for candidate in staleCandidates {
-            let didRemove = try fileIOQueue.sync { () -> Bool in
-                let isPreserved: Bool = lock.withLock {
-                    if reservedPaths.contains(candidate.canonicalPath) {
-                        return true
-                    }
-                    return cachedEntries.values.contains { $0.canonicalPath == candidate.canonicalPath }
+        return try fileIOQueue.sync { () -> [URL] in
+            let currentPreserved: Set<String> = lock.withLock {
+                var paths = reservedPaths
+                for entry in cachedEntries.values {
+                    paths.insert(entry.canonicalPath)
                 }
-                guard !isPreserved, fileManager.fileExists(atPath: candidate.url.path) else {
-                    return false
-                }
+                return paths
+            }
+            var removed: [URL] = []
+            removed.reserveCapacity(staleCandidates.count)
+            for candidate in staleCandidates {
+                guard !currentPreserved.contains(candidate.canonicalPath) else { continue }
                 do {
                     try fileManager.removeItem(at: candidate.url)
-                    return true
+                    removed.append(candidate.url)
                 } catch CocoaError.fileNoSuchFile {
-                    return false
+                    continue
                 }
             }
-            if didRemove {
-                removed.append(candidate.url)
-            }
+            return removed
         }
-
-        return removed
     }
 }

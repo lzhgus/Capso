@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreVideo
 import Testing
 @testable import CaptureKit
 
@@ -194,5 +195,164 @@ struct CaptureMagnifierTests {
             provider: provider, decode: nil,
             shouldInterpolate: false, intent: .defaultIntent
         ))
+    }
+
+    @Test("CaptureMagnifierSampler matches CaptureMagnifier.samplePixel across sRGB, premultiplied alpha, and Display P3")
+    func sessionSamplerParity() throws {
+        // 1. sRGB + premultiplied alpha
+        let srgbImage = try makeImage(width: 2, height: 2, pixels: [
+            255, 0, 0, 255, 100, 50, 0, 128,
+            0, 0, 0, 0, 30, 41, 59, 255,
+        ])
+        let srgbSampler = CaptureMagnifierSampler(image: srgbImage)
+        for y in 0..<2 {
+            for x in 0..<2 {
+                #expect(srgbSampler.samplePixel(x: x, y: y) == CaptureMagnifier.samplePixel(in: srgbImage, x: x, y: y))
+            }
+        }
+        #expect(srgbSampler.samplePixel(x: -1, y: 0) == nil)
+        #expect(srgbSampler.samplePixel(x: 2, y: 0) == nil)
+
+        // 2. Display P3 wide-gamut sweep (64 colors) matches CoreGraphics conversion within ±1 LSB
+        let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        var p3Pixels: [UInt8] = []
+        p3Pixels.reserveCapacity(64 * 4)
+        let steps: [UInt8] = [0, 85, 170, 255]
+        for r in steps {
+            for g in steps {
+                for b in steps {
+                    p3Pixels.append(contentsOf: [r, g, b, 255])
+                }
+            }
+        }
+        let p3Image = try makeImage(width: 8, height: 8, pixels: p3Pixels, colorSpace: p3)
+        let p3Sampler = CaptureMagnifierSampler(image: p3Image)
+        for y in 0..<8 {
+            for x in 0..<8 {
+                let expected = try #require(CaptureMagnifier.samplePixel(in: p3Image, x: x, y: y))
+                let actual = try #require(p3Sampler.samplePixel(x: x, y: y))
+                #expect(abs(actual.r - expected.r) <= 1)
+                #expect(abs(actual.g - expected.g) <= 1)
+                #expect(abs(actual.b - expected.b) <= 1)
+            }
+        }
+
+        // 3. Direct CVPixelBuffer (32BGRA) sampling
+        var pb: CVPixelBuffer?
+        let status = CVPixelBufferCreate(kCFAllocatorDefault, 2, 1, kCVPixelFormatType_32BGRA, nil, &pb)
+        #expect(status == kCVReturnSuccess)
+        let buffer = try #require(pb)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let base = try #require(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
+        // Pixel 0: #1E293B -> B=59, G=41, R=30, A=255
+        base[0] = 59; base[1] = 41; base[2] = 30; base[3] = 255
+        // Pixel 1: premultiplied half-alpha (R=100, G=50, B=0, A=128)
+        base[4] = 0; base[5] = 50; base[6] = 100; base[7] = 128
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+
+        let pbSampler = try #require(CaptureMagnifierSampler(pixelBuffer: buffer))
+        #expect(pbSampler.samplePixel(x: 0, y: 0)?.formatted(as: .hex) == "#1E293B")
+        let half = try #require(pbSampler.sample(x: 1, y: 0))
+        #expect(abs(half.r - 199) <= 1)
+        #expect(abs(half.g - 100) <= 1)
+        #expect(half.b == 0)
+
+        // 4. Out-of-range premultiplied alpha pixel (c > alpha) in Display P3 clamps safely without crashing
+        let overRangeP3 = try makeImage(width: 1, height: 1, pixels: [255, 200, 180, 64], colorSpace: p3)
+        let overRangeSampler = CaptureMagnifierSampler(image: overRangeP3)
+        let clamped = try #require(overRangeSampler.samplePixel(x: 0, y: 0))
+        #expect((0...255).contains(clamped.r))
+        #expect((0...255).contains(clamped.g))
+        #expect((0...255).contains(clamped.b))
+    }
+
+    @Test("CaptureMagnifierSampler converts CVPixelBuffer with AdobeRGB or unnamed calibrated profile via fallback sRGB CGContext")
+    func pixelBufferNonSRGBColorSpaceFallback() throws {
+        // Test 1: AdobeRGB 1998 (named, non-sRGB, non-P3)
+        // Test 2: Unnamed calibrated RGB with wide primaries / gamma != sRGB (name == nil)
+        let adobeRGB = try #require(CGColorSpace(name: CGColorSpace.adobeRGB1998))
+        let whitePoint: [CGFloat] = [0.9505, 1.0, 1.0890]
+        let gamma: [CGFloat] = [1.8, 1.8, 1.8]
+        let matrix: [CGFloat] = [
+            0.60974, 0.31111, 0.01947,
+            0.20528, 0.62567, 0.06087,
+            0.14919, 0.06322, 0.74457,
+        ]
+        let unnamedCalibrated = try #require(CGColorSpace(
+            calibratedRGBWhitePoint: whitePoint,
+            blackPoint: nil,
+            gamma: gamma,
+            matrix: matrix
+        ))
+        #expect(unnamedCalibrated.name == nil)
+
+        for space in [adobeRGB, unnamedCalibrated] {
+            var pb: CVPixelBuffer?
+            #expect(CVPixelBufferCreate(kCFAllocatorDefault, 1, 1, kCVPixelFormatType_32BGRA, nil, &pb) == kCVReturnSuccess)
+            let buffer = try #require(pb)
+            CVPixelBufferLockBaseAddress(buffer, [])
+            let base = try #require(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
+            // BGRA raw bytes: B=40, G=160, R=180, A=255
+            base[0] = 40; base[1] = 160; base[2] = 180; base[3] = 255
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+
+            // Reference 1x1 BGRA CGImage in the same color space sampled via CoreGraphics
+            let refBytes: [UInt8] = [40, 160, 180, 255]
+            let refData = try #require(CFDataCreate(nil, refBytes, 4))
+            let refProvider = try #require(CGDataProvider(data: refData))
+            let refImage = try #require(CGImage(
+                width: 1, height: 1, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 4,
+                space: space,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                provider: refProvider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+            ))
+            let expected = try #require(CaptureMagnifier.samplePixel(in: refImage, x: 0, y: 0))
+            // Sanity check that the color space actually transforms the raw bytes
+            #expect(expected != MagnifierPixelSample(r: 180, g: 160, b: 40))
+
+            let sampler = try #require(CaptureMagnifierSampler(pixelBuffer: buffer, colorSpace: space))
+            let actual = try #require(sampler.samplePixel(x: 0, y: 0))
+            #expect(actual == expected)
+        }
+    }
+
+    @Test("CaptureMagnifierSampler returns (0,0,0) for transparent pixels in all 4 straight-alpha layouts")
+    func straightAlphaZeroAlphaReturnsBlack() throws {
+        let sRGB = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let layouts: [(name: String, bitmapInfo: UInt32, transparentBytes: [UInt8], opaqueBytes: [UInt8])] = [
+            // RGBA straight (.last, big-endian): [R, G, B, A]
+            ("RGBA", CGImageAlphaInfo.last.rawValue | CGBitmapInfo.byteOrder32Big.rawValue,
+             [200, 150, 100, 0], [200, 150, 100, 255]),
+            // BGRA straight (.first, little-endian): [B, G, R, A]
+            ("BGRA", CGImageAlphaInfo.first.rawValue | CGBitmapInfo.byteOrder32Little.rawValue,
+             [100, 150, 200, 0], [100, 150, 200, 255]),
+            // ARGB straight (.first, big-endian): [A, R, G, B]
+            ("ARGB", CGImageAlphaInfo.first.rawValue | CGBitmapInfo.byteOrder32Big.rawValue,
+             [0, 200, 150, 100], [255, 200, 150, 100]),
+            // ABGR straight (.last, little-endian): [A, B, G, R]
+            ("ABGR", CGImageAlphaInfo.last.rawValue | CGBitmapInfo.byteOrder32Little.rawValue,
+             [0, 100, 150, 200], [255, 100, 150, 200]),
+        ]
+
+        for layout in layouts {
+            let pixels = layout.transparentBytes + layout.opaqueBytes
+            let data = try #require(CFDataCreate(nil, pixels, pixels.count))
+            let provider = try #require(CGDataProvider(data: data))
+            let image = try #require(CGImage(
+                width: 2, height: 1, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 8,
+                space: sRGB,
+                bitmapInfo: CGBitmapInfo(rawValue: layout.bitmapInfo),
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+            ))
+
+            let sampler = CaptureMagnifierSampler(image: image)
+            let transparentSample = try #require(sampler.samplePixel(x: 0, y: 0))
+            let fallbackTransparent = try #require(CaptureMagnifier.samplePixel(in: image, x: 0, y: 0))
+            #expect(transparentSample == MagnifierPixelSample(r: 0, g: 0, b: 0), "\(layout.name) alpha==0 must return black")
+            #expect(transparentSample == fallbackTransparent, "\(layout.name) must match CGContext fallback")
+
+            let opaqueSample = try #require(sampler.samplePixel(x: 1, y: 0))
+            #expect(opaqueSample == MagnifierPixelSample(r: 200, g: 150, b: 100), "\(layout.name) opaque pixel")
+        }
     }
 }

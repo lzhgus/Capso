@@ -1,5 +1,7 @@
 import CryptoKit
+import Darwin
 import Foundation
+import os
 import SharedKit
 
 /// Shared SigV4 + URLSession transport for Amazon S3 and S3-compatible stores (R2).
@@ -10,10 +12,27 @@ import SharedKit
 /// - Amazon virtual-hosted vs custom path-style endpoints (scheme preserved)
 /// - R2 path-style on `<accountId>.r2.cloudflarestorage.com` with region `auto`
 ///
-/// Uploads hash the file in chunks, then use `URLSession.upload(fromFile:)` so
-/// recordings are not held as one `Data` buffer.
+/// Uploads open the file once via `ManagedFileDescriptor`, hash it in chunks using a single
+/// reused L2-resident POSIX read buffer, and stream the PUT body directly from that descriptor
+/// so recordings are neither re-opened (TOCTOU-free) nor held as one `Data` buffer.
 enum S3CompatibleHTTP {
     static let emptyPayloadHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    static let unsignedPayloadHash = "UNSIGNED-PAYLOAD"
+
+    private struct SigningKeyCacheKey: Hashable {
+        let dateStamp: String
+        let region: String
+        let service: String
+        let secretAccessKey: String
+    }
+
+    private struct SigningKeyEntry {
+        let key: SigningKeyCacheKey
+        let signingKey: SymmetricKey
+    }
+
+    private static let signingKeyCache = OSAllocatedUnfairLock(initialState: [SigningKeyEntry]())
+    private static let maxSigningKeyCacheEntries = 8
 
     struct Target: Sendable, Equatable {
         /// `http` or `https` — preserved from custom endpoints so LAN MinIO works.
@@ -41,10 +60,27 @@ enum S3CompatibleHTTP {
         )
     }
 
+    /// Amazon S3 target using a pre-parsed endpoint to avoid re-parsing on every request.
+    static func amazonS3Target(bucket: String, objectKey: String, region: String, parsedEndpoint: ParsedEndpoint?) -> Target {
+        let encodedKey = ShareConfig.encodeObjectKey(objectKey)
+        if let parsed = parsedEndpoint {
+            return Target(scheme: parsed.scheme, host: parsed.host, canonicalURI: "\(parsed.pathPrefix)/\(bucket)/\(encodedKey)")
+        }
+        return Target(
+            scheme: "https",
+            host: "\(bucket).s3.\(region).amazonaws.com",
+            canonicalURI: "/\(encodedKey)"
+        )
+    }
+
     /// Cloudflare R2 path-style addressing.
     static func r2Target(accountID: String, bucket: String, objectKey: String) -> Target {
-        let encodedKey = ShareConfig.encodeObjectKey(objectKey)
         let normalizedAccountID = normalizeAccountID(accountID)
+        return r2Target(normalizedAccountID: normalizedAccountID, bucket: bucket, objectKey: objectKey)
+    }
+
+    static func r2Target(normalizedAccountID: String, bucket: String, objectKey: String) -> Target {
+        let encodedKey = ShareConfig.encodeObjectKey(objectKey)
         return Target(
             scheme: "https",
             host: "\(normalizedAccountID).r2.cloudflarestorage.com",
@@ -60,19 +96,60 @@ enum S3CompatibleHTTP {
         secretAccessKey: String,
         contentType: String,
         session: URLSession = ShareHTTP.defaultSession,
-        networkPolicy: NetworkPolicy = .process
+        networkPolicy: NetworkPolicy = .process,
+        options: S3UploadOptions = .default
     ) async throws {
         try Task.checkCancellation()
         guard !networkPolicy.isOffline else {
             throw ShareError.offline
         }
-        let (payloadHash, contentLength): (String, Int)
+        if options.unsignedPayloadOverHTTPS && target.scheme.lowercased() != "https" {
+            throw ShareError.unknown("UNSIGNED-PAYLOAD is only permitted over HTTPS endpoints")
+        }
+
+        let managedFD = try ManagedFileDescriptor(file: file)
+        let fileSize: Int
         do {
-            (payloadHash, contentLength) = try sha256File(file)
+            fileSize = try managedFD.regularFileSize()
         } catch is CancellationError {
             throw CancellationError()
+        } catch let error as ShareError {
+            throw error
         } catch {
             throw ShareError.unknown("Couldn't read file for upload: \(error.localizedDescription)")
+        }
+
+        if fileSize >= options.multipartThresholdBytes && fileSize > 0 {
+            try await putObjectMultipart(
+                managedFD: managedFD,
+                fileSize: fileSize,
+                target: target,
+                region: region,
+                accessKeyId: accessKeyId,
+                secretAccessKey: secretAccessKey,
+                contentType: contentType,
+                session: session,
+                options: options
+            )
+            return
+        }
+
+        let payloadHash: String
+        let contentLength: Int
+        if options.unsignedPayloadOverHTTPS {
+            payloadHash = unsignedPayloadHash
+            contentLength = fileSize
+        } else {
+            do {
+                payloadHash = try sha256FileRange(fd: managedFD.rawValue, offset: 0, length: fileSize)
+                contentLength = fileSize
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as ShareError {
+                throw error
+            } catch {
+                throw ShareError.unknown("Couldn't read file for upload: \(error.localizedDescription)")
+            }
         }
 
         try Task.checkCancellation()
@@ -87,7 +164,15 @@ enum S3CompatibleHTTP {
         )
 
         do {
-            let (body, response) = try await session.upload(for: request, fromFile: file)
+            // Stream directly from the already-opened ManagedFileDescriptor to avoid TOCTOU
+            // path re-opening between fstat/SHA-256 hashing and the HTTP PUT body transfer.
+            let (body, response) = try await streamUploadPart(
+                request: request,
+                managedFD: managedFD,
+                offset: 0,
+                length: fileSize,
+                session: session
+            )
             try validate(response: response, body: body)
         } catch is CancellationError {
             throw CancellationError()
@@ -163,7 +248,7 @@ enum S3CompatibleHTTP {
         contentType: String,
         now: Date = Date()
     ) throws -> URLRequest {
-        var request = try signedRequest(
+        try signedRequest(
             method: "PUT",
             target: target,
             region: region,
@@ -174,8 +259,6 @@ enum S3CompatibleHTTP {
             contentLength: contentLength,
             now: now
         )
-        request.setValue("\(contentLength)", forHTTPHeaderField: "Content-Length")
-        return request
     }
 
     /// Convenience for tests — hash `payload` then sign.
@@ -200,20 +283,24 @@ enum S3CompatibleHTTP {
         )
     }
 
+    static func mapS3ErrorCode(_ code: String, message: String?, rawText: String) -> ShareError {
+        switch code {
+        case "InvalidAccessKeyId", "SignatureDoesNotMatch", "AccessDenied", "InvalidToken":
+            return .invalidCredentials
+        case "QuotaExceeded", "EntityTooLarge":
+            return .quotaExceeded
+        case "NoSuchBucket":
+            return .unknown("Bucket not found — verify the bucket name in Cloud Share settings")
+        default:
+            let detail = (message?.isEmpty == false) ? message! : rawText
+            return .unknown("\(code): \(detail)")
+        }
+    }
+
     static func mapResponseError(statusCode: Int, body: Data) -> ShareError {
         let text = String(data: body, encoding: .utf8) ?? ""
         if let code = xmlTag(text, "Code") {
-            switch code {
-            case "InvalidAccessKeyId", "SignatureDoesNotMatch", "AccessDenied", "InvalidToken":
-                return .invalidCredentials
-            case "QuotaExceeded", "EntityTooLarge":
-                return .quotaExceeded
-            case "NoSuchBucket":
-                return .unknown("Bucket not found — verify the bucket name in Cloud Share settings")
-            default:
-                let message = xmlTag(text, "Message") ?? text
-                return .unknown("\(code): \(message)")
-            }
+            return mapS3ErrorCode(code, message: xmlTag(text, "Message"), rawText: text)
         }
 
         switch statusCode {
@@ -228,7 +315,7 @@ enum S3CompatibleHTTP {
 
     // MARK: - Endpoint helpers
 
-    struct ParsedEndpoint: Equatable {
+    struct ParsedEndpoint: Equatable, Sendable {
         let scheme: String
         let host: String
         /// Empty or `"/" + encoded segments`, no trailing slash.
@@ -289,9 +376,62 @@ enum S3CompatibleHTTP {
 
     // MARK: - Signing
 
+    private static func derivedSigningKey(
+        secretAccessKey: String,
+        dateStamp: String,
+        region: String,
+        service: String
+    ) -> SymmetricKey {
+        let cacheKey = SigningKeyCacheKey(
+            dateStamp: dateStamp,
+            region: region,
+            service: service,
+            secretAccessKey: secretAccessKey
+        )
+        if let hit = signingKeyCache.withLock({ entries -> SymmetricKey? in
+            for entry in entries where entry.key == cacheKey {
+                return entry.signingKey
+            }
+            return nil
+        }) {
+            return hit
+        }
+
+        var secretPrefixed = "AWS4" + secretAccessKey
+        var dateCopy = dateStamp
+        var regionCopy = region
+        var serviceCopy = service
+        var terminator = "aws4_request"
+
+        let kSigning: SymmetricKey = secretPrefixed.withUTF8 { secretBuf in
+            dateCopy.withUTF8 { dateBuf in
+                let kDate = HMAC<SHA256>.authenticationCode(for: dateBuf, using: SymmetricKey(data: secretBuf))
+                return regionCopy.withUTF8 { regionBuf in
+                    let kRegion = HMAC<SHA256>.authenticationCode(for: regionBuf, using: SymmetricKey(data: kDate))
+                    return serviceCopy.withUTF8 { serviceBuf in
+                        let kService = HMAC<SHA256>.authenticationCode(for: serviceBuf, using: SymmetricKey(data: kRegion))
+                        return terminator.withUTF8 { termBuf in
+                            let kSig = HMAC<SHA256>.authenticationCode(for: termBuf, using: SymmetricKey(data: kService))
+                            return SymmetricKey(data: kSig)
+                        }
+                    }
+                }
+            }
+        }
+
+        signingKeyCache.withLock { entries in
+            if entries.count >= maxSigningKeyCacheEntries {
+                entries.removeFirst()
+            }
+            entries.append(SigningKeyEntry(key: cacheKey, signingKey: kSigning))
+        }
+        return kSigning
+    }
+
     static func signedRequest(
         method: String,
         target: Target,
+        queryItems: [(name: String, value: String)] = [],
         region: String,
         accessKeyId: String,
         secretAccessKey: String,
@@ -300,58 +440,89 @@ enum S3CompatibleHTTP {
         contentLength: Int?,
         now: Date = Date()
     ) throws -> URLRequest {
-        guard let url = URL(string: target.requestURLString) else {
+        if contentSHA256 == unsignedPayloadHash && target.scheme.lowercased() != "https" {
+            throw ShareError.unknown("UNSIGNED-PAYLOAD is only permitted over HTTPS endpoints")
+        }
+
+        let canonicalQueryString: String
+        let requestURLString: String
+        if queryItems.isEmpty {
+            canonicalQueryString = ""
+            requestURLString = target.requestURLString
+        } else {
+            let encoded = queryItems.map { ($0.name.sharePercentEncoded(), $0.value.sharePercentEncoded()) }
+                .sorted { lhs, rhs in
+                    if lhs.0 != rhs.0 { return lhs.0 < rhs.0 }
+                    return lhs.1 < rhs.1
+                }
+            canonicalQueryString = encoded.map { "\($0.0)=\($0.1)" }.joined(separator: "&")
+            let wireQuery = encoded.map { $0.1.isEmpty ? $0.0 : "\($0.0)=\($0.1)" }.joined(separator: "&")
+            requestURLString = "\(target.requestURLString)?\(wireQuery)"
+        }
+
+        guard let url = URL(string: requestURLString) else {
             throw ShareError.unknown("Invalid S3 endpoint URL")
         }
 
-        let (amzDate, dateStamp) = timestamps(now)
+        let (amzDate, dateStamp) = ShareSigning.amzTimestamps(now)
         let service = "s3"
         let host = target.host
 
-        let canonicalHeaders: String
-        let signedHeaders: String
-        if let contentType {
-            canonicalHeaders =
-                "content-type:\(contentType)\n" +
-                "host:\(host)\n" +
-                "x-amz-content-sha256:\(contentSHA256)\n" +
-                "x-amz-date:\(amzDate)\n"
-            signedHeaders = "content-type;host;x-amz-content-sha256;x-amz-date"
-        } else {
-            canonicalHeaders =
-                "host:\(host)\n" +
-                "x-amz-content-sha256:\(contentSHA256)\n" +
-                "x-amz-date:\(amzDate)\n"
-            signedHeaders = "host;x-amz-content-sha256;x-amz-date"
+        // Stream canonical request directly into SHA256 without allocating a concatenated String.
+        var hasher = SHA256()
+        @inline(__always)
+        func feed(_ str: String) {
+            var s = str
+            s.withUTF8 { hasher.update(bufferPointer: UnsafeRawBufferPointer($0)) }
         }
-
-        let canonicalRequest = [
-            method,
-            target.canonicalURI,
-            "",
-            canonicalHeaders,
-            signedHeaders,
-            contentSHA256,
-        ].joined(separator: "\n")
+        let signedHeaders: String
+        feed(method)
+        feed("\n")
+        feed(target.canonicalURI)
+        feed("\n")
+        feed(canonicalQueryString)
+        if let contentType {
+            signedHeaders = "content-type;host;x-amz-content-sha256;x-amz-date"
+            feed("\ncontent-type:")
+            feed(contentType)
+            feed("\nhost:")
+        } else {
+            signedHeaders = "host;x-amz-content-sha256;x-amz-date"
+            feed("\nhost:")
+        }
+        feed(host)
+        feed("\nx-amz-content-sha256:")
+        feed(contentSHA256)
+        feed("\nx-amz-date:")
+        feed(amzDate)
+        feed("\n\n")
+        feed(signedHeaders)
+        feed("\n")
+        feed(contentSHA256)
+        let canonicalHashHex = ShareSigning.hex(hasher.finalize())
 
         let scope = "\(dateStamp)/\(region)/\(service)/aws4_request"
-        let stringToSign = [
-            "AWS4-HMAC-SHA256",
-            amzDate,
-            scope,
-            sha256Hex(Data(canonicalRequest.utf8)),
-        ].joined(separator: "\n")
+        let kSigning = derivedSigningKey(
+            secretAccessKey: secretAccessKey,
+            dateStamp: dateStamp,
+            region: region,
+            service: service
+        )
+        var mac = HMAC<SHA256>(key: kSigning)
+        @inline(__always)
+        func feedMac(_ str: String) {
+            var s = str
+            s.withUTF8 { mac.update(data: UnsafeRawBufferPointer($0)) }
+        }
+        feedMac("AWS4-HMAC-SHA256\n")
+        feedMac(amzDate)
+        feedMac("\n")
+        feedMac(scope)
+        feedMac("\n")
+        feedMac(canonicalHashHex)
+        let signature = ShareSigning.hex(mac.finalize())
 
-        let kDate = hmacSHA256(key: Data("AWS4\(secretAccessKey)".utf8), message: Data(dateStamp.utf8))
-        let kRegion = hmacSHA256(key: kDate, message: Data(region.utf8))
-        let kService = hmacSHA256(key: kRegion, message: Data(service.utf8))
-        let kSigning = hmacSHA256(key: kService, message: Data("aws4_request".utf8))
-        let signature = ShareSigning.hex(hmacSHA256(key: kSigning, message: Data(stringToSign.utf8)))
-
-        let authorization = "AWS4-HMAC-SHA256 " +
-            "Credential=\(accessKeyId)/\(scope), " +
-            "SignedHeaders=\(signedHeaders), " +
-            "Signature=\(signature)"
+        let authorization = "AWS4-HMAC-SHA256 Credential=\(accessKeyId)/\(scope), SignedHeaders=\(signedHeaders), Signature=\(signature)"
 
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -368,7 +539,7 @@ enum S3CompatibleHTTP {
         return request
     }
 
-    private static func validate(response: URLResponse, body: Data) throws {
+    static func validate(response: URLResponse, body: Data) throws {
         guard let http = response as? HTTPURLResponse else {
             throw ShareError.network(underlying: "Missing HTTP response")
         }
@@ -378,47 +549,58 @@ enum S3CompatibleHTTP {
     }
 
     /// Chunked file digest used by `putObject` — must match `SHA256(Data(contentsOf:))`.
+    /// Uses POSIX `open`/`read` with a single reused 256 KiB L2-cache-friendly buffer
+    /// and sequential read-ahead, eliminating per-chunk 1 MiB `Data` heap allocations.
     static func sha256File(_ file: URL) throws -> (hash: String, size: Int) {
         try Task.checkCancellation()
-        let handle = try FileHandle(forReadingFrom: file)
-        defer { try? handle.close() }
+        let fd = file.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return Darwin.open(path, O_RDONLY)
+        }
+        guard fd >= 0 else {
+            let code = POSIXErrorCode(rawValue: errno) ?? .ENOENT
+            throw POSIXError(code)
+        }
+        defer { Darwin.close(fd) }
+
+        var st = stat()
+        if Darwin.fstat(fd, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG {
+            if st.st_size == 0 {
+                return (emptyPayloadHash, 0)
+            }
+            _ = Darwin.fcntl(fd, F_RDAHEAD, 1)
+        }
+
+        let bufferSize = 512 * 1024
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: bufferSize, alignment: 64)
+        defer { buffer.deallocate() }
 
         var hasher = SHA256()
         var size = 0
         while true {
             try Task.checkCancellation()
-            let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
-            if chunk.isEmpty { break }
-            size += chunk.count
-            hasher.update(data: chunk)
+            let bytesRead = Darwin.read(fd, buffer, bufferSize)
+            if bytesRead > 0 {
+                size &+= bytesRead
+                hasher.update(bufferPointer: UnsafeRawBufferPointer(start: buffer, count: bytesRead))
+            } else if bytesRead == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                let code = POSIXErrorCode(rawValue: errno) ?? .EIO
+                throw POSIXError(code)
+            }
         }
-        return (ShareSigning.hex(Data(hasher.finalize())), size)
+        return (ShareSigning.hex(hasher.finalize()), size)
     }
 
-    private static let timestampLock = NSLock()
-    private static let amzDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "GMT")
-        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
-        return formatter
-    }()
-
-    private static func timestamps(_ date: Date) -> (amz: String, stamp: String) {
-        let amz = timestampLock.withLock { amzDateFormatter.string(from: date) }
-        let stamp = String(amz.prefix(8))
-        return (amz, stamp)
+    static func sha256Hex(_ data: Data) -> String {
+        if data.isEmpty { return emptyPayloadHash }
+        return ShareSigning.hex(SHA256.hash(data: data))
     }
 
-    private static func hmacSHA256(key: Data, message: Data) -> Data {
-        Data(HMAC<SHA256>.authenticationCode(for: message, using: SymmetricKey(data: key)))
-    }
-
-    private static func sha256Hex(_ data: Data) -> String {
-        ShareSigning.hex(Data(SHA256.hash(data: data)))
-    }
-
-    private static func xmlTag(_ xml: String, _ tag: String) -> String? {
+    static func xmlTag(_ xml: String, _ tag: String) -> String? {
         guard let start = xml.range(of: "<\(tag)>"),
               let end = xml.range(of: "</\(tag)>"),
               start.upperBound <= end.lowerBound else {

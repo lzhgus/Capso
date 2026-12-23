@@ -1048,7 +1048,7 @@ final class RecordingCoordinator {
                 if let previous = self.pendingRestart {
                     self.pendingRestart = nil
                     try? FileManager.default.removeItem(at: previous.result.fileURL)
-                    if let telemetry = previous.telemetry { try? FileManager.default.removeItem(at: telemetry) }
+                    if let telemetry = previous.telemetry { CursorTelemetry.removeTelemetryFiles(at: telemetry) }
                     if let camera = previous.cameraVideoURL { try? FileManager.default.removeItem(at: camera) }
                 }
                 if !isCameraOnly, self.recorder.state.isActive {
@@ -1302,7 +1302,7 @@ final class RecordingCoordinator {
                     quality: configuration.quality,
                     exportLocationOverride: configuration.exportLocation
                 )
-                if let cursorTelemetryURL { try? FileManager.default.removeItem(at: cursorTelemetryURL) }
+                if let cursorTelemetryURL { CursorTelemetry.removeTelemetryFiles(at: cursorTelemetryURL) }
                 leavePendingPresentation()
                 cleanupDeliverySessionIfIdle(for: url)
                 return saved
@@ -1601,15 +1601,22 @@ final class RecordingCoordinator {
 
     func recoverInterruptedRecording(defaults: UserDefaults = .standard) {
         guard let interrupted = InterruptedRecording.take(defaults: defaults) else {
-            ScreenRecorder.removeStaleRecordings()
+            // Defer stale-file cleanup past the synchronous launch critical path
+            // so the menu bar and global shortcuts become live first.
+            DispatchQueue.main.async {
+                ScreenRecorder.removeStaleRecordings()
+            }
             return
         }
         let url = interrupted.videoURL
         Task {
             let duration = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? 0
             guard duration > 0 else {
-                for file in [url, interrupted.cursorTelemetryURL, interrupted.cameraVideoURL].compactMap(\.self) {
+                for file in [url, interrupted.cameraVideoURL].compactMap(\.self) {
                     try? FileManager.default.removeItem(at: file)
+                }
+                if let cursorTelemetryURL = interrupted.cursorTelemetryURL {
+                    CursorTelemetry.removeTelemetryFiles(at: cursorTelemetryURL)
                 }
                 return
             }
@@ -1877,7 +1884,7 @@ final class RecordingCoordinator {
             }
             if project.ownsSourceFile {
                 if let cursorTelemetryURL {
-                    try? FileManager.default.removeItem(at: cursorTelemetryURL)
+                    CursorTelemetry.removeTelemetryFiles(at: cursorTelemetryURL)
                 }
                 if let cameraVideoURL {
                     try? FileManager.default.removeItem(at: cameraVideoURL)
@@ -2031,7 +2038,7 @@ final class RecordingCoordinator {
                 }
                 didClose = true
                 state.delivery.finish()
-                if let cursorTelemetryURL { try? FileManager.default.removeItem(at: cursorTelemetryURL) }
+                if let cursorTelemetryURL { CursorTelemetry.removeTelemetryFiles(at: cursorTelemetryURL) }
                 self.removeRecordingPreview(window)
                 window.close()
             }
@@ -2058,7 +2065,7 @@ final class RecordingCoordinator {
                 window.close()
             }
             if let cursorTelemetryURL {
-                try? FileManager.default.removeItem(at: cursorTelemetryURL)
+                CursorTelemetry.removeTelemetryFiles(at: cursorTelemetryURL)
             }
             Task { [weak self] in
                 await self?.waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
@@ -2391,7 +2398,7 @@ final class RecordingCoordinator {
         cursorTelemetry?.stop()
         cursorTelemetry = nil
         if let inProgressTelemetryURL {
-            try? FileManager.default.removeItem(at: inProgressTelemetryURL)
+            CursorTelemetry.removeTelemetryFiles(at: inProgressTelemetryURL)
         }
         inProgressTelemetryURL = nil
     }
@@ -2401,7 +2408,7 @@ final class RecordingCoordinator {
         let snapshot = telemetry.stopAndExportData()
         cursorTelemetry = nil
         if let inProgressTelemetryURL {
-            try? FileManager.default.removeItem(at: inProgressTelemetryURL)
+            CursorTelemetry.removeTelemetryFiles(at: inProgressTelemetryURL)
         }
         inProgressTelemetryURL = nil
         return snapshot
@@ -2568,7 +2575,7 @@ final class RecordingCoordinator {
                 self?.automaticUploadLeaseTasks[url] = nil
                 self?.cleanupDeliverySessionIfIdle(for: url)
             }
-            guard let self else { return nil }
+            guard self != nil else { return nil }
 
             let uploadLeaseURL = leaseDirectory
                 .appendingPathComponent("capso_upload_\(UUID().uuidString)")

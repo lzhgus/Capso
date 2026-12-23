@@ -37,8 +37,8 @@ struct EditorTimelineView: View {
     // MARK: - Header Row
 
     @ViewBuilder private var timelineHeaderRow: some View {
-        let outputDuration = coordinator.effectiveOutputDuration
-        if coordinator.project.ownsSourceFile {
+        let outputDuration = coordinator.timelineSlice.effectiveOutputDuration
+        if coordinator.ownsSourceFile {
             ViewThatFits(in: .horizontal) {
                 timelineHeader(compact: false, outputDuration: outputDuration)
                 timelineHeader(compact: true, outputDuration: outputDuration)
@@ -62,23 +62,27 @@ struct EditorTimelineView: View {
     }
 
     private func timelineHeader(compact: Bool, outputDuration: TimeInterval) -> some View {
-        HStack(spacing: 10) {
-            let cuts = coordinator.timelineCuts.count
+        let timeline = coordinator.timelineSlice
+        let audio = coordinator.audioSlice
+        let playback = coordinator.playbackSlice
+        let isRecording = coordinator.ownsSourceFile
+        return HStack(spacing: 10) {
+            let cuts = timeline.timelineCuts.count
             if cuts > 0 {
                 editCount("%lld cuts", cuts, icon: "scissors", compact: compact)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
             }
 
-            if !coordinator.project.markers.isEmpty {
-                editCount("%lld markers", coordinator.project.markers.count,
-                          icon: coordinator.project.ownsSourceFile ? "flag.fill" : "diamond.fill", compact: compact)
+            if !timeline.markers.isEmpty {
+                editCount("%lld markers", timeline.markers.count,
+                          icon: isRecording ? "flag.fill" : "diamond.fill", compact: compact)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.yellow.opacity(0.9))
             }
 
-            let speeds = coordinator.project.speedSegments.count
-            let freezes = coordinator.project.freezeFrameSegments.count
+            let speeds = timeline.speedSegments.count
+            let freezes = timeline.freezeFrameSegments.count
             if speeds > 0 || freezes > 0 {
                 let title = coordinator.recordingText("%lld speed · %lld freeze", speeds, freezes)
                 Group {
@@ -106,8 +110,8 @@ struct EditorTimelineView: View {
                 Label {
                     Text(coordinator.recordingText("Marker"))
                 } icon: {
-                    Image(systemName: coordinator.project.ownsSourceFile ? "flag.fill" : "diamond")
-                        .foregroundStyle(coordinator.project.ownsSourceFile ? Color.yellow : Color.secondary)
+                    Image(systemName: isRecording ? "flag.fill" : "diamond")
+                        .foregroundStyle(isRecording ? Color.yellow : Color.secondary)
                 }
                 .font(.system(size: 10, weight: .medium))
             }
@@ -118,14 +122,14 @@ struct EditorTimelineView: View {
             Button {
                 coordinator.showsAudioWaveform.toggle()
             } label: {
-                Label(coordinator.recordingText("Waveform"), systemImage: coordinator.showsAudioWaveform ? "waveform" : "waveform.slash")
+                Label(coordinator.recordingText("Waveform"), systemImage: audio.showsAudioWaveform ? "waveform" : "waveform.slash")
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(coordinator.showsAudioWaveform ? Color.accentColor : .secondary)
+                    .foregroundStyle(audio.showsAudioWaveform ? Color.accentColor : .secondary)
             }
             .buttonStyle(.plain)
             .help(coordinator.recordingText("Toggle audio waveform overlay"))
 
-            if abs(outputDuration - coordinator.duration) > 0.05 {
+            if abs(outputDuration - playback.duration) > 0.05 {
                 Text(coordinator.recordingText("Out: %@", coordinator.formatTime(outputDuration)))
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
@@ -136,19 +140,21 @@ struct EditorTimelineView: View {
     // MARK: - Top Marker Ruler
 
     private func markerRuler(trackWidth: Double) -> some View {
-        ZStack(alignment: .leading) {
+        let timeline = coordinator.timelineSlice
+        let isRecording = coordinator.ownsSourceFile
+        return ZStack(alignment: .leading) {
             Rectangle()
                 .fill(Color.white.opacity(0.03))
                 .clipShape(RoundedRectangle(cornerRadius: 3))
 
-            ForEach(coordinator.project.markers) { marker in
+            ForEach(timeline.markers) { marker in
                 let x = timeToX(marker.time, in: trackWidth)
                 let time = coordinator.formatTime(marker.time)
                 let title = marker.label.isEmpty
                     ? coordinator.recordingText("Marker @ %@", time)
                     : "\(marker.label) (\(time))"
                 MarkerDiamondPin(title: title)
-                    .accessibilityLabel(Text(title), isEnabled: coordinator.project.ownsSourceFile)
+                    .accessibilityLabel(Text(title), isEnabled: isRecording)
                     .position(x: max(7, min(trackWidth - 7, x)), y: markerRulerHeight / 2)
                     .onTapGesture {
                         coordinator.seek(to: marker.time, exact: true)
@@ -174,33 +180,35 @@ struct EditorTimelineView: View {
     // MARK: - Main Video Track (Filmstrip + Waveform + Trims + Playhead)
 
     private func mainVideoTrack(trackWidth: Double) -> some View {
-        ZStack(alignment: .leading) {
+        let timeline = coordinator.timelineSlice
+        let audio = coordinator.audioSlice
+        return ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 5)
                 .fill(Color.white.opacity(0.06))
 
             // Filmstrip thumbnail strip
-            if !coordinator.timelineThumbnails.isEmpty {
+            if !timeline.timelineThumbnails.isEmpty {
                 filmstripLayer(trackWidth: trackWidth)
                     .clipShape(RoundedRectangle(cornerRadius: 5))
                     .allowsHitTesting(false)
             }
 
             // Toggleable audio waveform overlay
-            if coordinator.showsAudioWaveform {
-                if !coordinator.waveformData.isEmpty && coordinator.hasAudio {
+            if audio.showsAudioWaveform {
+                if !audio.waveformData.isEmpty && audio.hasAudio {
                     TimelineWaveformView(coordinator: coordinator)
                         .frame(width: trackWidth, height: mainTrackHeight)
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                         .allowsHitTesting(false)
-                } else if !coordinator.audioWaveformPeaks.isEmpty {
-                    AudioWaveformOverlay(peaks: coordinator.audioWaveformPeaks)
+                } else if !audio.audioWaveformPeaks.isEmpty {
+                    AudioWaveformOverlay(peaks: audio.audioWaveformPeaks)
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                         .allowsHitTesting(false)
                 }
             }
 
             // Trim regions (shaded)
-            ForEach(coordinator.project.trimRegions) { trim in
+            ForEach(timeline.trimRegions) { trim in
                 let startX = timeToX(trim.startTime, in: trackWidth)
                 let endX = timeToX(trim.endTime, in: trackWidth)
                 Rectangle()
@@ -215,7 +223,7 @@ struct EditorTimelineView: View {
             }
 
             // Active snap guide line
-            if let snapTime = coordinator.activeSnapGuideTime {
+            if let snapTime = timeline.activeSnapGuideTime {
                 let snapX = timeToX(snapTime, in: trackWidth)
                 Rectangle()
                     .fill(Color.yellow.opacity(0.9))
@@ -226,7 +234,7 @@ struct EditorTimelineView: View {
 
             // Head trim handle
             trimHandle(
-                time: coordinator.effectiveStartTime,
+                time: timeline.effectiveStartTime,
                 trackWidth: trackWidth,
                 edge: .leading,
                 onDrag: { newTime in
@@ -469,8 +477,9 @@ private struct TimelinePlayheadView: View {
     let trackHeight: Double
 
     var body: some View {
-        let x = coordinator.duration > 0
-            ? (coordinator.currentTime / coordinator.duration) * trackWidth
+        let playback = coordinator.playbackSlice
+        let x = playback.duration > 0
+            ? (playback.currentTime / playback.duration) * trackWidth
             : 0
         let handleWidth: Double = 12
         let offsetX = max(0, min(trackWidth - handleWidth, x - handleWidth / 2))
@@ -490,7 +499,8 @@ private struct TimelinePlayheadView: View {
     }
 }
 
-/// A view of its own so that it isn't drawn again every time the playhead moves.
+/// A view of its own so that it isn't drawn again every time the playhead moves
+/// or unrelated project properties (zoom, blur, background) change.
 private struct TimelineWaveformView: View {
     let coordinator: EditorCoordinator
 
@@ -499,39 +509,63 @@ private struct TimelineWaveformView: View {
     private static let minimumBarHeight: Double = 1.5
 
     var body: some View {
-        let amplitudes = coordinator.displayedWaveformAmplitudes
-        let waveformDuration = coordinator.waveformData.duration
-        let duration = coordinator.duration
-        let trims = coordinator.project.trimRegions
-        let keptColor = coordinator.project.normalizeAudio
+        let audio = coordinator.audioSlice
+        let amplitudes = audio.displayedWaveformAmplitudes
+        let waveformDuration = audio.waveformData.duration
+        let duration = coordinator.playbackSlice.duration
+        let trims = coordinator.timelineSlice.mergedTrimRangesSnapshot
+        let keptColor = audio.normalizeAudio
             ? Color.accentColor.opacity(0.58) : Color.cyan.opacity(0.55)
 
         Canvas { context, size in
-            guard duration > 0, waveformDuration > 0, !amplitudes.isEmpty else { return }
+            guard duration > 0, waveformDuration > 0, !amplitudes.isEmpty, size.width > 0 else { return }
             let pitch = Self.barWidth + Self.barSpacing
+            let barCount = Int(size.width / pitch)
+            guard barCount > 0 else { return }
             let bucketsPerPoint = duration / size.width / waveformDuration * Double(amplitudes.count)
+            let timePerPoint = duration / size.width
+            let halfBar = Self.barWidth * 0.5
+            let maxBarHeight = size.height - 8
+            let corner = CGSize(width: 0.75, height: 0.75)
+
             var kept = Path()
             var trimmed = Path()
+            // Two-pointer sweep over sorted merged trim ranges: O(Bars + Trims) instead of O(Bars * Trims).
+            var trimIdx = 0
+            let trimCount = trims.count
 
-            for index in 0..<Int(size.width / pitch) {
+            for index in 0..<barCount {
                 let x = Double(index) * pitch
                 let first = Int(x * bucketsPerPoint)
                 let last = min(amplitudes.count - 1, max(first, Int((x + pitch) * bucketsPerPoint) - 1))
-                let amplitude = first <= last ? amplitudes[first...last].max() ?? 0 : 0
+                var amplitude: Float = 0
+                if first <= last {
+                    for b in first...last {
+                        let v = amplitudes[b]
+                        if v > amplitude { amplitude = v }
+                    }
+                }
                 let height = max(
                     Self.minimumBarHeight,
-                    AudioWaveformData.displayHeight(forAmplitude: amplitude) * (size.height - 8)
+                    AudioWaveformData.displayHeight(forAmplitude: amplitude) * maxBarHeight
                 )
-                let bar = CGRect(x: x, y: (size.height - height) / 2, width: Self.barWidth, height: height)
-                let time = (x + Self.barWidth / 2) / size.width * duration
-                if trims.contains(where: { $0.startTime <= time && time < $0.endTime }) {
-                    trimmed.addRoundedRect(in: bar, cornerSize: CGSize(width: 0.75, height: 0.75))
+                let bar = CGRect(x: x, y: (size.height - height) * 0.5, width: Self.barWidth, height: height)
+                let time = (x + halfBar) * timePerPoint
+                while trimIdx < trimCount && trims[trimIdx].end <= time {
+                    trimIdx += 1
+                }
+                if trimIdx < trimCount && trims[trimIdx].start <= time {
+                    trimmed.addRoundedRect(in: bar, cornerSize: corner)
                 } else {
-                    kept.addRoundedRect(in: bar, cornerSize: CGSize(width: 0.75, height: 0.75))
+                    kept.addRoundedRect(in: bar, cornerSize: corner)
                 }
             }
-            context.fill(kept, with: .color(keptColor))
-            context.fill(trimmed, with: .color(.white.opacity(0.14)))
+            if !kept.isEmpty {
+                context.fill(kept, with: .color(keptColor))
+            }
+            if !trimmed.isEmpty {
+                context.fill(trimmed, with: .color(.white.opacity(0.14)))
+            }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)

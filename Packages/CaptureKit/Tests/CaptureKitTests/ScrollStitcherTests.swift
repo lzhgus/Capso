@@ -247,6 +247,69 @@ struct ScrollStitcherTests {
         #expect(classify(samplePixel(postFinishPreview, x: postFinishPreview.width / 2, y: 0)) == .yellow)
     }
 
+    @Test("Reinitializing stitcher to wider width reallocates footer buffer by byte count without overflow")
+    func resetToWiderWidthReallocatesFooterBufferSafely() throws {
+        let stitcher = ScrollStitcher()
+
+        // 1. Initialize 100px-wide frame and extract 10 footer rows (allocating 10 * 400 = 4000 bytes).
+        let narrow = makeBandedFrame(width: 100, topHeight: 30, topColor: .red, bottomHeight: 10, bottomColor: .yellow)
+        stitcher.setInitialFrame(narrow)
+        stitcher.setFooterHeight(10)
+
+        // 2. Reinitialize with 200px-wide raw BGRA frame with unique per-column footer bytes
+        //    and extract 10 footer rows (needs 10 * 800 = 8000 bytes).
+        let wideW = 200
+        let wideH = 40
+        let wideBPR = wideW * 4
+        var wideBGRA = [UInt8](repeating: 0, count: wideH * wideBPR)
+        for row in 0..<wideH {
+            for x in 0..<wideW {
+                let offset = row * wideBPR + x * 4
+                if row < 30 {
+                    // Body rows: solid blue (BGRA: B=255, G=0, R=0, A=255)
+                    wideBGRA[offset] = 255
+                    wideBGRA[offset + 1] = 0
+                    wideBGRA[offset + 2] = 0
+                    wideBGRA[offset + 3] = 255
+                } else {
+                    // Footer rows (30..<40): distinct byte pattern across all 200 columns
+                    wideBGRA[offset] = UInt8(x & 0xFF)                // B
+                    wideBGRA[offset + 1] = UInt8((row * 17) & 0xFF)   // G
+                    wideBGRA[offset + 2] = UInt8((255 - x) & 0xFF)    // R
+                    wideBGRA[offset + 3] = 255                        // A
+                }
+            }
+        }
+
+        wideBGRA.withUnsafeBytes { raw in
+            stitcher.setInitialRawBGRA(
+                baseAddress: raw.baseAddress!,
+                width: wideW,
+                height: wideH,
+                bytesPerRow: wideBPR
+            )
+        }
+        stitcher.setFooterHeight(10)
+
+        let finished = try #require(stitcher.finish())
+        #expect(finished.width == wideW)
+        #expect(finished.height == wideH)
+
+        // Verify exact BGRA bytes across the full 200px width of all 10 footer rows.
+        let data = try #require(finished.dataProvider?.data)
+        let ptr = try #require(CFDataGetBytePtr(data))
+        let outBPR = finished.bytesPerRow
+        for row in 30..<40 {
+            for x in [0, 1, 99, 100, 150, 199] {
+                let off = row * outBPR + x * 4
+                #expect(ptr[off] == UInt8(x & 0xFF))
+                #expect(ptr[off + 1] == UInt8((row * 17) & 0xFF))
+                #expect(ptr[off + 2] == UInt8((255 - x) & 0xFF))
+                #expect(ptr[off + 3] == 255)
+            }
+        }
+    }
+
     private func makeSolidFrame(width: Int, height: Int, color: RowColor) -> CGImage {
         let context = CGContext(
             data: nil,

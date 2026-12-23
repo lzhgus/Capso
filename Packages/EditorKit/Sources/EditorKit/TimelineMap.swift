@@ -102,7 +102,7 @@ public struct TimelineMap: Sendable, Equatable {
             let preservesPitch: Bool
         }
 
-        let normalizedSpeeds: [NormalizedSpeed] = speedSegments.enumerated().compactMap { index, seg in
+        var normalizedSpeeds: [NormalizedSpeed] = speedSegments.enumerated().compactMap { index, seg in
             guard seg.startTime.isFinite, seg.endTime.isFinite, seg.rate.isFinite, seg.rate > 0 else {
                 return nil
             }
@@ -117,6 +117,10 @@ public struct TimelineMap: Sendable, Equatable {
                 rate: clampedRate,
                 preservesPitch: seg.preservesPitch
             )
+        }
+        normalizedSpeeds.sort { lhs, rhs in
+            if lhs.start != rhs.start { return lhs.start < rhs.start }
+            return lhs.index < rhs.index
         }
 
         // Normalize freeze frames deterministically (preserve order for identical timestamps).
@@ -139,29 +143,34 @@ public struct TimelineMap: Sendable, Equatable {
             return lhs.index < rhs.index
         }
 
-        func activeSpeed(at midpoint: TimeInterval) -> (rate: Double, preservesPitch: Bool) {
-            var winner: NormalizedSpeed?
-            for seg in normalizedSpeeds {
-                if seg.start <= midpoint + Self.epsilon && seg.end >= midpoint - Self.epsilon {
-                    if let current = winner {
-                        if seg.start > current.start + Self.epsilon
-                            || (abs(seg.start - current.start) <= Self.epsilon && seg.index > current.index) {
-                            winner = seg
-                        }
-                    } else {
+        func resolveActiveSpeed(from active: [NormalizedSpeed]) -> (rate: Double, preservesPitch: Bool) {
+            guard !active.isEmpty else { return (1.0, true) }
+            var winner = active[0]
+            if active.count > 1 {
+                for i in 1..<active.count {
+                    let seg = active[i]
+                    if seg.start > winner.start + Self.epsilon
+                        || (abs(seg.start - winner.start) <= Self.epsilon && seg.index > winner.index) {
                         winner = seg
                     }
                 }
             }
-            if let winner {
-                return (winner.rate, winner.preservesPitch)
-            }
-            return (1.0, true)
+            return (winner.rate, winner.preservesPitch)
         }
 
         var compiledSlices: [CompositionTimelineSlice] = []
+        compiledSlices.reserveCapacity(keptRanges.count + normalizedSpeeds.count * 2 + normalizedFreezes.count)
         var cutBoundaries: [TimeInterval] = []
+        cutBoundaries.reserveCapacity(max(0, keptRanges.count - 1))
         var outputCursor: TimeInterval = 0
+
+        // Sweep pointers across sorted disjoint `keptRanges`.
+        var nextSpeedIndex = 0
+        var activeRangeSpeeds: [NormalizedSpeed] = []
+        var freezeScanStart = 0
+        var splitPoints: [TimeInterval] = []
+        var uniqueSplits: [TimeInterval] = []
+        var activeSplitSpeeds: [NormalizedSpeed] = []
 
         for (rangeIndex, range) in keptRanges.enumerated() {
             if rangeIndex > 0 {
@@ -170,14 +179,44 @@ public struct TimelineMap: Sendable, Equatable {
                 cutBoundaries.append(outputCursor)
             }
 
-            // Collect freeze frames that belong to this kept range.
-            let rangeFreezes = normalizedFreezes.filter { freeze in
-                freeze.sourceTime >= range.start - Self.epsilon && freeze.sourceTime <= range.end + Self.epsilon
+            // Advance freeze sweep window for this kept range in O(1) amortized.
+            while freezeScanStart < normalizedFreezes.count
+                    && normalizedFreezes[freezeScanStart].sourceTime < range.start - Self.epsilon {
+                freezeScanStart += 1
+            }
+            var freezeScanEnd = freezeScanStart
+            while freezeScanEnd < normalizedFreezes.count
+                    && normalizedFreezes[freezeScanEnd].sourceTime <= range.end + Self.epsilon {
+                freezeScanEnd += 1
+            }
+            let rangeFreezes = normalizedFreezes[freezeScanStart..<freezeScanEnd]
+
+            // Advance speed sweep window for this kept range in O(1) amortized.
+            var writeSpeed = 0
+            for readSpeed in 0..<activeRangeSpeeds.count {
+                let seg = activeRangeSpeeds[readSpeed]
+                if seg.end >= range.start - Self.epsilon {
+                    activeRangeSpeeds[writeSpeed] = seg
+                    writeSpeed += 1
+                }
+            }
+            if writeSpeed < activeRangeSpeeds.count {
+                activeRangeSpeeds.removeSubrange(writeSpeed..<activeRangeSpeeds.count)
+            }
+            while nextSpeedIndex < normalizedSpeeds.count
+                    && normalizedSpeeds[nextSpeedIndex].start <= range.end + Self.epsilon {
+                let seg = normalizedSpeeds[nextSpeedIndex]
+                if seg.end >= range.start - Self.epsilon {
+                    activeRangeSpeeds.append(seg)
+                }
+                nextSpeedIndex += 1
             }
 
             // Build sorted unique split points inside [range.start, range.end].
-            var splitPoints: [TimeInterval] = [range.start, range.end]
-            for seg in normalizedSpeeds {
+            splitPoints.removeAll(keepingCapacity: true)
+            splitPoints.append(range.start)
+            splitPoints.append(range.end)
+            for seg in activeRangeSpeeds {
                 if seg.start > range.start + Self.epsilon && seg.start < range.end - Self.epsilon {
                     splitPoints.append(seg.start)
                 }
@@ -191,8 +230,7 @@ public struct TimelineMap: Sendable, Equatable {
             }
             splitPoints.sort()
 
-            var uniqueSplits: [TimeInterval] = []
-            uniqueSplits.reserveCapacity(splitPoints.count)
+            uniqueSplits.removeAll(keepingCapacity: true)
             for point in splitPoints {
                 if let last = uniqueSplits.last, abs(point - last) <= Self.epsilon {
                     continue
@@ -241,7 +279,7 @@ public struct TimelineMap: Sendable, Equatable {
             }
 
             func emitFreezes(at sourcePoint: TimeInterval, consumed: inout Int) {
-                while consumed < rangeFreezes.count {
+                while consumed < rangeFreezes.endIndex {
                     let freeze = rangeFreezes[consumed]
                     let clampedFreezeTime = max(range.start, min(range.end, freeze.sourceTime))
                     if clampedFreezeTime > sourcePoint + Self.epsilon {
@@ -264,7 +302,7 @@ public struct TimelineMap: Sendable, Equatable {
                 }
             }
 
-            var freezeCursor = 0
+            var freezeCursor = rangeFreezes.startIndex
 
             // Emit any freeze frames pinned at the very start of this kept range.
             if let firstPoint = uniqueSplits.first {
@@ -272,12 +310,32 @@ public struct TimelineMap: Sendable, Equatable {
             }
 
             if uniqueSplits.count >= 2 {
+                activeSplitSpeeds.removeAll(keepingCapacity: true)
+                var splitSpeedCursor = 0
                 for i in 0..<(uniqueSplits.count - 1) {
                     let segStart = uniqueSplits[i]
                     let segEnd = uniqueSplits[i + 1]
                     if segEnd - segStart > Self.epsilon {
                         let midpoint = (segStart + segEnd) * 0.5
-                        let (rate, preservesPitch) = activeSpeed(at: midpoint)
+                        var w = 0
+                        for r in 0..<activeSplitSpeeds.count {
+                            if activeSplitSpeeds[r].end >= midpoint - Self.epsilon {
+                                activeSplitSpeeds[w] = activeSplitSpeeds[r]
+                                w += 1
+                            }
+                        }
+                        if w < activeSplitSpeeds.count {
+                            activeSplitSpeeds.removeSubrange(w..<activeSplitSpeeds.count)
+                        }
+                        while splitSpeedCursor < activeRangeSpeeds.count
+                                && activeRangeSpeeds[splitSpeedCursor].start <= midpoint + Self.epsilon {
+                            let seg = activeRangeSpeeds[splitSpeedCursor]
+                            if seg.end >= midpoint - Self.epsilon {
+                                activeSplitSpeeds.append(seg)
+                            }
+                            splitSpeedCursor += 1
+                        }
+                        let (rate, preservesPitch) = resolveActiveSpeed(from: activeSplitSpeeds)
                         appendVideoSlice(
                             sourceStart: segStart,
                             sourceEnd: segEnd,
@@ -308,14 +366,25 @@ public struct TimelineMap: Sendable, Equatable {
             return lhs.0 < rhs.0
         }.map(\.1)
 
-        // Pre-filter to freeze frames residing in kept ranges so runtime queries avoid
-        // repeating `outputTime(forSourceTime:)` on trimmed-out segments.
-        self.activeFreezeFrameSegments = sortedFreezes.filter { seg in
+        // Pre-filter to freeze frames residing in kept ranges in a single O(F + S) sweep.
+        var activeFreezes: [FreezeFrameSegment] = []
+        activeFreezes.reserveCapacity(sortedFreezes.count)
+        var sliceIdx = 0
+        for seg in sortedFreezes {
             guard seg.sourceTime >= -Self.epsilon && seg.sourceTime <= sourceDuration + Self.epsilon else {
-                return false
+                continue
             }
-            return Self.sourceSliceIndex(containing: seg.sourceTime, in: compiledSlices) != nil
+            while sliceIdx < compiledSlices.count && compiledSlices[sliceIdx].sourceEnd < seg.sourceTime - Self.epsilon {
+                sliceIdx += 1
+            }
+            if sliceIdx < compiledSlices.count {
+                let s = compiledSlices[sliceIdx]
+                if seg.sourceTime >= s.sourceStart - Self.epsilon && seg.sourceTime <= s.sourceEnd + Self.epsilon {
+                    activeFreezes.append(seg)
+                }
+            }
         }
+        self.activeFreezeFrameSegments = activeFreezes
     }
 
     private static func sourceSliceIndex(
@@ -359,23 +428,71 @@ public struct TimelineMap: Sendable, Equatable {
         guard !legacy.isEmpty else { return effectSpeeds }
         guard !effectSpeeds.isEmpty else { return legacy }
 
+        // Precompute prefix max of legacy endTime so each effect binary-searches
+        // directly to the first possibly-overlapping legacy segment in O(log L).
+        var prefixMaxEnd = [TimeInterval](repeating: -.infinity, count: legacy.count)
+        var runningMax = -TimeInterval.infinity
+        for i in legacy.indices {
+            if legacy[i].endTime > runningMax { runningMax = legacy[i].endTime }
+            prefixMaxEnd[i] = runningMax
+        }
+
         var merged = legacy
+        merged.reserveCapacity(legacy.count + effectSpeeds.count)
+        var remaining: [(start: TimeInterval, end: TimeInterval)] = []
+        var nextRemaining: [(start: TimeInterval, end: TimeInterval)] = []
+
         for effect in effectSpeeds {
-            var remaining: [(start: TimeInterval, end: TimeInterval)] = [(effect.startTime, effect.endTime)]
-            for leg in legacy {
-                remaining = remaining.flatMap { interval -> [(start: TimeInterval, end: TimeInterval)] in
-                    if leg.endTime <= interval.start || leg.startTime >= interval.end {
-                        return [interval]
-                    }
-                    var pieces: [(start: TimeInterval, end: TimeInterval)] = []
-                    if leg.startTime > interval.start {
-                        pieces.append((interval.start, leg.startTime))
-                    }
-                    if leg.endTime < interval.end {
-                        pieces.append((leg.endTime, interval.end))
-                    }
-                    return pieces
+            // Binary search for smallest index `lo` with `prefixMaxEnd[lo] > effect.startTime`.
+            var lo = 0
+            var hi = legacy.count
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                if prefixMaxEnd[mid] <= effect.startTime {
+                    lo = mid + 1
+                } else {
+                    hi = mid
                 }
+            }
+
+            if lo >= legacy.count || legacy[lo].startTime >= effect.endTime {
+                if effect.endTime - effect.startTime > 1e-4 {
+                    merged.append(
+                        SpeedSegment(
+                            startTime: effect.startTime,
+                            endTime: effect.endTime,
+                            rate: effect.rate,
+                            preservesPitch: effect.preservesPitch
+                        )
+                    )
+                }
+                continue
+            }
+
+            remaining.removeAll(keepingCapacity: true)
+            remaining.append((effect.startTime, effect.endTime))
+
+            var idx = lo
+            while idx < legacy.count && !remaining.isEmpty {
+                let leg = legacy[idx]
+                if leg.startTime >= effect.endTime { break }
+                if leg.endTime > effect.startTime {
+                    nextRemaining.removeAll(keepingCapacity: true)
+                    for interval in remaining {
+                        if leg.endTime <= interval.start || leg.startTime >= interval.end {
+                            nextRemaining.append(interval)
+                        } else {
+                            if leg.startTime > interval.start {
+                                nextRemaining.append((interval.start, leg.startTime))
+                            }
+                            if leg.endTime < interval.end {
+                                nextRemaining.append((leg.endTime, interval.end))
+                            }
+                        }
+                    }
+                    swap(&remaining, &nextRemaining)
+                }
+                idx += 1
             }
             for piece in remaining where piece.end - piece.start > 1e-4 {
                 merged.append(

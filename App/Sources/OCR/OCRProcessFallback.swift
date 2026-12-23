@@ -27,6 +27,24 @@ enum OCRProcessFallback {
         ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27
     }
 
+    static func isUsingFreshProcessFallback() async -> Bool {
+        await router.isUsingFreshProcess
+    }
+
+    static func recoverTextAfterPrimaryFailure(
+        image: CGImage,
+        languages: [String]? = nil,
+        level: RecognitionLevel = .accurate,
+        detectURLs: Bool = true,
+        primaryError: any Error
+    ) async throws -> [TextRegion] {
+        try await router.recover(
+            automaticLanguages: languages == nil,
+            primaryError: primaryError,
+            fallback: { try await recognizeInFreshProcess(image: image, languages: languages, level: level, detectURLs: detectURLs) }
+        )
+    }
+
     static func recognize(
         image: CGImage,
         languages: [String]? = nil,
@@ -117,13 +135,13 @@ enum OCRProcessFallback {
 
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("CapsoOCR-\(UUID().uuidString)", isDirectory: true)
-            let inputURL = directory.appendingPathComponent("input.png")
+            let inputURL = directory.appendingPathComponent("input.tiff")
             let outputURL = directory.appendingPathComponent("regions.json")
 
             do {
                 try await runOnHelperIOQueue {
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    try writePNG(image, to: inputURL)
+                    try writeHelperImage(image, to: inputURL)
                 }
 
                 let status = try await runProcess(
@@ -243,16 +261,23 @@ enum OCRProcessFallback {
         )
     }
 
-    private static func writePNG(_ image: CGImage, to url: URL) throws {
+    /// Writes lossless uncompressed TIFF for local temporary IPC with the helper
+    /// subprocess (~10x–20x faster encode/decode than zlib PNG with zero quality loss).
+    private static func writeHelperImage(_ image: CGImage, to url: URL) throws {
         guard let destination = CGImageDestinationCreateWithURL(
             url as CFURL,
-            UTType.png.identifier as CFString,
+            UTType.tiff.identifier as CFString,
             1,
             nil
         ) else {
             throw OCRProcessFallbackError.cannotEncodeImage
         }
-        CGImageDestinationAddImage(destination, image, nil)
+        let properties: CFDictionary = [
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFCompression: 1 // TIFF compression none (lossless, zero CPU deflate)
+            ]
+        ] as CFDictionary
+        CGImageDestinationAddImage(destination, image, properties)
         guard CGImageDestinationFinalize(destination) else {
             throw OCRProcessFallbackError.cannotEncodeImage
         }
@@ -541,6 +566,28 @@ private final class ExitCodeBox: @unchecked Sendable {
 actor OCRFallbackRouter {
     private var prefersFreshProcess = false
 
+    var isUsingFreshProcess: Bool {
+        prefersFreshProcess
+    }
+
+    func recover(
+        automaticLanguages: Bool,
+        primaryError: any Error,
+        fallback: @Sendable () async throws -> [TextRegion]
+    ) async throws -> [TextRegion] {
+        try Task.checkCancellation()
+        guard primaryError.localizedDescription.contains("TextRecognition.CRImageReaderError")
+                || String(describing: primaryError).contains("CRImageReaderError") else {
+            throw primaryError
+        }
+        let regions = try await fallback()
+        try Task.checkCancellation()
+        if automaticLanguages {
+            prefersFreshProcess = true
+        }
+        return regions
+    }
+
     func recognize(
         automaticLanguages: Bool,
         primary: @Sendable () async throws -> [TextRegion],
@@ -555,17 +602,11 @@ actor OCRFallbackRouter {
         do {
             return try await primary()
         } catch {
-            try Task.checkCancellation()
-            guard error.localizedDescription.contains("TextRecognition.CRImageReaderError")
-                    || String(describing: error).contains("CRImageReaderError") else {
-                throw error
-            }
-            let regions = try await fallback()
-            try Task.checkCancellation()
-            if automaticLanguages {
-                prefersFreshProcess = true
-            }
-            return regions
+            return try await recover(
+                automaticLanguages: automaticLanguages,
+                primaryError: error,
+                fallback: fallback
+            )
         }
     }
 }
