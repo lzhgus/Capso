@@ -134,6 +134,46 @@ final class SensitiveDataDetectorTests: XCTestCase {
         ])
     }
 
+    func testMergeDuplicatesPreservesFirstIndexSemanticsWithUnsortedOversized() {
+        // Construct a sequence where `oversized` becomes unsorted ([1, 0]):
+        // - Region 0 starts normal-sized (<= 16 grid cells).
+        // - Region 1 starts oversized (> 16 grid cells of 64x64) -> oversized = [1].
+        // - Region 2 overlaps Region 0 strongly (and not Region 1), expanding Region 0's union
+        //   box into an oversized box -> oversized = [1, 0].
+        // - Region 3 is normal-sized and overlaps BOTH Region 1 and expanded Region 0.
+        //   Exact firstIndex semantics require Region 3 to merge into index 0, not index 1.
+        let r0 = SensitiveRegion(
+            kind: .email,
+            matchedText: "first@example.com",
+            boundingBox: CGRect(x: 0, y: 0, width: 100, height: 100)
+        )
+        let r1 = SensitiveRegion(
+            kind: .apiSecret,
+            matchedText: "second-secret",
+            boundingBox: CGRect(x: 1000, y: 0, width: 600, height: 600)
+        )
+        let r2 = SensitiveRegion(
+            kind: .email,
+            matchedText: "expand-first",
+            boundingBox: CGRect(x: 0, y: 0, width: 1200, height: 400)
+        )
+        // Small box overlapping BOTH r1 (100% of r3) and expanded r0 (90% of r3 >= 80%),
+        // extending 2 pt past r0's maxY (400 -> 402) so merging into r0 vs r1 is observable.
+        let r3 = SensitiveRegion(
+            kind: .email,
+            matchedText: "overlap-both",
+            boundingBox: CGRect(x: 1050, y: 382, width: 50, height: 20)
+        )
+
+        let merged = SensitiveDataDetector.mergeDuplicates([r0, r1, r2, r3])
+        XCTAssertEqual(merged.count, 2)
+        // r3 (maxY = 402) must have merged into index 0 (originally maxY = 400 after r2), not index 1.
+        XCTAssertEqual(merged[0].matchedText, "first@example.com")
+        XCTAssertEqual(merged[0].boundingBox.maxY, 402)
+        XCTAssertEqual(merged[1].matchedText, "second-secret")
+        XCTAssertEqual(merged[1].boundingBox, r1.boundingBox)
+    }
+
     // MARK: - Boxes from recognized lines
 
     func testEstimatedBoxCoversTheSubstringOnly() throws {

@@ -17,6 +17,7 @@ final class MockS3LoopbackServer: @unchecked Sendable {
         var uploadPartDelayMs: Int = 0
         var failPartNumber: Int?
         var failCompleteWithXMLErrorIn200: Bool = false
+        var customComplete200Body: Data?
         var stallPartNumberMs: (partNumber: Int, delayMs: Int)?
         var uploadIdToIssue: String = "u1+abc/def=="
     }
@@ -232,9 +233,13 @@ final class MockS3LoopbackServer: @unchecked Sendable {
         // 3. CompleteMultipartUpload: POST ?uploadId=...
         if method == "POST", let uploadId = query["uploadId"] {
             let xmlStr = String(data: body, encoding: .utf8) ?? ""
-            let fail200 = state.withLock { s -> Bool in
+            let (fail200, customBody) = state.withLock { s -> (Bool, Data?) in
                 s.snapshot.completeCount += 1
-                return s.behavior.failCompleteWithXMLErrorIn200
+                return (s.behavior.failCompleteWithXMLErrorIn200, s.behavior.customComplete200Body)
+            }
+            if let customBody {
+                sendResponse(conn: conn, status: "200 OK", contentType: "application/xml", body: customBody)
+                return
             }
             if fail200 {
                 let errXML = "<Error><Code>InternalError</Code><Message>Assembly failed</Message></Error>"
@@ -831,6 +836,225 @@ struct S3MultipartUploadTests {
         // Every initiated multipart upload that got past CreateMultipartUpload must have been aborted.
         let snap = server.snapshot
         #expect(snap.abortCount == snap.createCount)
+    }
+
+    @Test("FileRangeStreamProducer reports errors on premature EOF and pread failures instead of closing as clean EOF")
+    func fileRangeStreamProducerReportsPrematureEOFAndPreadErrors() async throws {
+        // 1. Premature EOF: file is 1024 bytes, producer requested 4096 bytes.
+        let (file, _) = try Self.makeTempFile(size: 1024)
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        let managedFD = try ManagedFileDescriptor(file: file)
+        let eofErrorStream = AsyncStream<Error>.makeStream()
+        let producer = try FileRangeStreamProducer(
+            managedFD: managedFD,
+            offset: 0,
+            length: 4096,
+            onError: { err in
+                eofErrorStream.continuation.yield(err)
+                eofErrorStream.continuation.finish()
+            }
+        )
+        producer.inputStream.open()
+        producer.start()
+
+        // Drain inputStream on a detached background thread so CFWriteStream gets .canAcceptBytes.
+        let drainTask = Task.detached {
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while producer.inputStream.streamStatus != .atEnd && producer.inputStream.streamStatus != .closed && producer.inputStream.streamStatus != .error {
+                let n = producer.inputStream.read(&buf, maxLength: buf.count)
+                if n <= 0 { break }
+            }
+            producer.inputStream.close()
+        }
+
+        var receivedEOFError: Error?
+        for await err in eofErrorStream.stream {
+            receivedEOFError = err
+            break
+        }
+        await drainTask.value
+        #expect(receivedEOFError != nil)
+
+        // 2. pread error (ESPIPE on a pipe fd): must invoke onError.
+        var pipeFDs: [Int32] = [0, 0]
+        #expect(Darwin.pipe(&pipeFDs) == 0)
+        Darwin.close(pipeFDs[1])
+        let pipeManagedFD = ManagedFileDescriptor(rawValue: pipeFDs[0])
+
+        let preadErrorStream = AsyncStream<Error>.makeStream()
+        let pipeProducer = try FileRangeStreamProducer(
+            managedFD: pipeManagedFD,
+            offset: 0,
+            length: 1024,
+            onError: { err in
+                preadErrorStream.continuation.yield(err)
+                preadErrorStream.continuation.finish()
+            }
+        )
+        pipeProducer.inputStream.open()
+        pipeProducer.start()
+
+        let drainPipeTask = Task.detached {
+            var buf = [UInt8](repeating: 0, count: 1024)
+            _ = pipeProducer.inputStream.read(&buf, maxLength: buf.count)
+            pipeProducer.inputStream.close()
+        }
+
+        var receivedPreadError: Error?
+        for await err in preadErrorStream.stream {
+            receivedPreadError = err
+            break
+        }
+        await drainPipeTask.value
+        #expect(receivedPreadError != nil)
+
+        // 3. End-to-end streamUploadPart fails cleanly when file range exceeds file size (truncated file).
+        let server = try await MockS3LoopbackServer()
+        defer { server.stop() }
+        let session = ShareHTTP.makeSession()
+        defer { session.invalidateAndCancel() }
+
+        let target = S3CompatibleHTTP.amazonS3Target(
+            bucket: "capso",
+            objectKey: "recordings/truncated.mp4",
+            region: "us-east-1",
+            endpoint: "http://127.0.0.1:\(server.port)"
+        )
+        let partReq = try S3CompatibleHTTP.signedUploadPartRequest(
+            target: target,
+            uploadId: "trunc-id",
+            partNumber: 1,
+            region: "us-east-1",
+            accessKeyId: "AKID",
+            secretAccessKey: "SECRET",
+            payloadHash: S3CompatibleHTTP.emptyPayloadHash,
+            contentLength: 4096
+        )
+        await #expect(throws: ShareError.self) {
+            _ = try await S3CompatibleHTTP.streamUploadPart(
+                request: partReq,
+                managedFD: managedFD,
+                offset: 0,
+                length: 4096,
+                session: session
+            )
+        }
+    }
+
+    @Test("CompleteMultipartUpload validation rejects namespaced <Error xmlns=...>, truncated XML, and empty 200 without synthesizing HTTP 500")
+    func completeMultipartUploadXMLValidationEdgeCases() async throws {
+        let ok200 = HTTPURLResponse(
+            url: URL(string: "https://example.com/bucket/key?uploadId=1")!,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: nil
+        )!
+
+        // Valid namespaced CompleteMultipartUploadResult with leading keep-alive spaces passes.
+        let validNamespaced = Data("   <?xml version=\"1.0\" encoding=\"UTF-8\"?><CompleteMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><ETag>\"ok\"</ETag></CompleteMultipartUploadResult>".utf8)
+        try S3CompatibleHTTP.validateCompleteMultipartUploadResponse(response: ok200, body: validNamespaced)
+
+        // 1. Namespaced <Error xmlns="..."> with <Code> must fail without synthesizing HTTP 500.
+        let namespacedErrorWithCode = Data("<Error xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Code>InternalError</Code><Message>Assembly stalled</Message></Error>".utf8)
+        do {
+            try S3CompatibleHTTP.validateCompleteMultipartUploadResponse(response: ok200, body: namespacedErrorWithCode)
+            Issue.record("Expected namespaced <Error> rejection")
+        } catch let error as ShareError {
+            if case .unknown(let msg) = error {
+                #expect(msg.contains("InternalError"))
+                #expect(!msg.contains("500"))
+            } else {
+                Issue.record("Unexpected ShareError: \(error)")
+            }
+        }
+
+        // 2. Namespaced <Error xmlns="..."> without <Code> must report REAL status code (200), never 500.
+        let namespacedErrorNoCode = Data("<Error xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Message>Transient failure</Message></Error>".utf8)
+        do {
+            try S3CompatibleHTTP.validateCompleteMultipartUploadResponse(response: ok200, body: namespacedErrorNoCode)
+            Issue.record("Expected namespaced <Error> without Code rejection")
+        } catch let error as ShareError {
+            if case .unknown(let msg) = error {
+                #expect(msg.contains("HTTP 200"))
+                #expect(!msg.contains("HTTP 500"))
+            } else {
+                Issue.record("Unexpected ShareError: \(error)")
+            }
+        }
+
+        // 3. Truncated XML body must be rejected.
+        let truncatedXML = Data("<CompleteMultipartUploadResult><ETag>\"partial\"".utf8)
+        #expect(throws: ShareError.self) {
+            try S3CompatibleHTTP.validateCompleteMultipartUploadResponse(response: ok200, body: truncatedXML)
+        }
+
+        // 4. Empty HTTP 200 body must be rejected.
+        #expect(throws: ShareError.self) {
+            try S3CompatibleHTTP.validateCompleteMultipartUploadResponse(response: ok200, body: Data())
+        }
+
+        // 5. End-to-end loopback checks: namespaced <Error xmlns=...>, truncated XML, and empty 200 all trigger AbortMultipartUpload.
+        let (file, _) = try Self.makeTempFile(size: 512 * 1024)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let options = S3UploadOptions(
+            multipartThresholdBytes: 256 * 1024,
+            multipartPartSizeBytes: 256 * 1024,
+            maxConcurrentPartUploads: 2
+        )
+
+        for (label, badBody) in [
+            ("namespaced-error", namespacedErrorWithCode),
+            ("truncated-xml", truncatedXML),
+            ("empty-200", Data()),
+        ] {
+            let server = try await MockS3LoopbackServer(behavior: .init(
+                customComplete200Body: badBody,
+                uploadIdToIssue: "abort-\(label)"
+            ))
+            defer { server.stop() }
+            let session = ShareHTTP.makeSession()
+            defer { session.invalidateAndCancel() }
+            let target = S3CompatibleHTTP.amazonS3Target(
+                bucket: "capso",
+                objectKey: "recordings/\(label).mp4",
+                region: "us-east-1",
+                endpoint: "http://127.0.0.1:\(server.port)"
+            )
+            await #expect(throws: ShareError.self) {
+                try await S3CompatibleHTTP.putObject(
+                    file: file,
+                    target: target,
+                    region: "us-east-1",
+                    accessKeyId: "AKID",
+                    secretAccessKey: "SECRET",
+                    contentType: "video/mp4",
+                    session: session,
+                    options: options
+                )
+            }
+            #expect(server.snapshot.abortCount == 1)
+            #expect(server.snapshot.abortedUploadIDs == ["abort-\(label)"])
+        }
+
+        // 6. putObjectMultipart guards against fileSize <= 0.
+        let managedFD = try ManagedFileDescriptor(file: file)
+        let session = ShareHTTP.makeSession()
+        defer { session.invalidateAndCancel() }
+        let dummyTarget = S3CompatibleHTTP.Target(scheme: "http", host: "127.0.0.1:1", canonicalURI: "/b/k")
+        await #expect(throws: ShareError.self) {
+            try await S3CompatibleHTTP.putObjectMultipart(
+                managedFD: managedFD,
+                fileSize: 0,
+                target: dummyTarget,
+                region: "us-east-1",
+                accessKeyId: "AKID",
+                secretAccessKey: "SECRET",
+                contentType: "video/mp4",
+                session: session,
+                options: options
+            )
+        }
     }
 
     // MARK: - Independent SigV4 Helper

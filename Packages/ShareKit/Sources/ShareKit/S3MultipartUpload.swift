@@ -40,7 +40,7 @@ public struct S3UploadOptions: Sendable, Equatable {
 /// `pread` callers, delegates, and stream producers have released their references.
 /// POSIX `pread` is stateless with respect to the file offset, so sharing one fd across
 /// concurrent readers is thread-safe and immune to cancellation use-after-close / fd-reuse races.
-private final class ManagedFileDescriptor: Sendable {
+final class ManagedFileDescriptor: Sendable {
     let rawValue: Int32
 
     init(file: URL) throws {
@@ -58,6 +58,22 @@ private final class ManagedFileDescriptor: Sendable {
         self.rawValue = fd
     }
 
+    init(rawValue: Int32) {
+        self.rawValue = rawValue
+    }
+
+    func regularFileSize() throws -> Int {
+        var st = stat()
+        guard Darwin.fstat(rawValue, &st) == 0 else {
+            let code = POSIXErrorCode(rawValue: errno) ?? .EIO
+            throw POSIXError(code)
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw ShareError.unknown("Upload target is not a regular file")
+        }
+        return Int(st.st_size)
+    }
+
     deinit {
         Darwin.close(rawValue)
     }
@@ -66,13 +82,14 @@ private final class ManagedFileDescriptor: Sendable {
 /// Event-driven bound-stream producer that reads `[offset, offset + length)` directly from a
 /// reference-counted POSIX file descriptor via `pread` in 256 KiB chunks, driven by `CFWriteStream`
 /// backpressure on a GCD serial queue — never loading the whole file or whole part into RAM.
-private final class FileRangeStreamProducer: @unchecked Sendable {
+final class FileRangeStreamProducer: @unchecked Sendable {
     private static let chunkBytes = 256 * 1024
 
     let inputStream: InputStream
     private let outputStream: OutputStream
     private let queue: DispatchQueue
     private let managedFD: ManagedFileDescriptor
+    private let onError: @Sendable (Error) -> Void
 
     // Mutated exclusively on `queue`.
     private var currentOffset: Int64
@@ -82,7 +99,12 @@ private final class FileRangeStreamProducer: @unchecked Sendable {
     private var pendingCount: Int = 0
     private var closed: Bool = false
 
-    init(managedFD: ManagedFileDescriptor, offset: Int64, length: Int) throws {
+    init(
+        managedFD: ManagedFileDescriptor,
+        offset: Int64,
+        length: Int,
+        onError: @escaping @Sendable (Error) -> Void = { _ in }
+    ) throws {
         var inStream: InputStream?
         var outStream: OutputStream?
         Stream.getBoundStreams(
@@ -98,6 +120,7 @@ private final class FileRangeStreamProducer: @unchecked Sendable {
         self.outputStream = outStream
         self.queue = DispatchQueue(label: "capso.sharekit.partstream")
         self.managedFD = managedFD
+        self.onError = onError
         self.currentOffset = offset
         self.remaining = length
         self.buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: Self.chunkBytes)
@@ -140,7 +163,7 @@ private final class FileRangeStreamProducer: @unchecked Sendable {
             }, &context)
             CFWriteStreamSetDispatchQueue(ws, self.queue)
             if !CFWriteStreamOpen(ws) {
-                self.teardownOnQueue()
+                self.failOnQueue(ShareError.unknown("Failed to open upload part stream"))
             }
         }
     }
@@ -153,8 +176,17 @@ private final class FileRangeStreamProducer: @unchecked Sendable {
 
     private func handleStreamEvent(_ eventType: CFStreamEventType) {
         guard !closed else { return }
-        if eventType.contains(.errorOccurred) || eventType.contains(.endEncountered) {
-            teardownOnQueue()
+        if eventType.contains(.errorOccurred) {
+            let streamErr = CFWriteStreamCopyError(outputStream) as Error?
+            failOnQueue(streamErr ?? ShareError.unknown("Upload part stream error"))
+            return
+        }
+        if eventType.contains(.endEncountered) {
+            if remaining > 0 || pendingCount > 0 {
+                failOnQueue(ShareError.unknown("Upload part stream closed prematurely"))
+            } else {
+                teardownOnQueue()
+            }
             return
         }
         guard eventType.contains(.canAcceptBytes) else { return }
@@ -177,8 +209,13 @@ private final class FileRangeStreamProducer: @unchecked Sendable {
                     bytesRead = Darwin.pread(managedFD.rawValue, buf, toRead, off_t(currentOffset))
                 } while bytesRead < 0 && errno == EINTR
 
-                if bytesRead <= 0 {
-                    teardownOnQueue()
+                if bytesRead < 0 {
+                    let code = POSIXErrorCode(rawValue: errno) ?? .EIO
+                    failOnQueue(ShareError.unknown("Failed to read upload part: \(POSIXError(code).localizedDescription)"))
+                    return
+                }
+                if bytesRead == 0 {
+                    failOnQueue(ShareError.unknown("Unexpected end of file while streaming upload part"))
                     return
                 }
                 currentOffset &+= Int64(bytesRead)
@@ -195,11 +232,20 @@ private final class FileRangeStreamProducer: @unchecked Sendable {
                     teardownOnQueue()
                     return
                 }
+            } else if written == 0 {
+                return
             } else {
-                teardownOnQueue()
+                let streamErr = CFWriteStreamCopyError(ws) as Error?
+                failOnQueue(streamErr ?? ShareError.unknown("Failed writing upload part stream"))
                 return
             }
         }
+    }
+
+    private func failOnQueue(_ error: Error) {
+        guard !closed else { return }
+        teardownOnQueue()
+        onError(error)
     }
 
     private func teardownOnQueue() {
@@ -266,6 +312,21 @@ private final class StreamedPartUploadDelegate: NSObject, URLSessionDataDelegate
         cont?.resume(throwing: CancellationError())
     }
 
+    func fail(with error: Error, task: URLSessionTask) {
+        let (producer, cont) = state.withLockUnchecked { s -> (FileRangeStreamProducer?, CheckedContinuation<(Data, URLResponse), Error>?) in
+            let p = s.producer
+            s.producer = nil
+            guard !s.finished else { return (p, nil) }
+            s.finished = true
+            let c = s.continuation
+            s.continuation = nil
+            return (p, c)
+        }
+        producer?.cancel()
+        task.cancel()
+        cont?.resume(throwing: error)
+    }
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -283,7 +344,11 @@ private final class StreamedPartUploadDelegate: NSObject, URLSessionDataDelegate
             let producer = try FileRangeStreamProducer(
                 managedFD: managedFD,
                 offset: offset,
-                length: length
+                length: length,
+                onError: { [weak self, weak task] error in
+                    guard let self, let task else { return }
+                    self.fail(with: error, task: task)
+                }
             )
             let (previous, shouldStart) = state.withLockUnchecked { s -> (FileRangeStreamProducer?, Bool) in
                 let prev = s.producer
@@ -304,7 +369,7 @@ private final class StreamedPartUploadDelegate: NSObject, URLSessionDataDelegate
             completionHandler(producer.inputStream)
         } catch {
             completionHandler(nil)
-            task.cancel()
+            fail(with: error, task: task)
         }
     }
 
@@ -542,10 +607,110 @@ extension S3CompatibleHTTP {
         return out
     }
 
+    // MARK: - CompleteMultipartUpload XML Validation
+
+    private final class CompleteMultipartXMLValidator: NSObject, XMLParserDelegate {
+        var sawErrorElement = false
+        var sawCompleteResultElement = false
+        var errorCode: String?
+        var errorMessage: String?
+        var parseError: Error?
+
+        private var currentText = ""
+
+        private static func localName(_ elementName: String) -> String {
+            if let colon = elementName.lastIndex(of: ":") {
+                return String(elementName[elementName.index(after: colon)...])
+            }
+            return elementName
+        }
+
+        func parser(
+            _ parser: XMLParser,
+            didStartElement elementName: String,
+            namespaceURI: String?,
+            qualifiedName qName: String?,
+            attributes attributeDict: [String: String] = [:]
+        ) {
+            let local = Self.localName(elementName)
+            currentText = ""
+            if local == "Error" {
+                sawErrorElement = true
+            } else if local == "CompleteMultipartUploadResult" {
+                sawCompleteResultElement = true
+            }
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            currentText += string
+        }
+
+        func parser(
+            _ parser: XMLParser,
+            didEndElement elementName: String,
+            namespaceURI: String?,
+            qualifiedName qName: String?
+        ) {
+            let local = Self.localName(elementName)
+            let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if sawErrorElement && !trimmed.isEmpty {
+                if local == "Code" && errorCode == nil {
+                    errorCode = trimmed
+                } else if local == "Message" && errorMessage == nil {
+                    errorMessage = trimmed
+                }
+            }
+            currentText = ""
+        }
+
+        func parser(_ parser: XMLParser, parseErrorOccurred parseError: Error) {
+            self.parseError = parseError
+        }
+    }
+
+    static func validateCompleteMultipartUploadResponse(response: URLResponse, body: Data) throws {
+        try validate(response: response, body: body)
+        guard let http = response as? HTTPURLResponse else {
+            throw ShareError.network(underlying: "Missing HTTP response")
+        }
+        let statusCode = http.statusCode
+
+        // S3 sends leading ASCII whitespace heartbeats during CompleteMultipartUpload assembly;
+        // trim leading/trailing ASCII whitespace so XML declarations (<?xml ...?>) start at byte 0.
+        let trimmedBody = Data(body.drop(while: { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }))
+        guard !trimmedBody.isEmpty else {
+            throw ShareError.network(underlying: "Empty CompleteMultipartUpload response (HTTP \(statusCode))")
+        }
+
+        let validator = CompleteMultipartXMLValidator()
+        let parser = XMLParser(data: trimmedBody)
+        parser.shouldProcessNamespaces = true
+        parser.shouldReportNamespacePrefixes = false
+        parser.shouldResolveExternalEntities = false
+        parser.delegate = validator
+        let parsedOK = parser.parse()
+
+        if validator.sawErrorElement {
+            let rawText = String(data: body, encoding: .utf8) ?? ""
+            if let code = validator.errorCode {
+                throw mapS3ErrorCode(code, message: validator.errorMessage, rawText: rawText)
+            }
+            throw mapResponseError(statusCode: statusCode, body: body)
+        }
+
+        guard parsedOK && validator.parseError == nil else {
+            throw ShareError.network(underlying: "Invalid or truncated CompleteMultipartUpload XML response (HTTP \(statusCode))")
+        }
+
+        guard validator.sawCompleteResultElement else {
+            throw ShareError.network(underlying: "Missing CompleteMultipartUploadResult in response (HTTP \(statusCode))")
+        }
+    }
+
     // MARK: - Streaming Multipart Upload Orchestration
 
     static func putObjectMultipart(
-        file: URL,
+        managedFD: ManagedFileDescriptor,
         fileSize: Int,
         target: Target,
         region: String,
@@ -556,6 +721,9 @@ extension S3CompatibleHTTP {
         options: S3UploadOptions
     ) async throws {
         try Task.checkCancellation()
+        guard fileSize > 0 else {
+            throw ShareError.unknown("Cannot multipart-upload an empty file")
+        }
 
         // Ensure S3/R2 10,000-part maximum is never exceeded.
         let effectivePartSize = max(
@@ -564,8 +732,6 @@ extension S3CompatibleHTTP {
         )
         let partCount = (fileSize + effectivePartSize - 1) / effectivePartSize
         let concurrency = min(max(1, options.maxConcurrentPartUploads), partCount)
-
-        let managedFD = try ManagedFileDescriptor(file: file)
 
         // 1. CreateMultipartUpload
         let createRequest = try signedCreateMultipartUploadRequest(
@@ -624,13 +790,7 @@ extension S3CompatibleHTTP {
                 xmlBody: xmlBody
             )
             let (completeBody, completeResponse) = try await session.upload(for: completeRequest, from: xmlBody)
-            try validate(response: completeResponse, body: completeBody)
-            // S3 may return HTTP 200 with an <Error><Code>...</Code></Error> XML body on assembly failure.
-            if let text = String(data: completeBody, encoding: .utf8),
-               text.contains("<Error>"),
-               xmlTag(text, "Code") != nil {
-                throw mapResponseError(statusCode: 500, body: completeBody)
-            }
+            try validateCompleteMultipartUploadResponse(response: completeResponse, body: completeBody)
         } catch {
             await abortMultipartUploadGuaranteed(
                 target: target,
@@ -770,7 +930,7 @@ extension S3CompatibleHTTP {
         return CompletedPart(partNumber: partNumber, etag: etag)
     }
 
-    private static func streamUploadPart(
+    static func streamUploadPart(
         request: URLRequest,
         managedFD: ManagedFileDescriptor,
         offset: Int64,

@@ -169,6 +169,44 @@ struct VisionImageAnalyzerTests {
         #expect((partialFail.textError as NSError?)?.domain == "TextRecognition.CRImageReaderError")
     }
 
+    @Test("Preserves barcodeError independently when both barcode and text fail and fast text fallback succeeds")
+    func preservesBarcodeErrorWhenBothFailAndFastFallbackSucceeds() async throws {
+        let image = try Self.makeCompositeImage(width: 256, height: 256)
+        let barcodeErr = NSError(
+            domain: "VisionBarcodeTest",
+            code: 42,
+            userInfo: [NSLocalizedDescriptionKey: "Simulated barcode failure"]
+        )
+        let seenLevels = OSAllocatedUnfairLock(initialState: [VNRequestTextRecognitionLevel]())
+
+        let partial = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image,
+            options: VisionImageAnalysisOptions(includeText: true, includeBarcodes: true, level: .accurate),
+            allowsFastFallback: { true },
+            performRequests: { _, batch in
+                if let barcodeReq = batch.compactMap({ $0 as? VNDetectBarcodesRequest }).first,
+                   let textReq = batch.compactMap({ $0 as? VNRecognizeTextRequest }).first {
+                    let level = textReq.recognitionLevel
+                    seenLevels.withLock { $0.append(level) }
+                    barcodeReq.completionHandler?(barcodeReq, barcodeErr)
+                    textReq.completionHandler?(textReq, Self.crImageReaderError)
+                    throw Self.crImageReaderError
+                }
+                if let textReq = batch.compactMap({ $0 as? VNRecognizeTextRequest }).first {
+                    let level = textReq.recognitionLevel
+                    seenLevels.withLock { $0.append(level) }
+                    // Fast fallback succeeds cleanly.
+                }
+            }
+        )
+
+        #expect(seenLevels.withLock { $0 } == [.accurate, .fast])
+        #expect(partial.textError == nil)
+        #expect((partial.barcodeError as NSError?)?.domain == "VisionBarcodeTest")
+        #expect((partial.barcodeError as NSError?)?.code == 42)
+        #expect(partial.result.barcodeRegions.isEmpty)
+    }
+
     @Test("Requests and cancellation state deallocate cleanly without retain cycles")
     func noRetainCyclesAfterAnalyze() async throws {
         let image = try Self.makeCompositeImage(width: 128, height: 128)

@@ -102,6 +102,34 @@ enum SpeechCaptionGenerator {
         var feederTask: Task<Void, Never>?
         var words: [Word] = []
         var isCancelled = false
+        var isFinished = false
+    }
+
+    /// Serializes `SFSpeechAudioBufferRecognitionRequest.append(_:)` and `endAudio()` so
+    /// `endAudio()` is called at most once and never concurrently with buffer appends.
+    private final class SerializedAudioBufferRequest: @unchecked Sendable {
+        private let lock = NSLock()
+        private let request: SFSpeechAudioBufferRecognitionRequest
+        private var ended = false
+
+        init(_ request: SFSpeechAudioBufferRecognitionRequest) {
+            self.request = request
+        }
+
+        func append(_ buffer: AVAudioPCMBuffer) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !ended else { return }
+            request.append(buffer)
+        }
+
+        func endAudio() {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !ended else { return }
+            ended = true
+            request.endAudio()
+        }
     }
 
     /// Streams decoded 16 kHz mono PCM buffers directly from `AVAssetReader` into
@@ -118,9 +146,11 @@ enum SpeechCaptionGenerator {
         request.taskHint = .dictation
         recognizer.queue = OperationQueue()
 
+        let audioRequest = SerializedAudioBufferRequest(request)
         let state = OSAllocatedUnfairLock(uncheckedState: Recognition())
         @Sendable func finish(_ result: Result<[Word], Error>) {
             let (continuation, feeder) = state.withLockUnchecked { state -> (CheckedContinuation<[Word], Error>?, Task<Void, Never>?) in
+                state.isFinished = true
                 defer {
                     state.continuation = nil
                     state.feederTask = nil
@@ -128,7 +158,7 @@ enum SpeechCaptionGenerator {
                 return (state.continuation, state.feederTask)
             }
             feeder?.cancel()
-            request.endAudio()
+            audioRequest.endAudio()
             continuation?.resume(with: result)
         }
 
@@ -136,7 +166,19 @@ enum SpeechCaptionGenerator {
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                state.withLockUnchecked { $0.continuation = continuation }
+                let alreadyTerminated = state.withLockUnchecked { state -> Bool in
+                    if state.isCancelled || state.isFinished {
+                        state.isFinished = true
+                        return true
+                    }
+                    state.continuation = continuation
+                    return false
+                }
+                if alreadyTerminated {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+
                 let task = recognizer.recognitionTask(with: request) { @Sendable result, error in
                     // Partial results have no times yet. A long recording may come as several
                     // finished parts, the last of which doesn't repeat the others.
@@ -161,36 +203,39 @@ enum SpeechCaptionGenerator {
                             audioTracks: audioTracks,
                             captureEnvelope: false
                         ) { buffer in
-                            request.append(buffer)
+                            audioRequest.append(buffer)
                         }
-                        request.endAudio()
+                        audioRequest.endAudio()
                     } catch SpeechTranscriptionError.noAudioTrack {
-                        request.endAudio()
-                        task.cancel()
+                        audioRequest.endAudio()
                         finish(.failure(SpeechCaptionError.noAudio))
+                        task.cancel()
                     } catch SpeechTranscriptionError.cancelled {
-                        request.endAudio()
-                        task.cancel()
+                        audioRequest.endAudio()
                         finish(.failure(CancellationError()))
+                        task.cancel()
                     } catch is CancellationError {
-                        request.endAudio()
-                        task.cancel()
+                        audioRequest.endAudio()
                         finish(.failure(CancellationError()))
-                    } catch {
-                        request.endAudio()
                         task.cancel()
+                    } catch {
+                        audioRequest.endAudio()
                         finish(.failure(error))
+                        task.cancel()
                     }
                 }
 
-                let isCancelled = state.withLockUnchecked { state in
+                let shouldCancel = state.withLockUnchecked { state -> Bool in
+                    if state.isCancelled || state.isFinished {
+                        return true
+                    }
                     state.task = task
                     state.feederTask = feederTask
-                    return state.isCancelled
+                    return false
                 }
-                if isCancelled {
+                if shouldCancel {
                     feederTask.cancel()
-                    request.endAudio()
+                    audioRequest.endAudio()
                     task.cancel()
                 }
             }
@@ -200,9 +245,9 @@ enum SpeechCaptionGenerator {
                 return (state.task, state.feederTask)
             }
             feeder?.cancel()
-            request.endAudio()
-            task?.cancel()
+            audioRequest.endAudio()
             finish(.failure(CancellationError()))
+            task?.cancel()
         }
     }
 

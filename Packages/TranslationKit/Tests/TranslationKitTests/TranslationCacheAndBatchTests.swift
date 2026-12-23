@@ -531,6 +531,50 @@ struct TranslationCacheAndBatchTests {
         #expect(serverB.requestCount == 1)
     }
 
+    @Test("DeepL cache keys differentiate Free (:fx) and Pro endpoints without storing credentials")
+    func deepLCacheKeyDifferentiatesFreeAndProWithoutStoringCredentials() {
+        let freeDefault = ProviderTranslationService.cacheKey(
+            text: "Hello",
+            target: "zh-Hans",
+            provider: .deepL,
+            config: TranslationProviderConfiguration(apiKey: "secret-free-key:fx", endpoint: "", model: "")
+        )
+        let proDefault = ProviderTranslationService.cacheKey(
+            text: "Hello",
+            target: "zh-Hans",
+            provider: .deepL,
+            config: TranslationProviderConfiguration(apiKey: "secret-pro-key", endpoint: "", model: "")
+        )
+        let freeExplicit = ProviderTranslationService.cacheKey(
+            text: "Hello",
+            target: "zh-Hans",
+            provider: .deepL,
+            config: TranslationProviderConfiguration(
+                apiKey: "other-key:fx",
+                endpoint: "https://api-free.deepl.com/v2/translate",
+                model: ""
+            )
+        )
+        let proExplicit = ProviderTranslationService.cacheKey(
+            text: "Hello",
+            target: "zh-Hans",
+            provider: .deepL,
+            config: TranslationProviderConfiguration(
+                apiKey: "other-pro-key",
+                endpoint: "https://api.deepl.com/v2/translate",
+                model: ""
+            )
+        )
+
+        #expect(freeDefault != proDefault)
+        #expect(freeDefault == freeExplicit)
+        #expect(proDefault == proExplicit)
+        #expect(freeDefault.endpoint == "https://api-free.deepl.com/v2/translate")
+        #expect(proDefault.endpoint == "https://api.deepl.com/v2/translate")
+        #expect(!freeDefault.endpoint.contains("secret-free-key"))
+        #expect(!proDefault.endpoint.contains("secret-pro-key"))
+    }
+
     @Test("cancelling streaming translationUpdates mid-stream does not cache truncated partial text")
     func cancelledStreamingDoesNotPoisonCache() async throws {
         let cache = TranslationResponseCache(capacity: 16)
@@ -541,45 +585,400 @@ struct TranslationCacheAndBatchTests {
             text: "Hello world",
             endpoint: "https://api.openai.com/v1/chat/completions"
         )
-
-        // Simulate a streaming delta producer that yields a partial chunk then pauses until cancelled.
-        let stream = AsyncThrowingStream<ProviderTranslationResult, Error> { outerCont in
-            let deltaStream = AsyncThrowingStream<String, Error> { deltaCont in
-                deltaCont.yield("你")
-                // Leave stream open until terminated (simulating mid-stream cancellation).
-                deltaCont.onTermination = { _ in
-                    deltaCont.finish()
-                }
-            }
-            let task = Task {
-                do {
-                    try await ProviderTranslationService.collectStreamingTranslationUpdates(
-                        text: "Hello world",
-                        deltaStream: deltaStream,
-                        cache: cache,
-                        cacheKey: key,
-                        continuation: outerCont
-                    )
-                    outerCont.finish()
-                } catch {
-                    outerCont.finish(throwing: error)
-                }
-            }
-            outerCont.onTermination = { _ in
-                task.cancel()
-            }
-        }
+        let taskFinished = AsyncStream<Void>.makeStream()
 
         var receivedPartial: String?
-        for try await update in stream {
-            receivedPartial = update.text
-            // Break immediately after first partial delta (triggers onTermination -> task.cancel()).
-            break
+        do {
+            // Simulate a streaming delta producer that yields a partial chunk then pauses until cancelled.
+            // Scoped so breaking out of the loop immediately releases the stream and invokes onTermination.
+            let stream = AsyncThrowingStream<ProviderTranslationResult, Error> { outerCont in
+                let deltaStream = AsyncThrowingStream<String, Error> { deltaCont in
+                    deltaCont.yield("你")
+                }
+                let task = Task {
+                    defer { taskFinished.continuation.finish() }
+                    do {
+                        try await ProviderTranslationService.collectStreamingTranslationUpdates(
+                            text: "Hello world",
+                            deltaStream: deltaStream,
+                            didCompleteCleanly: { false },
+                            cache: cache,
+                            cacheKey: key,
+                            continuation: outerCont
+                        )
+                        outerCont.finish()
+                    } catch {
+                        outerCont.finish(throwing: error)
+                    }
+                }
+                outerCont.onTermination = { _ in
+                    task.cancel()
+                }
+            }
+
+            for try await update in stream {
+                receivedPartial = update.text
+                // Break immediately after first partial delta (triggers onTermination -> task.cancel()).
+                break
+            }
         }
-        // Allow onTermination cancellation to settle.
-        try await Task.sleep(nanoseconds: 20_000_000)
+        // Deterministically await inner collector task exit without wall-clock sleeps.
+        for await _ in taskFinished.stream {}
 
         #expect(receivedPartial == "你")
+        #expect(cache.get(key) == nil)
+        #expect(cache.count == 0)
+    }
+
+    // MARK: - Loopback StreamingSSEDelegate End-to-End Tests
+
+    private final class MockSSELoopbackServer: @unchecked Sendable {
+        enum Mode: Sendable {
+            case completeWithDone([String])
+            case completeWithAnthropicMessageStop([String])
+            case prematureEOFWithoutDone([String])
+            case httpError(statusCode: Int, body: String)
+            case hangAfterFirstDelta(String)
+        }
+
+        private let listener: NWListener
+        private let queue = DispatchQueue(label: "test.translation.sse.loopback", attributes: .concurrent)
+        private let state: OSAllocatedUnfairLock<(mode: Mode, requests: Int, openConnections: [NWConnection])>
+        let port: UInt16
+
+        init(mode: Mode) async throws {
+            let listener = try NWListener(using: .tcp, on: .any)
+            self.listener = listener
+            let state = OSAllocatedUnfairLock(initialState: (mode: mode, requests: 0, openConnections: [NWConnection]()))
+            self.state = state
+            let queue = self.queue
+
+            self.port = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<UInt16, Error>) in
+                let resumed = OSAllocatedUnfairLock(initialState: false)
+                listener.stateUpdateHandler = { listenerState in
+                    switch listenerState {
+                    case .ready:
+                        if resumed.withLock({ let f = !$0; $0 = true; return f }) {
+                            cont.resume(returning: listener.port?.rawValue ?? 0)
+                        }
+                    case .failed(let err):
+                        if resumed.withLock({ let f = !$0; $0 = true; return f }) {
+                            cont.resume(throwing: err)
+                        }
+                    default:
+                        break
+                    }
+                }
+                listener.newConnectionHandler = { conn in
+                    conn.start(queue: queue)
+                    Self.readRequest(conn: conn, state: state, buffer: Data())
+                }
+                listener.start(queue: queue)
+            }
+        }
+
+        var requestCount: Int { state.withLock { $0.requests } }
+
+        func stop() {
+            let conns = state.withLock { s -> [NWConnection] in
+                let open = s.openConnections
+                s.openConnections.removeAll()
+                return open
+            }
+            for c in conns { c.cancel() }
+            listener.cancel()
+        }
+
+        private static func readRequest(
+            conn: NWConnection,
+            state: OSAllocatedUnfairLock<(mode: Mode, requests: Int, openConnections: [NWConnection])>,
+            buffer: Data
+        ) {
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, _ in
+                var next = buffer
+                if let data { next.append(data) }
+                if let headerEnd = next.range(of: Data("\r\n\r\n".utf8)) {
+                    let headerStr = String(data: next[..<headerEnd.lowerBound], encoding: .utf8) ?? ""
+                    var contentLength = 0
+                    for line in headerStr.split(separator: "\r\n") {
+                        if line.lowercased().hasPrefix("content-length:") {
+                            contentLength = Int(line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) ?? 0
+                        }
+                    }
+                    let bodyStart = headerEnd.upperBound
+                    if next.count - bodyStart >= contentLength {
+                        Self.sendResponse(conn: conn, state: state)
+                        return
+                    }
+                }
+                if !isComplete {
+                    Self.readRequest(conn: conn, state: state, buffer: next)
+                }
+            }
+        }
+
+        private static func sseDeltaLine(_ delta: String) -> String {
+            let escaped = delta
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+                .replacingOccurrences(of: "\n", with: "\\n")
+            return "data: {\"choices\":[{\"delta\":{\"content\":\"\(escaped)\"}}]}\n\n"
+        }
+
+        private static func sendResponse(
+            conn: NWConnection,
+            state: OSAllocatedUnfairLock<(mode: Mode, requests: Int, openConnections: [NWConnection])>
+        ) {
+            let mode = state.withLock { s -> Mode in
+                s.requests += 1
+                return s.mode
+            }
+
+            switch mode {
+            case .completeWithDone(let deltas):
+                let body = deltas.map(sseDeltaLine).joined() + "data: [DONE]\n\n"
+                let bodyData = Data(body.utf8)
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \(bodyData.count)\r\nConnection: close\r\n\r\n"
+                var payload = Data(header.utf8)
+                payload.append(bodyData)
+                conn.send(content: payload, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
+
+            case .completeWithAnthropicMessageStop(let deltas):
+                let body = deltas.map(sseDeltaLine).joined() + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                let bodyData = Data(body.utf8)
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \(bodyData.count)\r\nConnection: close\r\n\r\n"
+                var payload = Data(header.utf8)
+                payload.append(bodyData)
+                conn.send(content: payload, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
+
+            case .prematureEOFWithoutDone(let deltas):
+                let body = deltas.map(sseDeltaLine).joined()
+                let bodyData = Data(body.utf8)
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \(bodyData.count)\r\nConnection: close\r\n\r\n"
+                var payload = Data(header.utf8)
+                payload.append(bodyData)
+                conn.send(content: payload, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
+
+            case .httpError(let statusCode, let body):
+                let bodyData = Data(body.utf8)
+                let header = "HTTP/1.1 \(statusCode) Error\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(bodyData.count)\r\nConnection: close\r\n\r\n"
+                var payload = Data(header.utf8)
+                payload.append(bodyData)
+                conn.send(content: payload, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
+
+            case .hangAfterFirstDelta(let firstDelta):
+                state.withLock { $0.openConnections.append(conn) }
+                let chunk = sseDeltaLine(firstDelta)
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+                let hexLen = String(chunk.utf8.count, radix: 16)
+                let framed = "\(header)\(hexLen)\r\n\(chunk)\r\n"
+                conn.send(content: Data(framed.utf8), isComplete: false, completion: .contentProcessed { _ in })
+            }
+        }
+    }
+
+    private static func makeLoopbackSSERequest(port: UInt16) -> URLRequest {
+        var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Data(#"{"stream":true}"#.utf8)
+        return req
+    }
+
+    @Test("StreamingSSEDelegate caches complete [DONE] and Anthropic message_stop streams end-to-end")
+    func streamingSSELoopbackCachesCompletedStreams() async throws {
+        // 1. OpenAI-style [DONE]
+        let doneServer = try await MockSSELoopbackServer(mode: .completeWithDone(["你", "好", "世界"]))
+        defer { doneServer.stop() }
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        let cache = TranslationResponseCache(capacity: 16)
+        let doneKey = TranslationCacheKey(
+            provider: .openAICompatible,
+            model: "gpt-4o-mini",
+            targetLanguage: "zh-Hans",
+            text: "Hello world",
+            endpoint: "http://127.0.0.1:\(doneServer.port)/v1/chat/completions"
+        )
+
+        var results: [ProviderTranslationResult] = []
+        for try await update in ProviderTranslationService.streamingTranslationUpdates(
+            text: "Hello world",
+            request: Self.makeLoopbackSSERequest(port: doneServer.port),
+            cache: cache,
+            cacheKey: doneKey,
+            session: session
+        ) {
+            results.append(update)
+        }
+        #expect(results.last?.text == "你好世界")
+        #expect(cache.get(doneKey)?.text == "你好世界")
+        #expect(doneServer.requestCount == 1)
+
+        // Second call serves directly from cache without hitting the loopback server.
+        var cachedResults: [ProviderTranslationResult] = []
+        for try await update in ProviderTranslationService.streamingTranslationUpdates(
+            text: "Hello world",
+            request: Self.makeLoopbackSSERequest(port: doneServer.port),
+            cache: cache,
+            cacheKey: doneKey,
+            session: session
+        ) {
+            cachedResults.append(update)
+        }
+        #expect(cachedResults.map(\.text) == ["你好世界"])
+        #expect(doneServer.requestCount == 1)
+
+        // 2. Anthropic message_stop
+        let stopServer = try await MockSSELoopbackServer(mode: .completeWithAnthropicMessageStop(["こ", "んにちは"]))
+        defer { stopServer.stop() }
+        let stopKey = TranslationCacheKey(
+            provider: .openRouter,
+            model: "claude",
+            targetLanguage: "ja",
+            text: "Hello",
+            endpoint: "http://127.0.0.1:\(stopServer.port)/v1/chat/completions"
+        )
+
+        var stopResults: [ProviderTranslationResult] = []
+        for try await update in ProviderTranslationService.streamingTranslationUpdates(
+            text: "Hello",
+            request: Self.makeLoopbackSSERequest(port: stopServer.port),
+            cache: cache,
+            cacheKey: stopKey,
+            session: session
+        ) {
+            stopResults.append(update)
+        }
+        #expect(stopResults.last?.text == "こんにちは")
+        #expect(cache.get(stopKey)?.text == "こんにちは")
+    }
+
+    @Test("StreamingSSEDelegate does NOT cache premature clean HTTP EOF without terminal [DONE] signal")
+    func streamingSSELoopbackPrematureEOFNotCached() async throws {
+        let server = try await MockSSELoopbackServer(mode: .prematureEOFWithoutDone(["Truncated ", "part"]))
+        defer { server.stop() }
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        let cache = TranslationResponseCache(capacity: 16)
+        let key = TranslationCacheKey(
+            provider: .openAICompatible,
+            model: "gpt-4o-mini",
+            targetLanguage: "zh-Hans",
+            text: "Full paragraph",
+            endpoint: "http://127.0.0.1:\(server.port)/v1/chat/completions"
+        )
+
+        var updates: [ProviderTranslationResult] = []
+        for try await update in ProviderTranslationService.streamingTranslationUpdates(
+            text: "Full paragraph",
+            request: Self.makeLoopbackSSERequest(port: server.port),
+            cache: cache,
+            cacheKey: key,
+            session: session
+        ) {
+            updates.append(update)
+        }
+
+        #expect(updates.last?.text == "Truncated part")
+        #expect(cache.get(key) == nil)
+        #expect(cache.count == 0)
+    }
+
+    @Test("StreamingSSEDelegate preserves verbatim non-2xx HTTP error bodies and bounds oversized bodies to 4 KiB")
+    func streamingSSELoopbackPreservesBoundedHTTPErrorBody() async throws {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        // 1. Verbatim error body with format tokens (% / %@) and newlines
+        let verbatimBody = "Rate limit 100% %@ exceeded\nRetry after 5s"
+        let errServer = try await MockSSELoopbackServer(mode: .httpError(statusCode: 429, body: verbatimBody))
+        defer { errServer.stop() }
+
+        let cache = TranslationResponseCache(capacity: 16)
+        let key = TranslationCacheKey(
+            provider: .openAICompatible,
+            model: "gpt-4o-mini",
+            targetLanguage: "zh-Hans",
+            text: "Hello",
+            endpoint: "http://127.0.0.1:\(errServer.port)/v1/chat/completions"
+        )
+
+        do {
+            for try await _ in ProviderTranslationService.streamingTranslationUpdates(
+                text: "Hello",
+                request: Self.makeLoopbackSSERequest(port: errServer.port),
+                cache: cache,
+                cacheKey: key,
+                session: session
+            ) {}
+            Issue.record("Expected HTTP 429 error")
+        } catch let error as ProviderTranslationError {
+            #expect(error == .httpStatus(429, verbatimBody))
+        }
+        #expect(cache.count == 0)
+
+        // 2. Oversized error body is capped at 4 KiB
+        let oversizedBody = String(repeating: "E", count: 10_000)
+        let bigServer = try await MockSSELoopbackServer(mode: .httpError(statusCode: 502, body: oversizedBody))
+        defer { bigServer.stop() }
+
+        do {
+            for try await _ in ProviderTranslationService.streamingTranslationUpdates(
+                text: "Hello",
+                request: Self.makeLoopbackSSERequest(port: bigServer.port),
+                cache: cache,
+                cacheKey: key,
+                session: session
+            ) {}
+            Issue.record("Expected HTTP 502 error")
+        } catch let error as ProviderTranslationError {
+            if case .httpStatus(let code, let body) = error {
+                #expect(code == 502)
+                #expect(body.utf8.count == 4 * 1024)
+            } else {
+                Issue.record("Unexpected error: \(error)")
+            }
+        }
+    }
+
+    @Test("StreamingSSEDelegate mid-stream cancellation over loopback does not poison cache")
+    func streamingSSELoopbackCancellationDoesNotPoisonCache() async throws {
+        let server = try await MockSSELoopbackServer(mode: .hangAfterFirstDelta("部分"))
+        defer { server.stop() }
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        let cache = TranslationResponseCache(capacity: 16)
+        let key = TranslationCacheKey(
+            provider: .openAICompatible,
+            model: "gpt-4o-mini",
+            targetLanguage: "zh-Hans",
+            text: "Cancel me",
+            endpoint: "http://127.0.0.1:\(server.port)/v1/chat/completions"
+        )
+        let finished = AsyncStream<Void>.makeStream()
+
+        var partial: String?
+        for try await update in ProviderTranslationService.streamingTranslationUpdates(
+            text: "Cancel me",
+            request: Self.makeLoopbackSSERequest(port: server.port),
+            cache: cache,
+            cacheKey: key,
+            session: session,
+            onTaskFinished: { finished.continuation.finish() }
+        ) {
+            partial = update.text
+            break
+        }
+        for await _ in finished.stream {}
+
+        #expect(partial == "部分")
         #expect(cache.get(key) == nil)
         #expect(cache.count == 0)
     }

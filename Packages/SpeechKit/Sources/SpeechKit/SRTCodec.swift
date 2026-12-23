@@ -163,13 +163,107 @@ public enum SRTCodec: Sendable {
         b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C
     }
 
+    /// Returns the UTF-8 byte length (1...4) of a Unicode whitespace scalar at `base[index..<end]`,
+    /// or `0` if not whitespace. When `horizontalOnly` is `true`, excludes line-breaking scalars.
+    @inline(__always)
+    private static func leadingWhitespaceByteLength(
+        base: UnsafePointer<UInt8>,
+        index: Int,
+        end: Int,
+        horizontalOnly: Bool
+    ) -> Int {
+        guard index < end else { return 0 }
+        let b0 = base[index]
+        if b0 < 0x80 {
+            if horizontalOnly {
+                return (b0 == 0x20 || b0 == 0x09) ? 1 : 0
+            }
+            return isASCIIWhitespace(b0) ? 1 : 0
+        }
+
+        let len: Int
+        let codePoint: UInt32
+        if (b0 & 0xE0) == 0xC0 {
+            guard index + 2 <= end else { return 0 }
+            let b1 = base[index &+ 1]
+            guard (b1 & 0xC0) == 0x80 else { return 0 }
+            len = 2
+            codePoint = (UInt32(b0 & 0x1F) << 6) | UInt32(b1 & 0x3F)
+            if codePoint < 0x80 { return 0 }
+        } else if (b0 & 0xF0) == 0xE0 {
+            guard index + 3 <= end else { return 0 }
+            let b1 = base[index &+ 1]
+            let b2 = base[index &+ 2]
+            guard (b1 & 0xC0) == 0x80, (b2 & 0xC0) == 0x80 else { return 0 }
+            len = 3
+            codePoint = (UInt32(b0 & 0x0F) << 12) | (UInt32(b1 & 0x3F) << 6) | UInt32(b2 & 0x3F)
+            if codePoint < 0x800 { return 0 }
+        } else if (b0 & 0xF8) == 0xF0 {
+            guard index + 4 <= end else { return 0 }
+            let b1 = base[index &+ 1]
+            let b2 = base[index &+ 2]
+            let b3 = base[index &+ 3]
+            guard (b1 & 0xC0) == 0x80, (b2 & 0xC0) == 0x80, (b3 & 0xC0) == 0x80 else { return 0 }
+            len = 4
+            codePoint = (UInt32(b0 & 0x07) << 18)
+                | (UInt32(b1 & 0x3F) << 12)
+                | (UInt32(b2 & 0x3F) << 6)
+                | UInt32(b3 & 0x3F)
+            if codePoint < 0x10000 { return 0 }
+        } else {
+            return 0
+        }
+
+        guard let scalar = Unicode.Scalar(codePoint), scalar.properties.isWhitespace else {
+            return 0
+        }
+        if horizontalOnly && (codePoint == 0x0085 || codePoint == 0x2028 || codePoint == 0x2029) {
+            return 0
+        }
+        return len
+    }
+
+    @inline(__always)
+    private static func trailingWhitespaceByteLength(
+        base: UnsafePointer<UInt8>,
+        start: Int,
+        end: Int,
+        horizontalOnly: Bool
+    ) -> Int {
+        guard end > start else { return 0 }
+        let last = base[end &- 1]
+        if last < 0x80 {
+            if horizontalOnly {
+                return (last == 0x20 || last == 0x09) ? 1 : 0
+            }
+            return isASCIIWhitespace(last) ? 1 : 0
+        }
+        var lead = end &- 1
+        var steps = 0
+        while lead > start && (base[lead] & 0xC0) == 0x80 && steps < 3 {
+            lead &-= 1
+            steps &+= 1
+        }
+        let len = leadingWhitespaceByteLength(
+            base: base,
+            index: lead,
+            end: end,
+            horizontalOnly: horizontalOnly
+        )
+        return (lead + len == end) ? len : 0
+    }
+
     private static func parseTimestampUTF8(
         base: UnsafePointer<UInt8>,
         start: Int,
         end: Int
     ) -> TimeInterval? {
         var i = start
-        while i < end && isASCIIWhitespace(base[i]) { i &+= 1 }
+        while i < end {
+            let wsLen = leadingWhitespaceByteLength(base: base, index: i, end: end, horizontalOnly: false)
+            if wsLen == 0 { break }
+            i &+= wsLen
+        }
         guard i < end else { return nil }
 
         // Parse hours (1+ ASCII digits).
@@ -229,11 +323,12 @@ public enum SRTCodec: Sendable {
         else if msDigits == 2 { ms &*= 10 }
 
         // Remaining bytes (if any) must begin with whitespace (e.g. cue positioning settings "X1:100").
-        if i < end && !isASCIIWhitespace(base[i]) {
+        if i < end && leadingWhitespaceByteLength(base: base, index: i, end: end, horizontalOnly: false) == 0 {
             return nil
         }
 
-        return Double(hours * 3600 + minutes * 60 + seconds) + Double(ms) / 1000.0
+        let total = Double(hours) * 3600.0 + Double(minutes * 60 + seconds) + Double(ms) / 1000.0
+        return total.isFinite ? total : nil
     }
 
     // MARK: - Serialization
@@ -473,8 +568,16 @@ public enum SRTCodec: Sendable {
         func trimHorizontal(_ start: Int, _ end: Int) -> (Int, Int) {
             var s = start
             var e = end
-            while s < e && (base[s] == 0x20 || base[s] == 0x09) { s &+= 1 }
-            while e > s && (base[e &- 1] == 0x20 || base[e &- 1] == 0x09) { e &-= 1 }
+            while s < e {
+                let wsLen = leadingWhitespaceByteLength(base: base, index: s, end: e, horizontalOnly: true)
+                if wsLen == 0 { break }
+                s &+= wsLen
+            }
+            while e > s {
+                let wsLen = trailingWhitespaceByteLength(base: base, start: s, end: e, horizontalOnly: true)
+                if wsLen == 0 { break }
+                e &-= wsLen
+            }
             return (s, e)
         }
 
@@ -495,17 +598,22 @@ public enum SRTCodec: Sendable {
         func isSequenceNumber(start: Int, end: Int) -> Bool {
             var s = start
             var e = end
-            // Skip any inline UTF-8 BOM or leading/trailing spaces/tabs.
+            // Skip any inline UTF-8 BOM or leading/trailing horizontal whitespace.
             while s < e {
-                if base[s] == 0x20 || base[s] == 0x09 {
-                    s &+= 1
+                let wsLen = leadingWhitespaceByteLength(base: base, index: s, end: e, horizontalOnly: true)
+                if wsLen > 0 {
+                    s &+= wsLen
                 } else if s + 2 < e && base[s] == 0xEF && base[s &+ 1] == 0xBB && base[s &+ 2] == 0xBF {
                     s &+= 3
                 } else {
                     break
                 }
             }
-            while e > s && (base[e &- 1] == 0x20 || base[e &- 1] == 0x09) { e &-= 1 }
+            while e > s {
+                let wsLen = trailingWhitespaceByteLength(base: base, start: s, end: e, horizontalOnly: true)
+                if wsLen == 0 { break }
+                e &-= wsLen
+            }
             guard s < e else { return false }
             if base[s] == 0x2D || base[s] == 0x2B { s &+= 1 }
             guard s < e else { return false }

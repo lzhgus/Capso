@@ -106,9 +106,10 @@ enum S3CompatibleHTTP {
             throw ShareError.unknown("UNSIGNED-PAYLOAD is only permitted over HTTPS endpoints")
         }
 
+        let managedFD = try ManagedFileDescriptor(file: file)
         let fileSize: Int
         do {
-            fileSize = try regularFileSize(of: file)
+            fileSize = try managedFD.regularFileSize()
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as ShareError {
@@ -119,7 +120,7 @@ enum S3CompatibleHTTP {
 
         if fileSize >= options.multipartThresholdBytes && fileSize > 0 {
             try await putObjectMultipart(
-                file: file,
+                managedFD: managedFD,
                 fileSize: fileSize,
                 target: target,
                 region: region,
@@ -139,9 +140,12 @@ enum S3CompatibleHTTP {
             contentLength = fileSize
         } else {
             do {
-                (payloadHash, contentLength) = try sha256File(file)
+                payloadHash = try sha256FileRange(fd: managedFD.rawValue, offset: 0, length: fileSize)
+                contentLength = fileSize
             } catch is CancellationError {
                 throw CancellationError()
+            } catch let error as ShareError {
+                throw error
             } catch {
                 throw ShareError.unknown("Couldn't read file for upload: \(error.localizedDescription)")
             }
@@ -270,20 +274,24 @@ enum S3CompatibleHTTP {
         )
     }
 
+    static func mapS3ErrorCode(_ code: String, message: String?, rawText: String) -> ShareError {
+        switch code {
+        case "InvalidAccessKeyId", "SignatureDoesNotMatch", "AccessDenied", "InvalidToken":
+            return .invalidCredentials
+        case "QuotaExceeded", "EntityTooLarge":
+            return .quotaExceeded
+        case "NoSuchBucket":
+            return .unknown("Bucket not found — verify the bucket name in Cloud Share settings")
+        default:
+            let detail = (message?.isEmpty == false) ? message! : rawText
+            return .unknown("\(code): \(detail)")
+        }
+    }
+
     static func mapResponseError(statusCode: Int, body: Data) -> ShareError {
         let text = String(data: body, encoding: .utf8) ?? ""
         if let code = xmlTag(text, "Code") {
-            switch code {
-            case "InvalidAccessKeyId", "SignatureDoesNotMatch", "AccessDenied", "InvalidToken":
-                return .invalidCredentials
-            case "QuotaExceeded", "EntityTooLarge":
-                return .quotaExceeded
-            case "NoSuchBucket":
-                return .unknown("Bucket not found — verify the bucket name in Cloud Share settings")
-            default:
-                let message = xmlTag(text, "Message") ?? text
-                return .unknown("\(code): \(message)")
-            }
+            return mapS3ErrorCode(code, message: xmlTag(text, "Message"), rawText: text)
         }
 
         switch statusCode {

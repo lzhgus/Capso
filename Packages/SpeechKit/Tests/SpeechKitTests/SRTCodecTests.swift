@@ -127,4 +127,41 @@ struct SRTCodecTests {
         #expect(abs(parsed[1].startTime - 6.25) < 1e-6)
         #expect(abs(parsed[1].endTime - 8.5) < 1e-6)
     }
+
+    @Test("parses huge hours without Int overflow trap and rejects overflowing Int64 hours cleanly")
+    func hugeHoursDoNotOverflowTrap() {
+        // Fits in Int64 (Int.max == 9_223_372_036_854_775_807) but `hours * 3600` would trap in Int64.
+        let hugeHours = "99999999999999999:01:02,345"
+        let parsed = SRTCodec.parseTimestamp(hugeHours)
+        #expect(parsed != nil)
+        let expected = Double(99_999_999_999_999_999) * 3600.0 + 62.345
+        if let parsed {
+            #expect(abs(parsed - expected) <= expected * 1e-12)
+        }
+
+        // Exceeds Int64 max -> returns nil cleanly without crashing.
+        #expect(SRTCodec.parseTimestamp("99999999999999999999999:00:00,000") == nil)
+    }
+
+    @Test("handles Unicode horizontal whitespace (U+3000, U+00A0) in separator lines, timestamps, and cue text")
+    func unicodeHorizontalWhitespaceHandling() {
+        let srt = [
+            "\u{3000}1\u{00A0}",
+            "\u{3000}00:00:01,000\u{3000}-->\u{00A0}00:00:02,500\u{3000}X1:100",
+            "\u{3000}第一句字幕\u{00A0}",
+            "\u{3000}\u{00A0}",
+            "2",
+            "00:00:03,000 --> 00:00:04,500",
+            "第二句字幕",
+        ].joined(separator: "\n")
+
+        let parsed = SRTCodec.parse(srt)
+        #expect(parsed.count == 2)
+        #expect(parsed[0].primaryText == "第一句字幕")
+        #expect(abs(parsed[0].startTime - 1.0) < 1e-6)
+        #expect(abs(parsed[0].endTime - 2.5) < 1e-6)
+        #expect(parsed[1].primaryText == "第二句字幕")
+        #expect(abs(parsed[1].startTime - 3.0) < 1e-6)
+        #expect(abs(parsed[1].endTime - 4.5) < 1e-6)
+    }
 }

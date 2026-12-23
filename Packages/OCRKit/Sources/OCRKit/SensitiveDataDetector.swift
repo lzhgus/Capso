@@ -797,7 +797,6 @@ public enum SensitiveDataDetector {
                         let smaller = min(existing.width * existing.height, boxArea)
                         if overlap.width * overlap.height >= smaller * 0.8 {
                             bestDuplicate = idx
-                            break
                         }
                     }
                 }

@@ -359,9 +359,14 @@ private final class BoundedResponseDelegate: NSObject, URLSessionDataDelegate, @
 
 /// Per-task `URLSessionDataDelegate` that decodes SSE lines directly from received `Data` chunks.
 private final class StreamingSSEDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private static let maximumErrorBodyBytes = 4 * 1024
+
     private struct State {
         var lineDecoder = SSELineDecoder(maximumLineBytes: 64 * 1024)
         var streamedUTF8Bytes = 0
+        var errorStatusCode: Int?
+        var errorBody = Data()
+        var completedCleanly = false
         var finished = false
     }
 
@@ -372,6 +377,10 @@ private final class StreamingSSEDelegate: NSObject, URLSessionDataDelegate, @unc
     init(maximumResponseBytes: Int, continuation: AsyncThrowingStream<String, Error>.Continuation) {
         self.maximumResponseBytes = maximumResponseBytes
         self.continuation = continuation
+    }
+
+    var completedCleanly: Bool {
+        state.withLock { $0.completedCleanly }
     }
 
     func urlSession(
@@ -393,15 +402,13 @@ private final class StreamingSSEDelegate: NSObject, URLSessionDataDelegate, @unc
             return
         }
         guard (200..<300).contains(http.statusCode) else {
-            let shouldFinish = state.withLock { s -> Bool in
+            let shouldAllow = state.withLock { s -> Bool in
                 guard !s.finished else { return false }
-                s.finished = true
+                s.errorStatusCode = http.statusCode
+                s.errorBody.removeAll(keepingCapacity: true)
                 return true
             }
-            completionHandler(.cancel)
-            if shouldFinish {
-                continuation.finish(throwing: ProviderTranslationError.httpStatus(http.statusCode, ""))
-            }
+            completionHandler(shouldAllow ? .allow : .cancel)
             return
         }
         completionHandler(.allow)
@@ -417,6 +424,19 @@ private final class StreamingSSEDelegate: NSObject, URLSessionDataDelegate, @unc
 
         let outcome: ChunkOutcome = state.withLock { s in
             guard !s.finished else { return .ignored }
+            if let statusCode = s.errorStatusCode {
+                let remaining = Self.maximumErrorBodyBytes - s.errorBody.count
+                if remaining > 0 {
+                    s.errorBody.append(data.prefix(remaining))
+                }
+                if s.errorBody.count >= Self.maximumErrorBodyBytes {
+                    s.finished = true
+                    let body = String(decoding: s.errorBody, as: UTF8.self)
+                    return .failed(ProviderTranslationError.httpStatus(statusCode, body))
+                }
+                return .ignored
+            }
+
             var deltas: [String] = []
             var reachedDone = false
             do {
@@ -441,6 +461,7 @@ private final class StreamingSSEDelegate: NSObject, URLSessionDataDelegate, @unc
                 return .failed(error)
             }
             if reachedDone {
+                s.completedCleanly = true
                 s.finished = true
                 return .done(deltas)
             }
@@ -467,16 +488,34 @@ private final class StreamingSSEDelegate: NSObject, URLSessionDataDelegate, @unc
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        let shouldFinish = state.withLock { s -> Bool in
-            guard !s.finished else { return false }
-            s.finished = true
-            return true
+        enum CompletionOutcome {
+            case ignore
+            case finish
+            case fail(Error)
         }
-        guard shouldFinish else { return }
-        if let error {
-            continuation.finish(throwing: error)
-        } else {
+
+        let outcome: CompletionOutcome = state.withLock { s in
+            guard !s.finished else { return .ignore }
+            s.finished = true
+            if let statusCode = s.errorStatusCode {
+                let body = String(decoding: s.errorBody, as: UTF8.self)
+                return .fail(ProviderTranslationError.httpStatus(statusCode, body))
+            }
+            if let error {
+                return .fail(error)
+            }
+            // Clean HTTP EOF without a recognized terminal signal ([DONE] / message_stop):
+            // completedCleanly stays false so callers do not poison the cache with truncated text.
+            return .finish
+        }
+
+        switch outcome {
+        case .ignore:
+            break
+        case .finish:
             continuation.finish()
+        case .fail(let error):
+            continuation.finish(throwing: error)
         }
     }
 }
@@ -517,7 +556,15 @@ public enum ProviderTranslationService {
         provider: TranslationProviderKind,
         config: TranslationProviderConfiguration
     ) -> String {
-        trimWhitespaceAndNewlines(provider.resolvedEndpoint(config.endpoint))
+        if provider == .deepL {
+            return trimWhitespaceAndNewlines(
+                resolvedDeepLEndpoint(
+                    config: config,
+                    apiKey: trimWhitespaceAndNewlines(config.apiKey)
+                )
+            )
+        }
+        return trimWhitespaceAndNewlines(provider.resolvedEndpoint(config.endpoint))
     }
 
     public static func translationUpdates(
@@ -555,18 +602,55 @@ public enum ProviderTranslationService {
                         return
                     }
 
-                    let deltaStream = translateStreaming(
+                    let request = try makeRequest(
                         text: text,
                         target: target,
                         provider: provider,
                         config: config,
-                        networkPolicy: networkPolicy
+                        stream: true
                     )
+                    let (deltaStream, didCompleteCleanly) = streamSSE(request: request)
                     try await collectStreamingTranslationUpdates(
                         text: text,
                         deltaStream: deltaStream,
+                        didCompleteCleanly: didCompleteCleanly,
                         cache: cache,
                         cacheKey: key,
+                        continuation: continuation
+                    )
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    static func streamingTranslationUpdates(
+        text: String,
+        request: URLRequest,
+        cache: TranslationResponseCache? = nil,
+        cacheKey: TranslationCacheKey? = nil,
+        session: URLSession = networkSession,
+        onTaskFinished: (@Sendable () -> Void)? = nil
+    ) -> AsyncThrowingStream<ProviderTranslationResult, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                defer { onTaskFinished?() }
+                do {
+                    if let cache, let cacheKey, let cached = cache.get(cacheKey) {
+                        continuation.yield(cached)
+                        continuation.finish()
+                        return
+                    }
+                    let (deltaStream, didCompleteCleanly) = streamSSE(request: request, session: session)
+                    try await collectStreamingTranslationUpdates(
+                        text: text,
+                        deltaStream: deltaStream,
+                        didCompleteCleanly: didCompleteCleanly,
+                        cache: cache,
+                        cacheKey: cacheKey,
                         continuation: continuation
                     )
                     continuation.finish()
@@ -581,6 +665,7 @@ public enum ProviderTranslationService {
     static func collectStreamingTranslationUpdates(
         text: String,
         deltaStream: AsyncThrowingStream<String, Error>,
+        didCompleteCleanly: @escaping @Sendable () -> Bool = { true },
         cache: TranslationResponseCache?,
         cacheKey: TranslationCacheKey?,
         continuation: AsyncThrowingStream<ProviderTranslationResult, Error>.Continuation
@@ -616,7 +701,7 @@ public enum ProviderTranslationService {
         )
         let rawCount = accumulator.text.utf8.count
         if !finalText.isEmpty {
-            if !Task.isCancelled, let cache, let cacheKey {
+            if !Task.isCancelled, didCompleteCleanly(), let cache, let cacheKey {
                 cache.set(finalResult, for: cacheKey)
             }
             if rawCount != lastPublishedUTF8Count || finalText.utf8.count != rawCount {
@@ -845,63 +930,25 @@ public enum ProviderTranslationService {
         }
     }
 
-    private static func translateStreaming(
-        text: String,
-        target: String,
-        provider: TranslationProviderKind,
-        config: TranslationProviderConfiguration,
-        networkPolicy: NetworkPolicy = .process
-    ) -> AsyncThrowingStream<String, Error> {
-        AsyncThrowingStream { continuation in
-            guard !networkPolicy.isOffline else {
-                continuation.finish(throwing: ProviderTranslationError.offline)
-                return
-            }
-            guard provider.supportsStreaming else {
-                let task = Task {
-                    do {
-                        let result = try await translate(
-                            text: text,
-                            target: target,
-                            provider: provider,
-                            config: config,
-                            networkPolicy: networkPolicy
-                        )
-                        continuation.yield(result.text)
-                        continuation.finish()
-                    } catch {
-                        continuation.finish(throwing: error)
-                    }
-                }
-                continuation.onTermination = { _ in task.cancel() }
-                return
-            }
-
-            let request: URLRequest
-            do {
-                request = try makeRequest(
-                    text: text,
-                    target: target,
-                    provider: provider,
-                    config: config,
-                    stream: true
-                )
-            } catch {
-                continuation.finish(throwing: error)
-                return
-            }
-
+    static func streamSSE(
+        request: URLRequest,
+        session: URLSession = networkSession
+    ) -> (stream: AsyncThrowingStream<String, Error>, didCompleteCleanly: @Sendable () -> Bool) {
+        let delegateBox = OSAllocatedUnfairLock<StreamingSSEDelegate?>(initialState: nil)
+        let stream = AsyncThrowingStream<String, Error> { continuation in
             let delegate = StreamingSSEDelegate(
                 maximumResponseBytes: maximumResponseBytes,
                 continuation: continuation
             )
-            let dataTask = networkSession.dataTask(with: request)
+            delegateBox.withLock { $0 = delegate }
+            let dataTask = session.dataTask(with: request)
             dataTask.delegate = delegate
             continuation.onTermination = { _ in
                 dataTask.cancel()
             }
             dataTask.resume()
         }
+        return (stream, { delegateBox.withLock { $0?.completedCleanly ?? false } })
     }
 
     public static func makeRequest(
@@ -1067,6 +1114,32 @@ public enum ProviderTranslationService {
         // Trim leading/trailing ASCII whitespace (and newlines) in-place.
         while start < end && isASCIIWhitespace(base[start]) { start &+= 1 }
         while end > start && isASCIIWhitespace(base[end &- 1]) { end &-= 1 }
+
+        // Check "event:" prefix for Anthropic terminal "message_stop" event.
+        if end - start >= 6,
+           base[start] == 0x65, // 'e'
+           base[start &+ 1] == 0x76, // 'v'
+           base[start &+ 2] == 0x65, // 'e'
+           base[start &+ 3] == 0x6E, // 'n'
+           base[start &+ 4] == 0x74, // 't'
+           base[start &+ 5] == 0x3A { // ':'
+            var evStart = start &+ 6
+            while evStart < end && (base[evStart] == 0x20 || base[evStart] == 0x09) { evStart &+= 1 }
+            let messageStop: StaticString = "message_stop"
+            let len = end - evStart
+            if len == messageStop.utf8CodeUnitCount {
+                let matches = messageStop.withUTF8Buffer { lit in
+                    for i in 0..<len {
+                        if base[evStart &+ i] != lit[i] { return false }
+                    }
+                    return true
+                }
+                if matches {
+                    return .done
+                }
+            }
+            return .ignored
+        }
 
         // Check "data:" prefix (5 bytes: 0x64 0x61 0x74 0x61 0x3A).
         guard end - start >= 5,
@@ -1695,6 +1768,7 @@ private struct FastJSONReader {
         var foundErrorObject = false
         var errorMessage: String?
         var deltaContent: String?
+        var isMessageStop = false
 
         try parseObject { r, rawKey, decodedKey in
             if r.isKey(rawKey, decodedKey, "error", "error") {
@@ -1712,6 +1786,15 @@ private struct FastJSONReader {
                         } else {
                             try er.skipValue()
                         }
+                    }
+                } else {
+                    try r.skipValue()
+                }
+            } else if r.isKey(rawKey, decodedKey, "type", "type") {
+                r.skipWS()
+                if r.pos < r.count && r.base[r.pos] == 0x22 {
+                    if try r.readString() == "message_stop" {
+                        isMessageStop = true
                     }
                 } else {
                     try r.skipValue()
@@ -1783,6 +1866,9 @@ private struct FastJSONReader {
         try expectEnd()
         if foundErrorObject {
             throw ProviderTranslationError.streamFailed(errorMessage)
+        }
+        if isMessageStop {
+            return .done
         }
         if let deltaContent {
             return .delta(deltaContent)
