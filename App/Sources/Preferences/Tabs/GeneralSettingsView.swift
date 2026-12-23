@@ -6,6 +6,7 @@ import KeyboardShortcuts
 import SharedKit
 
 struct GeneralSettingsView: View {
+    @Environment(InterfaceLanguage.self) private var interfaceLanguage
     @Bindable var viewModel: PreferencesViewModel
     let updateManager: UpdateManager?
     @State private var showHideMenuBarConfirmation = false
@@ -29,6 +30,26 @@ struct GeneralSettingsView: View {
         VStack(alignment: .leading, spacing: 20) {
             Text("General")
                 .font(.system(size: 20, weight: .bold))
+
+            SettingGroup(title: "Language") {
+                SettingCard {
+                    SettingRow(label: "Interface Language") {
+                        Picker("", selection: Binding(
+                            get: { interfaceLanguage.selection },
+                            set: interfaceLanguage.select
+                        )) {
+                            Text("System Default").tag(nil as String?)
+                            ForEach(InterfaceLanguage.options, id: \.code) { language in
+                                Text(verbatim: language.name).tag(language.code)
+                            }
+                        }
+                        .frame(width: 220)
+                    }
+                    if interfaceLanguage.requiresRelaunch {
+                        relaunchBanner
+                    }
+                }
+            }
 
             SettingGroup(title: "Startup") {
                 SettingCard {
@@ -114,23 +135,7 @@ struct GeneralSettingsView: View {
                             .disabled(viewModel.isOfflineModeManaged)
                     }
                     if viewModel.offlineModeRequiresRelaunch {
-                        Divider()
-                            .background(Color.white.opacity(0.06))
-                        HStack(spacing: 10) {
-                            Image(systemName: "arrow.clockwise.circle")
-                                .font(.system(size: 13))
-                                .foregroundStyle(.secondary)
-                            Text("Restart Capso for this change to take effect")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Relaunch") {
-                                AppDelegate.shared?.relaunchApplication()
-                            }
-                            .controlSize(.small)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
+                        relaunchBanner
                     }
                 }
             }
@@ -225,6 +230,27 @@ struct GeneralSettingsView: View {
         } message: {
             Text(hideMenuBarMessage)
         }
+    }
+
+    @ViewBuilder
+    private var relaunchBanner: some View {
+        Divider()
+            .background(Color.white.opacity(0.06))
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.clockwise.circle")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+            Text("Restart Capso for this change to take effect")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("Relaunch") {
+                AppDelegate.shared?.relaunchApplication()
+            }
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     private var hideMenuBarMessage: String {

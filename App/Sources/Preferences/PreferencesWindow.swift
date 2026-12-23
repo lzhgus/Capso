@@ -6,6 +6,7 @@ import SharedKit
 @MainActor
 final class PreferencesWindow {
     private var window: NSWindow?
+    private let interfaceLanguage = InterfaceLanguage()
     private let settings: AppSettings
     private let permissionManager: PermissionManager
     private let updateManager: UpdateManager?
@@ -24,6 +25,7 @@ final class PreferencesWindow {
     }
 
     func show(tab: PreferencesTab? = nil) {
+        interfaceLanguage.refresh()
         if let window {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -61,7 +63,8 @@ final class PreferencesWindow {
             permissionManager: permissionManager,
             networkPolicy: networkPolicy
         )
-        let hostingView = NSHostingView(rootView: PreferencesView(viewModel: viewModel, updateManager: updateManager, initialTab: tab))
+        let hostingView = NSHostingView(rootView: PreferencesView(viewModel: viewModel, updateManager: updateManager, initialTab: tab)
+            .environment(interfaceLanguage))
         hostingView.translatesAutoresizingMaskIntoConstraints = false
         visualEffect.addSubview(hostingView)
         NSLayoutConstraint.activate([
