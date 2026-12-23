@@ -19,6 +19,8 @@ struct AnnotationEditorView: View {
     let onSaveAs: (CGImage) -> Void
     let onCopy: (CGImage) -> Void
     let onPin: (CGImage) -> Void
+    let onUpload: (CGImage) async -> Bool
+    let onUploadFinished: () -> Void
     let onDragStarted: () -> Void
     let onDragEnded: () -> Void
     let onCancel: () -> Void
@@ -51,6 +53,8 @@ struct AnnotationEditorView: View {
         onSaveAs: @escaping (CGImage) -> Void,
         onCopy: @escaping (CGImage) -> Void,
         onPin: @escaping (CGImage) -> Void,
+        onUpload: @escaping (CGImage) async -> Bool,
+        onUploadFinished: @escaping () -> Void,
         onDragStarted: @escaping () -> Void,
         onDragEnded: @escaping () -> Void,
         onCancel: @escaping () -> Void,
@@ -68,6 +72,8 @@ struct AnnotationEditorView: View {
         self.onSaveAs = onSaveAs
         self.onCopy = onCopy
         self.onPin = onPin
+        self.onUpload = onUpload
+        self.onUploadFinished = onUploadFinished
         self.onDragStarted = onDragStarted
         self.onDragEnded = onDragEnded
         self.onCancel = onCancel
@@ -158,6 +164,7 @@ struct AnnotationEditorView: View {
     /// the font-size slider even when the tool is `.select` (happens when
     /// re-editing via double-click).
     @State private var isEditingText = false
+    @State private var isUploading = false
     @State private var beautifySettings: BeautifySettings
     @State private var beautifyPersistence = BeautifyStylePersistenceDebouncer()
     @State private var showBeautifyPanel = false
@@ -588,6 +595,8 @@ struct AnnotationEditorView: View {
             onSave: { save() },
             onCopy: { copy() },
             onPin: { pin() },
+            isUploading: isUploading,
+            onUpload: upload,
             dragThumbnail: dragFallbackImage,
             dragController: dragController,
             onPrepareDrag: prepareDragIfNeeded,
@@ -1195,6 +1204,40 @@ struct AnnotationEditorView: View {
 
     private func pin() {
         performExportAction(onPin)
+    }
+
+    /// The editor stays usable during the upload, so it only closes when what was
+    /// uploaded is still what it shows.
+    private func upload() {
+        guard !isUploading else { return }
+        isUploading = true
+        flushPendingBeautifyChanges()
+        commitEditingTrigger += 1
+        DispatchQueue.main.async {
+            let snapshot = makeRenderSnapshot()
+            Task {
+                let rendered = await Task.detached(priority: .userInitiated) {
+                    Self.renderOutputImage(from: snapshot)
+                }.value
+                guard let rendered else {
+                    isUploading = false
+                    return
+                }
+                let uploaded = await onUpload(rendered)
+                isUploading = false
+                guard uploaded, !isEditingText, !isCropMode,
+                      // A shape being drawn joins the document only on mouse up.
+                      NSEvent.pressedMouseButtons == 0 else { return }
+                let latestSnapshot = makeRenderSnapshot()
+                let latestRendered = await Task.detached(priority: .userInitiated) {
+                    Self.renderOutputImage(from: latestSnapshot)
+                }.value
+                guard !isEditingText, !isCropMode,
+                      NSEvent.pressedMouseButtons == 0,
+                      latestRendered?.hasSamePixels(as: rendered) == true else { return }
+                onUploadFinished()
+            }
+        }
     }
 }
 

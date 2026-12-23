@@ -23,6 +23,7 @@ struct CaptureAllInOneToolbarActions {
     let onArea: () -> Void
     let onPresetSelected: (CapturePreset.Choice) -> Void
     let onPin: () -> Void
+    let onUpload: () -> Void
     let onSave: () -> Void
     let onCopy: () -> Void
     let onCancel: () -> Void
@@ -763,9 +764,9 @@ final class AllInOneCanvasGeometryState: ObservableObject {
 final class AllInOneAnnotationSession: ObservableObject {
     /// What a rendered image is for. Only images that leave Capso are beautified.
     enum RenderPurpose: CaseIterable {
-        case copy, save, pin, ocr
+        case copy, save, upload, pin, ocr
 
-        var allowsBeautify: Bool { self == .copy || self == .save }
+        var allowsBeautify: Bool { self == .copy || self == .save || self == .upload }
     }
 
     typealias HighlighterTextRecognizer = @Sendable (CGImage) async throws -> [CGRect]
@@ -841,6 +842,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     /// Magnification of new loupes.
     @Published private(set) var savedLoupeMagnification: CGFloat
     @Published var isEditingText = false
+    @Published var isUploading = false
     @Published var refreshTrigger = 0
     @Published var commitEditingTrigger = 0
     @Published var subbarPointsUp = true
@@ -2061,8 +2063,13 @@ private struct AllInOneUnifiedToolbarView: View {
                 barDivider
 
                 SelectionResultActions(
-                    hasCanvas: true, onPin: actions.onPin, onSave: actions.onSave,
-                    onCancel: actions.onCancel, onCopy: actions.onCopy
+                    hasCanvas: true,
+                    onPin: actions.onPin,
+                    onSave: actions.onSave,
+                    onCancel: actions.onCancel,
+                    onCopy: actions.onCopy,
+                    isUploading: session.isUploading,
+                    onUpload: actions.onUpload
                 )
             }
         }

@@ -1,6 +1,5 @@
 // App/Sources/MenuBar/MenuBarController.swift
 import AppKit
-import Carbon.HIToolbox
 import SharedKit
 import KeyboardShortcuts
 
@@ -36,15 +35,6 @@ final class MenuBarController: NSObject {
     private let translationCoordinator: TranslationCoordinator
     private let desktopIconsCover: DesktopIconsCover
     private let onShowPreferences: () -> Void
-    private weak var cameraPiPFadeItem: NSMenuItem?
-    private weak var cameraPiPClickThroughItem: NSMenuItem?
-    private weak var selfTimerItem: NSMenuItem?
-    private var lastSelfTimerDuration: Int?
-    private var cachedShortcutRawValues: [String: String?] = [:]
-    private var shortcutDefaultsGeneration: UInt64 = 1
-    private var syncedMenuShortcutGenerations: [ObjectIdentifier: UInt64] = [:]
-    private nonisolated(unsafe) var shortcutDefaultsObserver: NSObjectProtocol?
-    private nonisolated(unsafe) var inputSourceObserver: NSObjectProtocol?
 
     init(settings: AppSettings, captureCoordinator: CaptureCoordinator, recordingCoordinator: RecordingCoordinator, ocrCoordinator: OCRCoordinator, translationCoordinator: TranslationCoordinator, desktopIconsCover: DesktopIconsCover, onShowPreferences: @escaping () -> Void) {
         self.settings = settings
@@ -68,51 +58,10 @@ final class MenuBarController: NSObject {
             name: .menuBarClickActionsChanged,
             object: nil
         )
-        shortcutDefaultsObserver = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    self?.shortcutDefaultsGeneration &+= 1
-                }
-            } else {
-                Task { @MainActor [weak self] in
-                    self?.shortcutDefaultsGeneration &+= 1
-                }
-            }
-        }
-        inputSourceObserver = DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    self?.invalidateShortcutGlyphCache()
-                }
-            } else {
-                Task { @MainActor [weak self] in
-                    self?.invalidateShortcutGlyphCache()
-                }
-            }
-        }
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
-        if let shortcutDefaultsObserver {
-            NotificationCenter.default.removeObserver(shortcutDefaultsObserver)
-        }
-        if let inputSourceObserver {
-            DistributedNotificationCenter.default().removeObserver(inputSourceObserver)
-        }
-    }
-
-    private func invalidateShortcutGlyphCache() {
-        cachedShortcutRawValues.removeAll(keepingCapacity: true)
-        shortcutDefaultsGeneration &+= 1
     }
 
     @objc private func handleVisibilityChange() {
@@ -129,8 +78,6 @@ final class MenuBarController: NSObject {
             NSStatusBar.system.removeStatusItem(item)
             statusItem = nil
             menu = nil
-            syncedMenuShortcutGenerations.removeAll(keepingCapacity: true)
-            cachedShortcutRawValues.removeAll(keepingCapacity: true)
         }
     }
 
@@ -140,7 +87,11 @@ final class MenuBarController: NSObject {
             if let button = statusItem?.button {
                 button.image = Self.statusBarIcon
             }
-            menu = buildMenu()
+            // Populated lazily in `menuNeedsUpdate(_:)` on first open so cold
+            // launch avoids eager UserDefaults + Carbon shortcut lookups.
+            let menu = NSMenu()
+            menu.delegate = self
+            self.menu = menu
             applyClickHandling()
         }
     }
@@ -230,141 +181,23 @@ final class MenuBarController: NSObject {
         }
     }
 
-    func buildMenu() -> NSMenu {
-        // Shortcut key equivalents and dynamic Self-Timer attributed titles are
-        // populated lazily in `menuWillOpen(_:)` (wired on the root menu and each
-        // submenu), avoiding 12 eager UserDefaults + JSON + Carbon keyboard-layout
-        // lookups during cold launch.
-        cachedShortcutRawValues.removeAll(keepingCapacity: true)
+    func buildMenu(defaults: UserDefaults = .standard) -> NSMenu {
         let menu = NSMenu()
         menu.delegate = self
-        syncedMenuShortcutGenerations.removeValue(forKey: ObjectIdentifier(menu))
-
-        let captureAllInOne = menuItem(String(localized: "Smart Screenshot"), action: #selector(captureAllInOne))
-        menu.addItem(captureAllInOne)
-
-        let recordArea = menuItem(String(localized: "Smart Recording"), action: #selector(recordArea))
-        menu.addItem(recordArea)
-
-        let moreItem = NSMenuItem(title: String(localized: "More Capture Tools"), action: nil, keyEquivalent: "")
-        let more = NSMenu()
-        more.delegate = self
-        syncedMenuShortcutGenerations.removeValue(forKey: ObjectIdentifier(more))
-        moreItem.submenu = more
-        menu.addItem(moreItem)
-
-        let captureText = menuItem(String(localized: "Capture Text (OCR)"), action: #selector(captureText))
-        more.addItem(captureText)
-
-        let captureAndTranslate = menuItem(String(localized: "Capture & Translate"), action: #selector(self.captureAndTranslate))
-        more.addItem(captureAndTranslate)
-
-        let translateSelectedText = menuItem(String(localized: "Translate Selected Text"), action: #selector(self.translateSelectedText))
-        more.addItem(translateSelectedText)
-
-        let translateTypedText = menuItem(String(localized: "Translate Typed Text"), action: #selector(self.translateTypedText))
-        more.addItem(translateTypedText)
-
-        more.addItem(.separator())
-
-        let captureScrolling = menuItem(String(localized: "Scrolling Capture"), action: #selector(captureScrolling))
-        more.addItem(captureScrolling)
-
-        let subtitles = NSMenuItem(title: String(localized: "Subtitle Capture"), action: nil, keyEquivalent: "")
-        let sources = NSMenu()
-        sources.delegate = self
-        syncedMenuShortcutGenerations.removeValue(forKey: ObjectIdentifier(sources))
-        let area = menuItem(String(localized: "Select Video Area…"), action: #selector(captureSubtitles))
-        sources.addItem(area)
-        sources.addItem(menuItem(String(localized: "Open Video…"), action: #selector(openSubtitleVideo)))
-        subtitles.submenu = sources
-        more.addItem(subtitles)
-
-        let selfTimer = selfTimerMenuItem()
-        more.addItem(selfTimer)
-
-        menu.addItem(.separator())
-
-        let pinFromClipboard = menuItem(String(localized: "Pin from Clipboard"), action: #selector(pinFromClipboard))
-        pinFromClipboard.toolTip = String(localized: "Float copied images, text, colors, or files above other windows")
-        menu.addItem(pinFromClipboard)
-        let togglePins = menuItem(String(localized: "Hide All Pins"), action: #selector(togglePins))
-        menu.addItem(togglePins)
-        menu.addItem(menuItem(String(localized: "Save All Screenshots in Quick Access"), action: #selector(saveAllQuickAccess)))
-        menu.addItem(menuItem(String(localized: "Close All Screenshot Previews"), action: #selector(closeAllQuickAccess)))
-        menu.addItem(menuItem(String(localized: "Reopen Last Closed Screenshot"), action: #selector(reopenQuickAccess)))
-
-        let editClipboardImage = menuItem(String(localized: "Edit Clipboard Image"), action: #selector(editClipboardImage))
-        editClipboardImage.toolTip = String(localized: "Open the image currently copied to the clipboard in Annotate")
-        menu.addItem(editClipboardImage)
-
-        let openImageFile = menuItem(String(localized: "Open Image..."), action: #selector(openImageFile), key: "o", modifiers: [.command])
-        openImageFile.toolTip = String(localized: "Open an image file in Annotate")
-        menu.addItem(openImageFile)
-        menu.addItem(menuItem(String(localized: "Open Project..."), action: #selector(openProject)))
-
-        let openVideoFile = menuItem(String(localized: "Open Video..."), action: #selector(openVideoFile))
-        openVideoFile.toolTip = String(localized: "Open a local video file in the video editor")
-        menu.addItem(openVideoFile)
-
-        menu.addItem(.separator())
-
-        menu.addItem(cameraPiPMenuItem())
-
-        menu.addItem(.separator())
-
-        menu.addItem(menuItem(String(localized: "Hide Desktop Icons"), action: #selector(toggleDesktopIcons)))
-        menu.addItem(.separator())
-
-        menu.addItem(menuItem(String(localized: "Preferences..."), action: #selector(openPreferences), key: ",", modifiers: [.command]))
-        menu.addItem(menuItem(String(localized: "About Capso"), action: #selector(openAbout)))
-        menu.addItem(.separator())
-        menu.addItem(menuItem(String(localized: "Quit Capso"), action: #selector(quitApp), key: "q", modifiers: [.command]))
-
+        makeMenuContent().update(menu, defaults: defaults)
         return menu
     }
 
-    private func menuItem(_ title: String, action: Selector?, key: String = "", modifiers: NSEvent.ModifierFlags = []) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-        item.keyEquivalentModifierMask = modifiers
-        item.target = self
-        return item
-    }
-
-    /// Submenu for camera PiP interaction options (fade / click-through).
-    /// Kept in the status-item menu so users can disable click-through without opening Preferences
-    /// (click-through blocks dragging the PiP while active).
-    private func cameraPiPMenuItem() -> NSMenuItem {
-        let item = NSMenuItem(title: String(localized: "Camera PiP"), action: nil, keyEquivalent: "")
-        let submenu = NSMenu()
-
-        let fadeItem = NSMenuItem(
-            title: String(localized: "Fade on Hover"),
-            action: #selector(toggleCameraPiPFadeOnHover),
-            keyEquivalent: ""
+    private func makeMenuContent() -> MenuContent {
+        MenuContent(
+            target: self,
+            settings: settings,
+            hasPins: captureCoordinator.hasPins,
+            pinsHidden: captureCoordinator.arePinsHidden,
+            hasQuickAccess: captureCoordinator.hasQuickAccess,
+            canReopen: captureCoordinator.canReopenQuickAccess,
+            desktopIconsHidden: desktopIconsCover.isHiddenManually
         )
-        fadeItem.target = self
-        fadeItem.state = settings.cameraPiPFadeOnHover ? .on : .off
-        cameraPiPFadeItem = fadeItem
-        submenu.addItem(fadeItem)
-
-        let clickThroughItem = NSMenuItem(
-            title: String(localized: "Click Through PiP"),
-            action: #selector(toggleCameraPiPClickThrough),
-            keyEquivalent: ""
-        )
-        clickThroughItem.target = self
-        clickThroughItem.state = settings.cameraPiPClickThrough ? .on : .off
-        cameraPiPClickThroughItem = clickThroughItem
-        submenu.addItem(clickThroughItem)
-
-        item.submenu = submenu
-        return item
-    }
-
-    private func refreshCameraPiPMenuItems() {
-        cameraPiPFadeItem?.state = settings.cameraPiPFadeOnHover ? .on : .off
-        cameraPiPClickThroughItem?.state = settings.cameraPiPClickThrough ? .on : .off
     }
 
     @objc private func toggleCameraPiPFadeOnHover() {
@@ -373,54 +206,6 @@ final class MenuBarController: NSObject {
 
     @objc private func toggleCameraPiPClickThrough() {
         settings.cameraPiPClickThrough.toggle()
-    }
-
-    /// Self-Timer menu row. Title is "Self-Timer" with the saved duration
-    /// rendered in tertiary color as a trailing tag (e.g. "Self-Timer  5s").
-    /// Styled lazily in `menuWillOpen` so cold launch avoids font/attributed-string work.
-    private func selfTimerMenuItem() -> NSMenuItem {
-        let item = NSMenuItem(title: String(localized: "Self-Timer"), action: #selector(captureSelfTimer), keyEquivalent: "")
-        item.target = self
-        selfTimerItem = item
-        lastSelfTimerDuration = nil
-        return item
-    }
-
-    private func refreshSelfTimerTitle(_ item: NSMenuItem) {
-        let seconds = settings.selfTimerDurationSeconds
-        if item === selfTimerItem, lastSelfTimerDuration == seconds, item.attributedTitle != nil {
-            return
-        }
-        if item === selfTimerItem {
-            lastSelfTimerDuration = seconds
-        }
-        let label = String(localized: "Self-Timer")
-        let duration = "\(seconds)s"
-        let attributed = NSMutableAttributedString(
-            string: label,
-            attributes: [.font: NSFont.safeMenuFont(ofSize: 0)]
-        )
-        attributed.append(NSAttributedString(
-            string: "   \(duration)",
-            attributes: [
-                .font: NSFont.safeMenuFont(ofSize: 0),
-                .foregroundColor: NSColor.tertiaryLabelColor,
-            ]
-        ))
-        item.attributedTitle = attributed
-    }
-
-    /// Refreshes a menu item's keyEquivalent only when its underlying
-    /// `KeyboardShortcuts` UserDefaults entry actually changed (avoids repeated
-    /// JSON decodes on every menu open).
-    private func syncShortcutIfChanged(for name: KeyboardShortcuts.Name, on item: NSMenuItem) {
-        let key = "KeyboardShortcuts_\(name.rawValue)"
-        let raw = UserDefaults.standard.string(forKey: key)
-        if let cached = cachedShortcutRawValues[key], cached == raw, item.menu === menu || !item.keyEquivalent.isEmpty || raw == nil {
-            return
-        }
-        cachedShortcutRawValues[key] = raw
-        item.setShortcut(for: name)
     }
 
     @objc private func captureAllInOne() {
@@ -446,6 +231,7 @@ final class MenuBarController: NSObject {
     @objc private func openProject() {
         recordingCoordinator.openProjectBundleWithPanel()
     }
+
     @objc private func captureText() {
         ocrCoordinator.startInstantOCR()
     }
@@ -516,48 +302,181 @@ final class MenuBarController: NSObject {
     }
 }
 
-// MARK: - Update shortcut display when menu opens
+// MARK: - Rebuild menu from saved layout when it opens
 
 extension MenuBarController: NSMenuDelegate {
-    func menuWillOpen(_ menu: NSMenu) {
-        let menuID = ObjectIdentifier(menu)
-        let shouldSyncShortcuts = syncedMenuShortcutGenerations[menuID] != shortcutDefaultsGeneration
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard self.menu == nil || menu === self.menu else { return }
+        makeMenuContent().update(menu)
+    }
 
-        // Refresh shortcut display only when stored shortcuts changed, and update
-        // dynamic state in O(items in this menu) without recursive submenu traversal.
-        for item in menu.items {
-            switch item.action {
-            case #selector(toggleDesktopIcons): item.state = desktopIconsCover.isHiddenManually ? .on : .off
-            case #selector(togglePins):
-                item.title = captureCoordinator.arePinsHidden
-                    ? String(localized: "Show All Pins")
-                    : String(localized: "Hide All Pins")
-                item.isHidden = !captureCoordinator.hasPins
-                if shouldSyncShortcuts { syncShortcutIfChanged(for: .togglePins, on: item) }
-            case #selector(saveAllQuickAccess), #selector(closeAllQuickAccess):
-                item.isHidden = !captureCoordinator.hasQuickAccess
-            case #selector(reopenQuickAccess): item.isHidden = !captureCoordinator.canReopenQuickAccess
-            case #selector(captureAllInOne): if shouldSyncShortcuts { syncShortcutIfChanged(for: .captureAllInOne, on: item) }
-            case #selector(pinFromClipboard): if shouldSyncShortcuts { syncShortcutIfChanged(for: .pinFromClipboard, on: item) }
-            case #selector(editClipboardImage): if shouldSyncShortcuts { syncShortcutIfChanged(for: .editClipboardImage, on: item) }
-            case #selector(captureText): if shouldSyncShortcuts { syncShortcutIfChanged(for: .captureText, on: item) }
-            case #selector(captureAndTranslate): if shouldSyncShortcuts { syncShortcutIfChanged(for: .captureAndTranslate, on: item) }
-            case #selector(translateSelectedText): if shouldSyncShortcuts { syncShortcutIfChanged(for: .translateSelectedText, on: item) }
-            case #selector(translateTypedText): if shouldSyncShortcuts { syncShortcutIfChanged(for: .translateTypedText, on: item) }
-            case #selector(recordArea): if shouldSyncShortcuts { syncShortcutIfChanged(for: .recordScreen, on: item) }
-            case #selector(captureSubtitles): if shouldSyncShortcuts { syncShortcutIfChanged(for: .captureSubtitles, on: item) }
-            case #selector(captureScrolling): if shouldSyncShortcuts { syncShortcutIfChanged(for: .captureScrolling, on: item) }
-            case #selector(captureSelfTimer):
-                if shouldSyncShortcuts { syncShortcutIfChanged(for: .selfTimerCapture, on: item) }
-                refreshSelfTimerTitle(item)
-            default: break
+    @MainActor
+    struct MenuContent {
+        weak var target: AnyObject?
+        let settings: AppSettings
+        var hasPins = false
+        var pinsHidden = false
+        var hasQuickAccess = false
+        var canReopen = false
+        var desktopIconsHidden = false
+
+        func update(_ menu: NSMenu, defaults: UserDefaults = .standard) {
+            menu.removeAllItems()
+
+            for group in MenuBarGroup.allCases {
+                let order = group.order(from: defaults.string(forKey: group.orderKey) ?? "")
+                let hidden = group.layout.hidden(from: defaults.string(forKey: group.hiddenKey) ?? "")
+                let items = order.filter { !hidden.contains($0) }.compactMap { makeItem($0) }
+                guard !items.isEmpty else { continue }
+                for item in items {
+                    menu.addItem(item)
+                }
+                menu.addItem(.separator())
+            }
+
+            menu.addItem(menuItem(String(localized: "Preferences..."), action: #selector(MenuBarController.openPreferences), key: ","))
+            menu.addItem(menuItem(String(localized: "About Capso"), action: #selector(MenuBarController.openAbout)))
+            menu.addItem(.separator())
+            menu.addItem(menuItem(String(localized: "Quit Capso"), action: #selector(MenuBarController.quitApp), key: "q"))
+        }
+
+        private func menuItem(_ title: String, action: Selector, key: String = "") -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = key.isEmpty ? [] : [.command]
+            item.target = target
+            return item
+        }
+
+        private func makeItem(_ command: MenuBarItem) -> NSMenuItem? {
+            func item(_ action: Selector, shortcut: KeyboardShortcuts.Name? = nil) -> NSMenuItem {
+                let item = menuItem(command.localizedTitle, action: action)
+                // Rebuilt on every open, so avoid registering a change observer per item.
+                if let shortcut { item.setShortcut(KeyboardShortcuts.Shortcut(name: shortcut)) }
+                return item
+            }
+
+            switch command {
+            case .allInOne:
+                return item(#selector(MenuBarController.captureAllInOne), shortcut: .captureAllInOne)
+            case .recordArea:
+                return item(#selector(MenuBarController.recordArea), shortcut: .recordScreen)
+            case .moreCaptureTools:
+                return moreCaptureToolsMenuItem()
+            case .pinFromClipboard:
+                let pin = item(#selector(MenuBarController.pinFromClipboard), shortcut: .pinFromClipboard)
+                pin.toolTip = String(localized: "Float copied images, text, colors, or files above other windows")
+                return pin
+            case .togglePins:
+                guard hasPins else { return nil }
+                let toggle = item(#selector(MenuBarController.togglePins), shortcut: .togglePins)
+                if pinsHidden { toggle.title = String(localized: "Show All Pins") }
+                return toggle
+            case .saveAllQuickAccess:
+                return hasQuickAccess ? item(#selector(MenuBarController.saveAllQuickAccess)) : nil
+            case .closeAllQuickAccess:
+                return hasQuickAccess ? item(#selector(MenuBarController.closeAllQuickAccess)) : nil
+            case .reopenQuickAccess:
+                return canReopen ? item(#selector(MenuBarController.reopenQuickAccess)) : nil
+            case .editClipboardImage:
+                let edit = item(#selector(MenuBarController.editClipboardImage), shortcut: .editClipboardImage)
+                edit.toolTip = String(localized: "Open the image currently copied to the clipboard in Annotate")
+                return edit
+            case .openImageFile:
+                let open = menuItem(command.localizedTitle, action: #selector(MenuBarController.openImageFile), key: "o")
+                open.toolTip = String(localized: "Open an image file in Annotate")
+                return open
+            case .openProject:
+                return item(#selector(MenuBarController.openProject))
+            case .openVideoFile:
+                let open = item(#selector(MenuBarController.openVideoFile))
+                open.toolTip = String(localized: "Open a local video file in the video editor")
+                return open
+            case .cameraPiP:
+                return cameraPiPMenuItem()
+            case .hideDesktopIcons:
+                let icons = item(#selector(MenuBarController.toggleDesktopIcons))
+                icons.state = desktopIconsHidden ? .on : .off
+                return icons
             }
         }
-        if shouldSyncShortcuts {
-            syncedMenuShortcutGenerations[menuID] = shortcutDefaultsGeneration
+
+        private func moreCaptureToolsMenuItem() -> NSMenuItem {
+            func subItem(_ title: String, action: Selector, shortcut: KeyboardShortcuts.Name? = nil) -> NSMenuItem {
+                let item = menuItem(title, action: action)
+                if let shortcut { item.setShortcut(KeyboardShortcuts.Shortcut(name: shortcut)) }
+                return item
+            }
+
+            let moreItem = NSMenuItem(title: MenuBarItem.moreCaptureTools.localizedTitle, action: nil, keyEquivalent: "")
+            let more = NSMenu()
+
+            more.addItem(subItem(String(localized: "Capture Text (OCR)"), action: #selector(MenuBarController.captureText), shortcut: .captureText))
+            more.addItem(subItem(String(localized: "Capture & Translate"), action: #selector(MenuBarController.captureAndTranslate), shortcut: .captureAndTranslate))
+            more.addItem(subItem(String(localized: "Translate Selected Text"), action: #selector(MenuBarController.translateSelectedText), shortcut: .translateSelectedText))
+            more.addItem(subItem(String(localized: "Translate Typed Text"), action: #selector(MenuBarController.translateTypedText), shortcut: .translateTypedText))
+
+            more.addItem(.separator())
+
+            more.addItem(subItem(String(localized: "Scrolling Capture"), action: #selector(MenuBarController.captureScrolling), shortcut: .captureScrolling))
+
+            let subtitles = NSMenuItem(title: String(localized: "Subtitle Capture"), action: nil, keyEquivalent: "")
+            let sources = NSMenu()
+            sources.addItem(subItem(String(localized: "Select Video Area…"), action: #selector(MenuBarController.captureSubtitles), shortcut: .captureSubtitles))
+            sources.addItem(subItem(String(localized: "Open Video…"), action: #selector(MenuBarController.openSubtitleVideo)))
+            subtitles.submenu = sources
+            more.addItem(subtitles)
+
+            let selfTimer = subItem(String(localized: "Self-Timer"), action: #selector(MenuBarController.captureSelfTimer), shortcut: .selfTimerCapture)
+            selfTimer.attributedTitle = selfTimerTitle(String(localized: "Self-Timer"))
+            more.addItem(selfTimer)
+
+            moreItem.submenu = more
+            return moreItem
         }
-        if menu === self.menu {
-            refreshCameraPiPMenuItems()
+
+        /// Submenu for camera PiP interaction options (fade / click-through).
+        /// Kept in the status-item menu so users can disable click-through without opening Preferences
+        /// (click-through blocks dragging the PiP while active).
+        private func cameraPiPMenuItem() -> NSMenuItem {
+            let item = NSMenuItem(title: MenuBarItem.cameraPiP.localizedTitle, action: nil, keyEquivalent: "")
+            let submenu = NSMenu()
+
+            let fadeItem = NSMenuItem(
+                title: String(localized: "Fade on Hover"),
+                action: #selector(MenuBarController.toggleCameraPiPFadeOnHover),
+                keyEquivalent: ""
+            )
+            fadeItem.target = target
+            fadeItem.state = settings.cameraPiPFadeOnHover ? .on : .off
+            submenu.addItem(fadeItem)
+
+            let clickThroughItem = NSMenuItem(
+                title: String(localized: "Click Through PiP"),
+                action: #selector(MenuBarController.toggleCameraPiPClickThrough),
+                keyEquivalent: ""
+            )
+            clickThroughItem.target = target
+            clickThroughItem.state = settings.cameraPiPClickThrough ? .on : .off
+            submenu.addItem(clickThroughItem)
+
+            item.submenu = submenu
+            return item
+        }
+
+        private func selfTimerTitle(_ label: String) -> NSAttributedString {
+            let duration = "\(settings.selfTimerDurationSeconds)s"
+            let attributed = NSMutableAttributedString(
+                string: label,
+                attributes: [.font: NSFont.safeMenuFont(ofSize: 0)]
+            )
+            attributed.append(NSAttributedString(
+                string: "   \(duration)",
+                attributes: [
+                    .font: NSFont.safeMenuFont(ofSize: 0),
+                    .foregroundColor: NSColor.tertiaryLabelColor,
+                ]
+            ))
+            return attributed
         }
     }
 }

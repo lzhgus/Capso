@@ -101,9 +101,20 @@ struct QuickAccessView: View {
                 .background(Color.black)
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2, perform: onPreview)
-                .help("Double-click to preview")
+                .overlay {
+                    if dragError == nil {
+                        dragSource(onDoubleClick: onPreview)
+                    }
+                }
+                .help(Text(dragError == nil
+                    ? "Drag into another app, or double-click to preview"
+                    : "Double-click to preview"))
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text("Screenshot preview"))
-                .accessibilityHint(Text("Double-click to enlarge preview"))
+                .accessibilityHint(Text(dragError == nil
+                    ? "Double-click to enlarge preview, or drag it into another app"
+                    : "Double-click to enlarge preview"))
+                .accessibilityAction(named: Text("Preview"), onPreview)
         } caption: {
             if page?.isVisible ?? true {
                 TimelineView(.periodic(from: capturedAt, by: 15)) { context in
@@ -336,6 +347,24 @@ struct QuickAccessView: View {
         }
     }
 
+    private func dragSource(onDoubleClick: (() -> Void)? = nil) -> QuickAccessDragSourceView {
+        QuickAccessDragSourceView(
+            thumbnail: thumbnail,
+            dragImageSize: cardSize.thumbnailSize,
+            fileURLProvider: dragFileURL,
+            readyFileURLProvider: readyDragFileURL,
+            asyncFileURLProvider: asyncDragFileURL,
+            onPrepareDrag: { prepareDragFileIfNeeded() },
+            dragImageProvider: { thumbnail },
+            onDoubleClick: onDoubleClick,
+            onDragStarted: onDragStarted,
+            onDragEnded: { dropped in
+                if dropped { didDropDragFile = true }
+                onDragEnded(dropped)
+            }
+        )
+    }
+
     private var dragTool: some View {
         QuickAccessDragToolContainer(
             isUnavailable: dragError != nil,
@@ -348,23 +377,10 @@ struct QuickAccessView: View {
                 prepareDragFileIfNeeded()
             }
         ) {
-            QuickAccessDragSourceView(
-                thumbnail: thumbnail,
-                dragImageSize: cardSize.thumbnailSize,
-                fileURLProvider: dragFileURL,
-                readyFileURLProvider: readyDragFileURL,
-                asyncFileURLProvider: asyncDragFileURL,
-                onPrepareDrag: { prepareDragFileIfNeeded() },
-                dragImageProvider: { thumbnail },
-                onDragStarted: onDragStarted,
-                onDragEnded: { dropped in
-                    if dropped { didDropDragFile = true }
-                    onDragEnded(dropped)
-                }
-            )
-            .frame(width: 29, height: 28)
-            .disabled(dragError != nil)
-            .accessibilityHidden(true)
+            dragSource()
+                .frame(width: 29, height: 28)
+                .disabled(dragError != nil)
+                .accessibilityHidden(true)
         }
     }
 

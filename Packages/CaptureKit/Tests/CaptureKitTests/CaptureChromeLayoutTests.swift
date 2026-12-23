@@ -5,7 +5,7 @@ import Testing
 @Suite("Capture chrome layout")
 struct CaptureChromeLayoutTests {
     private let visibleFrame = CGRect(x: 0, y: 80, width: 1440, height: 800)
-    private let chromeSize = CGSize(width: 813, height: 92)
+    private let chromeSize = CGSize(width: 847, height: 92)
 
     private func place(
         _ selection: CGRect,
@@ -215,17 +215,18 @@ struct CaptureChromeLayoutTests {
 
     @Test("Every tool is visible once the full bar fits")
     func allToolsVisible() {
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 813, totalTools: 12) == 12)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 847, totalTools: 12) == 12)
         #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 2_536, totalTools: 12) == 12)
     }
 
     @Test("Narrow screens move tools into the menu one slot at a time")
     func toolsOverflow() {
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 812, totalTools: 12) == 10)
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 780, totalTools: 12) == 10)
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 779, totalTools: 12) == 9)
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 747, totalTools: 12) == 9)
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 746, totalTools: 12) == 8)
+        // The menu takes a slot itself, so the first overflow hides two tools.
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 846, totalTools: 12) == 10)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 814, totalTools: 12) == 10)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 813, totalTools: 12) == 9)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 781, totalTools: 12) == 9)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 780, totalTools: 12) == 8)
     }
 
     @Test("Tool count never drops below the minimum or exceeds the total")
@@ -237,7 +238,7 @@ struct CaptureChromeLayoutTests {
 
     @Test("The resulting bar fits the available width until the minimum is reached")
     func barFitsAvailableWidth() {
-        for width in stride(from: CGFloat(560), through: 900, by: 1) {
+        for width in stride(from: CGFloat(590), through: 900, by: 1) {
             let count = CaptureChromeLayout.visibleToolCount(availableWidth: width, totalTools: 12)
             #expect(CaptureChromeLayout.mainBarWidth(visibleTools: count, totalTools: 12) <= width)
         }
@@ -252,7 +253,7 @@ struct CaptureChromeLayoutTests {
     func below() {
         let placement = place(CGRect(x: 500, y: 400, width: 400, height: 200))
         #expect(placement.edge == .below)
-        #expect(placement.frame == CGRect(x: 293.5, y: 298, width: 813, height: 92))
+        #expect(placement.frame == CGRect(x: 276.5, y: 298, width: 847, height: 92))
         #expect(!placement.optionsRowAboveMainBar)
     }
 
