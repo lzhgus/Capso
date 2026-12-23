@@ -346,7 +346,7 @@ struct MotionKitBenchmarksTests {
         #expect(imgsB.count == 8)
     }
 
-    @Test("Parity: HTMLMotionValidator UTF-8 scanner covers all attribute, CSS, meta, comment, and script edge cases")
+    @Test("Parity: HTMLMotionValidator pre-filtered scanner covers all attribute, CSS, meta, comment, and script edge cases")
     func validatorEdgeCaseParity() {
         // Comments hiding external URLs must be ignored.
         let commentedOut = #"<html><body><!-- <img src="https://evil.com/a.png"> <script>fetch("https://evil.com")</script> --><div>Safe</div></body></html>"#

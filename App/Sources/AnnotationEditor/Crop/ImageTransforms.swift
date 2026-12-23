@@ -51,28 +51,30 @@ enum ImageTransforms {
             let dstHeight = w
             let dstRowBytes = dstWidth * 4
             var dstData = Data(count: dstRowBytes * dstHeight)
-            let err: vImage_Error = dstData.withUnsafeMutableBytes { dstRaw in
-                guard let dstPtr = dstRaw.baseAddress else { return kvImageMemoryAllocationError }
-                var srcBuf = vImage_Buffer(
-                    data: UnsafeMutableRawPointer(mutating: packed.ptr),
-                    height: vImagePixelCount(h),
-                    width: vImagePixelCount(w),
-                    rowBytes: packed.rowBytes
-                )
-                var dstBuf = vImage_Buffer(
-                    data: dstPtr,
-                    height: vImagePixelCount(dstHeight),
-                    width: vImagePixelCount(dstWidth),
-                    rowBytes: dstRowBytes
-                )
-                var bg: [UInt8] = [0, 0, 0, 0]
-                return vImageRotate90_ARGB8888(
-                    &srcBuf,
-                    &dstBuf,
-                    UInt8(kRotate90DegreesClockwise),
-                    &bg,
-                    vImage_Flags(kvImageNoFlags)
-                )
+            let err: vImage_Error = withExtendedLifetime(packed.cfData) {
+                dstData.withUnsafeMutableBytes { dstRaw in
+                    guard let dstPtr = dstRaw.baseAddress else { return kvImageMemoryAllocationError }
+                    var srcBuf = vImage_Buffer(
+                        data: UnsafeMutableRawPointer(mutating: packed.ptr),
+                        height: vImagePixelCount(h),
+                        width: vImagePixelCount(w),
+                        rowBytes: packed.rowBytes
+                    )
+                    var dstBuf = vImage_Buffer(
+                        data: dstPtr,
+                        height: vImagePixelCount(dstHeight),
+                        width: vImagePixelCount(dstWidth),
+                        rowBytes: dstRowBytes
+                    )
+                    var bg: [UInt8] = [0, 0, 0, 0]
+                    return vImageRotate90_ARGB8888(
+                        &srcBuf,
+                        &dstBuf,
+                        UInt8(kRotate90DegreesClockwise),
+                        &bg,
+                        vImage_Flags(kvImageNoFlags)
+                    )
+                }
             }
             if err == kvImageNoError,
                let provider = CGDataProvider(data: dstData as CFData),
@@ -119,25 +121,27 @@ enum ImageTransforms {
         if let packed = packedRawPixelData(for: image) {
             let dstRowBytes = w * 4
             var dstData = Data(count: dstRowBytes * h)
-            let err: vImage_Error = dstData.withUnsafeMutableBytes { dstRaw in
-                guard let dstPtr = dstRaw.baseAddress else { return kvImageMemoryAllocationError }
-                var srcBuf = vImage_Buffer(
-                    data: UnsafeMutableRawPointer(mutating: packed.ptr),
-                    height: vImagePixelCount(h),
-                    width: vImagePixelCount(w),
-                    rowBytes: packed.rowBytes
-                )
-                var dstBuf = vImage_Buffer(
-                    data: dstPtr,
-                    height: vImagePixelCount(h),
-                    width: vImagePixelCount(w),
-                    rowBytes: dstRowBytes
-                )
-                return vImageHorizontalReflect_ARGB8888(
-                    &srcBuf,
-                    &dstBuf,
-                    vImage_Flags(kvImageNoFlags)
-                )
+            let err: vImage_Error = withExtendedLifetime(packed.cfData) {
+                dstData.withUnsafeMutableBytes { dstRaw in
+                    guard let dstPtr = dstRaw.baseAddress else { return kvImageMemoryAllocationError }
+                    var srcBuf = vImage_Buffer(
+                        data: UnsafeMutableRawPointer(mutating: packed.ptr),
+                        height: vImagePixelCount(h),
+                        width: vImagePixelCount(w),
+                        rowBytes: packed.rowBytes
+                    )
+                    var dstBuf = vImage_Buffer(
+                        data: dstPtr,
+                        height: vImagePixelCount(h),
+                        width: vImagePixelCount(w),
+                        rowBytes: dstRowBytes
+                    )
+                    return vImageHorizontalReflect_ARGB8888(
+                        &srcBuf,
+                        &dstBuf,
+                        vImage_Flags(kvImageNoFlags)
+                    )
+                }
             }
             if err == kvImageNoError,
                let provider = CGDataProvider(data: dstData as CFData),
