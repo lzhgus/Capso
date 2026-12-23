@@ -45,10 +45,11 @@ enum DirectMetalCompositedExporter {
     }
 
     /// Returns `true` when the direct Metal + `NV12` pipeline can safely execute for this video track.
-    /// Non-identity transforms (rotated/mirrored clips), time-scaled `AVCompositionTrack`s
-    /// (`scaleTimeRange` speed ramps / freeze frames, where macOS MediaToolbox `videomediaconverter`
-    /// can stall on `AVAssetReaderTrackOutput`), or non-Metal environments fall back automatically
-    /// to the existing `AVMutableVideoComposition` pipeline.
+    /// Non-identity transforms (rotated/mirrored clips), multi-segment spliced `AVCompositionTrack`s
+    /// (middle cuts), time-scaled `AVCompositionTrack`s (`scaleTimeRange` speed ramps / freeze frames),
+    /// or non-Metal environments fall back automatically to `AVMutableVideoComposition` (which avoids
+    /// macOS MediaToolbox's multi-`videomediaconverter` splice stall on `AVAssetReaderTrackOutput`
+    /// while still using target-scaled GPU `FrameCompositor`).
     static func canUseDirectPipeline(
         videoTrack: AVAssetTrack? = nil,
         preferredTransform: CGAffineTransform
@@ -56,8 +57,11 @@ enum DirectMetalCompositedExporter {
         guard MTLCreateSystemDefaultDevice() != nil else { return false }
         guard isIdentityTransform(preferredTransform) else { return false }
         if let compTrack = videoTrack as? AVCompositionTrack {
-            let hasScaledSegment = compTrack.segments.contains { segment in
-                guard !segment.isEmpty else { return false }
+            let nonEmptySegments = compTrack.segments.filter { !$0.isEmpty }
+            if nonEmptySegments.count > 1 {
+                return false
+            }
+            let hasScaledSegment = nonEmptySegments.contains { segment in
                 let srcDur = segment.timeMapping.source.duration.seconds
                 let dstDur = segment.timeMapping.target.duration.seconds
                 guard srcDur.isFinite, dstDur.isFinite, srcDur > 0, dstDur > 0 else { return true }

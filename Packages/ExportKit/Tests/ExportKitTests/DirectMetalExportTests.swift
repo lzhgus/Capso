@@ -131,7 +131,7 @@ struct DirectMetalExportTests {
         return 10.0 * log10(energy / Double(slice.count))
     }
 
-    @Test("DirectMetalCompositedExporter selects direct path for identity/trimmed tracks and falls back for rotated or time-scaled compositions")
+    @Test("DirectMetalCompositedExporter selects direct path for single-segment tracks and falls back for rotated, spliced, or time-scaled tracks")
     func directPipelineEligibility() async throws {
         #expect(DirectMetalCompositedExporter.canUseDirectPipeline(preferredTransform: .identity) == true)
         let rotated90 = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 1080, ty: 0)
@@ -143,16 +143,32 @@ struct DirectMetalExportTests {
         defer { try? FileManager.default.removeItem(at: source) }
         let asset = AVURLAsset(url: source)
 
-        let trimmedOnly = try await ExportCompositionBuilder.build(
+        // Single-segment head/tail trim -> eligible for direct Metal NV12 fast path.
+        let headTailTrimmed = try await ExportCompositionBuilder.build(
             asset: asset,
-            trimRegions: [TrimRegion(startTime: 0.2, endTime: 0.4)]
+            trimRegions: [
+                TrimRegion(startTime: 0.0, endTime: 0.2),
+                TrimRegion(startTime: 0.8, endTime: 1.0),
+            ]
         )
-        let trimmedTrack = try #require(trimmedOnly.videoTrack)
+        let singleSegmentTrack = try #require(headTailTrimmed.videoTrack)
         #expect(DirectMetalCompositedExporter.canUseDirectPipeline(
-            videoTrack: trimmedTrack,
+            videoTrack: singleSegmentTrack,
             preferredTransform: .identity
         ) == true)
 
+        // Multi-segment middle cut (2 spliced segments) -> safe fallback to AVMutableVideoComposition.
+        let middleCut = try await ExportCompositionBuilder.build(
+            asset: asset,
+            trimRegions: [TrimRegion(startTime: 0.3, endTime: 0.5)]
+        )
+        let splicedTrack = try #require(middleCut.videoTrack)
+        #expect(DirectMetalCompositedExporter.canUseDirectPipeline(
+            videoTrack: splicedTrack,
+            preferredTransform: .identity
+        ) == false)
+
+        // Time-scaled speed segment -> safe fallback to AVMutableVideoComposition.
         let speedScaled = try await ExportCompositionBuilder.build(
             asset: asset,
             speedSegments: [SpeedSegment(startTime: 0.2, endTime: 0.8, rate: 2.0)]

@@ -181,19 +181,20 @@ public enum MP4Exporter {
                 let needsResize =
                     abs(targetSize.width - oriented.width) > 1.5 || abs(targetSize.height - oriented.height) > 1.5
 
-                let hasTimeScaledSegments = compVideo.segments.contains { segment in
-                    guard !segment.isEmpty else { return false }
+                let nonEmptySegments = compVideo.segments.filter { !$0.isEmpty }
+                let hasMultiSegmentSplice = nonEmptySegments.count > 1
+                let hasTimeScaledSegments = nonEmptySegments.contains { segment in
                     let srcDur = segment.timeMapping.source.duration.seconds
                     let dstDur = segment.timeMapping.target.duration.seconds
                     guard srcDur.isFinite, dstDur.isFinite, srcDur > 0, dstDur > 0 else { return true }
                     return abs(srcDur - dstDur) > 1e-3
                 }
 
-                if (hasNonIdentityTransform && needsResize) || hasTimeScaledSegments {
+                if (hasNonIdentityTransform && needsResize) || hasMultiSegmentSplice || hasTimeScaledSegments {
                     // Build an explicit orientation + scale video composition so rotated/flipped
                     // clips are uniformly scaled into `targetSize` instead of cropped, and so
-                    // time-scaled (`scaleTimeRange`) tracks avoid MediaToolbox `AVAssetReaderTrackOutput`
-                    // `videomediaconverter` stalls under concurrent load.
+                    // multi-segment spliced / time-scaled (`scaleTimeRange`) tracks avoid
+                    // MediaToolbox `AVAssetReaderTrackOutput` `videomediaconverter` stalls under load.
                     let scaledComp = makeScaledTransformVideoComposition(
                         composition: built.composition,
                         videoTrack: compVideo,
