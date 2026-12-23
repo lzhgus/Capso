@@ -522,7 +522,7 @@ public enum SensitiveDataDetector {
         level: RecognitionLevel = .accurate
     ) async throws -> [SensitiveRegion] {
         let imageSize = CGSize(width: image.width, height: image.height)
-        let regions = try await TextRecognizer.withFastFallback(
+        return try await TextRecognizer.withFastFallback(
             level: level,
             allowsFastFallback: TextRecognizer.fastReadsPreferredLanguages
         ) { level in
@@ -530,32 +530,42 @@ public enum SensitiveDataDetector {
             try await TextRecognizer.performRequest(
                 image: image, languages: languages, level: level, usesLanguageCorrection: false
             ) { observations in
-                var result: [SensitiveRegion] = []
-                for observation in observations {
-                    guard let candidate = observation.topCandidates(1).first else { continue }
-                    let matches = detectMatches(in: candidate.string)
-                    guard !matches.isEmpty else { continue }
-                    let lineBox = TextRecognizer.pixelRect(fromVision: observation.boundingBox, imageSize: imageSize)
-                    var cachedLayout: LineLayout?
-                    for match in matches {
-                        let exactBox = (try? candidate.boundingBox(for: match.range)).map {
-                            TextRecognizer.pixelRect(fromVision: $0.boundingBox, imageSize: imageSize)
-                        }
-                        let box: CGRect
-                        if let exactBox {
-                            box = exactBox
-                        } else {
-                            let layout = cachedLayout ?? makeLineLayout(for: candidate.string)
-                            cachedLayout = layout
-                            box = estimatedBox(for: match.range, in: candidate.string, lineBox: lineBox, layout: layout)
-                        }
-                        result.append(region(for: match, box: box, imageSize: imageSize))
-                    }
-                }
-                return result
+                detectRegions(from: observations, imageSize: imageSize)
             }
         }
-        return mergeDuplicates(regions)
+    }
+
+    /// Extracts exact-box sensitive regions directly from live `VNRecognizedTextObservation`s
+    /// using `VNRecognizedText.boundingBox(for:)` (falling back to glyph-width estimation only
+    /// if Vision does not return a substring box). Enables zero-extra-Vision-pass redaction
+    /// from a single unified `VNImageRequestHandler` run.
+    public static func detectRegions(
+        from observations: [VNRecognizedTextObservation],
+        imageSize: CGSize
+    ) -> [SensitiveRegion] {
+        var result: [SensitiveRegion] = []
+        for observation in observations {
+            guard let candidate = observation.topCandidates(1).first else { continue }
+            let matches = detectMatches(in: candidate.string)
+            guard !matches.isEmpty else { continue }
+            let lineBox = TextRecognizer.pixelRect(fromVision: observation.boundingBox, imageSize: imageSize)
+            var cachedLayout: LineLayout?
+            for match in matches {
+                let exactBox = (try? candidate.boundingBox(for: match.range)).map {
+                    TextRecognizer.pixelRect(fromVision: $0.boundingBox, imageSize: imageSize)
+                }
+                let box: CGRect
+                if let exactBox {
+                    box = exactBox
+                } else {
+                    let layout = cachedLayout ?? makeLineLayout(for: candidate.string)
+                    cachedLayout = layout
+                    box = estimatedBox(for: match.range, in: candidate.string, lineBox: lineBox, layout: layout)
+                }
+                result.append(region(for: match, box: box, imageSize: imageSize))
+            }
+        }
+        return mergeDuplicates(result)
     }
 
     /// Same as `detectRegions(in:)` for text that was already recognized. The position

@@ -91,7 +91,7 @@ public struct AudioNormalizationPlan: Sendable, Equatable {
 public enum AudioNormalizer {
     private static let channels = 2
     /// 25 ms
-    private static let framesPerWindow = 400
+    static let framesPerWindow = 400
 
     /// - Parameter windowDecibels: Loudness of equally long windows, in dBFS.
     public static func plan(windowDecibels: [Double], peakLinear: Float) -> AudioNormalizationPlan {

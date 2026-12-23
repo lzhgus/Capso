@@ -23,7 +23,7 @@ public enum SilenceDetector {
     public static let minimumRemainingDuration: TimeInterval = 0.2
 
     private static let minimumCutDuration: TimeInterval = 0.1
-    private static let silentDecibels = -160.0
+    static let silentDecibels = -160.0
 
     /// - Parameter windowDecibels: Loudness of consecutive windows of `config.windowDuration`,
     ///   starting at 0.

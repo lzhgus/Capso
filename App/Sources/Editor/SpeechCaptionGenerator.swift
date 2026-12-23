@@ -1,8 +1,9 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import EditorKit
 import Foundation
 import os
 @preconcurrency import Speech
+import SpeechKit
 
 enum SpeechCaptionError: LocalizedError {
     case notAuthorized
@@ -38,9 +39,12 @@ enum SpeechCaptionGenerator {
         }
         guard recognizer.isAvailable else { throw SpeechCaptionError.unavailable }
 
-        let audio = try await mixdown(of: url, audioTracks: audioTracks)
-        defer { try? FileManager.default.removeItem(at: audio) }
-        let cues = buildCues(from: try await recognize(audio, with: recognizer))
+        let recognizedWords = try await recognizeStreaming(
+            url: url,
+            audioTracks: audioTracks,
+            with: recognizer
+        )
+        let cues = buildCues(from: recognizedWords)
         guard !cues.isEmpty else { throw SpeechCaptionError.noSpeech }
         return cues
     }
@@ -95,12 +99,20 @@ enum SpeechCaptionGenerator {
     private struct Recognition {
         var continuation: CheckedContinuation<[Word], Error>?
         var task: SFSpeechRecognitionTask?
+        var feederTask: Task<Void, Never>?
         var words: [Word] = []
         var isCancelled = false
     }
 
-    private static func recognize(_ audio: URL, with recognizer: SFSpeechRecognizer) async throws -> [Word] {
-        let request = SFSpeechURLRecognitionRequest(url: audio)
+    /// Streams decoded 16 kHz mono PCM buffers directly from `AVAssetReader` into
+    /// `SFSpeechAudioBufferRecognitionRequest`, eliminating the intermediate `.m4a` encode/decode
+    /// and temporary file disk I/O.
+    private static func recognizeStreaming(
+        url: URL,
+        audioTracks: [AudioTrackMix],
+        with recognizer: SFSpeechRecognizer
+    ) async throws -> [Word] {
+        let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = true
         request.addsPunctuation = true
         request.taskHint = .dictation
@@ -108,12 +120,20 @@ enum SpeechCaptionGenerator {
 
         let state = OSAllocatedUnfairLock(uncheckedState: Recognition())
         @Sendable func finish(_ result: Result<[Word], Error>) {
-            let continuation = state.withLockUnchecked { state in
-                defer { state.continuation = nil }
-                return state.continuation
+            let (continuation, feeder) = state.withLockUnchecked { state -> (CheckedContinuation<[Word], Error>?, Task<Void, Never>?) in
+                defer {
+                    state.continuation = nil
+                    state.feederTask = nil
+                }
+                return (state.continuation, state.feederTask)
+            }
+            if case .failure = result {
+                feeder?.cancel()
             }
             continuation?.resume(with: result)
         }
+
+        let extractor = AVAudioTrackExtractor()
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -134,17 +154,55 @@ enum SpeechCaptionGenerator {
                         finish(.success(state.withLockUnchecked { $0.words }))
                     }
                 }
+
+                let feederTask = Task {
+                    do {
+                        _ = try await extractor.streamMono16kAudio(
+                            from: url,
+                            audioTracks: audioTracks,
+                            captureEnvelope: false
+                        ) { buffer in
+                            request.append(buffer)
+                        }
+                        request.endAudio()
+                    } catch SpeechTranscriptionError.noAudioTrack {
+                        request.endAudio()
+                        task.cancel()
+                        finish(.failure(SpeechCaptionError.noAudio))
+                    } catch SpeechTranscriptionError.cancelled {
+                        request.endAudio()
+                        task.cancel()
+                        finish(.failure(CancellationError()))
+                    } catch is CancellationError {
+                        request.endAudio()
+                        task.cancel()
+                        finish(.failure(CancellationError()))
+                    } catch {
+                        request.endAudio()
+                        task.cancel()
+                        finish(.failure(error))
+                    }
+                }
+
                 let isCancelled = state.withLockUnchecked { state in
                     state.task = task
+                    state.feederTask = feederTask
                     return state.isCancelled
                 }
-                if isCancelled { task.cancel() }
+                if isCancelled {
+                    feederTask.cancel()
+                    request.endAudio()
+                    task.cancel()
+                }
             }
         } onCancel: {
-            state.withLockUnchecked { state in
+            let (task, feeder) = state.withLockUnchecked { state -> (SFSpeechRecognitionTask?, Task<Void, Never>?) in
                 state.isCancelled = true
-                return state.task
-            }?.cancel()
+                return (state.task, state.feederTask)
+            }
+            feeder?.cancel()
+            request.endAudio()
+            task?.cancel()
             finish(.failure(CancellationError()))
         }
     }

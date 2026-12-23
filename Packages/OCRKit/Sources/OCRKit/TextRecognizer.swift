@@ -234,26 +234,35 @@ public enum TextRecognizer {
             onRequestCreated: onRequestCreated,
             performRequest: performRequest
         ) { observations in
-            var regions: [TextRegion] = []
-            regions.reserveCapacity(observations.count)
-            for observation in observations {
-                guard let candidate = observation.topCandidates(1).first else { continue }
-
-                let text = candidate.string
-                let isURL = detectURLs && Self.containsHTTPURL(text)
-
-                regions.append(TextRegion(
-                    text: text,
-                    boundingBox: pixelRect(fromVision: observation.boundingBox, imageSize: imageSize),
-                    confidence: candidate.confidence,
-                    isURL: isURL
-                ))
-            }
-
-            // Sort top-to-bottom with strict weak ordering, then cluster rows
-            // within a 10px Y tolerance and sort each row left-to-right.
-            return sortTopToBottomLeftToRight(regions, rowTolerance: 10)
+            Self.regions(from: observations, imageSize: imageSize, detectURLs: detectURLs)
         }
+    }
+
+    /// Maps `VNRecognizedTextObservation`s into sorted pixel-coordinate `[TextRegion]`s.
+    static func regions(
+        from observations: [VNRecognizedTextObservation],
+        imageSize: CGSize,
+        detectURLs: Bool
+    ) -> [TextRegion] {
+        var regions: [TextRegion] = []
+        regions.reserveCapacity(observations.count)
+        for observation in observations {
+            guard let candidate = observation.topCandidates(1).first else { continue }
+
+            let text = candidate.string
+            let isURL = detectURLs && Self.containsHTTPURL(text)
+
+            regions.append(TextRegion(
+                text: text,
+                boundingBox: pixelRect(fromVision: observation.boundingBox, imageSize: imageSize),
+                confidence: candidate.confidence,
+                isURL: isURL
+            ))
+        }
+
+        // Sort top-to-bottom with strict weak ordering, then cluster rows
+        // within a 10px Y tolerance and sort each row left-to-right.
+        return sortTopToBottomLeftToRight(regions, rowTolerance: 10)
     }
 
     /// Converts Vision's bottom-left normalized coords to top-left image coords.
@@ -463,9 +472,13 @@ final class OneShotContinuation<Value: Sendable>: @unchecked Sendable {
 }
 
 final class VisionRequestCancellationState: @unchecked Sendable {
+    private struct WeakRequestBox {
+        weak var request: VNRequest?
+    }
+
     private struct State {
         var cancelled = false
-        weak var request: VNRequest?
+        var requests: [WeakRequestBox] = []
         var cancelContinuation: (@Sendable () -> Void)?
     }
 
@@ -476,31 +489,45 @@ final class VisionRequestCancellationState: @unchecked Sendable {
     }
 
     func attach(request: VNRequest, cancelContinuation: @escaping @Sendable () -> Void) -> Bool {
+        attach(requests: [request], cancelContinuation: cancelContinuation)
+    }
+
+    func attach(requests: [VNRequest], cancelContinuation: @escaping @Sendable () -> Void) -> Bool {
         state.withLockUnchecked { s in
             guard !s.cancelled else { return false }
-            s.request = request
+            s.requests = requests.map { WeakRequestBox(request: $0) }
             s.cancelContinuation = cancelContinuation
+            return true
+        }
+    }
+
+    func updateRequests(_ requests: [VNRequest]) -> Bool {
+        state.withLockUnchecked { s in
+            guard !s.cancelled else { return false }
+            s.requests = requests.map { WeakRequestBox(request: $0) }
             return true
         }
     }
 
     func detach() {
         state.withLockUnchecked { s in
-            s.request = nil
+            s.requests.removeAll(keepingCapacity: false)
             s.cancelContinuation = nil
         }
     }
 
     func cancel() {
-        let (pendingRequest, pendingCancel): (VNRequest?, (@Sendable () -> Void)?) = state.withLockUnchecked { s in
+        let (pendingRequests, pendingCancel): ([VNRequest], (@Sendable () -> Void)?) = state.withLockUnchecked { s in
             s.cancelled = true
-            let currentRequest = s.request
+            let currentRequests = s.requests.compactMap(\.request)
             let currentCancel = s.cancelContinuation
-            s.request = nil
+            s.requests.removeAll(keepingCapacity: false)
             s.cancelContinuation = nil
-            return (currentRequest, currentCancel)
+            return (currentRequests, currentCancel)
         }
-        pendingRequest?.cancel()
+        for req in pendingRequests {
+            req.cancel()
+        }
         pendingCancel?()
     }
 }

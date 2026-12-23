@@ -2,19 +2,50 @@ import CoreGraphics
 import Foundation
 import OCRKit
 
-/// Printed text and QR codes read from one image.
+/// Printed text and QR codes read from one image in a single Vision image-upload pass.
 enum OCRContent {
-    /// Reads both at once. A failure on one side is only reported when the other found nothing.
+    /// Reads printed text and QR codes in ONE `VNImageRequestHandler.perform([barcodeRequest, textRequest])`
+    /// pass (eliminating duplicate 5K `CGImage` decodes/uploads into Vision).
+    /// A failure on one side is only reported when the other found nothing.
     static func recognize(image: CGImage, detectURLs: Bool) async throws -> [TextRegion] {
-        async let detectedCodes = try? BarcodeRecognizer.detectQRCodes(in: image)
-        let text: [TextRegion]
+        if await OCRProcessFallback.isUsingFreshProcessFallback() {
+            async let detectedCodes = try? BarcodeRecognizer.detectQRCodes(in: image)
+            let text: [TextRegion]
+            do {
+                text = try await OCRProcessFallback.recognize(image: image, detectURLs: detectURLs)
+            } catch {
+                guard let codes = await detectedCodes, !codes.isEmpty else { throw error }
+                return merge(text: [], codes: codes)
+            }
+            return merge(text: text, codes: await detectedCodes ?? [])
+        }
+
+        let partial = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image,
+            options: VisionImageAnalysisOptions(
+                includeText: true,
+                includeBarcodes: true,
+                includeSensitiveData: false,
+                detectURLs: detectURLs
+            )
+        )
+
+        let codes = partial.result.barcodeRegions
+        guard let textError = partial.textError else {
+            return merge(text: partial.result.textRegions, codes: codes)
+        }
+
         do {
-            text = try await OCRProcessFallback.recognize(image: image, detectURLs: detectURLs)
+            let recovered = try await OCRProcessFallback.recoverTextAfterPrimaryFailure(
+                image: image,
+                detectURLs: detectURLs,
+                primaryError: textError
+            )
+            return merge(text: recovered, codes: codes)
         } catch {
-            guard let codes = await detectedCodes, !codes.isEmpty else { throw error }
+            guard !codes.isEmpty else { throw error }
             return merge(text: [], codes: codes)
         }
-        return merge(text: text, codes: await detectedCodes ?? [])
     }
 
     /// Text first, then one region per distinct payload. Text "read" from the modules

@@ -93,9 +93,23 @@ final class AutoRedactor {
         return .redacted(rects.count)
     }
 
+    static func detectSensitiveRegions(from analysis: VisionImageAnalysisResult) -> [SensitiveRegion] {
+        analysis.sensitiveRegions
+    }
+
     private static func detectSensitiveRegions(in image: CGImage) async throws -> [SensitiveRegion] {
         do {
-            return try await SensitiveDataDetector.detectRegions(in: image)
+            let analysis = try await VisionImageAnalyzer.analyze(
+                image: image,
+                options: VisionImageAnalysisOptions(
+                    includeText: false,
+                    includeBarcodes: false,
+                    includeSensitiveData: true,
+                    detectURLs: false,
+                    usesLanguageCorrection: false
+                )
+            )
+            return analysis.sensitiveRegions
         } catch {
             try Task.checkCancellation()
             let lines = try await OCRProcessFallback.recognize(image: image, detectURLs: false)

@@ -269,6 +269,40 @@ public struct AcousticEditAnalyzer: Sendable {
         )
     }
 
+    // MARK: - Precomputed / Unified Audio Analysis
+
+    /// Runs acoustic edit analysis directly on a `StreamingPCMDecodeResult` envelope captured
+    /// during single-pass speech transcription (zero additional audio decode).
+    public func analyze(
+        decodeResult: StreamingPCMDecodeResult,
+        words: [TranscriptWord] = [],
+        config: AcousticAnalysisConfig = .default
+    ) -> AcousticAnalysisResult {
+        analyze(
+            envelopeDBFS: decodeResult.envelopeDBFS,
+            frameDuration: decodeResult.frameDuration,
+            totalDuration: decodeResult.totalDuration,
+            words: words,
+            config: config
+        )
+    }
+
+    /// Runs acoustic edit analysis directly on the 10 ms RMS envelope already computed by
+    /// `EditorKit.UnifiedAudioAnalyzer` (zero additional audio decode).
+    public func analyze(
+        unifiedAudio: UnifiedAudioAnalysisResult,
+        words: [TranscriptWord] = [],
+        config: AcousticAnalysisConfig = .default
+    ) -> AcousticAnalysisResult {
+        analyze(
+            envelopeDBFS: unifiedAudio.rmsEnvelopeDBFS,
+            frameDuration: unifiedAudio.envelopeFrameDuration,
+            totalDuration: unifiedAudio.duration,
+            words: words,
+            config: config
+        )
+    }
+
     // MARK: - Pure Analysis Pipeline (Unit-Testable)
 
     /// Runs adaptive noise-floor silence detection, filler-word matching, and repeated-take
@@ -1188,105 +1222,12 @@ public struct AcousticEditAnalyzer: Sendable {
             }
         }
 
-        let frameSize = max(1, Int((Self.analysisSampleRate * context.frameDuration).rounded()))
-        let vFrameSize = vDSP_Length(frameSize)
-        var zeroRef = Float(frameSize)
-        var minSumSq = Float(1e-12) * zeroRef
-        var lowClip = Self.silenceFloorDBFS
-        var highClip: Float = 0.0
-
-        var envelope: [Float] = []
-        envelope.reserveCapacity(context.estimatedFrameCount)
-        var remainder = [Float](repeating: 0, count: frameSize)
-        var remainderCount = 0
+        var accumulator = SpeechRMSEnvelopeAccumulator(
+            sampleRate: Self.analysisSampleRate,
+            frameDuration: context.frameDuration,
+            estimatedFrameCount: context.estimatedFrameCount
+        )
         var scratchChunk: [Float] = []
-        var batchSumSq: [Float] = []
-        batchSumSq.reserveCapacity(256)
-        var batchDBFS: [Float] = []
-        batchDBFS.reserveCapacity(256)
-        var totalSamplesRead = 0
-
-        @inline(__always)
-        func flushBatchSumSq(_ count: Int) {
-            guard count > 0 else { return }
-            if batchDBFS.count < count {
-                batchDBFS = [Float](repeating: 0, count: count)
-            }
-            let n = vDSP_Length(count)
-            batchSumSq.withUnsafeMutableBufferPointer { srcBuf in
-                batchDBFS.withUnsafeMutableBufferPointer { dstBuf in
-                    let src = srcBuf.baseAddress!
-                    let dst = dstBuf.baseAddress!
-                    // Guard non-finite or <= 1e-12*frameSize values before vectorized log10.
-                    for i in 0..<count {
-                        let v = src[i]
-                        if !v.isFinite || v <= minSumSq {
-                            src[i] = minSumSq
-                        }
-                    }
-                    // 10 * log10(sumSq / frameSize) == 20 * log10(sqrt(sumSq / frameSize))
-                    vDSP_vdbcon(src, 1, &zeroRef, dst, 1, n, 0)
-                    vDSP_vclip(dst, 1, &lowClip, &highClip, dst, 1, n)
-                    envelope.append(contentsOf: UnsafeBufferPointer(start: dst, count: count))
-                }
-            }
-        }
-
-        func processContiguousSamples(_ samples: UnsafePointer<Float>, sampleCount: Int) {
-            var offset = 0
-
-            // 1. Complete any pending partial boundary frame from the previous buffer.
-            if remainderCount > 0 {
-                let needed = frameSize - remainderCount
-                if sampleCount < needed {
-                    remainder.withUnsafeMutableBufferPointer { remBuf in
-                        remBuf.baseAddress!.advanced(by: remainderCount).update(from: samples, count: sampleCount)
-                    }
-                    remainderCount &+= sampleCount
-                    return
-                }
-                remainder.withUnsafeMutableBufferPointer { remBuf in
-                    remBuf.baseAddress!.advanced(by: remainderCount).update(from: samples, count: needed)
-                    var sumSq: Float = 0
-                    vDSP_svesq(remBuf.baseAddress!, 1, &sumSq, vFrameSize)
-                    let rms = sqrtf(sumSq / zeroRef)
-                    envelope.append(Self.rmsToDBFS(rms))
-                }
-                remainderCount = 0
-                offset = needed
-            }
-
-            // 2. Process all full frames directly from `samples` with zero copying, converting
-            //    the entire chunk's frame energies to dBFS in one vectorized vDSP_vdbcon pass.
-            let remaining = sampleCount - offset
-            let fullFrames = remaining / frameSize
-            if fullFrames > 0 {
-                if batchSumSq.count < fullFrames {
-                    batchSumSq = [Float](repeating: 0, count: fullFrames)
-                }
-                batchSumSq.withUnsafeMutableBufferPointer { sumBuf in
-                    let dst = sumBuf.baseAddress!
-                    var ptr = samples.advanced(by: offset)
-                    for f in 0..<fullFrames {
-                        var sumSq: Float = 0
-                        vDSP_svesq(ptr, 1, &sumSq, vFrameSize)
-                        dst[f] = sumSq
-                        ptr = ptr.advanced(by: frameSize)
-                    }
-                }
-                flushBatchSumSq(fullFrames)
-                offset &+= fullFrames * frameSize
-            }
-
-            // 3. Stash only the tiny (< frameSize) trailing samples into `remainder`.
-            let tail = sampleCount - offset
-            if tail > 0 {
-                remainder.withUnsafeMutableBufferPointer { remBuf in
-                    remBuf.baseAddress!.update(from: samples.advanced(by: offset), count: tail)
-                }
-                remainderCount = tail
-            }
-        }
 
         while reader.status == .reading {
             try cancellationFlag.checkCancellation()
@@ -1297,8 +1238,6 @@ public struct AcousticEditAnalyzer: Sendable {
                 let byteLength = CMBlockBufferGetDataLength(blockBuffer)
                 let sampleCount = byteLength / MemoryLayout<Float>.size
                 guard sampleCount > 0 else { return true }
-
-                totalSamplesRead &+= sampleCount
 
                 // Zero-copy fast path when CMBlockBuffer is contiguous in memory.
                 var lengthAtOffset: Int = 0
@@ -1316,7 +1255,7 @@ public struct AcousticEditAnalyzer: Sendable {
                    lengthAtOffset >= byteLength,
                    Int(bitPattern: dataPointer) & (MemoryLayout<Float>.alignment - 1) == 0 {
                     dataPointer.withMemoryRebound(to: Float.self, capacity: sampleCount) { floatPtr in
-                        processContiguousSamples(floatPtr, sampleCount: sampleCount)
+                        accumulator.append(floatPtr, count: sampleCount)
                     }
                 } else {
                     if scratchChunk.count < sampleCount {
@@ -1331,7 +1270,7 @@ public struct AcousticEditAnalyzer: Sendable {
                     }
                     scratchChunk.withUnsafeBufferPointer { buf in
                         if let base = buf.baseAddress {
-                            processContiguousSamples(base, sampleCount: sampleCount)
+                            accumulator.append(base, count: sampleCount)
                         }
                     }
                 }
@@ -1346,23 +1285,12 @@ public struct AcousticEditAnalyzer: Sendable {
             throw AcousticAnalysisError.audioReadFailed(reason)
         }
 
-        // Flush any trailing partial frame if it contains at least half a window.
-        if remainderCount >= frameSize / 2 {
-            var rms: Float = 0
-            remainder.withUnsafeBufferPointer { buffer in
-                if let base = buffer.baseAddress {
-                    vDSP_rmsqv(base, 1, &rms, vDSP_Length(remainderCount))
-                }
-            }
-            envelope.append(Self.rmsToDBFS(rms))
-        }
-
-        return (envelope, totalSamplesRead)
+        return accumulator.finish()
     }
 
     // MARK: - Utilities
 
-    private static func rmsToDBFS(_ rms: Float) -> Float {
+    static func rmsToDBFS(_ rms: Float) -> Float {
         guard rms.isFinite, rms > 1e-6 else { return silenceFloorDBFS }
         let db = 20.0 * log10f(rms)
         return min(0.0, max(silenceFloorDBFS, db))

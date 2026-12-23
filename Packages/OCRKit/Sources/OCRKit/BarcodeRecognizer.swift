@@ -21,7 +21,15 @@ public enum BarcodeRecognizer {
         try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
 
         let imageSize = CGSize(width: image.width, height: image.height)
-        return (request.results ?? [])
+        return regions(from: request.results ?? [], imageSize: imageSize)
+    }
+
+    /// Maps `VNBarcodeObservation`s into sorted pixel-coordinate QR `[TextRegion]`s.
+    static func regions(
+        from observations: [VNBarcodeObservation],
+        imageSize: CGSize
+    ) -> [TextRegion] {
+        observations
             .compactMap { observation in
                 guard let payload = observation.payloadStringValue, !payload.isEmpty else { return nil }
                 return TextRegion(

@@ -7,7 +7,83 @@ import os
 /// inside concurrent AVAssetReader AAC decode sessions.
 enum PCMReader {
     static let sampleRate = 16_000.0
-    private static let queue = DispatchQueue(label: "com.capso.editorkit.pcm-reader", qos: .userInitiated)
+    static let queue = DispatchQueue(label: "com.capso.editorkit.pcm-reader", qos: .userInitiated)
+
+    /// Runs a synchronous audio-reading closure on `PCMReader.queue` off Swift's cooperative pool,
+    /// propagating `Task` cancellation via `checkCancelled`.
+    static func runOnQueue<T: Sendable>(
+        _ operation: @escaping @Sendable (_ checkCancelled: () throws -> Void) throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                queue.async {
+                    let checkCancelled: () throws -> Void = {
+                        if cancelled.withLock({ $0 }) {
+                            throw CancellationError()
+                        }
+                    }
+                    continuation.resume(with: Result {
+                        try checkCancelled()
+                        let result = try operation(checkCancelled)
+                        try checkCancelled()
+                        return result
+                    })
+                }
+            }
+        } onCancel: {
+            cancelled.withLock { $0 = true }
+        }
+    }
+
+    /// Zero-copy fast path for contiguous Float32-aligned `CMBlockBuffer`s, falling back to
+    /// copying into a reusable `scratch` buffer when non-contiguous or unaligned.
+    @inline(__always)
+    static func withFloatSamples<R>(
+        from blockBuffer: CMBlockBuffer,
+        maxFloatCount: Int? = nil,
+        scratch: inout [Float],
+        body: (UnsafeBufferPointer<Float>) throws -> R
+    ) throws -> R? {
+        let byteCount = CMBlockBufferGetDataLength(blockBuffer)
+        let availableFloats = byteCount / MemoryLayout<Float>.size
+        let floatCount = maxFloatCount.map { min(availableFloats, $0) } ?? availableFloats
+        guard floatCount > 0 else { return nil }
+
+        let copyByteCount = floatCount * MemoryLayout<Float>.size
+        var lengthAtOffset = 0
+        var totalLength = 0
+        var dataPointer: UnsafeMutablePointer<CChar>?
+        let ptrStatus = CMBlockBufferGetDataPointer(
+            blockBuffer,
+            atOffset: 0,
+            lengthAtOffsetOut: &lengthAtOffset,
+            totalLengthOut: &totalLength,
+            dataPointerOut: &dataPointer
+        )
+        if ptrStatus == kCMBlockBufferNoErr,
+           let rawPtr = dataPointer,
+           lengthAtOffset >= copyByteCount,
+           Int(bitPattern: rawPtr) % MemoryLayout<Float>.alignment == 0 {
+            let typedPtr = UnsafeRawPointer(rawPtr).assumingMemoryBound(to: Float.self)
+            return try body(UnsafeBufferPointer(start: typedPtr, count: floatCount))
+        }
+
+        if scratch.count < floatCount {
+            scratch = [Float](repeating: 0, count: floatCount)
+        }
+        let status = scratch.withUnsafeMutableBytes { bytes in
+            bytes.baseAddress.map {
+                CMBlockBufferCopyDataBytes(blockBuffer, atOffset: 0, dataLength: copyByteCount, destination: $0)
+            } ?? kCMBlockBufferNoErr
+        }
+        guard status == kCMBlockBufferNoErr else { throw CocoaError(.fileReadCorruptFile) }
+
+        return try scratch.withUnsafeBufferPointer { buf in
+            try body(UnsafeBufferPointer(start: buf.baseAddress, count: floatCount))
+        }
+    }
 
     /// Mixing down to mono makes sound that is the same on both sides 3 dB louder, so levels have
     /// to be measured in stereo.
