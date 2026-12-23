@@ -10,6 +10,7 @@ struct GeneralSettingsView: View {
     let updateManager: UpdateManager?
     @State private var showHideMenuBarConfirmation = false
     @State private var showingAutomationURLs = false
+    @State private var showingMenuBarItems = false
 
     private var menuBarToggleBinding: Binding<Bool> {
         Binding(
@@ -55,6 +56,12 @@ struct GeneralSettingsView: View {
                         showDivider: true
                     ) {
                         MenuBarClickActionPicker(selection: $viewModel.menuBarRightClickAction)
+                    }
+                    SettingRow(label: "Menu Bar Items", showDivider: true) {
+                        Button("Customize…") {
+                            showingMenuBarItems = true
+                        }
+                        .controlSize(.small)
                     }
                 }
                 .disabled(!viewModel.showMenuBarIcon)
@@ -206,6 +213,9 @@ struct GeneralSettingsView: View {
         }
         .sheet(isPresented: $showingAutomationURLs) {
             AutomationURLsSheetView(isPresented: $showingAutomationURLs)
+        }
+        .sheet(isPresented: $showingMenuBarItems) {
+            MenuBarItemsSheetView(isPresented: $showingMenuBarItems)
         }
         .alert("Hide menu bar icon?", isPresented: $showHideMenuBarConfirmation) {
             Button("Cancel", role: .cancel) {}
