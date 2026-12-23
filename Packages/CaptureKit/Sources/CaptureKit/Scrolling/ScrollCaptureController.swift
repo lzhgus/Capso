@@ -192,6 +192,10 @@ public final class ScrollCaptureController: @unchecked Sendable {
         stream: any PixelBufferStreamSource,
         onProgress: @escaping @Sendable (ScrollCaptureProgress) -> Void
     ) async -> StreamingLoopOutcome {
+        var hasPendingTrailingPreview = false
+        var trailingPreviewTask: Task<Void, Never>?
+        defer { trailingPreviewTask?.cancel() }
+
         while !isStopped {
             let effectiveMaxHeight = stitcher.effectiveMaxHeight
             if frameCount > 0, stitcher.totalHeight >= effectiveMaxHeight {
@@ -206,10 +210,36 @@ public final class ScrollCaptureController: @unchecked Sendable {
                 return .completed
             case .streamEnded(let hadError):
                 return ((hadError || frameCount == 0) && !isStopped) ? .fallbackToPolling : .completed
+            case .previewFlush:
+                guard hasPendingTrailingPreview, frameCount > 0 else { continue }
+                hasPendingTrailingPreview = false
+                trailingPreviewTask = nil
+                lastLivePreviewInstant = ContinuousClock.now
+                onProgress(ScrollCaptureProgress(
+                    currentHeight: stitcher.totalHeight,
+                    maxHeight: stitcher.effectiveMaxHeight,
+                    frameCount: frameCount,
+                    previewImage: stitcher.previewImage
+                ))
             case .frame(let pixelBuffer):
                 let step = processStreamingPixelBuffer(pixelBuffer)
                 switch step {
                 case .progress(let progress):
+                    if progress.previewImage != nil {
+                        hasPendingTrailingPreview = false
+                        trailingPreviewTask?.cancel()
+                        trailingPreviewTask = nil
+                    } else if !hasPendingTrailingPreview {
+                        hasPendingTrailingPreview = true
+                        let delay = livePreviewMinInterval
+                        let mailbox = stream.mailbox
+                        trailingPreviewTask?.cancel()
+                        trailingPreviewTask = Task.detached(priority: .utility) {
+                            try? await Task.sleep(for: delay)
+                            guard !Task.isCancelled else { return }
+                            mailbox.signalPreviewFlush()
+                        }
+                    }
                     onProgress(progress)
                     if stitcher.totalHeight >= stitcher.effectiveMaxHeight {
                         return .completed
@@ -1319,6 +1349,7 @@ public final class ScrollCaptureController: @unchecked Sendable {
 extension ScrollCaptureController {
     internal enum StreamEvent: @unchecked Sendable {
         case frame(CVPixelBuffer)
+        case previewFlush
         case streamEnded(hadError: Bool)
         case stopped
     }
@@ -1332,6 +1363,7 @@ extension ScrollCaptureController {
 
         private struct State: @unchecked Sendable {
             var latestFrame: PixelBufferBox?
+            var previewFlushPending = false
             var droppedFrameCount = 0
             var isStopped = false
             var endedWithError: Bool?
@@ -1361,10 +1393,24 @@ extension ScrollCaptureController {
             waiterToResume?.resume(returning: .frame(box.buffer))
         }
 
+        internal func signalPreviewFlush() {
+            let waiterToResume: CheckedContinuation<StreamEvent, Never>? = state.withLock { s in
+                guard !s.isStopped, s.endedWithError == nil else { return nil }
+                if let waiter = s.waiter {
+                    s.waiter = nil
+                    return waiter
+                }
+                s.previewFlushPending = true
+                return nil
+            }
+            waiterToResume?.resume(returning: .previewFlush)
+        }
+
         internal func markStreamEnded(hadError: Bool) {
             let waiterToResume: CheckedContinuation<StreamEvent, Never>? = state.withLock { s in
                 guard !s.isStopped, s.endedWithError == nil else { return nil }
                 s.endedWithError = hadError
+                s.previewFlushPending = false
                 if hadError {
                     s.latestFrame = nil
                 }
@@ -1379,6 +1425,7 @@ extension ScrollCaptureController {
             let waiterToResume: CheckedContinuation<StreamEvent, Never>? = state.withLock { s in
                 s.isStopped = true
                 s.latestFrame = nil
+                s.previewFlushPending = false
                 let waiter = s.waiter
                 s.waiter = nil
                 return waiter
@@ -1400,6 +1447,10 @@ extension ScrollCaptureController {
                         if let box = s.latestFrame {
                             s.latestFrame = nil
                             return .frame(box.buffer)
+                        }
+                        if s.previewFlushPending {
+                            s.previewFlushPending = false
+                            return .previewFlush
                         }
                         if let hadError = s.endedWithError {
                             return .streamEnded(hadError: hadError)

@@ -648,4 +648,56 @@ struct ScrollCapturePipelineTests {
         #expect(recordedHeights.count == 4)
         #expect(recordedHeights.last == header + viewport + footer + 300)
     }
+
+    @Test("Throttled live scroll burst emits a trailing preview snapshot once scrolling pauses")
+    func trailingPreviewFlushesAfterFastBurstStops() async throws {
+        let config = ScrollCaptureConfig(
+            captureRect: CGRect(x: 0, y: 0, width: width, height: header + viewport + footer),
+            displayID: 1
+        )
+        final class BurstQueue: @unchecked Sendable {
+            var remaining: [CVPixelBuffer]
+            init(_ frames: [CVPixelBuffer]) { self.remaining = frames }
+            func pop() -> CVPixelBuffer? { remaining.isEmpty ? nil : remaining.removeFirst() }
+        }
+        let pb0 = try pixelBufferFrame(scrolledTo: 0)
+        let queue = BurstQueue([
+            try pixelBufferFrame(scrolledTo: 120),
+            try pixelBufferFrame(scrolledTo: 240),
+        ])
+        let stream = MockPixelBufferStream()
+        let events = Mutex<[(height: Int, frameCount: Int, hasPreview: Bool)]>([])
+        let controller = ScrollCaptureController(
+            config: config,
+            pixelBufferStreamProvider: { stream },
+            fallbackFrameProvider: nil,
+            livePreviewMinInterval: .milliseconds(40)
+        )
+
+        let worker = controller.start { progress in
+            events.withLock {
+                $0.append((progress.currentHeight, progress.frameCount, progress.previewImage != nil))
+            }
+            if let next = queue.pop() {
+                stream.mailbox.deliver(next)
+            } else if progress.frameCount == 3 && progress.previewImage != nil {
+                // Trailing preview snapshot arrived after the burst paused!
+                controller.stop()
+            }
+        } onComplete: { _ in }
+
+        stream.mailbox.deliver(pb0)
+
+        let timeout = Task { try await Task.sleep(for: .seconds(5)); worker.cancel() }
+        await worker.value
+        timeout.cancel()
+
+        #expect(!worker.isCancelled)
+        let recorded = events.withLock { $0 }
+        // Must receive initial preview (frame 1), reach frame 3 at height +240, and finish with a non-nil preview at frame 3.
+        #expect(recorded.first?.hasPreview == true)
+        #expect(recorded.last?.frameCount == 3)
+        #expect(recorded.last?.height == header + viewport + footer + 240)
+        #expect(recorded.last?.hasPreview == true)
+    }
 }

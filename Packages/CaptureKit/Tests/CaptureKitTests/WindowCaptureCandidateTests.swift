@@ -267,5 +267,49 @@ struct WindowCaptureCandidateTests {
             _ = cache.metadata(for: pid, observedOwnerName: "App\(pid)")
         }
         #expect(cache.stats.count <= 8)
+
+        // Ownerless negative cache entry is immediately invalidated when a non-empty owner name arrives on the same PID.
+        cache.invalidateAll()
+        let ownerlessPID: pid_t = 555
+        #expect(cache.metadata(for: ownerlessPID, observedOwnerName: "") == nil)
+        let missesAfterOwnerless = lookupState.counts[ownerlessPID] ?? 0
+        #expect(missesAfterOwnerless == 1)
+        // Repeat ownerless query hits negative cache.
+        #expect(cache.metadata(for: ownerlessPID, observedOwnerName: "") == nil)
+        #expect(lookupState.counts[ownerlessPID] == 1)
+        // Recycled PID now appears with a real owner name -> must invalidate negative entry immediately.
+        lookupState.table[ownerlessPID] = .init(bundleIdentifier: "com.example.Recycled", localizedName: "Recycled")
+        let recycledMeta = cache.metadata(for: ownerlessPID, observedOwnerName: "Recycled")
+        #expect(recycledMeta?.bundleIdentifier == "com.example.Recycled")
+        #expect(lookupState.counts[ownerlessPID] == 2)
+
+        // In-flight lookup race: if invalidate(pid:) fires during lookup(pid), stale result is NOT written back to cache.
+        final class RaceState: @unchecked Sendable {
+            var cache: ContentEnumerator.RunningApplicationMetadataCache?
+            var callCount = 0
+        }
+        let race = RaceState()
+        let raceCache = ContentEnumerator.RunningApplicationMetadataCache(
+            ttl: 5.0,
+            negativeTTL: 2.0,
+            now: { 200.0 },
+            lookup: { pid in
+                race.callCount += 1
+                if race.callCount == 1 {
+                    // Simulate terminate notification arriving while lookup #1 is in flight.
+                    race.cache?.invalidate(pid: pid)
+                    return .init(bundleIdentifier: "com.example.OldApp", localizedName: "OldApp")
+                }
+                return .init(bundleIdentifier: "com.example.NewApp", localizedName: "NewApp")
+            }
+        )
+        race.cache = raceCache
+        let firstResult = raceCache.metadata(for: 777, observedOwnerName: "OldApp")
+        #expect(firstResult?.bundleIdentifier == "com.example.OldApp")
+        // Because invalidate(pid:) bumped invalidationEpoch mid-lookup, cache must NOT retain OldApp.
+        #expect(raceCache.stats.count == 0)
+        let secondResult = raceCache.metadata(for: 777, observedOwnerName: "OldApp")
+        #expect(secondResult?.bundleIdentifier == "com.example.NewApp")
+        #expect(race.callCount == 2)
     }
 }

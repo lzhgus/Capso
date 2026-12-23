@@ -390,6 +390,11 @@ struct RecordingWriterTests {
         orphanSample = nil
         #expect(coreDeinitFlag.called)
 
+        // 5. Direct CFAllocatorAllocate on bucket deallocator returns nil without touching inFlightCount.
+        let directAlloc = CFAllocatorAllocate(pool.bucketAllocatorsForTesting[0], 123, 0)
+        #expect(directAlloc == nil)
+        #expect(pool.stats.inFlightCount == 0)
+
         pool.drain()
         #expect(pool.stats.pooledCount == 0)
         #expect(pool.stats.pooledBytes == 0)

@@ -1480,35 +1480,38 @@ final class RecordingWriter: @unchecked Sendable {
 
         private static func makeBucketAllocator(core: PoolCore, bucketIndex: Int) -> CFAllocator {
             let ctxObj = BucketContext(core: core, bucketIndex: bucketIndex)
-            var context = CFAllocatorContext(
-                version: 0,
-                info: Unmanaged.passUnretained(ctxObj).toOpaque(),
-                retain: { info in
-                    guard let info else { return nil }
-                    _ = Unmanaged<BucketContext>.fromOpaque(info).retain()
-                    return UnsafeRawPointer(info)
-                },
-                release: { info in
-                    guard let info else { return }
-                    Unmanaged<BucketContext>.fromOpaque(info).release()
-                },
-                copyDescription: nil,
-                allocate: { allocSize, _, _ in
-                    malloc(max(1, allocSize))
-                },
-                reallocate: nil,
-                deallocate: { ptr, info in
-                    guard let ptr else { return }
-                    guard let info else {
-                        free(ptr)
-                        return
-                    }
-                    let ctx = Unmanaged<BucketContext>.fromOpaque(info).takeUnretainedValue()
-                    ctx.core.recycle(pointer: ptr, bucketIndex: ctx.bucketIndex)
-                },
-                preferredSize: nil
-            )
-            return CFAllocatorCreate(kCFAllocatorDefault, &context).takeRetainedValue()
+            return withExtendedLifetime(ctxObj) {
+                var context = CFAllocatorContext(
+                    version: 0,
+                    info: Unmanaged.passUnretained(ctxObj).toOpaque(),
+                    retain: { info in
+                        guard let info else { return nil }
+                        _ = Unmanaged<BucketContext>.fromOpaque(info).retain()
+                        return UnsafeRawPointer(info)
+                    },
+                    release: { info in
+                        guard let info else { return }
+                        Unmanaged<BucketContext>.fromOpaque(info).release()
+                    },
+                    copyDescription: nil,
+                    // Strictly a deallocator for pre-allocated fixed-bucket `memoryBlock`s:
+                    // reject any direct `CFAllocatorAllocate` so arbitrary-sized blocks can
+                    // never be recycled into a bucket or underflow `inFlightCount`.
+                    allocate: { _, _, _ in nil },
+                    reallocate: nil,
+                    deallocate: { ptr, info in
+                        guard let ptr else { return }
+                        guard let info else {
+                            free(ptr)
+                            return
+                        }
+                        let ctx = Unmanaged<BucketContext>.fromOpaque(info).takeUnretainedValue()
+                        ctx.core.recycle(pointer: ptr, bucketIndex: ctx.bucketIndex)
+                    },
+                    preferredSize: nil
+                )
+                return CFAllocatorCreate(kCFAllocatorDefault, &context).takeRetainedValue()
+            }
         }
 
         init(
@@ -1530,6 +1533,8 @@ final class RecordingWriter: @unchecked Sendable {
         var stats: (hits: Int, misses: Int, inFlightCount: Int, pooledCount: Int, pooledBytes: Int, oversizedCount: Int) {
             core.stats
         }
+
+        internal var bucketAllocatorsForTesting: [CFAllocator] { bucketAllocators }
 
         func drain() {
             core.drain()

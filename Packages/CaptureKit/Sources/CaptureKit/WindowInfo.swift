@@ -54,6 +54,7 @@ public enum ContentEnumerator {
 
         private struct State: Sendable {
             var entries: [pid_t: Entry] = [:]
+            var invalidationEpoch: UInt64 = 0
             var hits = 0
             var misses = 0
         }
@@ -139,24 +140,23 @@ public enum ContentEnumerator {
                 return observedOwnerName
             }()
 
-            let cached: (hit: Bool, value: RunningApplicationMetadata?) = state.withLock { s in
+            let cached: (hit: Bool, value: RunningApplicationMetadata?, epoch: UInt64) = state.withLock { s in
                 guard let entry = s.entries[pid] else {
-                    return (false, nil)
+                    return (false, nil, s.invalidationEpoch)
                 }
                 if entry.expiresAt <= currentTime {
                     s.entries.removeValue(forKey: pid)
-                    return (false, nil)
+                    return (false, nil, s.invalidationEpoch)
                 }
                 // Guard against fast PID reuse before NSWorkspace delivers terminate/launch notifications:
-                // if WindowServer reports a different owner name for this PID, force an immediate refresh.
-                if let normalizedOwner,
-                   let cachedOwner = entry.observedOwnerName,
-                   cachedOwner != normalizedOwner {
+                // if WindowServer reports a different owner name for this PID (including when a previously
+                // ownerless negative entry now has a real owner name), force an immediate refresh.
+                if let normalizedOwner, entry.observedOwnerName != normalizedOwner {
                     s.entries.removeValue(forKey: pid)
-                    return (false, nil)
+                    return (false, nil, s.invalidationEpoch)
                 }
                 s.hits &+= 1
-                return (true, entry.metadata)
+                return (true, entry.metadata, s.invalidationEpoch)
             }
             if cached.hit {
                 return cached.value
@@ -166,9 +166,12 @@ public enum ContentEnumerator {
             let resolved = lookup(pid)
             let expiry = currentTime + (resolved != nil ? ttl : negativeTTL)
             let recordedOwner = normalizedOwner ?? resolved?.localizedName
+            let epochBeforeLookup = cached.epoch
 
             state.withLock { s in
                 s.misses &+= 1
+                // Skip write-back if an invalidation arrived while `lookup(pid)` was in flight.
+                guard s.invalidationEpoch == epochBeforeLookup else { return }
                 if s.entries.count >= maxEntries {
                     // Opportunistically sweep expired entries first; if still full, clear to stay bounded.
                     s.entries = s.entries.filter { $0.value.expiresAt > currentTime }
@@ -187,12 +190,14 @@ public enum ContentEnumerator {
 
         func invalidate(pid: pid_t) {
             state.withLock { s in
+                s.invalidationEpoch &+= 1
                 _ = s.entries.removeValue(forKey: pid)
             }
         }
 
         func invalidateAll() {
             state.withLock { s in
+                s.invalidationEpoch &+= 1
                 s.entries.removeAll(keepingCapacity: true)
             }
         }
