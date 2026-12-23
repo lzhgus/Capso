@@ -592,6 +592,12 @@ public final class AppSettings: @unchecked Sendable {
         }
     }
 
+    /// Two-finger trackpad swipes over a preview. Default `true`.
+    public var quickAccessSwipeGestures: Bool {
+        get { defaults.object(forKey: "quickAccessSwipeGestures") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "quickAccessSwipeGestures") }
+    }
+
     /// Close the preview once its file has been dropped into another app. Default `true`.
     public var quickAccessCloseAfterDrag: Bool {
         get { defaults.object(forKey: "quickAccessCloseAfterDrag") as? Bool ?? true }

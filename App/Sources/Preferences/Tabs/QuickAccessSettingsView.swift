@@ -51,6 +51,17 @@ struct QuickAccessSettingsView: View {
                 }
             }
 
+            SettingGroup(title: "Trackpad") {
+                SettingCard {
+                    SettingRow(label: "Swipe Gestures", sublabel: "Swipe a preview toward the screen edge to close it, or down to tuck it away") {
+                        Toggle("", isOn: $viewModel.quickAccessSwipeGestures)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .accessibilityLabel(Text("Swipe Gestures"))
+                    }
+                }
+            }
+
             SettingGroup(title: "Auto-Close") {
                 SettingCard {
                     SettingRow(label: "Auto-Close Preview", sublabel: "Dismiss after timeout") {
