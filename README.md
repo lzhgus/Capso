@@ -190,8 +190,6 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 | Open Source | No | No | Partial | **Yes (MIT)** |
 | Price | $29 | $8 | $58 | **Free** |
 
-Capso is an independent project and is not affiliated with Cap (cap.so).
-
 ---
 
 ## Build from Source
