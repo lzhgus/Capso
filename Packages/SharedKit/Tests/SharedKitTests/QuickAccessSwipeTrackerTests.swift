@@ -74,6 +74,25 @@ struct QuickAccessSwipeTrackerTests {
         #expect(tracker.cancel() == .restore)
     }
 
+    @Test("Vertical swipes report their direction once far enough and never move the card")
+    func verticalSwipes() {
+        var tracker = QuickAccessSwipeTracker(position: .centerScreen)
+        swipe(&tracker, dx: 1, dy: -8, steps: 4, interval: 0.01)
+        #expect(tracker.verticalSwipe == nil)
+        swipe(&tracker, dx: 1, dy: -8, steps: 1, interval: 0.01)
+        #expect(tracker.verticalSwipe == .down)
+        #expect(tracker.offset == 0)
+
+        var up = QuickAccessSwipeTracker(position: .centerScreen)
+        swipe(&up, dy: 8, steps: 5, interval: 0.01)
+        #expect(up.verticalSwipe == .up)
+
+        var sideways = QuickAccessSwipeTracker(position: .centerScreen)
+        swipe(&sideways, dx: 10, steps: 3, interval: 0.01)
+        swipe(&sideways, dy: -30, steps: 3, interval: 0.01)
+        #expect(sideways.verticalSwipe == nil)
+    }
+
     private func swipe(
         _ tracker: inout QuickAccessSwipeTracker,
         dx: CGFloat = 0,

@@ -27,6 +27,8 @@ final class CaptureCoordinator {
     /// - When the stack overflows, `[0]` (the oldest) slides off-screen to
     ///   the left and the rest shift down one slot
     private var quickAccessWindows: [QuickAccessWindow] = []
+    /// The cards were swiped down out of the way.
+    private var isQuickAccessCollapsed = false
     @ObservationIgnored private var quickAccessDisplayTimer: Timer?
     @ObservationIgnored private var quickAccessDisplayChanges: AnyCancellable?
     /// Brings back the last Quick Access screenshot that was closed, timed out or pushed out of the stack.
@@ -2068,6 +2070,11 @@ final class CaptureCoordinator {
             self.dismissQuickAccessWindow(window)
         }
 
+        window.onCollapseRequested = { [weak self] collapsed in
+            self?.setQuickAccessCollapsed(collapsed)
+        }
+
+        isQuickAccessCollapsed = false
         quickAccessWindows.append(window)
         restackQuickAccessWindows(excluding: window)
         // A card on another display should animate in place.
@@ -2091,6 +2098,12 @@ final class CaptureCoordinator {
         quickAccessWindows = []
         stopTrackingQuickAccessDisplay()
         windows.forEach { $0.close() }
+    }
+
+    private func setQuickAccessCollapsed(_ collapsed: Bool) {
+        guard isQuickAccessCollapsed != collapsed else { return }
+        isQuickAccessCollapsed = collapsed
+        restackQuickAccessWindows()
     }
 
     func reopenQuickAccess() {
@@ -2206,6 +2219,19 @@ final class CaptureCoordinator {
             perScreen[id, default: []].append(win)
         }
         for (_, windows) in perScreen {
+            if isQuickAccessCollapsed {
+                // One strip per screen; the newest card ends up in front.
+                for win in windows {
+                    win.collapse(to: QuickAccessWindow.integralOriginFrame(QuickAccessStackGeometry.collapsedFrame(
+                        position: settings.quickAccessPosition,
+                        screenFrame: win.targetScreen.frame,
+                        visibleFrame: win.targetScreen.visibleFrame,
+                        windowSize: win.cardSize.panelSize,
+                        peekHeight: QuickAccessWindow.collapsedPeekHeight
+                    )))
+                }
+                continue
+            }
             for (i, win) in windows.enumerated() {
                 let animated = (win !== skipAnimation)
                 win.repositionForStack(index: i, count: windows.count, animated: animated)

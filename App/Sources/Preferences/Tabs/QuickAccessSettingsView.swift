@@ -53,7 +53,7 @@ struct QuickAccessSettingsView: View {
 
             SettingGroup(title: "Trackpad") {
                 SettingCard {
-                    SettingRow(label: "Swipe Gestures", sublabel: "Swipe a preview toward the screen edge to close it") {
+                    SettingRow(label: "Swipe Gestures", sublabel: "Swipe a preview toward the screen edge to close it, or down to tuck it away") {
                         Toggle("", isOn: $viewModel.quickAccessSwipeGestures)
                             .toggleStyle(.switch)
                             .controlSize(.small)

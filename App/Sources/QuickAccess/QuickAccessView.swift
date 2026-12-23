@@ -48,6 +48,9 @@ struct QuickAccessView: View {
     let onDragEnded: (Bool) -> Void
     let onHoverChanged: (Bool) -> Void
     let onClose: () -> Void
+    let onExpand: () -> Void
+    /// The window only shows the top of the card.
+    var isCollapsed = false
 
     @State private var isHovering = false
     @State private var hoveredAction: HoverAction?
@@ -75,7 +78,7 @@ struct QuickAccessView: View {
         case copy, save, drag, annotate, ocr, translate, pin, upload, linkCopied, overflow
     }
 
-    private var isRevealed: Bool { isHovering || isFocused }
+    private var isRevealed: Bool { (isHovering || isFocused) && !isCollapsed }
     private static let panelCornerRadius: CGFloat = 14
 
     private var reduceMotion: Bool {
@@ -95,6 +98,7 @@ struct QuickAccessView: View {
             }
         }
         .padding(8)
+        .accessibilityHidden(isCollapsed)
         .frame(width: cardSize.panelSize.width, height: cardSize.panelSize.height)
         .background(hiddenEscapeButton)
         .background(
@@ -106,6 +110,11 @@ struct QuickAccessView: View {
             RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous)
                 .stroke(panelStroke, lineWidth: 0.5)
         )
+        .overlay(alignment: .top) {
+            if isCollapsed {
+                collapsedGrabber
+            }
+        }
         .shadow(color: .black.opacity(0.24), radius: 18, y: 8)
         .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
         .offset(y: isRevealed ? -2 : 0)
@@ -132,6 +141,22 @@ struct QuickAccessView: View {
                 .padding(.bottom, cardSize == .small ? 3 : 8)
             }
         }
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+    }
+
+    private var collapsedGrabber: some View {
+        Button(action: onExpand) {
+            Capsule()
+                .fill(Color.primary.opacity(0.35))
+                .frame(width: 36, height: 4)
+                .frame(maxWidth: .infinity)
+                .frame(height: QuickAccessWindow.collapsedPeekHeight, alignment: .top)
+                .padding(.top, 2)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Click or swipe up to show")
+        .accessibilityLabel(Text("Show screenshot"))
     }
 
     private var panelStroke: Color {

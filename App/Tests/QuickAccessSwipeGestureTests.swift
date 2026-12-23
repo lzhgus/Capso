@@ -191,6 +191,103 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
         XCTAssertTrue(coordinator.canReopenQuickAccess, "A swiped-away card can be reopened like a closed one")
     }
 
+    func testCollapsedStackTucksIntoBottomStripAndComesBack() throws {
+        let (coordinator, settings) = try makeCoordinator(autoCloseInterval: nil)
+        let windows = (0..<3).map { _ in showCard(coordinator) }
+        settleRunLoop(for: 0.8)
+        let expandedFrames = windows.map(\.frame)
+
+        swipe(windows[1], fingerDy: 10, steps: 8)
+        XCTAssertFalse(windows[1].isCollapsed, "Swiping up on an expanded card does nothing")
+        swipe(windows[1], fingerDy: -10, steps: 8)
+        settleRunLoop(for: 0.5)
+
+        let screen = windows[0].targetScreen
+        let strip = QuickAccessStackGeometry.collapsedFrame(
+            position: settings.quickAccessPosition,
+            screenFrame: screen.frame,
+            visibleFrame: screen.visibleFrame,
+            windowSize: windows[0].cardSize.panelSize,
+            peekHeight: QuickAccessWindow.collapsedPeekHeight
+        )
+        for window in windows {
+            XCTAssertTrue(window.isCollapsed)
+            XCTAssertTrue(window.isVisible)
+            XCTAssertEqual(window.frame, QuickAccessWindow.integralOriginFrame(strip))
+            XCTAssertFalse(window.isKeyWindow, "Keys must not reach a card that is tucked away")
+            XCTAssertFalse(window.canBecomeKey)
+            XCTAssertFalse(window.canFollowPointer)
+        }
+
+        swipe(windows[2], fingerDx: 14, steps: 10)
+        XCTAssertTrue(windows[2].isVisible, "A sideways swipe does not discard a tucked-away card")
+        swipe(windows[2], fingerDy: 10, steps: 8)
+        settleRunLoop(for: 0.5)
+
+        XCTAssertEqual(windows.map(\.frame), expandedFrames)
+        XCTAssertTrue(windows.allSatisfy { !$0.isCollapsed && $0.canBecomeKey })
+        coordinator.closeAllQuickAccess()
+    }
+
+    func testClickOnCollapsedCardExpandsTheStack() throws {
+        let (coordinator, _) = try makeCoordinator(autoCloseInterval: nil)
+        let window = showCard(coordinator)
+        settleRunLoop(for: 0.8)
+        let expandedFrame = window.frame
+        swipe(window, fingerDy: -10, steps: 8)
+        settleRunLoop(for: 0.5)
+        XCTAssertTrue(window.isCollapsed)
+
+        window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: NSPoint(x: 140, y: 10),
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        )))
+        settleRunLoop(for: 0.5)
+
+        XCTAssertFalse(window.isCollapsed)
+        XCTAssertEqual(window.frame, expandedFrame)
+        coordinator.closeAllQuickAccess()
+    }
+
+    func testNewCaptureExpandsCollapsedStack() throws {
+        let (coordinator, _) = try makeCoordinator(autoCloseInterval: nil)
+        let first = showCard(coordinator)
+        settleRunLoop(for: 0.8)
+        swipe(first, fingerDy: -10, steps: 8)
+        settleRunLoop(for: 0.5)
+        XCTAssertTrue(first.isCollapsed)
+
+        let second = showCard(coordinator)
+        settleRunLoop(for: 0.8)
+
+        XCTAssertFalse(first.isCollapsed)
+        XCTAssertEqual(first.frame.size, first.cardSize.panelSize)
+        XCTAssertEqual(second.frame.size, second.cardSize.panelSize)
+        coordinator.closeAllQuickAccess()
+    }
+
+    func testCollapsedCardWaitsForAutoCloseUntilExpanded() throws {
+        let (coordinator, _) = try makeCoordinator(autoCloseInterval: 1)
+        let window = showCard(coordinator)
+        window.pointerLocation = { NSPoint(x: -99_999, y: -99_999) }
+        settleRunLoop(for: 0.6)
+        swipe(window, fingerDy: -10, steps: 8)
+
+        settleRunLoop(for: 1.6)
+        XCTAssertTrue(window.isVisible, "A collapsed card stays until brought back")
+
+        swipe(window, fingerDy: 10, steps: 8)
+        settleRunLoop(for: 1.8)
+        XCTAssertFalse(window.isVisible, "Auto-close resumes once the card is back")
+    }
+
     // MARK: - Helpers
 
     private func makeShownWindow(position: QuickAccessPosition, swipeGestures: Bool = true) throws -> QuickAccessWindow {

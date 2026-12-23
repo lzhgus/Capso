@@ -114,4 +114,26 @@ struct QuickAccessStackGeometryTests {
             for: CGPoint(x: -100, y: 900), displays: displays, currentDisplayIDs: [1, 2]
         ) == nil)
     }
+
+    @Test("A collapsed stack peeks out of the bottom of the visible frame in its column")
+    func collapsedStackPeeksAtBottomEdge() {
+        for position in QuickAccessPosition.allCases {
+            let expanded = QuickAccessStackGeometry.frame(
+                position: position,
+                screenFrame: screenFrame,
+                visibleFrame: visibleFrame,
+                windowSize: previewSize,
+                stackIndex: 0,
+                stackCount: 1
+            )
+            let collapsed = QuickAccessStackGeometry.collapsedFrame(
+                position: position,
+                screenFrame: screenFrame,
+                visibleFrame: visibleFrame,
+                windowSize: previewSize,
+                peekHeight: 22
+            )
+            #expect(collapsed == CGRect(x: expanded.minX, y: visibleFrame.minY, width: 288, height: 22))
+        }
+    }
 }

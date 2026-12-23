@@ -9,7 +9,7 @@ public enum QuickAccessSwipeDirection: Sendable, Equatable {
 
 /// Turns one two-finger trackpad swipe over a Quick Access card into what the
 /// card should do: follow the fingers sideways and then either fly off or
-/// settle back.
+/// settle back, or tuck the stack away and bring it back on a vertical swipe.
 ///
 /// Deltas are finger movement in AppKit screen orientation (x grows right,
 /// y grows up); use `fingerDelta(scrollingDeltaX:scrollingDeltaY:isDirectionInvertedFromDevice:)`
@@ -26,6 +26,11 @@ public struct QuickAccessSwipeTracker: Sendable {
         case dismiss(QuickAccessSwipeDirection)
     }
 
+    public enum VerticalSwipe: Sendable, Equatable {
+        case up
+        case down
+    }
+
     private enum Axis {
         case horizontal
         case vertical
@@ -39,6 +44,8 @@ public struct QuickAccessSwipeTracker: Sendable {
     public static let dismissVelocity: CGFloat = 500
     /// …once it has travelled at least this far.
     public static let flickMinimumDistance: CGFloat = 20
+    /// Vertical travel that tucks the stack away or brings it back.
+    public static let verticalTriggerDistance: CGFloat = 36
     /// How far a card gives when swiped towards a side it cannot leave from.
     public static let maximumResistedOffset: CGFloat = 12
 
@@ -86,6 +93,12 @@ public struct QuickAccessSwipeTracker: Sendable {
         if canLeave(dx < 0 ? .left : .right) { return dx }
         let resisted = min(abs(dx) * Self.resistance, Self.maximumResistedOffset)
         return dx < 0 ? -resisted : resisted
+    }
+
+    /// Set once the fingers have moved far enough up or down.
+    public var verticalSwipe: VerticalSwipe? {
+        guard axis == .vertical, abs(total.dy) >= Self.verticalTriggerDistance else { return nil }
+        return total.dy < 0 ? .down : .up
     }
 
     public mutating func change(fingerDelta delta: CGVector, timestamp: TimeInterval) {
