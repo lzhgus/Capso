@@ -70,7 +70,47 @@ enum OCRContent {
         return result
     }
 
-    /// Text for the clipboard. Payloads that are also printed in the image appear once.
+    struct Link: Identifiable, Sendable {
+        let url: URL
+        let isQRCode: Bool
+        var id: URL { url }
+    }
+
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    /// A printed line may contain several links. A QR payload must itself be a web URL.
+    static func links(in regions: [TextRegion], detectLinks: Bool) -> [Link] {
+        guard detectLinks else { return [] }
+        var links: [Link] = []
+        var indexByURL: [URL: Int] = [:]
+
+        func append(_ text: String, isQRCode: Bool) {
+            guard !text.contains(where: \.isWhitespace), let url = URL(string: text),
+                  let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+                  let host = url.host, !host.isEmpty else { return }
+            if let index = indexByURL[url] {
+                // Keep the reading order and the QR badge when the URL is also printed.
+                if isQRCode { links[index] = Link(url: url, isQRCode: true) }
+            } else {
+                indexByURL[url] = links.count
+                links.append(Link(url: url, isQRCode: isQRCode))
+            }
+        }
+
+        for region in regions {
+            if region.isQRCode {
+                append(region.text, isQRCode: true)
+            } else if region.isURL, let linkDetector {
+                let line = region.text as NSString
+                for match in linkDetector.matches(in: region.text, range: NSRange(location: 0, length: line.length)) {
+                    append(line.substring(with: match.range), isQRCode: false)
+                }
+            }
+        }
+        return links
+    }
+
+    /// Initial editor text. Payloads that are also printed in the image appear once.
     static func joinedText(_ regions: [TextRegion], separator: String) -> String {
         guard !regions.isEmpty else { return "" }
         var printedParts: [String] = []

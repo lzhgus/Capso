@@ -118,7 +118,7 @@ final class CaptureCoordinator {
         case clipboard    // Copy to clipboard only, no preview
         case annotate     // Open the full annotation editor directly
         case inlineAnnotate // Open the All-in-One inline annotation editor
-        case ocr          // Open visual OCR directly
+        case ocr          // Open the OCR window directly
         case translate
         case pin          // Pin selected capture to screen
         case save         // Save to file only, no preview
@@ -1516,7 +1516,7 @@ final class CaptureCoordinator {
         toolbar.onOCRRendered = { [weak self] image, _ in
             guard let self, !self.isAllInOneActionInFlight else { return }
             self.withAtomicWindowSwap {
-                self.ocrCoordinator?.startVisualOCR(image: image, anchorScreen: screen)
+                self.ocrCoordinator?.startOCR(image: image, anchorScreen: screen)
                 self.dismissAllInOneSession(flush: false)
             }
         }
@@ -2763,7 +2763,7 @@ final class CaptureCoordinator {
                 onDestinationPresented?()
                 return Task {}
             case .ocr:
-                ocrCoordinator?.startVisualOCR(image: result.image, anchorScreen: screenFor(result: result))
+                ocrCoordinator?.startOCR(image: result.image, anchorScreen: screenFor(result: result))
                 CATransaction.flush()
                 onDestinationPresented?()
                 return Task {}
@@ -2839,7 +2839,7 @@ final class CaptureCoordinator {
                 CATransaction.flush()
                 dismissOutgoingOnce()
             case .ocr:
-                self.ocrCoordinator?.startVisualOCR(image: preparedResult.image, anchorScreen: self.screenFor(result: result))
+                self.ocrCoordinator?.startOCR(image: preparedResult.image, anchorScreen: self.screenFor(result: result))
                 CATransaction.flush()
                 dismissOutgoingOnce()
             case .pin:
@@ -2995,7 +2995,7 @@ final class CaptureCoordinator {
         case .translate:
             translationCoordinator?.translate(image: result.image, anchorScreen: screenFor(result: result))
         case .ocr:
-            ocrCoordinator?.startVisualOCR(image: result.image, anchorScreen: screenFor(result: result))
+            ocrCoordinator?.startOCR(image: result.image, anchorScreen: screenFor(result: result))
         case .pin:
             pinToScreen(outputResult, anchor: anchorRect(for: result))
         case .save:
@@ -3228,7 +3228,7 @@ final class CaptureCoordinator {
             guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
             let anchor = window.targetScreen
             self.dismissQuickAccessWindow(window)
-            self.ocrCoordinator?.startVisualOCR(image: result.image, anchorScreen: anchor)
+            self.ocrCoordinator?.startOCR(image: result.image, anchorScreen: anchor)
         }
         window.onTranslate = { [weak self, weak window] in
             guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
@@ -3378,6 +3378,7 @@ final class CaptureCoordinator {
                 )
                 self?.annotationWindow = nil
             },
+            onOCR: ocrCoordinator?.startOCR(image:anchorScreen:),
             onClose: { [weak self] in
                 self?.annotationWindow = nil
             }
@@ -3573,6 +3574,7 @@ final class CaptureCoordinator {
                     pixelScale: pixelScale
                 )
             },
+            onOCR: ocrCoordinator?.startOCR(image:anchorScreen:),
             onDidClose: { [weak self] controllerID in
                 self?.pinnedControllers.removeAll { $0.id == controllerID }
             }

@@ -26,7 +26,11 @@ struct TextAndTranslationSettingsView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
-                    SettingRow(label: "Detect Links", sublabel: "Auto-detect and linkify URLs", showDivider: true) {
+                    SettingRow(
+                        label: "Detect Links",
+                        sublabel: "Show links from text and QR codes below the editor",
+                        showDivider: true
+                    ) {
                         Toggle("", isOn: $viewModel.ocrDetectLinks)
                             .toggleStyle(.switch)
                             .controlSize(.small)

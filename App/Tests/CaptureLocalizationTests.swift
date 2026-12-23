@@ -8,6 +8,8 @@ import XCTest
 final class CaptureLocalizationTests: XCTestCase {
     func testCaptureStringsShipInEverySupportedLanguage() throws {
         try checkTranslations(in: "Localizable", including: [
+            "Review & Copy", "Review and edit the text, then click Copy.",
+            "Show links from text and QR codes below the editor",
             "OCR — Text Recognition", "TRANSLATION", "Red", "Hollow", "Capture failed: %@",
             "OCR retry process exited with status %@.", "The translation service reported an error.",
             "Connection failed: %@", "API key saved"

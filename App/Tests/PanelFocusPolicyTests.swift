@@ -144,8 +144,8 @@ final class PanelFocusPolicyTests: XCTestCase {
         defer { context.cleanUp() }
 
         let panels: [(String, NSPanel)] = [
-            ("OCROverlayWindow", OCROverlayWindow(image: try makeCGImage(), regions: [], anchorScreen: context.screen)),
-            ("CaptureGuideWindow", CaptureGuideWindow(guide: .recognition(.instant), onContinue: {})),
+            ("OCRWindow", OCRWindow(image: try makeCGImage(), anchorScreen: context.screen)),
+            ("CaptureGuideWindow", CaptureGuideWindow(guide: .recognition(.area), onContinue: {})),
         ]
 
         for (name, panel) in panels {
@@ -153,6 +153,27 @@ final class PanelFocusPolicyTests: XCTestCase {
             XCTAssertFalse(panel.hidesOnDeactivate, "\(name) should stay visible when Capso deactivates")
             XCTAssertTrue(panel.styleMask.contains(.titled), "\(name) should remain a titled panel")
             XCTAssertTrue(panel.canBecomeKey, "\(name) should be able to become key")
+        }
+    }
+
+    func testOCRWindowCentersItsWholeFrameOnTheCaptureDisplayAndResizes() throws {
+        let image = try makeCGImage()
+        for screen in NSScreen.screens {
+            let window = OCRWindow(image: image, anchorScreen: screen)
+            defer { window.close() }
+            window.show()
+            window.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertEqual(window.screen, screen)
+            XCTAssertEqual(window.frame.midX, screen.visibleFrame.midX, accuracy: 1)
+            XCTAssertEqual(window.frame.midY, screen.visibleFrame.midY, accuracy: 1)
+            XCTAssertEqual(window.frame.width, min(900, screen.visibleFrame.width), accuracy: 1)
+            XCTAssertEqual(window.frame.height, min(550, screen.visibleFrame.height), accuracy: 1)
+            XCTAssertEqual(window.level, .floating)
+            XCTAssertTrue(window.isMovable)
+            XCTAssertTrue(window.styleMask.contains(.resizable))
+            XCTAssertEqual(window.minSize, NSSize(width: 600, height: 400))
+            window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: true)
+            XCTAssertEqual(window.frame.size, window.minSize)
         }
     }
 
@@ -178,19 +199,21 @@ final class PanelFocusPolicyTests: XCTestCase {
                 XCTAssertNotEqual(manual.steps[1].detail, String(localized: "Translation runs on this Mac."))
             }
         }
-        let instant = CaptureGuide.recognition(.instant, shortcut: "⌘8")
-        let visual = CaptureGuide.recognition(.visual, shortcut: "⌘8")
-        XCTAssertEqual(instant.shortcut, "⌘8")
-        XCTAssertNil(instant.menuItem)
-        XCTAssertNil(visual.menuItem)
-        XCTAssertEqual(CaptureGuide.recognition(.instant).menuItem, String(localized: "Capture Text (OCR)"))
+        let area = CaptureGuide.recognition(.area, shortcut: "⌘8")
+        let screenshot = CaptureGuide.recognition(.image, shortcut: "⌘8")
+        XCTAssertEqual(area.shortcut, "⌘8")
+        XCTAssertNil(area.menuItem)
+        XCTAssertNil(screenshot.menuItem)
+        XCTAssertEqual(CaptureGuide.recognition(.area).menuItem, String(localized: "Capture Text (OCR)"))
         let selection = CaptureGuide.translation(
             .selection, connection: TranslationConnection(.apple, endpoint: ""), autoCopy: false, shortcut: nil
         )
         XCTAssertEqual(selection.menuItem, String(localized: "Translate Selected Text"))
-        XCTAssertNil(visual.shortcut)
-        XCTAssertEqual(instant.steps[1], visual.steps[1])
-        XCTAssertNotEqual(instant.steps[2], visual.steps[2])
+        XCTAssertNil(screenshot.shortcut)
+        XCTAssertNotEqual(area.steps[0], screenshot.steps[0])
+        XCTAssertEqual(area.steps.dropFirst(), screenshot.steps.dropFirst())
+        XCTAssertEqual(area.steps[2].title, String(localized: "Review & Copy"))
+        XCTAssertEqual(area.steps[2].detail, String(localized: "Review and edit the text, then click Copy."))
     }
 
     func testOverriddenProviderRouteMatchesTheRequestWithoutRevealingCredentials() throws {

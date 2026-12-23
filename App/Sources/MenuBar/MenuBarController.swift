@@ -447,7 +447,7 @@ final class MenuBarController: NSObject {
         recordingCoordinator.openProjectBundleWithPanel()
     }
     @objc private func captureText() {
-        ocrCoordinator.startInstantOCR()
+        ocrCoordinator.startAreaOCR()
     }
 
     @objc private func captureAndTranslate() {

@@ -33,4 +33,26 @@ final class OCRContentTests: XCTestCase {
         XCTAssertEqual(OCRContent.joinedText([line], separator: " "), line.text)
         XCTAssertEqual(OCRContent.joinedText([], separator: " "), "")
     }
+
+    func testLinkActionsUseDistinctWebDestinationsAndKeepQRProvenance() {
+        let regions = [
+            TextRegion(
+                text: "See https://example.org/docs, then https://example.org/help?q=a&b=2.",
+                boundingBox: .zero, confidence: 1, isURL: true
+            ),
+            TextRegion(text: "https://example.org/docs", boundingBox: .zero, confidence: 1, isURL: true),
+            code("https://example.org/docs"),
+            code("http://example.org/qr#page"),
+            code("WIFI:S:Test;T:WPA;;"),
+            code("file:///tmp/test"),
+            code("https:///missing-host"),
+            code("https://example.org/path and some text"),
+        ]
+        let links = OCRContent.links(in: regions, detectLinks: true)
+        XCTAssertEqual(links.map(\.url.absoluteString), [
+            "https://example.org/docs", "https://example.org/help?q=a&b=2", "http://example.org/qr#page"
+        ])
+        XCTAssertEqual(links.map(\.isQRCode), [true, false, true])
+        XCTAssertTrue(OCRContent.links(in: regions, detectLinks: false).isEmpty)
+    }
 }

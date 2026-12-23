@@ -28,6 +28,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         let localeIdentifier: String
         let toolOrderRaw: String
         let hiddenToolsRaw: String
+        let showsOCR: Bool
     }
     private static var cachedRedactionToolbarWidth: (key: ToolbarWidthCacheKey, width: CGFloat)?
 
@@ -56,6 +57,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         onSave: @escaping (CGImage) -> Bool,
         onCopy: @escaping (CGImage) -> Void,
         onPin: @escaping (CGImage, CGRect?) -> Void,
+        onOCR: ((CGImage, NSScreen?) -> Void)? = nil,
         onClose: @escaping () -> Void
     ) {
         let imgW = CGFloat(image.width)
@@ -175,6 +177,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
                     self?.close()
                 }
             },
+            onOCR: onOCR,
             onDragStarted: { [weak self] in
                 MainActor.assumeIsolated {
                     self?.hideDuringExternalDrag()
@@ -196,7 +199,8 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         let widthCacheKey = ToolbarWidthCacheKey(
             localeIdentifier: Locale.current.identifier,
             toolOrderRaw: defaults.string(forKey: AppSettings.annotationToolOrderKey) ?? "",
-            hiddenToolsRaw: defaults.string(forKey: AppSettings.annotationHiddenToolsKey) ?? ""
+            hiddenToolsRaw: defaults.string(forKey: AppSettings.annotationHiddenToolsKey) ?? "",
+            showsOCR: onOCR != nil
         )
         let minimumToolbarWidth: CGFloat
         if let cached = Self.cachedRedactionToolbarWidth, cached.key == widthCacheKey {

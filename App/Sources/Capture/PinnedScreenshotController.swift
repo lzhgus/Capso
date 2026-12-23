@@ -25,6 +25,7 @@ final class PinnedScreenshotController {
         activatesApp: Bool = true,
         onCopy: @escaping () -> Void,
         onSave: @escaping () -> Void,
+        onOCR: ((CGImage, NSScreen?) -> Void)? = nil,
         onDidClose: @escaping (UUID) -> Void
     ) {
         self.image = image
@@ -39,6 +40,7 @@ final class PinnedScreenshotController {
             activatesApp: activatesApp,
             onCopy: onCopy,
             onSave: onSave,
+            onOCR: onOCR,
             onDidClose: { _ in }
         )
         chromeWindow = PinnedScreenshotChromeWindow(

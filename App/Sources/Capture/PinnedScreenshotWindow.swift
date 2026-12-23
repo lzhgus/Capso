@@ -19,6 +19,7 @@ final class PinnedScreenshotWindow: NSPanel {
     private let image: CGImage
     private let onCopy: () -> Void
     private let onSave: () -> Void
+    private let onOCR: ((CGImage, NSScreen?) -> Void)?
     let activatesAppWhenShown: Bool
     var onDidClose: (UUID) -> Void
     private var screenshotView: PinnedScreenshotContentView!
@@ -122,11 +123,13 @@ final class PinnedScreenshotWindow: NSPanel {
         activatesApp: Bool = true,
         onCopy: @escaping () -> Void,
         onSave: @escaping () -> Void,
+        onOCR: ((CGImage, NSScreen?) -> Void)? = nil,
         onDidClose: @escaping (UUID) -> Void
     ) {
         self.image = image
         self.onCopy = onCopy
         self.onSave = onSave
+        self.onOCR = onOCR
         activatesAppWhenShown = activatesApp
         self.onDidClose = onDidClose
 
@@ -215,6 +218,12 @@ final class PinnedScreenshotWindow: NSPanel {
         copyItem.target = self
         menu.addItem(copyItem)
 
+        if onOCR != nil {
+            let extract = NSMenuItem(title: String(localized: "Extract Text"), action: #selector(extractText), keyEquivalent: "")
+            extract.target = self
+            menu.addItem(extract)
+        }
+
         let saveItem = NSMenuItem(title: "Save", action: #selector(saveImage), keyEquivalent: "")
         saveItem.target = self
         menu.addItem(saveItem)
@@ -241,6 +250,7 @@ final class PinnedScreenshotWindow: NSPanel {
     }
 
     @objc private func copyImage() { onCopy() }
+    @objc private func extractText() { onOCR?(image, screen) }
     @objc private func saveImage() { onSave() }
     @objc private func closeWindow() { close() }
 

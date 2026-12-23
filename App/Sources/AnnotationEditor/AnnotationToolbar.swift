@@ -31,6 +31,7 @@ struct AnnotationToolbar: View {
     let onSave: () -> Void
     let onCopy: () -> Void
     let onPin: () -> Void
+    var onOCR: (() -> Void)?
     let dragThumbnail: NSImage
     var dragController: AnnotationDragController? = nil
     var onPrepareDrag: () -> Void = {}
@@ -235,6 +236,11 @@ struct AnnotationToolbar: View {
             AnnotationToolbarIconButton(systemName: "xmark", help: "Close", action: onCancel)
 
             dragActionButton
+
+            if let onOCR {
+                AnnotationToolbarIconButton(systemName: "text.viewfinder", help: "Extract Text", action: onOCR)
+                    .accessibilityLabel("Extract Text")
+            }
 
             copyActionButton
 

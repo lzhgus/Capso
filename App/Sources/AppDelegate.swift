@@ -217,7 +217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.captureCoordinator?.captureWindow()
         }
         KeyboardShortcuts.onKeyDown(for: .captureText) { [weak self] in
-            self?.ocrCoordinator?.startInstantOCR()
+            self?.ocrCoordinator?.startAreaOCR()
         }
         KeyboardShortcuts.onKeyDown(for: .recordScreen) { [weak self] in
             self?.recordingCoordinator?.startRecordingFlow()
@@ -404,7 +404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .openVideoFile:
             recordingCoordinator?.openVideoFileWithPanel()
         case .captureOCR:
-            ocrCoordinator?.startInstantOCR()
+            ocrCoordinator?.startAreaOCR()
         case .captureAndTranslate:
             translationCoordinator?.startCaptureAndTranslate()
         case .translateSelectedText:
