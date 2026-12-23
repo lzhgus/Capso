@@ -290,7 +290,7 @@ final class AllInOneSelectionOverlayView: NSView {
         return true
     }
 
-    private var isCreateDrag: Bool {
+    var isCreateDrag: Bool {
         if case .create = dragOperation { return true }
         return false
     }
