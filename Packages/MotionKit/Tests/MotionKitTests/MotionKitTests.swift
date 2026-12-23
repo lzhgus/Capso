@@ -1823,6 +1823,32 @@ struct MotionKitTests {
         #expect(await minimal.callCount == 5)
     }
 
+    @Test("HTMLMotionValidator inspects SVG foreign content titles/textareas and bounds RAWTEXT containers in O(N)")
+    func validatorHandlesSVGIntegrationPointsAndBoundedRawtext() {
+        let payloads: [(String, String)] = [
+            ("SVG title with img", #"<svg><title><img src="https://evil.com/a.png"></title></svg>"#),
+            ("SVG title with script", #"<svg><title><script>fetch("https://evil.com")</script></title></svg>"#),
+            ("SVG textarea with script", #"<svg><textarea><script>fetch("https://evil.com")</script></textarea></svg>"#),
+            ("Self-closing SVG title before second titled SVG", #"<svg><title/><image xlink:href="https://evil.com/svg.png"/></svg><svg><title>label</title></svg>"#),
+            ("Self-closing SVG title before closing title", #"<svg><title/><image xlink:href="https://evil.com/svg.png"/></title></svg>"#),
+            ("Unclosed comment inside iframe", #"<iframe><!--</iframe><script>fetch("https://evil.com")</script>"#),
+            ("Unclosed comment inside xmp", #"<xmp><!--</xmp><script>fetch("https://evil.com")</script>"#),
+            ("Unclosed comment inside noembed", #"<noembed><!--</noembed><img src="https://evil.com/x.png">"#),
+            ("Unclosed comment inside noframes", #"<noframes><!--</noframes><script>fetch("https://evil.com")</script>"#),
+            ("Unclosed comment inside noscript", #"<noscript><!--</noscript><img src="https://evil.com/x.png">"#),
+        ]
+
+        for (label, html) in payloads {
+            let found = HTMLMotionValidator.violations(in: html)
+            #expect(!found.isEmpty, "Expected violation for \(label)")
+        }
+
+        // O(N) guard: 5,000 unclosed `<title>` tags must complete linearly without quadratic rescanning.
+        let pathological = String(repeating: "<title>", count: 5_000) + #"<img src="https://evil.com/end.png">"#
+        let pathologicalViolations = HTMLMotionValidator.violations(in: pathological)
+        #expect(!pathologicalViolations.isEmpty)
+    }
+
     // MARK: - Pixel Inspection Helpers
 
     private func renderToRGBABytes(_ image: CIImage, width: Int, height: Int) throws -> [UInt8] {

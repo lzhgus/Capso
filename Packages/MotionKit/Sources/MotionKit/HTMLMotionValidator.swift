@@ -122,6 +122,16 @@ public enum HTMLMotionValidator: Sendable {
     private static let textareaCloseNeedle: [UInt8] = Array("</textarea".utf8)
     private static let titleTagName: [UInt8] = Array("title".utf8)
     private static let titleCloseNeedle: [UInt8] = Array("</title".utf8)
+    private static let iframeTagName: [UInt8] = Array("iframe".utf8)
+    private static let iframeCloseNeedle: [UInt8] = Array("</iframe".utf8)
+    private static let xmpTagName: [UInt8] = Array("xmp".utf8)
+    private static let xmpCloseNeedle: [UInt8] = Array("</xmp".utf8)
+    private static let noembedTagName: [UInt8] = Array("noembed".utf8)
+    private static let noembedCloseNeedle: [UInt8] = Array("</noembed".utf8)
+    private static let noframesTagName: [UInt8] = Array("noframes".utf8)
+    private static let noframesCloseNeedle: [UInt8] = Array("</noframes".utf8)
+    private static let noscriptTagName: [UInt8] = Array("noscript".utf8)
+    private static let noscriptCloseNeedle: [UInt8] = Array("</noscript".utf8)
     private static let metaTagName: [UInt8] = Array("meta".utf8)
     private static let refreshValue: [UInt8] = Array("refresh".utf8)
     private static let cssURLNeedle: [UInt8] = Array("url(".utf8)
@@ -190,242 +200,300 @@ public enum HTMLMotionValidator: Sendable {
         utf8View.withUTF8 { buf in
             let count = buf.count
             guard count > 0 else { return }
+            scanSlice(buf, start: 0, end: count, depth: depth, noMoreCloseMask: 0, into: &violations)
+        }
+    }
 
-            var i = 0
-            while i < count {
-                guard buf[i] == 0x3C else { // '<'
-                    i += 1
+    private static func scanSlice(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        start sliceStart: Int,
+        end sliceEnd: Int,
+        depth: Int,
+        noMoreCloseMask: UInt8,
+        into violations: inout [HTMLMotionValidationViolation]
+    ) {
+        var localNoMoreCloseMask = noMoreCloseMask
+        var i = sliceStart
+        while i < sliceEnd {
+            guard buf[i] == 0x3C else { // '<'
+                i += 1
+                continue
+            }
+
+            // 1. HTML comment in HTML data state ONLY (never inside quoted attributes or rawtext).
+            if i + 3 < sliceEnd
+                && buf[i + 1] == 0x21 // '!'
+                && buf[i + 2] == 0x2D // '-'
+                && buf[i + 3] == 0x2D // '-'
+            {
+                // HTML5 abbreviated empty comments: `<!-->` and `<!--->`
+                if i + 4 < sliceEnd && buf[i + 4] == 0x3E {
+                    i += 5
+                    continue
+                }
+                if i + 5 < sliceEnd && buf[i + 4] == 0x2D && buf[i + 5] == 0x3E {
+                    i += 6
                     continue
                 }
 
-                // 1. HTML comment in HTML data state ONLY (never inside quoted attributes or rawtext).
-                if i + 3 < count
-                    && buf[i + 1] == 0x21 // '!'
-                    && buf[i + 2] == 0x2D // '-'
-                    && buf[i + 3] == 0x2D // '-'
-                {
-                    // HTML5 abbreviated empty comments: `<!-->` and `<!--->`
-                    if i + 4 < count && buf[i + 4] == 0x3E {
-                        i += 5
-                        continue
-                    }
-                    if i + 5 < count && buf[i + 4] == 0x2D && buf[i + 5] == 0x3E {
-                        i += 6
-                        continue
-                    }
-
-                    var j = i + 4
-                    var closed = false
-                    while j + 2 < count {
-                        if buf[j] == 0x2D && buf[j + 1] == 0x2D {
-                            if buf[j + 2] == 0x3E { // `-->`
-                                i = j + 3
-                                closed = true
-                                break
-                            }
-                            if buf[j + 2] == 0x21 && j + 3 < count && buf[j + 3] == 0x3E { // `--!>`
-                                i = j + 4
-                                closed = true
-                                break
-                            }
+                var j = i + 4
+                var closed = false
+                while j + 2 < sliceEnd {
+                    if buf[j] == 0x2D && buf[j + 1] == 0x2D {
+                        if buf[j + 2] == 0x3E { // `-->`
+                            i = j + 3
+                            closed = true
+                            break
                         }
-                        j += 1
-                    }
-                    if !closed {
-                        // HTML5 EOF comment state: an unclosed `<!--` consumes to EOF
-                        // (matches browser tokenization and avoids O(N^2) rescanning).
-                        i = count
-                    }
-                    continue
-                }
-
-                // 2. Open tag: `<[A-Za-z]...`
-                guard i + 1 < count, isASCIIAlpha(buf[i + 1]) else {
-                    i += 1
-                    continue
-                }
-
-                let tagStart = i
-                let tagNameStart = i + 1
-                var tagNameEnd = tagNameStart + 1
-                while tagNameEnd < count
-                    && !isASCIIWhitespace(buf[tagNameEnd])
-                    && buf[tagNameEnd] != 0x3E // '>'
-                    && buf[tagNameEnd] != 0x2F // '/'
-                {
-                    tagNameEnd += 1
-                }
-
-                let tagNameLen = tagNameEnd - tagNameStart
-                let isScript = tagNameLen == scriptTagName.count
-                    && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: scriptTagName)
-                let isStyle = !isScript && tagNameLen == styleTagName.count
-                    && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: styleTagName)
-                let isMeta = !isScript && !isStyle && tagNameLen == metaTagName.count
-                    && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: metaTagName)
-                let isTextarea = !isScript && !isStyle && !isMeta && tagNameLen == textareaTagName.count
-                    && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: textareaTagName)
-                let isTitle = !isScript && !isStyle && !isMeta && !isTextarea && tagNameLen == titleTagName.count
-                    && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: titleTagName)
-
-                var scriptTypeAttrCount = 0
-                var scriptTypeIsJSON = false
-                var isMetaRefresh = false
-                var metaContentRanges: [(start: Int, end: Int)] = []
-
-                let tagEnd = parseOpenTagAttributes(buf, from: tagNameEnd, end: count) { nameStart, nameEnd, valStart, valEnd, hasValue in
-                    let nameLen = nameEnd - nameStart
-
-                    if isScript,
-                       nameLen == attrType.count,
-                       matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrType)
-                    {
-                        scriptTypeAttrCount += 1
-                        if scriptTypeAttrCount == 1 && hasValue {
-                            var sStart = valStart
-                            var sEnd = valEnd
-                            while sStart < sEnd && isASCIIWhitespace(buf[sStart]) { sStart += 1 }
-                            while sEnd > sStart && isASCIIWhitespace(buf[sEnd - 1]) { sEnd -= 1 }
-                            let trimmedLen = sEnd - sStart
-                            if (trimmedLen == appJSONNeedle.count
-                                && matchesASCIICaseInsensitive(buf, at: sStart, needle: appJSONNeedle))
-                                || (trimmedLen == appLDJSONNeedle.count
-                                    && matchesASCIICaseInsensitive(buf, at: sStart, needle: appLDJSONNeedle))
-                            {
-                                scriptTypeIsJSON = true
-                            }
-                        } else {
-                            // Multiple or valueless `type` attributes: treat conservatively as executable.
-                            scriptTypeIsJSON = false
-                        }
-                    }
-
-                    if isMeta, hasValue {
-                        if nameLen == attrHTTPEquiv.count,
-                           matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrHTTPEquiv)
-                        {
-                            if matchesRefreshHTTPEquiv(buf, valStart: valStart, valEnd: valEnd) {
-                                isMetaRefresh = true
-                            }
-                        } else if nameLen == attrContent.count,
-                                  matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrContent)
-                        {
-                            metaContentRanges.append((valStart, valEnd))
-                        }
-                    }
-
-                    guard hasValue, valEnd > valStart else { return }
-
-                    // 2a. External URL attributes (src, href, srcset, poster, action, formaction, data, background, ping, manifest, xlink:href).
-                    if matchesExactURLAttribute(buf, nameStart: nameStart, nameEnd: nameEnd) {
-                        inspectExternalURLAttribute(buf, valStart: valStart, valEnd: valEnd, into: &violations)
-                        return
-                    }
-
-                    // 2b. Inline `style` attribute (quoted OR unquoted).
-                    if nameLen == attrStyle.count,
-                       matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrStyle)
-                    {
-                        let rawStyle = decodeEntitiesIfNeeded(buf, start: valStart, end: valEnd)
-                        scanCSSChunk(rawStyle, into: &violations)
-                        return
-                    }
-
-                    // 2c. `<iframe srcdoc="...">` (entity-decoded and recursively validated with bounded depth).
-                    if nameLen == attrSrcdoc.count,
-                       matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrSrcdoc)
-                    {
-                        if depth >= maxSrcdocDepth {
-                            violations.append(
-                                HTMLMotionValidationViolation(
-                                    kind: .externalAttributeURL,
-                                    detail: "Nested srcdoc attribute exceeds maximum validation depth",
-                                    matchedSnippet: String(
-                                        String(decoding: buf[valStart..<min(valEnd, valStart + 120)], as: UTF8.self)
-                                            .prefix(120)
-                                    )
-                                )
-                            )
-                        } else {
-                            let decodedDoc = decodeEntitiesIfNeeded(buf, start: valStart, end: valEnd)
-                            scanDocument(decodedDoc, depth: depth + 1, into: &violations)
-                        }
-                    }
-                }
-
-                // 3. Check EVERY `<meta http-equiv="refresh" content="...">` attribute collected from this tag.
-                if isMeta && isMetaRefresh {
-                    for contentRange in metaContentRanges where contentRange.end > contentRange.start {
-                        let decodedContent = decodeEntitiesIfNeeded(buf, start: contentRange.start, end: contentRange.end)
-                        let normalized = normalizeMetaRefreshContent(decodedContent)
-                        if hasExternalScheme(decodedContent) || hasExternalScheme(normalized) {
-                            let snippetEnd = min(count, tagEnd < count ? tagEnd + 1 : count)
-                            let tagSnippet = String(decoding: buf[tagStart..<snippetEnd], as: UTF8.self)
-                            violations.append(
-                                HTMLMotionValidationViolation(
-                                    kind: .externalMetaRefresh,
-                                    detail: "External URL in meta refresh tag",
-                                    matchedSnippet: String(tagSnippet.prefix(120))
-                                )
-                            )
+                        if buf[j + 2] == 0x21 && j + 3 < sliceEnd && buf[j + 3] == 0x3E { // `--!>`
+                            i = j + 4
+                            closed = true
                             break
                         }
                     }
+                    j += 1
+                }
+                if !closed {
+                    // HTML5 EOF comment state within the current bounded slice:
+                    // avoids O(N^2) rescanning while bounded container slices ensure
+                    // an unclosed `<!--` inside RCDATA/RAWTEXT cannot swallow its close tag.
+                    i = sliceEnd
+                }
+                continue
+            }
+
+            // 2. Open tag: `<[A-Za-z]...`
+            guard i + 1 < sliceEnd, isASCIIAlpha(buf[i + 1]) else {
+                i += 1
+                continue
+            }
+
+            let tagStart = i
+            let tagNameStart = i + 1
+            var tagNameEnd = tagNameStart + 1
+            while tagNameEnd < sliceEnd
+                && !isASCIIWhitespace(buf[tagNameEnd])
+                && buf[tagNameEnd] != 0x3E // '>'
+                && buf[tagNameEnd] != 0x2F // '/'
+            {
+                tagNameEnd += 1
+            }
+
+            let tagNameLen = tagNameEnd - tagNameStart
+            let isScript = tagNameLen == scriptTagName.count
+                && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: scriptTagName)
+            let isStyle = !isScript && tagNameLen == styleTagName.count
+                && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: styleTagName)
+            let isMeta = !isScript && !isStyle && tagNameLen == metaTagName.count
+                && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: metaTagName)
+
+            var boundedContainerBit: UInt8 = 0
+            var boundedCloseNeedle: [UInt8]? = nil
+            if !isScript && !isStyle && !isMeta {
+                switch tagNameLen {
+                case 3:
+                    if matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: xmpTagName) {
+                        boundedContainerBit = 1 << 3
+                        boundedCloseNeedle = xmpCloseNeedle
+                    }
+                case 5:
+                    if matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: titleTagName) {
+                        boundedContainerBit = 1 << 1
+                        boundedCloseNeedle = titleCloseNeedle
+                    }
+                case 6:
+                    if matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: iframeTagName) {
+                        boundedContainerBit = 1 << 2
+                        boundedCloseNeedle = iframeCloseNeedle
+                    }
+                case 7:
+                    if matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: noembedTagName) {
+                        boundedContainerBit = 1 << 4
+                        boundedCloseNeedle = noembedCloseNeedle
+                    }
+                case 8:
+                    if matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: textareaTagName) {
+                        boundedContainerBit = 1 << 0
+                        boundedCloseNeedle = textareaCloseNeedle
+                    } else if matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: noframesTagName) {
+                        boundedContainerBit = 1 << 5
+                        boundedCloseNeedle = noframesCloseNeedle
+                    } else if matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: noscriptTagName) {
+                        boundedContainerBit = 1 << 6
+                        boundedCloseNeedle = noscriptCloseNeedle
+                    }
+                default:
+                    break
+                }
+            }
+
+            var scriptTypeAttrCount = 0
+            var scriptTypeIsJSON = false
+            var isMetaRefresh = false
+            var metaContentRanges: [(start: Int, end: Int)] = []
+
+            let tagEnd = parseOpenTagAttributes(buf, from: tagNameEnd, end: sliceEnd) { nameStart, nameEnd, valStart, valEnd, hasValue in
+                let nameLen = nameEnd - nameStart
+
+                if isScript,
+                   nameLen == attrType.count,
+                   matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrType)
+                {
+                    scriptTypeAttrCount += 1
+                    if scriptTypeAttrCount == 1 && hasValue {
+                        var sStart = valStart
+                        var sEnd = valEnd
+                        while sStart < sEnd && isASCIIWhitespace(buf[sStart]) { sStart += 1 }
+                        while sEnd > sStart && isASCIIWhitespace(buf[sEnd - 1]) { sEnd -= 1 }
+                        let trimmedLen = sEnd - sStart
+                        if (trimmedLen == appJSONNeedle.count
+                            && matchesASCIICaseInsensitive(buf, at: sStart, needle: appJSONNeedle))
+                            || (trimmedLen == appLDJSONNeedle.count
+                                && matchesASCIICaseInsensitive(buf, at: sStart, needle: appLDJSONNeedle))
+                        {
+                            scriptTypeIsJSON = true
+                        }
+                    } else {
+                        // Multiple or valueless `type` attributes: treat conservatively as executable.
+                        scriptTypeIsJSON = false
+                    }
                 }
 
-                guard tagEnd < count else { break }
+                if isMeta, hasValue {
+                    if nameLen == attrHTTPEquiv.count,
+                       matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrHTTPEquiv)
+                    {
+                        if matchesRefreshHTTPEquiv(buf, valStart: valStart, valEnd: valEnd) {
+                            isMetaRefresh = true
+                        }
+                    } else if nameLen == attrContent.count,
+                              matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrContent)
+                    {
+                        metaContentRanges.append((valStart, valEnd))
+                    }
+                }
 
-                // 4. Rawtext (`<script>`, `<style>`) and RCDATA (`<textarea>`, `<title>`) elements.
-                if isScript {
-                    let bodyStart = tagEnd + 1
-                    let bodyEnd: Int
-                    if let close = findRawtextClose(buf, from: bodyStart, closeNeedle: scriptCloseNeedle) {
-                        bodyEnd = close.closeStart
+                guard hasValue, valEnd > valStart else { return }
+
+                // 2a. External URL attributes (src, href, srcset, poster, action, formaction, data, background, ping, manifest, xlink:href).
+                if matchesExactURLAttribute(buf, nameStart: nameStart, nameEnd: nameEnd) {
+                    inspectExternalURLAttribute(buf, valStart: valStart, valEnd: valEnd, into: &violations)
+                    return
+                }
+
+                // 2b. Inline `style` attribute (quoted OR unquoted).
+                if nameLen == attrStyle.count,
+                   matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrStyle)
+                {
+                    let rawStyle = decodeEntitiesIfNeeded(buf, start: valStart, end: valEnd)
+                    scanCSSChunk(rawStyle, into: &violations)
+                    return
+                }
+
+                // 2c. `<iframe srcdoc="...">` (entity-decoded and recursively validated with bounded depth).
+                if nameLen == attrSrcdoc.count,
+                   matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrSrcdoc)
+                {
+                    if depth >= maxSrcdocDepth {
+                        violations.append(
+                            HTMLMotionValidationViolation(
+                                kind: .externalAttributeURL,
+                                detail: "Nested srcdoc attribute exceeds maximum validation depth",
+                                matchedSnippet: String(
+                                    String(decoding: buf[valStart..<min(valEnd, valStart + 120)], as: UTF8.self)
+                                        .prefix(120)
+                                )
+                            )
+                        )
+                    } else {
+                        let decodedDoc = decodeEntitiesIfNeeded(buf, start: valStart, end: valEnd)
+                        scanDocument(decodedDoc, depth: depth + 1, into: &violations)
+                    }
+                }
+            }
+
+            // 3. Check EVERY `<meta http-equiv="refresh" content="...">` attribute collected from this tag.
+            if isMeta && isMetaRefresh {
+                for contentRange in metaContentRanges where contentRange.end > contentRange.start {
+                    let decodedContent = decodeEntitiesIfNeeded(buf, start: contentRange.start, end: contentRange.end)
+                    let normalized = normalizeMetaRefreshContent(decodedContent)
+                    if hasExternalScheme(decodedContent) || hasExternalScheme(normalized) {
+                        let snippetEnd = min(sliceEnd, tagEnd < sliceEnd ? tagEnd + 1 : sliceEnd)
+                        let tagSnippet = String(decoding: buf[tagStart..<snippetEnd], as: UTF8.self)
+                        violations.append(
+                            HTMLMotionValidationViolation(
+                                kind: .externalMetaRefresh,
+                                detail: "External URL in meta refresh tag",
+                                matchedSnippet: String(tagSnippet.prefix(120))
+                            )
+                        )
+                        break
+                    }
+                }
+            }
+
+            guard tagEnd < sliceEnd else { break }
+
+            // 4. Rawtext (`<script>`, `<style>`) and bounded RCDATA/RAWTEXT/foreign-content containers.
+            if isScript {
+                let bodyStart = tagEnd + 1
+                let bodyEnd: Int
+                if let close = findRawtextClose(buf, from: bodyStart, end: sliceEnd, closeNeedle: scriptCloseNeedle) {
+                    bodyEnd = close.closeStart
+                    i = close.afterClose
+                } else {
+                    // Unclosed `<script>`: HTML5 treats the remainder of the slice as script rawtext.
+                    bodyEnd = sliceEnd
+                    i = sliceEnd
+                }
+                let isUnambiguouslyJSON = (scriptTypeAttrCount == 1 && scriptTypeIsJSON)
+                if bodyEnd > bodyStart && !isUnambiguouslyJSON {
+                    scanExecutableScriptBody(buf, start: bodyStart, end: bodyEnd, into: &violations)
+                }
+            } else if isStyle {
+                let bodyStart = tagEnd + 1
+                let bodyEnd: Int
+                if let close = findRawtextClose(buf, from: bodyStart, end: sliceEnd, closeNeedle: styleCloseNeedle) {
+                    bodyEnd = close.closeStart
+                    i = close.afterClose
+                } else {
+                    // Unclosed `<style>`: HTML5 treats the remainder of the slice as style rawtext.
+                    bodyEnd = sliceEnd
+                    i = sliceEnd
+                }
+                if bodyEnd > bodyStart {
+                    scanCSSRawtextSlice(buf, start: bodyStart, end: bodyEnd, into: &violations)
+                }
+            } else if boundedContainerBit != 0, let closeNeedle = boundedCloseNeedle {
+                // Bounded RCDATA/RAWTEXT/foreign-content containers (`<textarea>`, `<title>`, `<iframe>`,
+                // `<xmp>`, `<noembed>`, `<noframes>`, `<noscript>`):
+                // Scan the interior bounded strictly to `bodyStart..<close.closeStart` so an unclosed
+                // `<!--` inside cannot swallow the closing tag, while live tags inside SVG `<title>`,
+                // self-closing `<title/>...<title>...</title>`, and `<svg><textarea>` are still validated.
+                // Setting `boundedContainerBit` in `noMoreCloseMask` guarantees O(N) total scan work.
+                let bodyStart = tagEnd + 1
+                if (localNoMoreCloseMask & boundedContainerBit) == 0 {
+                    if let close = findRawtextClose(buf, from: bodyStart, end: sliceEnd, closeNeedle: closeNeedle) {
+                        if close.closeStart > bodyStart {
+                            scanSlice(
+                                buf,
+                                start: bodyStart,
+                                end: close.closeStart,
+                                depth: depth,
+                                noMoreCloseMask: localNoMoreCloseMask | boundedContainerBit,
+                                into: &violations
+                            )
+                        }
                         i = close.afterClose
                     } else {
-                        // Unclosed `<script>`: HTML5 treats the remainder of the document as script rawtext.
-                        bodyEnd = count
-                        i = count
-                    }
-                    let isUnambiguouslyJSON = (scriptTypeAttrCount == 1 && scriptTypeIsJSON)
-                    if bodyEnd > bodyStart && !isUnambiguouslyJSON {
-                        scanExecutableScriptBody(buf, start: bodyStart, end: bodyEnd, into: &violations)
-                    }
-                } else if isStyle {
-                    let bodyStart = tagEnd + 1
-                    let bodyEnd: Int
-                    if let close = findRawtextClose(buf, from: bodyStart, closeNeedle: styleCloseNeedle) {
-                        bodyEnd = close.closeStart
-                        i = close.afterClose
-                    } else {
-                        // Unclosed `<style>`: HTML5 treats the remainder of the document as style rawtext.
-                        bodyEnd = count
-                        i = count
-                    }
-                    if bodyEnd > bodyStart {
-                        scanCSSRawtextSlice(buf, start: bodyStart, end: bodyEnd, into: &violations)
-                    }
-                } else if isTextarea {
-                    // HTML5 RCDATA element: `<!--` inside `<textarea>` must NOT enter HTML comment state.
-                    let bodyStart = tagEnd + 1
-                    if let close = findRawtextClose(buf, from: bodyStart, closeNeedle: textareaCloseNeedle) {
-                        i = close.afterClose
-                    } else {
-                        i = count
-                    }
-                } else if isTitle {
-                    // HTML5 RCDATA element (self-closing `<title/>` in SVG falls through if no `</title>`).
-                    let bodyStart = tagEnd + 1
-                    if let close = findRawtextClose(buf, from: bodyStart, closeNeedle: titleCloseNeedle) {
-                        i = close.afterClose
-                    } else if tagEnd > tagNameEnd && buf[tagEnd - 1] == 0x2F {
+                        localNoMoreCloseMask |= boundedContainerBit
                         i = tagEnd + 1
-                    } else {
-                        i = count
                     }
                 } else {
                     i = tagEnd + 1
                 }
+            } else {
+                i = tagEnd + 1
             }
         }
     }
@@ -899,12 +967,12 @@ public enum HTMLMotionValidator: Sendable {
     private static func findRawtextClose(
         _ buf: UnsafeBufferPointer<UInt8>,
         from start: Int,
+        end: Int,
         closeNeedle: [UInt8]
     ) -> (closeStart: Int, afterClose: Int)? {
-        let count = buf.count
         let needleLen = closeNeedle.count
         var p = start
-        while p + needleLen < count {
+        while p + needleLen < end {
             if buf[p] == 0x3C && buf[p + 1] == 0x2F
                 && matchesASCIICaseInsensitive(buf, at: p, needle: closeNeedle)
             {
@@ -914,11 +982,11 @@ public enum HTMLMotionValidator: Sendable {
                     return (p, delimPos + 1)
                 }
                 if delim == 0x2F || isASCIIWhitespace(delim) { // '/' or ASCII whitespace
-                    let tagEnd = parseOpenTagAttributes(buf, from: delimPos, end: count) { _, _, _, _, _ in }
-                    if tagEnd < count {
+                    let tagEnd = parseOpenTagAttributes(buf, from: delimPos, end: end) { _, _, _, _, _ in }
+                    if tagEnd < end {
                         return (p, tagEnd + 1)
                     }
-                    // Unclosed end tag reached EOF: fail-safe by treating remainder as rawtext.
+                    // Unclosed end tag reached end of slice: fail-safe by treating remainder as rawtext.
                     return nil
                 }
             }

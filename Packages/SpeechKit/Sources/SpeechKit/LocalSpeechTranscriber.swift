@@ -454,11 +454,11 @@ public struct AVAudioTrackExtractor: AudioTrackExtracting, StreamingAudioTrackEx
             return 0
         }
         guard ptsSeconds <= maxLeadingSilenceSeconds else {
-            throw SpeechTranscriptionError.audioExtractionFailed("Invalid leading audio timestamp.")
+            throw SpeechTranscriptionError.audioExtractionFailed(CocoaError(.fileReadCorruptFile).localizedDescription)
         }
         let rawSamples = (ptsSeconds * sampleRate).rounded()
         guard let samples = Int(exactly: rawSamples), samples >= 0 else {
-            throw SpeechTranscriptionError.audioExtractionFailed("Invalid leading audio timestamp.")
+            throw SpeechTranscriptionError.audioExtractionFailed(CocoaError(.fileReadCorruptFile).localizedDescription)
         }
         return samples
     }

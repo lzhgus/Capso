@@ -43,6 +43,11 @@ struct TextAndTranslationSettingsView: View {
                             }
                         }
                         .frame(width: 180)
+                        .onChange(of: viewModel.translationTargetLanguage) { _, _ in
+                            providerTestGeneration &+= 1
+                            isTestingProvider = false
+                            providerStatusMessage = nil
+                        }
                     }
                     SettingRow(
                         label: "Provider",
@@ -186,6 +191,7 @@ struct TextAndTranslationSettingsView: View {
                 hasEditedAPIKey = true
                 providerTestGeneration &+= 1
                 isTestingProvider = false
+                providerStatusMessage = nil
                 if isLoadingAPIKey {
                     apiKeyLoadTask?.cancel()
                     apiKeyLoadTask = nil
@@ -293,6 +299,7 @@ struct TextAndTranslationSettingsView: View {
                           viewModel.translationProvider == capturedProvider,
                           viewModel.translationProviderEndpoint == capturedEndpoint,
                           viewModel.translationProviderModel == capturedModel,
+                          viewModel.translationTargetLanguage == capturedTargetLanguage,
                           providerAPIKey == capturedAPIKey,
                           !viewModel.isOfflineModeActive else { return }
                     providerStatusMessage = "Connection works"
@@ -304,6 +311,7 @@ struct TextAndTranslationSettingsView: View {
                           viewModel.translationProvider == capturedProvider,
                           viewModel.translationProviderEndpoint == capturedEndpoint,
                           viewModel.translationProviderModel == capturedModel,
+                          viewModel.translationTargetLanguage == capturedTargetLanguage,
                           providerAPIKey == capturedAPIKey,
                           !viewModel.isOfflineModeActive else { return }
                     providerStatusMessage = "Connection failed: \(error.localizedDescription)"
