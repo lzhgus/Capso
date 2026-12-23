@@ -514,7 +514,7 @@ private struct TimelineWaveformView: View {
         let waveformDuration = audio.waveformData.duration
         let duration = coordinator.playbackSlice.duration
         let trims = coordinator.timelineSlice.mergedTrimRangesSnapshot
-        let keptColor = audio.isAudioNormalized
+        let keptColor = audio.normalizeAudio
             ? Color.accentColor.opacity(0.58) : Color.cyan.opacity(0.55)
 
         Canvas { context, size in

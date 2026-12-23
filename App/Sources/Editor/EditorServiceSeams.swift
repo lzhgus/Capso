@@ -182,21 +182,34 @@ enum DefaultEditorServices {
         mediaAnalyzer.clearCache()
     }
 
-    /// Extracts filmstrip thumbnails and normalized audio waveform peaks via W4 `TimelineMediaAnalyzer`.
-    static func loadTimelineMedia(url: URL, duration: TimeInterval) async -> TimelineMediaData {
+    /// Extracts filmstrip thumbnails (and optionally normalized audio waveform peaks) via W4
+    /// `TimelineMediaAnalyzer`. Pass `extractWaveforms: false` on cold open when
+    /// `UnifiedAudioAnalyzer` supplies per-track waveforms in a single PCM pass.
+    static func loadTimelineMedia(
+        url: URL,
+        duration: TimeInterval,
+        extractThumbnails: Bool = true,
+        extractWaveforms: Bool = true
+    ) async -> TimelineMediaData {
         let options = TimelineMediaAnalysisOptions(
             thumbnailCount: TimelineMediaAnalyzer.recommendedThumbnailCount(forDuration: duration),
             thumbnailMaxSize: CGSize(width: 240, height: 135),
-            waveformBucketCount: TimelineMediaAnalyzer.recommendedWaveformBucketCount(forDuration: duration)
+            waveformBucketCount: extractWaveforms
+                ? TimelineMediaAnalyzer.recommendedWaveformBucketCount(forDuration: duration)
+                : TimelineMediaAnalysisOptions.minWaveformBucketCount,
+            extractThumbnails: extractThumbnails,
+            extractWaveforms: extractWaveforms
         )
         guard let analysis = try? await mediaAnalyzer.analyze(url: url, options: options) else {
             return .empty
         }
 
-        let thumbnails = analysis.thumbnails.map {
-            TimelineThumbnailItem(time: $0.time, image: $0.image)
-        }
-        let mergedPeaks = TimelineMediaAnalyzer.combineWaveformPeaks(from: analysis.waveforms)
+        let thumbnails = extractThumbnails
+            ? analysis.thumbnails.map { TimelineThumbnailItem(time: $0.time, image: $0.image) }
+            : []
+        let mergedPeaks = extractWaveforms
+            ? TimelineMediaAnalyzer.combineWaveformPeaks(from: analysis.waveforms)
+            : []
         return TimelineMediaData(
             thumbnails: thumbnails,
             waveformPeaks: mergedPeaks,
@@ -273,6 +286,7 @@ enum DefaultEditorServices {
 /// `MotionKit`, and native `TranslationKit` implementations (while remaining injectable for tests).
 struct EditorServiceContainer: Sendable {
     var mediaLoader: TimelineMediaLoaderHandler
+    var waveformFallbackLoader: TimelineMediaLoaderHandler?
     var speechPermissionRequester: SpeechPermissionRequesterHandler
     var speechTranscriber: SpeechTranscriberHandler
     var acousticAnalyzer: AcousticAnalyzerHandler
@@ -282,9 +296,8 @@ struct EditorServiceContainer: Sendable {
     var htmlFrameRasterizer: (any HTMLFrameRasterizing)?
 
     init(
-        mediaLoader: @escaping TimelineMediaLoaderHandler = { url, duration in
-            await DefaultEditorServices.loadTimelineMedia(url: url, duration: duration)
-        },
+        mediaLoader: TimelineMediaLoaderHandler? = nil,
+        waveformFallbackLoader: TimelineMediaLoaderHandler? = nil,
         speechPermissionRequester: @escaping SpeechPermissionRequesterHandler = {
             await DefaultEditorServices.requestSpeechRecognitionPermission()
         },
@@ -307,7 +320,30 @@ struct EditorServiceContainer: Sendable {
         audioAnalysisStore: AudioAnalysisStore? = nil,
         htmlFrameRasterizer: (any HTMLFrameRasterizing)? = HTMLMotionRasterizer()
     ) {
-        self.mediaLoader = mediaLoader
+        if let mediaLoader {
+            self.mediaLoader = mediaLoader
+            self.waveformFallbackLoader = waveformFallbackLoader
+        } else {
+            // Skip TimelineMediaAnalyzer waveform decode on cold open because
+            // UnifiedAudioAnalyzer supplies per-track waveforms in a single PCM pass,
+            // while retaining a waveform-only fallback if unified analysis is unavailable.
+            self.mediaLoader = { url, duration in
+                await DefaultEditorServices.loadTimelineMedia(
+                    url: url,
+                    duration: duration,
+                    extractThumbnails: true,
+                    extractWaveforms: false
+                )
+            }
+            self.waveformFallbackLoader = waveformFallbackLoader ?? { url, duration in
+                await DefaultEditorServices.loadTimelineMedia(
+                    url: url,
+                    duration: duration,
+                    extractThumbnails: false,
+                    extractWaveforms: true
+                )
+            }
+        }
         self.speechPermissionRequester = speechPermissionRequester
         self.speechTranscriber = speechTranscriber
         self.acousticAnalyzer = acousticAnalyzer

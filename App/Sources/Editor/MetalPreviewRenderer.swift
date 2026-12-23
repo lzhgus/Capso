@@ -234,72 +234,10 @@ final class MetalPreviewRenderer: NSObject {
     private var lastKeystrokeDisplay: ActiveKeystrokeDisplay?
     private var captionTimeline = CaptionTimeline(cues: [])
     private var lastCaptionTimelineRevision: UInt64?
-    private var captionIndex = CaptionTimelineIndex(cues: [])
     private var captionStyle = CaptionStyle.default
     private var lastCaptionText: String?
     /// The newest camera frame, kept for when the camera is paused or has ended.
     private var lastCameraFrame: CIImage?
-
-    /// Prefix-max-end + monotonic cursor index over `CaptionTimeline.cues` (sorted by `startTime`),
-    /// providing O(1) amortized playback queries and O(log N) random-seek queries with exact
-    /// parity to `cues.last { $0.startTime <= time && time < $0.endTime }`.
-    struct CaptionTimelineIndex {
-        private let cues: [CaptionCue]
-        private let prefixMaxEnd: [TimeInterval]
-        private var cursor: Int = -1
-
-        init(cues: [CaptionCue]) {
-            self.cues = cues
-            var maxEnds: [TimeInterval] = []
-            maxEnds.reserveCapacity(cues.count)
-            var runningMax = -Double.infinity
-            for cue in cues {
-                if cue.endTime > runningMax { runningMax = cue.endTime }
-                maxEnds.append(runningMax)
-            }
-            self.prefixMaxEnd = maxEnds
-        }
-
-        mutating func activeCue(at time: TimeInterval) -> CaptionCue? {
-            let count = cues.count
-            guard count > 0 else { return nil }
-
-            // O(1) fast path for sequential forward playback within the same active cue.
-            if cursor >= 0 && cursor < count {
-                let current = cues[cursor]
-                if current.startTime <= time && time < current.endTime {
-                    if cursor + 1 >= count || cues[cursor + 1].startTime > time {
-                        return current
-                    }
-                }
-            }
-
-            // Binary search for upper bound: first index whose startTime > time.
-            var lo = 0
-            var hi = count
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2
-                if cues[mid].startTime <= time {
-                    lo = mid + 1
-                } else {
-                    hi = mid
-                }
-            }
-
-            // Scan backwards from `lo - 1` stopping as soon as prefixMaxEnd[i] <= time.
-            var idx = lo - 1
-            while idx >= 0 && prefixMaxEnd[idx] > time {
-                let cue = cues[idx]
-                if time < cue.endTime {
-                    cursor = idx
-                    return cue
-                }
-                idx -= 1
-            }
-            cursor = -1
-            return nil
-        }
-    }
 
     private static func sameArrayStorage<T>(_ lhs: [T], _ rhs: [T]) -> Bool {
         guard lhs.count == rhs.count else { return false }
@@ -1312,7 +1250,6 @@ final class MetalPreviewRenderer: NSObject {
         guard timelineChanged || styleChanged else { return false }
         if timelineChanged {
             captionTimeline = timeline
-            captionIndex = CaptionTimelineIndex(cues: timeline.cues)
         }
         captionStyle = style
         markCompositingDirty()
@@ -1320,7 +1257,7 @@ final class MetalPreviewRenderer: NSObject {
     }
 
     internal func activeCaptionText(at time: TimeInterval) -> String? {
-        captionIndex.activeCue(at: time)?.text
+        captionTimeline.activeCue(at: time)?.text
     }
 
     // MARK: - Frame rendering
@@ -1369,7 +1306,7 @@ final class MetalPreviewRenderer: NSObject {
             lastKeystrokeDisplay = keystrokeDisplay
             markCompositingDirty()
         }
-        let captionText = captionStyle.enabled ? captionIndex.activeCue(at: overlayTime)?.text : nil
+        let captionText = captionStyle.enabled ? captionTimeline.activeCue(at: overlayTime)?.text : nil
         if captionText != lastCaptionText {
             lastCaptionText = captionText
             markCompositingDirty()
@@ -1543,7 +1480,7 @@ final class MetalPreviewRenderer: NSObject {
         if let precomputedCaption {
             captionText = precomputedCaption
         } else {
-            captionText = captionStyle.enabled ? captionIndex.activeCue(at: time)?.text : nil
+            captionText = captionStyle.enabled ? captionTimeline.activeCue(at: time)?.text : nil
         }
 
         return comp.compose(
