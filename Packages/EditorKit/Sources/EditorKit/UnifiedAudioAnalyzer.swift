@@ -255,10 +255,10 @@ public enum UnifiedAudioAnalyzer {
             self.keptFrames = effectiveKept
 
             if wantNorm && !effectiveKept.isEmpty {
-                let normCount = max(
-                    totalFrames / AudioNormalizer.framesPerWindow + 1,
-                    Int((duration / options.silenceConfig.windowDuration).rounded(.up))
-                )
+                let baseCount = totalFrames / AudioNormalizer.framesPerWindow + 1
+                let normCount = share
+                    ? max(baseCount, Int((duration / options.silenceConfig.windowDuration).rounded(.up)))
+                    : baseCount
                 self.normWindowCount = normCount
                 self.normEnergies = [Double](repeating: 0, count: normCount)
                 self.normCounts = [Int](repeating: 0, count: normCount)

@@ -966,6 +966,13 @@ public struct AppleSpeechRecognitionEngine: SpeechRecognitionEngine, StreamingSp
 
         let durationBox = OSAllocatedUnfairLock(initialState: 0.0)
         let decodeBox = OSAllocatedUnfairLock<StreamingPCMDecodeResult?>(initialState: nil)
+        let feederBox = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+        defer {
+            feederBox.withLock { task -> Task<Void, Never>? in
+                defer { task = nil }
+                return task
+            }?.cancel()
+        }
 
         let output = try await SpeechRecognitionCancellationCoordinator<SpeechRecognitionOutput>.run { coordinator in
             let recognitionTask = recognizer.recognitionTask(with: request) { result, error in
@@ -981,6 +988,11 @@ public struct AppleSpeechRecognitionEngine: SpeechRecognitionEngine, StreamingSp
                     if result.isFinal {
                         let output = Self.extractOutput(from: result.bestTranscription)
                         coordinator.finish(returning: output) {
+                            feederBox.withLock { task -> Task<Void, Never>? in
+                                defer { task = nil }
+                                return task
+                            }?.cancel()
+                            request.endAudio()
                             progress?(1.0)
                         }
                     }
@@ -988,6 +1000,11 @@ public struct AppleSpeechRecognitionEngine: SpeechRecognitionEngine, StreamingSp
                 }
 
                 if let error {
+                    feederBox.withLock { task -> Task<Void, Never>? in
+                        defer { task = nil }
+                        return task
+                    }?.cancel()
+                    request.endAudio()
                     coordinator.finish(
                         throwing: SpeechTranscriptionError.recognitionFailed(error.localizedDescription)
                     )
@@ -1008,8 +1025,13 @@ public struct AppleSpeechRecognitionEngine: SpeechRecognitionEngine, StreamingSp
                     coordinator.finish(throwing: error)
                 }
             }
+            feederBox.withLock { $0 = feederTask }
 
             return {
+                feederBox.withLock { task -> Task<Void, Never>? in
+                    defer { task = nil }
+                    return task
+                }?.cancel()
                 feederTask.cancel()
                 request.endAudio()
                 recognitionTask.cancel()

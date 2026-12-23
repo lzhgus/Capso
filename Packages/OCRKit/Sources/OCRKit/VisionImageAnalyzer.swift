@@ -264,15 +264,20 @@ public enum VisionImageAnalyzer {
 
                         if needsBarcodePass && needsTextPass {
                             if let cbBarcodeErr, cbTextErr == nil {
-                                // Barcode specifically failed before text ran; run text alone on the same handler.
+                                // Barcode failed; reuse text results if Vision already populated them,
+                                // otherwise run text alone on the same handler.
                                 barcodeError = cbBarcodeErr
                                 if let textRequest {
-                                    do {
-                                        try runBatch([textRequest])
-                                        textObservations = textRequest.results ?? []
-                                        textError = textCompletionError.withLock { $0 }
-                                    } catch let secondError {
-                                        textError = secondError
+                                    if let existingResults = textRequest.results {
+                                        textObservations = existingResults
+                                    } else {
+                                        do {
+                                            try runBatch([textRequest])
+                                            textObservations = textRequest.results ?? []
+                                            textError = textCompletionError.withLock { $0 }
+                                        } catch let secondError {
+                                            textError = secondError
+                                        }
                                     }
                                 }
                             } else {

@@ -127,9 +127,8 @@ enum SpeechCaptionGenerator {
                 }
                 return (state.continuation, state.feederTask)
             }
-            if case .failure = result {
-                feeder?.cancel()
-            }
+            feeder?.cancel()
+            request.endAudio()
             continuation?.resume(with: result)
         }
 

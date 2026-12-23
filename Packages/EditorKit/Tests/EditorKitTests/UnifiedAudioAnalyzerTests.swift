@@ -170,6 +170,22 @@ struct UnifiedAudioAnalyzerTests {
             options: UnifiedAudioAnalysisOptions(silenceConfig: silenceConfig)
         )
         expectRegions(unified.silenceRegions, expected, tolerance: 0.06)
+
+        // Zero silence windowDuration with includeSilence == false must never divide by zero.
+        var zeroSilenceConfig = SilenceDetectionConfig()
+        zeroSilenceConfig.windowDuration = 0
+        let normOnly = try await UnifiedAudioAnalyzer.analyze(
+            url: movie.url,
+            options: UnifiedAudioAnalysisOptions(
+                silenceConfig: zeroSilenceConfig,
+                includeWaveform: false,
+                includeNormalization: true,
+                includeSilence: false,
+                includeRMSEnvelope: false
+            )
+        )
+        #expect(normOnly.silenceRegions.isEmpty)
+        #expect(normOnly.normalizationPlan.peakLinear > 0.1)
     }
 
     @Test("Error handling and task cancellation")
