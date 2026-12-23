@@ -188,6 +188,111 @@ struct UnifiedAudioAnalyzerTests {
         #expect(normOnly.normalizationPlan.peakLinear > 0.1)
     }
 
+    @Test("timeRange scopes silence detection and RMS envelope strictly to subrange without false outside cuts")
+    func timeRangeParity() async throws {
+        // 5.0s asset: loud in [0.0, 1.5], silent in [1.5, 3.5], loud in [3.5, 5.0].
+        let movie = try await ToneMovie(
+            tracks: [[0...1.5, 3.5...5.0]],
+            duration: 5.0,
+            amplitude: 0.1,
+            channels: 2
+        )
+
+        // 1. Subrange covering ONLY the leading loud section [0.0, 1.5]:
+        //    Unread [1.5, 5.0] must NOT be classified as -160 dBFS silence cuts, and envelope covers ~1.5s.
+        let leadingRange = CMTimeRange(
+            start: CMTime(seconds: 0.0, preferredTimescale: 600),
+            duration: CMTime(seconds: 1.5, preferredTimescale: 600)
+        )
+        let leading = try await UnifiedAudioAnalyzer.analyze(
+            url: movie.url,
+            options: UnifiedAudioAnalysisOptions(timeRange: leadingRange)
+        )
+        #expect(leading.silenceRegions.isEmpty, "Unread audio outside timeRange must not produce silence cuts: \(leading.silenceRegions)")
+        #expect(leading.rmsEnvelopeDBFS.count >= 148 && leading.rmsEnvelopeDBFS.count <= 152)
+        let leadingMid = leading.rmsEnvelopeDBFS[20..<130]
+        let leadingAvg = leadingMid.reduce(0, +) / Float(leadingMid.count)
+        #expect(abs(leadingAvg - (-23.0)) < 0.8, "Expected ~-23 dBFS inside loud subrange, got \(leadingAvg)")
+
+        // 2. Subrange covering ONLY the trailing loud section [3.5, 5.0]:
+        //    Unread [0.0, 3.5] must NOT produce silence cuts, and envelope covers ~1.5s of loud audio.
+        let trailingRange = CMTimeRange(
+            start: CMTime(seconds: 3.5, preferredTimescale: 600),
+            duration: CMTime(seconds: 1.5, preferredTimescale: 600)
+        )
+        let trailing = try await UnifiedAudioAnalyzer.analyze(
+            url: movie.url,
+            options: UnifiedAudioAnalysisOptions(timeRange: trailingRange)
+        )
+        #expect(trailing.silenceRegions.isEmpty, "Unread audio before timeRange must not produce silence cuts: \(trailing.silenceRegions)")
+        #expect(trailing.rmsEnvelopeDBFS.count >= 148 && trailing.rmsEnvelopeDBFS.count <= 152)
+        let trailingMid = trailing.rmsEnvelopeDBFS[20..<130]
+        let trailingAvg = trailingMid.reduce(0, +) / Float(trailingMid.count)
+        #expect(abs(trailingAvg - (-23.0)) < 0.8, "Expected ~-23 dBFS inside trailing loud subrange, got \(trailingAvg)")
+
+        // 3. Subrange straddling the silence gap [1.0, 4.0]:
+        //    Must detect the exact same silence region [1.65, 3.35] as full-file SilenceDetector
+        //    and ZERO bogus cuts outside [1.0, 4.0], with ~300 envelope frames.
+        let straddleRange = CMTimeRange(
+            start: CMTime(seconds: 1.0, preferredTimescale: 600),
+            duration: CMTime(seconds: 3.0, preferredTimescale: 600)
+        )
+        let fullSilences = try await SilenceDetector.detectSilences(in: movie.url)
+        let straddle = try await UnifiedAudioAnalyzer.analyze(
+            url: movie.url,
+            options: UnifiedAudioAnalysisOptions(timeRange: straddleRange)
+        )
+        expectRegions(straddle.silenceRegions, fullSilences, tolerance: 0.05)
+        #expect(straddle.rmsEnvelopeDBFS.count >= 298 && straddle.rmsEnvelopeDBFS.count <= 302)
+        // Envelope index 20 (t=1.2s) is loud; index 150 (t=2.5s) is silent; index 275 (t=3.75s) is loud.
+        #expect(straddle.rmsEnvelopeDBFS[20] > -30.0)
+        #expect(straddle.rmsEnvelopeDBFS[150] < -100.0)
+        #expect(straddle.rmsEnvelopeDBFS[275] > -30.0)
+    }
+
+    @Test("Silence detection downmixes stereo via (L + R) * 0.5 before squaring")
+    func silenceMonoDownmixEnergyParity() async throws {
+        // Construct a stereo WAV/MOV with a signal ONLY on the left channel (R = 0) at amplitude 0.02:
+        // - Dual-channel stereo RMS = sqrt((0.02^2/2 + 0) / 2) = 0.01 -> -40.0 dBFS
+        // - Mono downmix (L + R) * 0.5 RMS = 0.5 * 0.02 / sqrt(2) = 0.00707 -> -43.01 dBFS
+        // With threshold = -41.5 dBFS, mono downmix classifies [1.5, 3.5] as silent whereas stereo would not!
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-mono-downmix-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let wavURL = dir.appendingPathComponent("left-only.wav")
+        let sampleRate = 48_000.0
+        let duration = 5.0
+        let totalFrames = AVAudioFrameCount(duration * sampleRate)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: totalFrames))
+        buffer.frameLength = totalFrames
+        let ch = try #require(buffer.floatChannelData)
+        for i in 0..<Int(totalFrames) {
+            let t = Double(i) / sampleRate
+            let s = Float(sin(2.0 * .pi * 440.0 * t))
+            if t < 1.5 || t >= 3.5 {
+                // Loud dual-mono anchors at both ends (~-23 dBFS)
+                ch[0][i] = 0.1 * s
+                ch[1][i] = 0.1 * s
+            } else {
+                // Left-only signal in [1.5, 3.5]: stereo RMS = -40.0 dBFS, (L+R)*0.5 RMS = -43.01 dBFS
+                ch[0][i] = 0.02 * s
+                ch[1][i] = 0.0
+            }
+        }
+        try AVAudioFile(forWriting: wavURL, settings: format.settings).write(from: buffer)
+
+        var config = SilenceDetectionConfig()
+        config.thresholdDecibels = -41.5
+        let result = try await UnifiedAudioAnalyzer.analyze(
+            url: wavURL,
+            options: UnifiedAudioAnalysisOptions(silenceConfig: config)
+        )
+        expectRegions(result.silenceRegions, [TrimRegion(startTime: 1.65, endTime: 3.35)], tolerance: 0.06)
+    }
+
     @Test("Error handling and task cancellation")
     func errorsAndCancellation() async throws {
         let missing = URL(fileURLWithPath: "/nonexistent-unified.mov")

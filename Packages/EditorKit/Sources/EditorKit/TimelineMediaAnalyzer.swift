@@ -323,6 +323,11 @@ public final class TimelineMediaAnalyzer: Sendable {
 
     // MARK: - Waveform extraction
 
+    private struct SendableWaveformContext: @unchecked Sendable {
+        let asset: AVAsset
+        let tracks: [AVAssetTrack]
+    }
+
     private func extractWaveforms(
         from asset: AVAsset,
         duration: TimeInterval,
@@ -333,21 +338,26 @@ public final class TimelineMediaAnalyzer: Sendable {
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         guard !audioTracks.isEmpty else { return [] }
 
-        return try extractMultiTrackWaveformsSinglePass(
-            asset: asset,
-            tracks: audioTracks,
-            duration: duration,
-            bucketCount: bucketCount
-        )
+        let context = SendableWaveformContext(asset: asset, tracks: audioTracks)
+        return try await PCMReader.runOnQueue { checkCancelled in
+            try Self.extractMultiTrackWaveformsSinglePass(
+                context: context,
+                duration: duration,
+                bucketCount: bucketCount,
+                checkCancelled: checkCancelled
+            )
+        }
     }
 
-    private func extractMultiTrackWaveformsSinglePass(
-        asset: AVAsset,
-        tracks: [AVAssetTrack],
+    private static func extractMultiTrackWaveformsSinglePass(
+        context: SendableWaveformContext,
         duration: TimeInterval,
-        bucketCount: Int
+        bucketCount: Int,
+        checkCancelled: () throws -> Void
     ) throws -> [AudioWaveformTrack] {
-        let reader = try AVAssetReader(asset: asset)
+        try checkCancelled()
+        let reader = try AVAssetReader(asset: context.asset)
+        let tracks = context.tracks
         let outputSettings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVLinearPCMBitDepthKey: 32,
@@ -404,8 +414,9 @@ public final class TimelineMediaAnalyzer: Sendable {
         }
 
         if attachedCount > 0 {
+            try checkCancelled()
             guard reader.startReading() else {
-                throw reader.error ?? CancellationError()
+                throw reader.error ?? CocoaError(.fileReadUnknown)
             }
             defer {
                 if reader.status == .reading {
@@ -417,10 +428,7 @@ public final class TimelineMediaAnalyzer: Sendable {
             let bucketDuration = duration / Double(bucketCount)
 
             while reader.status == .reading {
-                if Task.isCancelled {
-                    reader.cancelReading()
-                    throw CancellationError()
-                }
+                try checkCancelled()
 
                 var anyActive = false
                 for idx in accumulators.indices where !accumulators[idx].isFinished {
@@ -429,7 +437,7 @@ public final class TimelineMediaAnalyzer: Sendable {
                         continue
                     }
 
-                    let hasMore: Bool = autoreleasepool {
+                    let hasMore: Bool = try autoreleasepool {
                         guard let sampleBuffer = output.copyNextSampleBuffer() else {
                             return false
                         }
@@ -477,7 +485,7 @@ public final class TimelineMediaAnalyzer: Sendable {
                         let firstBucket = max(0, min(bucketCount - 1, Int((max(0, bufferStart) / bucketDuration).rounded(.down))))
                         let lastBucket = max(0, min(bucketCount - 1, Int((min(duration, bufferEnd) / bucketDuration).rounded(.down))))
 
-                        _ = try? PCMReader.withFloatSamples(
+                        _ = try PCMReader.withFloatSamples(
                             from: blockBuffer,
                             maxFloatCount: usableFloatCount,
                             scratch: &scratchFloats
@@ -528,8 +536,9 @@ public final class TimelineMediaAnalyzer: Sendable {
                 if !anyActive { break }
             }
 
-            if Task.isCancelled {
-                throw CancellationError()
+            try checkCancelled()
+            if reader.status == .failed {
+                throw reader.error ?? CocoaError(.fileReadUnknown)
             }
         }
 

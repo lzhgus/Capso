@@ -214,7 +214,7 @@ public enum SubtitleFileCodec {
     /// Reads `start --> end`, ignoring any settings behind it, without Foundation NSString bridging.
     private static func timing(_ line: Substring) -> (start: TimeInterval, end: TimeInterval)? {
         let utf8 = line.utf8
-        guard utf8.count >= 13 else { return nil } // minimum: "0:00 --> 0:00"
+        guard utf8.count >= 9 else { return nil } // minimum: "0:0-->0:0"
         // Fast UTF-8 scan for "-->"
         var idx = utf8.startIndex
         let endIdx = utf8.endIndex

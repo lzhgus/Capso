@@ -196,7 +196,13 @@ public enum UnifiedAudioAnalyzer {
         let wantNorm: Bool
         let wantSilence: Bool
         let wantEnvelope: Bool
-        let shareNormWithSilence: Bool
+
+        // Active subrange for silence detection & RMS envelope (equals [0, duration] when timeRange == nil)
+        let hasExplicitTimeRange: Bool
+        let analysisStart: TimeInterval
+        let analysisDuration: TimeInterval
+        let analysisStartFrame: Int
+        let analysisEndFrame: Int
 
         // Normalization (25 ms stereo windows)
         let normFramesPerWindow: Int
@@ -206,19 +212,20 @@ public enum UnifiedAudioAnalyzer {
         var normCounts: [Int]
         var normPeak: Float = 0
 
-        // Silence (config.windowDuration windows; skipped when shared with norm)
+        // Silence (config.windowDuration mono-downmixed (L + R) * 0.5 windows)
         let silenceFramesPerWindow: Double
         let invSilenceFramesPerWindow: Double
         let silenceWindowCount: Int
         var silenceEnergies: [Double]
         var silenceCounts: [Int]
+        var silenceMonoScratch: [Float] = []
 
-        // 10 ms RMS envelope
+        // 10 ms RMS envelope (scoped to [analysisStart, analysisStart + analysisDuration])
         let envFramesPerWindow: Int
         let envWindowCount: Int
         var envEnergies: [Double]
         var envCounts: [Int]
-        var maxEnvelopeFrame: Int = 0
+        var maxEnvelopeRelFrame: Int = 0
 
         init(
             duration: TimeInterval,
@@ -236,11 +243,25 @@ public enum UnifiedAudioAnalyzer {
             let totalFrames = Int((duration * sampleRate).rounded(.up))
             self.normFramesPerWindow = AudioNormalizer.framesPerWindow
 
-            let share = wantNorm
-                && wantSilence
-                && options.keptRanges == nil
-                && abs(options.silenceConfig.windowDuration - Double(AudioNormalizer.framesPerWindow) / sampleRate) < 1e-9
-            self.shareNormWithSilence = share
+            if let tr = options.timeRange, tr.isValid, !tr.isIndefinite {
+                let rawStart = tr.start.seconds.isFinite ? max(0, tr.start.seconds) : 0
+                let clampedStart = min(duration, rawStart)
+                let rawDuration = tr.duration.seconds.isFinite
+                    ? max(0, tr.duration.seconds)
+                    : max(0, duration - clampedStart)
+                let clampedEnd = min(duration, clampedStart + rawDuration)
+                self.hasExplicitTimeRange = true
+                self.analysisStart = clampedStart
+                self.analysisDuration = max(0, clampedEnd - clampedStart)
+                self.analysisStartFrame = Int((clampedStart * sampleRate).rounded())
+                self.analysisEndFrame = Int((clampedEnd * sampleRate).rounded())
+            } else {
+                self.hasExplicitTimeRange = false
+                self.analysisStart = 0
+                self.analysisDuration = duration
+                self.analysisStartFrame = 0
+                self.analysisEndFrame = Int.max
+            }
 
             let effectiveKept: [Range<Int>]
             if wantNorm {
@@ -255,10 +276,7 @@ public enum UnifiedAudioAnalyzer {
             self.keptFrames = effectiveKept
 
             if wantNorm && !effectiveKept.isEmpty {
-                let baseCount = totalFrames / AudioNormalizer.framesPerWindow + 1
-                let normCount = share
-                    ? max(baseCount, Int((duration / options.silenceConfig.windowDuration).rounded(.up)))
-                    : baseCount
+                let normCount = totalFrames / AudioNormalizer.framesPerWindow + 1
                 self.normWindowCount = normCount
                 self.normEnergies = [Double](repeating: 0, count: normCount)
                 self.normCounts = [Int](repeating: 0, count: normCount)
@@ -268,9 +286,9 @@ public enum UnifiedAudioAnalyzer {
                 self.normCounts = []
             }
 
-            if wantSilence && !share {
+            if wantSilence && analysisDuration > 0 {
                 let framesPerWin = options.silenceConfig.windowDuration * sampleRate
-                let winCount = Int((duration / options.silenceConfig.windowDuration).rounded(.up))
+                let winCount = Int((analysisDuration / options.silenceConfig.windowDuration).rounded(.up))
                 self.silenceFramesPerWindow = framesPerWin
                 self.invSilenceFramesPerWindow = 1.0 / framesPerWin
                 self.silenceWindowCount = winCount
@@ -284,9 +302,10 @@ public enum UnifiedAudioAnalyzer {
                 self.silenceCounts = []
             }
 
-            if wantEnvelope {
+            if wantEnvelope && analysisDuration > 0 {
                 let envSize = max(1, Int((sampleRate * options.envelopeFrameDuration).rounded()))
-                let envCount = totalFrames / envSize + 2
+                let scopedFrames = Int((analysisDuration * sampleRate).rounded(.up))
+                let envCount = scopedFrames / envSize + 2
                 self.envFramesPerWindow = envSize
                 self.envWindowCount = envCount
                 self.envEnergies = [Double](repeating: 0, count: envCount)
@@ -313,7 +332,7 @@ public enum UnifiedAudioAnalyzer {
             let volScale = Double(volume) * Double(volume)
             let absVol = abs(volume)
 
-            // 1. Normalization (and shared 25 ms silence when applicable)
+            // 1. Normalization (25 ms stereo windows matching AudioNormalizer)
             if wantNorm, !keptFrames.isEmpty {
                 let available = firstFrame..<endFrame
                 for kept in keptFrames where kept.overlaps(available) {
@@ -354,76 +373,95 @@ public enum UnifiedAudioAnalyzer {
                 }
             }
 
-            // 2. Silence windows (when not shared with normalization)
-            if wantSilence, !shareNormWithSilence, silenceWindowCount > 0 {
-                let clampedStart = max(0, firstFrame)
-                let firstWin = Int((Double(clampedStart) * invSilenceFramesPerWindow).rounded(.down))
-                if firstWin < silenceWindowCount {
-                    let lastWin = min(
-                        silenceWindowCount - 1,
-                        Int((Double(endFrame - 1) * invSilenceFramesPerWindow).rounded(.down))
-                    )
-                    for window in firstWin...lastWin {
-                        var wStart = max(clampedStart, Int((Double(window) * silenceFramesPerWindow).rounded(.down)))
-                        while wStart < endFrame && Int((Double(wStart) * invSilenceFramesPerWindow).rounded(.down)) < window {
-                            wStart &+= 1
-                        }
-                        var wEnd = min(endFrame, Int((Double(window + 1) * silenceFramesPerWindow).rounded(.up)))
-                        while wEnd > wStart && Int((Double(wEnd - 1) * invSilenceFramesPerWindow).rounded(.down)) > window {
-                            wEnd &-= 1
-                        }
-                        let frameSpan = wEnd - wStart
-                        guard frameSpan > 0 else { continue }
-                        let startOffset = (wStart - firstFrame) * channels
-                        let floatCount = frameSpan * channels
-                        let ptr = base.advanced(by: startOffset)
-                        var sumSq: Float = 0
-                        vDSP_svesq(ptr, 1, &sumSq, vDSP_Length(floatCount))
-                        if sumSq.isFinite {
-                            silenceEnergies[window] += Double(sumSq) * volScale
-                            silenceCounts[window] += floatCount
-                        } else {
-                            for offset in 0..<floatCount {
-                                let s = ptr[offset]
-                                guard s.isFinite else { continue }
-                                let scaled = Double(s) * Double(volume)
-                                silenceEnergies[window] += scaled * scaled
-                                silenceCounts[window] += 1
+            // 2. Silence windows: mono downmix (L + R) * 0.5 before squaring, scoped to [analysisStart, analysisEnd)
+            if wantSilence, silenceWindowCount > 0 {
+                let clampedStart = max(analysisStartFrame, firstFrame)
+                let clampedEnd = min(analysisEndFrame, endFrame)
+                if clampedEnd > clampedStart {
+                    let relStart = clampedStart - analysisStartFrame
+                    let relEnd = clampedEnd - analysisStartFrame
+                    let firstWin = Int((Double(relStart) * invSilenceFramesPerWindow).rounded(.down))
+                    if firstWin < silenceWindowCount {
+                        let lastWin = min(
+                            silenceWindowCount - 1,
+                            Int((Double(relEnd - 1) * invSilenceFramesPerWindow).rounded(.down))
+                        )
+                        for window in firstWin...lastWin {
+                            var wStartRel = max(relStart, Int((Double(window) * silenceFramesPerWindow).rounded(.down)))
+                            while wStartRel < relEnd && Int((Double(wStartRel) * invSilenceFramesPerWindow).rounded(.down)) < window {
+                                wStartRel &+= 1
+                            }
+                            var wEndRel = min(relEnd, Int((Double(window + 1) * silenceFramesPerWindow).rounded(.up)))
+                            while wEndRel > wStartRel && Int((Double(wEndRel - 1) * invSilenceFramesPerWindow).rounded(.down)) > window {
+                                wEndRel &-= 1
+                            }
+                            let frameSpan = wEndRel - wStartRel
+                            guard frameSpan > 0 else { continue }
+
+                            let startOffset = (analysisStartFrame + wStartRel - firstFrame) * channels
+                            let ptr = base.advanced(by: startOffset)
+                            if silenceMonoScratch.count < frameSpan {
+                                silenceMonoScratch = [Float](repeating: 0, count: frameSpan)
+                            }
+                            var sumSq: Float = 0
+                            silenceMonoScratch.withUnsafeMutableBufferPointer { monoBuf in
+                                guard let monoBase = monoBuf.baseAddress else { return }
+                                // mono[k] = L[k] + R[k]; scaling sumSq by 0.25 equals sum(((L + R) * 0.5)^2).
+                                vDSP_vadd(ptr, 2, ptr.advanced(by: 1), 2, monoBase, 1, vDSP_Length(frameSpan))
+                                vDSP_svesq(monoBase, 1, &sumSq, vDSP_Length(frameSpan))
+                            }
+                            if sumSq.isFinite {
+                                silenceEnergies[window] += Double(sumSq) * 0.25 * volScale
+                                silenceCounts[window] += frameSpan
+                            } else {
+                                for frame in 0..<frameSpan {
+                                    let l = ptr[frame * 2]
+                                    let r = ptr[frame * 2 + 1]
+                                    guard l.isFinite, r.isFinite else { continue }
+                                    let mono = 0.5 * (Double(l) + Double(r)) * Double(volume)
+                                    silenceEnergies[window] += mono * mono
+                                    silenceCounts[window] += 1
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // 3. 10 ms vDSP RMS envelope
+            // 3. 10 ms vDSP RMS envelope (scoped to [analysisStart, analysisEnd))
             if wantEnvelope, envWindowCount > 0 {
-                let clampedStart = max(0, firstFrame)
-                if endFrame > maxEnvelopeFrame {
-                    maxEnvelopeFrame = endFrame
-                }
-                let firstWin = clampedStart / envFramesPerWindow
-                if firstWin < envWindowCount {
-                    let lastWin = min(envWindowCount - 1, (endFrame - 1) / envFramesPerWindow)
-                    for window in firstWin...lastWin {
-                        let wStart = max(clampedStart, window * envFramesPerWindow)
-                        let wEnd = min(endFrame, (window + 1) * envFramesPerWindow)
-                        let frameSpan = wEnd - wStart
-                        guard frameSpan > 0 else { continue }
-                        let startOffset = (wStart - firstFrame) * channels
-                        let floatCount = frameSpan * channels
-                        let ptr = base.advanced(by: startOffset)
-                        var sumSq: Float = 0
-                        vDSP_svesq(ptr, 1, &sumSq, vDSP_Length(floatCount))
-                        if sumSq.isFinite {
-                            envEnergies[window] += Double(sumSq) * volScale
-                            envCounts[window] += floatCount
-                        } else {
-                            for offset in 0..<floatCount {
-                                let s = ptr[offset]
-                                guard s.isFinite else { continue }
-                                let scaled = Double(s) * Double(volume)
-                                envEnergies[window] += scaled * scaled
-                                envCounts[window] += 1
+                let clampedStart = max(analysisStartFrame, firstFrame)
+                let clampedEnd = min(analysisEndFrame, endFrame)
+                if clampedEnd > clampedStart {
+                    let relStart = clampedStart - analysisStartFrame
+                    let relEnd = clampedEnd - analysisStartFrame
+                    if relEnd > maxEnvelopeRelFrame {
+                        maxEnvelopeRelFrame = relEnd
+                    }
+                    let firstWin = relStart / envFramesPerWindow
+                    if firstWin < envWindowCount {
+                        let lastWin = min(envWindowCount - 1, (relEnd - 1) / envFramesPerWindow)
+                        for window in firstWin...lastWin {
+                            let wStartRel = max(relStart, window * envFramesPerWindow)
+                            let wEndRel = min(relEnd, (window + 1) * envFramesPerWindow)
+                            let frameSpan = wEndRel - wStartRel
+                            guard frameSpan > 0 else { continue }
+                            let startOffset = (analysisStartFrame + wStartRel - firstFrame) * channels
+                            let floatCount = frameSpan * channels
+                            let ptr = base.advanced(by: startOffset)
+                            var sumSq: Float = 0
+                            vDSP_svesq(ptr, 1, &sumSq, vDSP_Length(floatCount))
+                            if sumSq.isFinite {
+                                envEnergies[window] += Double(sumSq) * volScale
+                                envCounts[window] += floatCount
+                            } else {
+                                for offset in 0..<floatCount {
+                                    let s = ptr[offset]
+                                    guard s.isFinite else { continue }
+                                    let scaled = Double(s) * Double(volume)
+                                    envEnergies[window] += scaled * scaled
+                                    envCounts[window] += 1
+                                }
                             }
                         }
                     }
@@ -452,35 +490,37 @@ public enum UnifiedAudioAnalyzer {
                 plan = .identity
             }
 
-            // Silence regions
+            // Silence regions (scoped to [analysisStart, analysisStart + analysisDuration])
             let silences: [TrimRegion]
-            if wantSilence {
+            if wantSilence, analysisDuration > 0, silenceWindowCount > 0 {
                 let silentDB = SilenceDetector.silentDecibels
-                let targetWinCount = Int((duration / options.silenceConfig.windowDuration).rounded(.up))
-                var decibels = [Double](repeating: silentDB, count: targetWinCount)
-                let srcEnergies = shareNormWithSilence ? normEnergies : silenceEnergies
-                let srcCounts = shareNormWithSilence ? normCounts : silenceCounts
-                let limit = min(targetWinCount, srcEnergies.count)
-                for i in 0..<limit {
-                    let energy = srcEnergies[i]
-                    let count = srcCounts[i]
+                var decibels = [Double](repeating: silentDB, count: silenceWindowCount)
+                for i in 0..<silenceWindowCount {
+                    let energy = silenceEnergies[i]
+                    let count = silenceCounts[i]
                     if energy > 0, count > 0 {
                         decibels[i] = max(silentDB, 20 * log10((energy / Double(count)).squareRoot()))
                     }
                 }
-                silences = SilenceDetector.detectSilences(
+                let localSilences = SilenceDetector.detectSilences(
                     windowDecibels: decibels,
-                    totalDuration: duration,
+                    totalDuration: analysisDuration,
                     config: options.silenceConfig
                 )
+                silences = analysisStart > 0
+                    ? localSilences.map { TrimRegion(startTime: $0.startTime + analysisStart, endTime: $0.endTime + analysisStart) }
+                    : localSilences
             } else {
                 silences = []
             }
 
-            // 10 ms RMS envelope (vectorized vDSP_vdbcon + vDSP_vclip)
+            // 10 ms RMS envelope (vectorized vDSP_vdbcon + vDSP_vclip, scoped to analysisDuration)
             let envelope: [Float]
-            if wantEnvelope, envWindowCount > 0 {
-                let totalFrames = max(maxEnvelopeFrame, Int((duration * PCMReader.sampleRate).rounded()))
+            if wantEnvelope, analysisDuration > 0, envWindowCount > 0 {
+                let expectedFrames = Int((analysisDuration * PCMReader.sampleRate).rounded())
+                let totalFrames = hasExplicitTimeRange
+                    ? expectedFrames
+                    : max(maxEnvelopeRelFrame, expectedFrames)
                 let fullWindows = totalFrames / envFramesPerWindow
                 let hasHalfTail = (totalFrames % envFramesPerWindow) >= (envFramesPerWindow / 2)
                 let outCount = min(envWindowCount, fullWindows + (hasHalfTail ? 1 : 0))

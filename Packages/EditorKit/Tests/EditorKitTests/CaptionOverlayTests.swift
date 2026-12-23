@@ -47,6 +47,21 @@ struct SubtitleFileCodecTests {
         expect(SubtitleFileCodec.parse(file), [(1.5, 3.2, "Tom & Jerry"), (62.5, 64, "Second")])
     }
 
+    @Test("Short compact timestamps without spaces around arrow are accepted")
+    func shortCompactTimestamps() {
+        let file = """
+        0:0-->0:1
+        Ultra short
+
+        0:00-->0:05
+        Compact
+
+        0:06 --> 0:09
+        Spaced short
+        """
+        expect(SubtitleFileCodec.parse(file), [(0, 1, "Ultra short"), (0, 5, "Compact"), (6, 9, "Spaced short")])
+    }
+
     @Test("Formatting is removed, other angle brackets stay")
     func tags() {
         let file = """

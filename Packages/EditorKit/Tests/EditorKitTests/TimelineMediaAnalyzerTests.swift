@@ -362,4 +362,79 @@ struct TimelineMediaAnalyzerTests {
         let trackB = AudioWaveformTrack(trackID: 2, trackIndex: 1, duration: 2.0, peaks: [0.5, 0.3, 0.9, 0.4])
         #expect(TimelineMediaAnalyzer.combineWaveformPeaks(from: [trackA, trackB]) == [0.5, 0.8, 0.9, 0.4])
     }
+
+    @Test("Truncated/corrupt audio media throws instead of caching empty or partial waveforms")
+    func corruptAudioReadThrowsAndNeverCaches() async throws {
+        // Build a fast-start (moov-first) QuickTime movie so asset.load(.duration) and
+        // loadTracks(withMediaType: .audio) succeed from the intact header, while truncating
+        // the trailing mdat sample data forces AVAssetReader to fail during waveform decoding.
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-corrupt-analyzer-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("corrupt.mov")
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        writer.shouldOptimizeForNetworkUse = true
+
+        let sampleRate: Double = 44_100
+        let aacSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 128_000,
+        ]
+        let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
+        audioInput.expectsMediaDataInRealTime = false
+        writer.add(audioInput)
+        #expect(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+
+        let totalSamples = Int(sampleRate * 3.0)
+        let chunkFrames = 4096
+        var cursor = 0
+        while cursor < totalSamples {
+            if audioInput.isReadyForMoreMediaData {
+                let count = min(chunkFrames, totalSamples - cursor)
+                let samples = (0..<count).map { i in
+                    Float(0.5 * sin(2.0 * Double.pi * 440.0 * Double(cursor + i) / sampleRate))
+                }
+                let pts = CMTime(value: CMTimeValue(cursor), timescale: CMTimeScale(sampleRate))
+                let buf = try makePCMSampleBuffer(samples: samples, sampleRate: sampleRate, pts: pts)
+                #expect(audioInput.append(buf))
+                cursor += count
+            } else {
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+        }
+        audioInput.markAsFinished()
+        await writer.finishWriting()
+        #expect(writer.status == .completed)
+
+        // Truncate the second half of the file (inside mdat) while keeping the front moov atom intact.
+        let fullData = try Data(contentsOf: url)
+        #expect(fullData.count > 4096)
+        let truncated = fullData.prefix(fullData.count / 2)
+        try truncated.write(to: url, options: .atomic)
+
+        let analyzer = TimelineMediaAnalyzer()
+        let options = TimelineMediaAnalysisOptions(
+            extractThumbnails: false,
+            extractWaveforms: true
+        )
+
+        // First call must throw on reader failure.
+        await #expect(throws: (any Error).self) {
+            _ = try await analyzer.analyze(url: url, options: options)
+        }
+
+        // Second call must STILL throw (proving no partial/empty result was stored in the cache).
+        await #expect(throws: (any Error).self) {
+            _ = try await analyzer.analyze(url: url, options: options)
+        }
+
+        await #expect(throws: (any Error).self) {
+            _ = try await analyzer.extractWaveforms(url: url, bucketCount: 200)
+        }
+    }
 }

@@ -871,7 +871,10 @@ public struct ProjectUndoStack: Sendable {
         guard !delta.isEmpty else { return }
         if let pending = pendingUndoSnapshot {
             pendingUndoSnapshot = nil
-            appendUndoDelta(ProjectDelta.diff(from: pending, to: previousProject))
+            let pendingDelta = ProjectDelta.diff(from: pending, to: previousProject)
+            if !pendingDelta.isEmpty {
+                appendUndoDelta(pendingDelta)
+            }
         }
         appendUndoDelta(delta)
         redoDeltas.removeAll()
@@ -884,7 +887,10 @@ public struct ProjectUndoStack: Sendable {
         guard !isCoalescingEdit, !delta.isEmpty else { return }
         if let pending = pendingUndoSnapshot {
             pendingUndoSnapshot = nil
-            appendUndoDelta(ProjectDelta.diff(from: pending, to: previousProject))
+            let pendingDelta = ProjectDelta.diff(from: pending, to: previousProject)
+            if !pendingDelta.isEmpty {
+                appendUndoDelta(pendingDelta)
+            }
         }
         appendUndoDelta(delta)
         redoDeltas.removeAll()
@@ -898,7 +904,10 @@ public struct ProjectUndoStack: Sendable {
         // we never hold two full snapshots simultaneously.
         if let pending = pendingUndoSnapshot {
             pendingUndoSnapshot = nil
-            appendUndoDelta(ProjectDelta.diff(from: pending, to: baseline))
+            let pendingDelta = ProjectDelta.diff(from: pending, to: baseline)
+            if !pendingDelta.isEmpty {
+                appendUndoDelta(pendingDelta)
+            }
         }
         isCoalescingEdit = true
         coalescingBaseline = baseline
@@ -1070,24 +1079,41 @@ public struct ProjectUndoStack: Sendable {
         hasReconciler: Bool,
         reconcile: (inout RecordingProject) -> Void
     ) -> (project: RecordingProject, delta: ProjectDelta)? {
-        if isCoalescingEdit {
-            _ = cancelCoalescedEdit()
-        }
+        let coalescedBaseline: RecordingProject? = isCoalescingEdit ? cancelCoalescedEdit() : nil
         guard let delta = redoDeltas.popLast() else {
             return nil
         }
-        let rawRestored = delta.applyingForward(to: currentProject)
+        let baseProject = coalescedBaseline ?? currentProject
+        let rawRestored = delta.applyingForward(to: baseProject)
         var restored = rawRestored
         if hasReconciler {
             reconcile(&restored)
-            let undoDelta = ProjectDelta.isIdentical(rawRestored, restored)
-                ? delta
-                : ProjectDelta.diff(from: currentProject, to: restored)
-            appendUndoDelta(undoDelta)
-            return (restored, undoDelta)
         }
-        appendUndoDelta(delta)
-        return (restored, delta)
+
+        let divergedFromBaseline = coalescedBaseline != nil
+            && !ProjectDelta.isIdentical(baseProject, currentProject)
+
+        // When redo interrupts a diverged coalesced drag, re-anchor the previous undo delta
+        // from `baseProject` to `currentProject` so subsequent undos telescope cleanly through
+        // `restored -> currentProject -> prevProject` without leaking partial drag edits.
+        if divergedFromBaseline, let lastUndo = undoDeltas.popLast() {
+            let prevProject = lastUndo.applyingBackward(to: baseProject)
+            let bridged = ProjectDelta.diff(from: prevProject, to: currentProject)
+            if !bridged.isEmpty {
+                undoDeltas.append(bridged)
+            }
+        }
+
+        let undoDelta: ProjectDelta
+        if !divergedFromBaseline && (!hasReconciler || ProjectDelta.isIdentical(rawRestored, restored)) {
+            undoDelta = delta
+        } else {
+            undoDelta = ProjectDelta.diff(from: currentProject, to: restored)
+        }
+        if !undoDelta.isEmpty {
+            appendUndoDelta(undoDelta)
+        }
+        return (restored, undoDelta)
     }
 
     // MARK: - Private Stack Management
@@ -1095,7 +1121,9 @@ public struct ProjectUndoStack: Sendable {
     private mutating func pushUndoSnapshot(_ snapshot: RecordingProject) {
         if let previousPending = pendingUndoSnapshot {
             let delta = ProjectDelta.diff(from: previousPending, to: snapshot)
-            undoDeltas.append(delta)
+            if !delta.isEmpty {
+                undoDeltas.append(delta)
+            }
         }
         pendingUndoSnapshot = snapshot
         enforceCapacity()

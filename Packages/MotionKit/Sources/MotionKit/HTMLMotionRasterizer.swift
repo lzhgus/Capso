@@ -121,7 +121,8 @@ public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
             offlineRuleListCompiler: {
                 try await HTMLMotionValidator.compileOfflineContentRuleList()
             },
-            onSlotWaiterEnqueued: nil
+            onSlotWaiterEnqueued: nil,
+            onStripFrameCaptured: nil
         )
     }
 
@@ -130,8 +131,11 @@ public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
         maxCacheBytes: Int = HTMLMotionRasterizer.defaultMaxCacheBytes,
         quantizationFPS: Double = 60.0,
         maxPoolSize: Int = 2,
-        offlineRuleListCompiler: @escaping OfflineRuleListCompiler,
-        onSlotWaiterEnqueued: (@MainActor @Sendable () -> Void)? = nil
+        offlineRuleListCompiler: @escaping OfflineRuleListCompiler = {
+            try await HTMLMotionValidator.compileOfflineContentRuleList()
+        },
+        onSlotWaiterEnqueued: (@MainActor @Sendable () -> Void)? = nil,
+        onStripFrameCaptured: (@MainActor @Sendable (_ completedCount: Int) -> Void)? = nil
     ) {
         let safeEntries = max(1, maxCacheEntries)
         let safeBytes = max(0, maxCacheBytes)
@@ -144,7 +148,8 @@ public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
             quantizationFPS: safeFPS,
             maxPoolSize: max(1, maxPoolSize),
             offlineRuleListCompiler: offlineRuleListCompiler,
-            onSlotWaiterEnqueued: onSlotWaiterEnqueued
+            onSlotWaiterEnqueued: onSlotWaiterEnqueued,
+            onStripFrameCaptured: onStripFrameCaptured
         )
     }
 
@@ -413,6 +418,16 @@ public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
     /// Pending waiter count queued on busy slots (tests only).
     internal func pendingSlotWaiterCountForTesting() async -> Int {
         await engine.pendingSlotWaiterCount
+    }
+
+    /// Simulates WebKit terminating the WebContent process on all active pooled slots (tests only).
+    internal func simulateWebContentProcessTerminationForTesting() async {
+        await engine.simulateWebContentProcessTermination()
+    }
+
+    /// Synchronous lock-guarded cache stats snapshot for inspecting streaming eviction mid-strip (tests only).
+    internal func statsSnapshotForTesting() -> HTMLMotionRasterizerStats {
+        cacheStore.stats()
     }
 }
 
@@ -1276,6 +1291,7 @@ private final class MainActorRasterEngine {
     private final class OffscreenNavigationDelegate: NSObject, WKNavigationDelegate {
         private var loadContinuation: CheckedContinuation<Void, Error>?
         private var timeoutTask: Task<Void, Never>?
+        var onWebContentProcessTerminated: (() -> Void)?
 
         func waitForLoad(action: () -> Void, timeoutSeconds: TimeInterval = 10.0) async throws {
             cancelPending(with: HTMLMotionRasterizerError.webViewLoadFailed("Superseded by a new load request."))
@@ -1330,6 +1346,11 @@ private final class MainActorRasterEngine {
             withError error: Error
         ) {
             complete(with: .failure(HTMLMotionRasterizerError.webViewLoadFailed(error.localizedDescription)))
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            onWebContentProcessTerminated?()
+            complete(with: .failure(HTMLMotionRasterizerError.webViewLoadFailed("WebContent process terminated.")))
         }
     }
 
@@ -1387,6 +1408,16 @@ private final class MainActorRasterEngine {
             self.webView = webView
             self.delegate = delegate
             self.currentSize = size
+
+            delegate.onWebContentProcessTerminated = { [weak self] in
+                self?.resetLoadedStateAfterProcessTermination()
+            }
+        }
+
+        func resetLoadedStateAfterProcessTermination() {
+            loadedTemplateHash = nil
+            appliedParamsHash = nil
+            hasCustomSettle = true
         }
 
         func resizeIfNeeded(to targetSize: CGSize) {
@@ -1402,6 +1433,7 @@ private final class MainActorRasterEngine {
             guard !isTornDown else { return }
             isTornDown = true
             isBusy = false
+            delegate.onWebContentProcessTerminated = nil
             delegate.cancelPending(with: error)
             webView.navigationDelegate = nil
             webView.stopLoading()
@@ -1415,6 +1447,7 @@ private final class MainActorRasterEngine {
     private let maxPoolSize: Int
     private let offlineRuleListCompiler: HTMLMotionRasterizer.OfflineRuleListCompiler
     private let onSlotWaiterEnqueued: (@MainActor @Sendable () -> Void)?
+    private let onStripFrameCaptured: (@MainActor @Sendable (_ completedCount: Int) -> Void)?
 
     private var memoryPressureToken: MemoryPressureToken?
     private var builtInTemplateCache: [String: PreparedTemplateEntry] = [:]
@@ -1453,13 +1486,21 @@ private final class MainActorRasterEngine {
         quantizationFPS: Double,
         maxPoolSize: Int,
         offlineRuleListCompiler: @escaping HTMLMotionRasterizer.OfflineRuleListCompiler,
-        onSlotWaiterEnqueued: (@MainActor @Sendable () -> Void)?
+        onSlotWaiterEnqueued: (@MainActor @Sendable () -> Void)?,
+        onStripFrameCaptured: (@MainActor @Sendable (_ completedCount: Int) -> Void)?
     ) {
         self.cacheStore = cacheStore
         self.quantizationFPS = quantizationFPS
         self.maxPoolSize = maxPoolSize
         self.offlineRuleListCompiler = offlineRuleListCompiler
         self.onSlotWaiterEnqueued = onSlotWaiterEnqueued
+        self.onStripFrameCaptured = onStripFrameCaptured
+    }
+
+    func simulateWebContentProcessTermination() {
+        for slot in slots where !slot.isTornDown {
+            slot.delegate.webViewWebContentProcessDidTerminate(slot.webView)
+        }
     }
 
     private func ensureMemoryPressureMonitoring() {
@@ -1740,7 +1781,13 @@ private final class MainActorRasterEngine {
 
             // Coalesce parameter application and seek into a single WebKit IPC round-trip
             // when parameters changed, avoiding an extra cross-process eval + layout flush.
+            // Invalidate appliedParamsHash BEFORE mutating DOM so a failing or cancelled
+            // seek()/settle() never leaves the slot claiming the stale previous params hash.
             let needsParams = slot.appliedParamsHash != paramsHash
+            if needsParams {
+                slot.appliedParamsHash = nil
+                slot.hasCustomSettle = true
+            }
             let hasCustomSettle = try await performOnLiveSlot(slot) {
                 try await applyParametersIfNeededAndSeek(
                     paramsJSON: needsParams ? preparedParams.paramsJSON : nil,
@@ -1908,19 +1955,25 @@ private final class MainActorRasterEngine {
             preparedParams: preparedParams,
             uniqueKeys: missingKeys,
             sanitizedDuration: sanitizedDuration,
-            geometry: geometry
+            geometry: geometry,
+            discardResults: true
         )
     }
 
     /// Renders a strip of unique uncached timestamps on a single reused `WKWebView` slot:
     /// loads HTML once, applies parameters once, steps `seek(t)` across all timestamps,
-    /// supports clean mid-strip cancellation, and commits all rendered frames under one lock.
+    /// and supports clean mid-strip cancellation.
+    ///
+    /// When `discardResults` is `true` (used by `prewarmBatch`), each rendered frame is
+    /// inserted directly into `cacheStore` on completion so the byte-bounded LRU budget is
+    /// enforced at every step without retaining all frames in memory simultaneously.
     private func renderUniqueStrip(
         preparedTemplate: PreparedHTMLTemplate,
         preparedParams: PreparedParams,
         uniqueKeys: [FrameCacheKey],
         sanitizedDuration: TimeInterval,
-        geometry: RasterGeometry
+        geometry: RasterGeometry,
+        discardResults: Bool = false
     ) async throws -> [FrameCacheKey: CIImage] {
         let startCacheEpoch = cacheStore.currentEpoch()
 
@@ -1947,9 +2000,16 @@ private final class MainActorRasterEngine {
         try Task.checkCancellation()
 
         // Re-check cache after acquiring slot in case another render landed while waiting.
-        let postWaitProbe = cacheStore.lookupUniqueKeys(uniqueKeys)
-        var results = postWaitProbe.hits
-        let remainingKeys = postWaitProbe.missing
+        var results: [FrameCacheKey: CIImage]
+        let remainingKeys: [FrameCacheKey]
+        if discardResults {
+            results = [:]
+            remainingKeys = cacheStore.lookupUniquePresence(uniqueKeys)
+        } else {
+            let postWaitProbe = cacheStore.lookupUniqueKeys(uniqueKeys)
+            results = postWaitProbe.hits
+            remainingKeys = postWaitProbe.missing
+        }
         guard !remainingKeys.isEmpty else {
             return results
         }
@@ -1974,14 +2034,17 @@ private final class MainActorRasterEngine {
         )
 
         var renderedBatch: [(key: FrameCacheKey, image: CGImage, ciImage: CIImage)] = []
-        renderedBatch.reserveCapacity(remainingKeys.count)
+        if !discardResults {
+            renderedBatch.reserveCapacity(remainingKeys.count)
+        }
 
         defer {
-            if !renderedBatch.isEmpty && !isShutDown {
+            if !discardResults && !renderedBatch.isEmpty && !isShutDown {
                 cacheStore.storeBatch(renderedBatch, expectedEpoch: startCacheEpoch)
             }
         }
 
+        var capturedCount = 0
         for key in remainingKeys {
             guard !isShutDown, !slot.isTornDown else {
                 throw HTMLMotionRasterizerError.rasterizerShutDown
@@ -1991,6 +2054,10 @@ private final class MainActorRasterEngine {
             cacheStore.recordMiss()
             let quantizedTime = Double(key.quantizedTimeBucket) / quantizationFPS
             let needsParams = slot.appliedParamsHash != paramsHash
+            if needsParams {
+                slot.appliedParamsHash = nil
+                slot.hasCustomSettle = true
+            }
             let hasCustomSettle = try await performOnLiveSlot(slot) {
                 try await applyParametersIfNeededAndSeek(
                     paramsJSON: needsParams ? preparedParams.paramsJSON : nil,
@@ -2036,8 +2103,19 @@ private final class MainActorRasterEngine {
             }
 
             let ciImage = CIImage(cgImage: normalizedImage)
-            renderedBatch.append((key: key, image: normalizedImage, ciImage: ciImage))
-            results[key] = ciImage
+            if discardResults {
+                cacheStore.storeSingle(
+                    image: normalizedImage,
+                    ciImage: ciImage,
+                    for: key,
+                    expectedEpoch: startCacheEpoch
+                )
+            } else {
+                renderedBatch.append((key: key, image: normalizedImage, ciImage: ciImage))
+                results[key] = ciImage
+            }
+            capturedCount += 1
+            onStripFrameCaptured?(capturedCount)
         }
 
         return results
