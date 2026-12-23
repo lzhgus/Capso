@@ -372,6 +372,7 @@ final class MetalPreviewRenderer: NSObject {
     private(set) var recompositeCount = 0
     private(set) var compositorRebuildCount = 0
     private(set) var htmlOverlayRefreshCount = 0
+    private(set) var htmlOverlaySyncCacheHitCount = 0
     private(set) var subtitleIndexRebuildCount = 0
     var currentOutputScale: CGFloat { lastOutputScale }
     var currentCompositorOutputSize: CGSize? { compositor?.outputSize }
@@ -802,10 +803,80 @@ final class MetalPreviewRenderer: NSObject {
         compositor?.logicalOutputSize ?? (lastSourceSize.width > 0 ? lastSourceSize : view.drawableSize)
     }
 
-    /// Schedules an asynchronous HTML overlay rasterization pass throttled to at most 30fps,
-    /// coalescing any edits or seeks that arrive while a snapshot is in flight or throttled
-    /// into an immediate trailing refresh with the latest payload and timestamp.
-    private func scheduleHTMLOverlayRefreshIfNeeded(at time: TimeInterval, in view: MTKView) {
+    /// Synchronously resolves all active HTML overlay frames from the rasterizer's lock-guarded
+    /// cache when every active segment is already cached, avoiding `async` hops, `Task` allocation,
+    /// and 30fps throttle lag during live playback and scrubbing.
+    private func tryApplyCachedHTMLOverlaysSynchronously(
+        at time: TimeInterval,
+        canvasSize: CGSize,
+        in view: MTKView,
+        allowPausedDraw: Bool
+    ) -> Bool {
+        guard let rasterizer = htmlFrameRasterizer,
+              canvasSize.width > 0,
+              canvasSize.height > 0 else {
+            return false
+        }
+
+        let htmlOutputScale = compositor?.layout.effectiveScale ?? lastOutputScale
+        var resolved: [CachedHTMLOverlayFrame] = []
+
+        for seg in htmlOverlayEffects where seg.contains(time) {
+            guard case .htmlOverlay(let payload) = seg.payload else { continue }
+            let localTime = max(0, time - seg.startTime)
+            let duration = max(0.01, seg.duration)
+            guard let cachedImage = rasterizer.cachedFrame(
+                payload: payload,
+                localTime: localTime,
+                duration: duration,
+                canvasSize: canvasSize,
+                outputScale: htmlOutputScale
+            ) else {
+                return false
+            }
+            resolved.append(CachedHTMLOverlayFrame(id: seg.id, image: cachedImage, rect: payload.rect))
+        }
+
+        guard !resolved.isEmpty else { return false }
+
+        htmlThrottleTimerTask?.cancel()
+        htmlThrottleTimerTask = nil
+        if isHTMLRefreshInFlight {
+            htmlRefreshTask?.cancel()
+            htmlRefreshTask = nil
+            isHTMLRefreshInFlight = false
+            inFlightHTMLTime = .nan
+            inFlightHTMLCanvasSize = .zero
+            htmlRefreshGeneration &+= 1
+        }
+        needsTrailingHTMLRefresh = false
+        pendingHTMLRefreshTime = nil
+
+        cachedHTMLOverlays = resolved
+        lastCommittedHTMLGeneration = htmlRefreshGeneration
+        lastCommittedHTMLTime = time
+        lastCommittedHTMLCanvasSize = canvasSize
+        lastHTMLRefreshUptime = ProcessInfo.processInfo.systemUptime
+        htmlOverlayRefreshCount += 1
+        htmlOverlaySyncCacheHitCount += 1
+        markCompositingDirty()
+        needsDrawableRedraw = true
+
+        if allowPausedDraw, !isPlaying {
+            requestPausedDraw(in: view)
+        }
+        return true
+    }
+
+    /// Schedules an HTML overlay rasterization pass. Checks the synchronous lock-guarded cache
+    /// fast path first so cached frames update immediately on the hot render path without async
+    /// hops or throttle lag; falls back to a 30fps-throttled async refresh on cache miss,
+    /// coalescing edits or seeks that arrive while a snapshot is in flight or throttled.
+    private func scheduleHTMLOverlayRefreshIfNeeded(
+        at time: TimeInterval,
+        in view: MTKView,
+        allowPausedDraw: Bool = true
+    ) {
         if idleView == nil {
             idleView = view
         }
@@ -834,6 +905,15 @@ final class MetalPreviewRenderer: NSObject {
            lastCommittedHTMLGeneration == htmlRefreshGeneration,
            lastCommittedHTMLTime.map({ abs(time - $0) <= 1e-4 }) == true,
            lastCommittedHTMLCanvasSize == currentCanvasSize {
+            return
+        }
+
+        if tryApplyCachedHTMLOverlaysSynchronously(
+            at: time,
+            canvasSize: currentCanvasSize,
+            in: view,
+            allowPausedDraw: allowPausedDraw
+        ) {
             return
         }
 
@@ -902,13 +982,6 @@ final class MetalPreviewRenderer: NSObject {
         }
         let htmlOutputScale = compositor?.layout.effectiveScale ?? lastOutputScale
 
-        lastHTMLRefreshUptime = ProcessInfo.processInfo.systemUptime
-        isHTMLRefreshInFlight = true
-        let generation = htmlRefreshGeneration
-        inFlightHTMLGeneration = generation
-        inFlightHTMLTime = time
-        inFlightHTMLCanvasSize = canvasSize
-
         struct HTMLRenderWorkItem: Sendable {
             let index: Int
             let id: UUID
@@ -917,22 +990,62 @@ final class MetalPreviewRenderer: NSObject {
             let duration: TimeInterval
         }
 
-        let workItems: [HTMLRenderWorkItem] = activeSegments.enumerated().compactMap { index, seg in
-            guard case .htmlOverlay(let payload) = seg.payload else { return nil }
+        var syncResolved: [(Int, CachedHTMLOverlayFrame)] = []
+        var asyncMisses: [HTMLRenderWorkItem] = []
+        for (index, seg) in activeSegments.enumerated() {
+            guard case .htmlOverlay(let payload) = seg.payload else { continue }
             let localTime = max(0, time - seg.startTime)
-            return HTMLRenderWorkItem(
-                index: index,
-                id: seg.id,
+            let duration = max(0.01, seg.duration)
+            if let cachedImage = rasterizer.cachedFrame(
                 payload: payload,
                 localTime: localTime,
-                duration: max(0.01, seg.duration)
-            )
+                duration: duration,
+                canvasSize: canvasSize,
+                outputScale: htmlOutputScale
+            ) {
+                syncResolved.append((index, CachedHTMLOverlayFrame(id: seg.id, image: cachedImage, rect: payload.rect)))
+            } else {
+                asyncMisses.append(HTMLRenderWorkItem(
+                    index: index,
+                    id: seg.id,
+                    payload: payload,
+                    localTime: localTime,
+                    duration: duration
+                ))
+            }
         }
 
+        if asyncMisses.isEmpty {
+            let resolved = syncResolved.map(\.1)
+            cachedHTMLOverlays = resolved
+            lastCommittedHTMLGeneration = htmlRefreshGeneration
+            lastCommittedHTMLTime = time
+            lastCommittedHTMLCanvasSize = canvasSize
+            lastHTMLRefreshUptime = ProcessInfo.processInfo.systemUptime
+            htmlOverlayRefreshCount += 1
+            htmlOverlaySyncCacheHitCount += 1
+            markCompositingDirty()
+            needsDrawableRedraw = true
+            if !isPlaying {
+                requestPausedDraw(in: view)
+            }
+            return
+        }
+
+        lastHTMLRefreshUptime = ProcessInfo.processInfo.systemUptime
+        isHTMLRefreshInFlight = true
+        let generation = htmlRefreshGeneration
+        inFlightHTMLGeneration = generation
+        inFlightHTMLTime = time
+        inFlightHTMLCanvasSize = canvasSize
+        let preResolved = syncResolved
+
         htmlRefreshTask = Task { @MainActor [weak self, weak view] in
-            var rendered: [CachedHTMLOverlayFrame] = []
-            if workItems.count <= 1 {
-                if let item = workItems.first, !Task.isCancelled,
+            var indexedResults = preResolved
+            indexedResults.reserveCapacity(preResolved.count + asyncMisses.count)
+
+            if asyncMisses.count == 1, let item = asyncMisses.first {
+                if !Task.isCancelled,
                    let image = try? await rasterizer.renderFrame(
                        payload: item.payload,
                        localTime: item.localTime,
@@ -940,13 +1053,11 @@ final class MetalPreviewRenderer: NSObject {
                        canvasSize: canvasSize,
                        outputScale: htmlOutputScale
                    ) {
-                    rendered.append(CachedHTMLOverlayFrame(id: item.id, image: image, rect: item.payload.rect))
+                    indexedResults.append((item.index, CachedHTMLOverlayFrame(id: item.id, image: image, rect: item.payload.rect)))
                 }
             } else {
-                var indexedResults: [(Int, CachedHTMLOverlayFrame)] = []
-                indexedResults.reserveCapacity(workItems.count)
                 await withTaskGroup(of: (Int, CachedHTMLOverlayFrame?).self) { group in
-                    for item in workItems {
+                    for item in asyncMisses {
                         group.addTask {
                             guard !Task.isCancelled else { return (item.index, nil) }
                             guard let image = try? await rasterizer.renderFrame(
@@ -967,9 +1078,9 @@ final class MetalPreviewRenderer: NSObject {
                         }
                     }
                 }
-                indexedResults.sort { $0.0 < $1.0 }
-                rendered = indexedResults.map(\.1)
             }
+            indexedResults.sort { $0.0 < $1.0 }
+            let rendered = indexedResults.map(\.1)
 
             guard let self, !Task.isCancelled else { return }
             self.isHTMLRefreshInFlight = false
@@ -1046,7 +1157,7 @@ final class MetalPreviewRenderer: NSObject {
             if didSeek, let resolvedTime {
                 lastFrameTime = resolvedTime
                 if timeChanged, !htmlOverlayEffects.isEmpty {
-                    scheduleHTMLOverlayRefreshIfNeeded(at: resolvedTime, in: view)
+                    scheduleHTMLOverlayRefreshIfNeeded(at: resolvedTime, in: view, allowPausedDraw: false)
                 }
             }
 
@@ -1289,7 +1400,7 @@ final class MetalPreviewRenderer: NSObject {
         }
 
         if !htmlOverlayEffects.isEmpty {
-            scheduleHTMLOverlayRefreshIfNeeded(at: lastFrameTime, in: view)
+            scheduleHTMLOverlayRefreshIfNeeded(at: lastFrameTime, in: view, allowPausedDraw: false)
         }
 
         let drawableSizeChanged = drawableSize != lastRenderedDrawableSize

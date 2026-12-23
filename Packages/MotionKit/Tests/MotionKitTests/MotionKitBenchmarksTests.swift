@@ -166,6 +166,186 @@ struct MotionKitBenchmarksTests {
         #expect(checksum > 0)
     }
 
+    @Test("Benchmark: Synchronous cachedFrame vs async renderFrame (2000 calls, 20KB custom HTML & built-in)")
+    func benchSynchronousCachedFrameFastPath() async throws {
+        let rasterizer = HTMLMotionRasterizer(maxCacheEntries: 128, quantizationFPS: 60.0, maxPoolSize: 1)
+        let largeHTML = Self.makeLargeOfflineHTML(repeats: 60)
+        let customPayload = HTMLOverlayPayload(
+            templateID: "custom-bench",
+            customHTMLContent: largeHTML,
+            parameters: ["title": .string("Bench"), "subtitle": .string("Fast")],
+            rect: .fullFrame
+        )
+        let builtInPayload = HTMLOverlayPayload(
+            templateID: BuiltInMotionTemplates.titleCardID,
+            parameters: ["title": .string("Chapter 01"), "subtitle": .string("Sync Fast Path")],
+            rect: .fullFrame
+        )
+        let canvas = CGSize(width: 320, height: 180)
+
+        // Prime cache.
+        _ = try await rasterizer.renderFrame(payload: customPayload, localTime: 1.0, duration: 3.5, canvasSize: canvas)
+        _ = try await rasterizer.renderFrame(payload: builtInPayload, localTime: 1.0, duration: 3.5, canvasSize: canvas)
+
+        let syncCustom = Self.measureMillis(warmup: 1, iterations: 5) {
+            var sum = 0.0
+            for _ in 0..<2_000 {
+                if let img = rasterizer.cachedFrame(payload: customPayload, localTime: 1.0, duration: 3.5, canvasSize: canvas) {
+                    sum += Double(img.extent.width)
+                }
+            }
+            return sum
+        }
+
+        let syncBuiltIn = Self.measureMillis(warmup: 1, iterations: 5) {
+            var sum = 0.0
+            for _ in 0..<2_000 {
+                if let img = rasterizer.cachedFrame(payload: builtInPayload, localTime: 1.0, duration: 3.5, canvasSize: canvas) {
+                    sum += Double(img.extent.width)
+                }
+            }
+            return sum
+        }
+
+        print(String(
+            format: "[BENCH][MotionKit] HTMLMotionRasterizer sync cachedFrame (2000 calls, 20KB custom HTML): %.3f ms (%.3f us/call)",
+            syncCustom.medianMs,
+            syncCustom.medianMs * 1_000.0 / 2_000.0
+        ))
+        print(String(
+            format: "[BENCH][MotionKit] HTMLMotionRasterizer sync cachedFrame (2000 calls, built-in): %.3f ms (%.3f us/call)",
+            syncBuiltIn.medianMs,
+            syncBuiltIn.medianMs * 1_000.0 / 2_000.0
+        ))
+
+        await rasterizer.shutdown()
+        #expect(syncCustom.checksum > 0)
+        #expect(syncBuiltIn.checksum > 0)
+    }
+
+    @Test("Benchmark: Batch renderFrames / prewarmFrames vs sequential renderFrame loop")
+    func benchBatchFrameStripPreRender() async throws {
+        let canvas = CGSize(width: 320, height: 180)
+        let payloadA = HTMLOverlayPayload(
+            templateID: BuiltInMotionTemplates.titleCardID,
+            parameters: ["title": .string("Strip A"), "subtitle": .string("Benchmark")],
+            rect: .fullFrame
+        )
+        let payloadB = HTMLOverlayPayload(
+            templateID: BuiltInMotionTemplates.lowerThirdID,
+            parameters: ["name": .string("Strip B"), "role": .string("Benchmark")],
+            rect: .fullFrame
+        )
+        let stripTimes = (0..<12).map { Double($0) * (1.0 / 12.0) }
+        let clock = ContinuousClock()
+
+        // Warm up WebKit process & offline WKContentRuleList compilation ONCE so neither
+        // sequential nor batch measurements absorb one-time process launch overhead.
+        let warmupRasterizer = HTMLMotionRasterizer(maxCacheEntries: 8, quantizationFPS: 60.0, maxPoolSize: 1)
+        _ = try await warmupRasterizer.renderFrame(payload: payloadA, localTime: 0.0, duration: 3.5, canvasSize: canvas)
+        await warmupRasterizer.shutdown()
+
+        // 1. Fresh-rasterizer 12-frame strip (median of 3 alternating runs after WebKit warmup).
+        var seqFreshSamples: [Double] = []
+        var batchFreshSamples: [Double] = []
+        var checksum = 0.0
+
+        for _ in 0..<3 {
+            let seqR = HTMLMotionRasterizer(maxCacheEntries: 128, quantizationFPS: 60.0, maxPoolSize: 1)
+            let s0 = clock.now
+            for t in stripTimes {
+                let img = try await seqR.renderFrame(payload: payloadA, localTime: t, duration: 3.5, canvasSize: canvas)
+                checksum += Double(img.extent.width)
+            }
+            let e0 = s0.duration(to: clock.now)
+            seqFreshSamples.append(Double(e0.components.seconds) * 1_000.0 + Double(e0.components.attoseconds) / 1e15)
+            await seqR.shutdown()
+
+            let batchR = HTMLMotionRasterizer(maxCacheEntries: 128, quantizationFPS: 60.0, maxPoolSize: 1)
+            let s1 = clock.now
+            let imgs = try await batchR.renderFrames(payload: payloadA, localTimes: stripTimes, duration: 3.5, canvasSize: canvas)
+            let e1 = s1.duration(to: clock.now)
+            batchFreshSamples.append(Double(e1.components.seconds) * 1_000.0 + Double(e1.components.attoseconds) / 1e15)
+            checksum += Double(imgs.count)
+            await batchR.shutdown()
+        }
+        seqFreshSamples.sort()
+        batchFreshSamples.sort()
+
+        // 2. Two-template 8-frame strips on 1-slot pool:
+        //    Interleaved per-frame renderFrame (reloads HTML + reapplies params on every switch)
+        //    vs batch renderFrames per template (loads HTML + applies params ONCE per template).
+        let eightTimes = (0..<8).map { Double($0) * 0.25 }
+        let interleavedR = HTMLMotionRasterizer(maxCacheEntries: 128, quantizationFPS: 60.0, maxPoolSize: 1)
+        let sInterleaved = clock.now
+        for t in eightTimes {
+            let a = try await interleavedR.renderFrame(payload: payloadA, localTime: t, duration: 3.5, canvasSize: canvas)
+            let b = try await interleavedR.renderFrame(payload: payloadB, localTime: t, duration: 4.0, canvasSize: canvas)
+            checksum += Double(a.extent.width + b.extent.width)
+        }
+        let eInterleaved = sInterleaved.duration(to: clock.now)
+        let interleavedMs = Double(eInterleaved.components.seconds) * 1_000.0 + Double(eInterleaved.components.attoseconds) / 1e15
+        await interleavedR.shutdown()
+
+        let batchedTwoR = HTMLMotionRasterizer(maxCacheEntries: 128, quantizationFPS: 60.0, maxPoolSize: 1)
+        let sBatchedTwo = clock.now
+        let imgsA = try await batchedTwoR.renderFrames(payload: payloadA, localTimes: eightTimes, duration: 3.5, canvasSize: canvas)
+        let imgsB = try await batchedTwoR.renderFrames(payload: payloadB, localTimes: eightTimes, duration: 4.0, canvasSize: canvas)
+        let eBatchedTwo = sBatchedTwo.duration(to: clock.now)
+        let batchedTwoMs = Double(eBatchedTwo.components.seconds) * 1_000.0 + Double(eBatchedTwo.components.attoseconds) / 1e15
+        checksum += Double(imgsA.count + imgsB.count)
+
+        // 3. Warm cached strip (12 frames x 200 iterations = 2400 frame lookups):
+        //    single-lock batch renderFrames/prewarmFrames vs per-frame renderFrame loop.
+        try await batchedTwoR.prewarmFrames(payload: payloadA, localTimes: stripTimes, duration: 3.5, canvasSize: canvas)
+        var seqWarmSamples: [Double] = []
+        var batchWarmSamples: [Double] = []
+        var prewarmWarmSamples: [Double] = []
+
+        for _ in 0..<5 {
+            let s0 = clock.now
+            for _ in 0..<200 {
+                for t in stripTimes {
+                    let img = try await batchedTwoR.renderFrame(payload: payloadA, localTime: t, duration: 3.5, canvasSize: canvas)
+                    checksum += Double(img.extent.width)
+                }
+            }
+            let e0 = s0.duration(to: clock.now)
+            seqWarmSamples.append(Double(e0.components.seconds) * 1_000.0 + Double(e0.components.attoseconds) / 1e15)
+
+            let s1 = clock.now
+            for _ in 0..<200 {
+                let imgs = try await batchedTwoR.renderFrames(payload: payloadA, localTimes: stripTimes, duration: 3.5, canvasSize: canvas)
+                checksum += Double(imgs.count)
+            }
+            let e1 = s1.duration(to: clock.now)
+            batchWarmSamples.append(Double(e1.components.seconds) * 1_000.0 + Double(e1.components.attoseconds) / 1e15)
+
+            let s2 = clock.now
+            for _ in 0..<200 {
+                try await batchedTwoR.prewarmFrames(payload: payloadA, localTimes: stripTimes, duration: 3.5, canvasSize: canvas)
+            }
+            let e2 = s2.duration(to: clock.now)
+            prewarmWarmSamples.append(Double(e2.components.seconds) * 1_000.0 + Double(e2.components.attoseconds) / 1e15)
+        }
+        seqWarmSamples.sort()
+        batchWarmSamples.sort()
+        prewarmWarmSamples.sort()
+        Self.blackHole(checksum)
+
+        print(String(format: "[BENCH][MotionKit] 12-frame strip (warmed WebKit, median of 3) sequential renderFrame: %.3f ms", seqFreshSamples[1]))
+        print(String(format: "[BENCH][MotionKit] 12-frame strip (warmed WebKit, median of 3) batch renderFrames: %.3f ms", batchFreshSamples[1]))
+        print(String(format: "[BENCH][MotionKit] 2-template x 8 frames (1-slot pool) interleaved renderFrame: %.3f ms", interleavedMs))
+        print(String(format: "[BENCH][MotionKit] 2-template x 8 frames (1-slot pool) batch renderFrames: %.3f ms", batchedTwoMs))
+        print(String(format: "[BENCH][MotionKit] Warm 12-frame strip x200 (2400 lookups) sequential renderFrame: %.3f ms", seqWarmSamples[2]))
+        print(String(format: "[BENCH][MotionKit] Warm 12-frame strip x200 (2400 lookups) batch renderFrames: %.3f ms", batchWarmSamples[2]))
+        print(String(format: "[BENCH][MotionKit] Warm 12-frame strip x200 (2400 lookups) batch prewarmFrames: %.3f ms", prewarmWarmSamples[2]))
+
+        await batchedTwoR.shutdown()
+        #expect(imgsA.count == 8)
+        #expect(imgsB.count == 8)
+    }
+
     @Test("Parity: HTMLMotionValidator UTF-8 scanner covers all attribute, CSS, meta, comment, and script edge cases")
     func validatorEdgeCaseParity() {
         // Comments hiding external URLs must be ignored.

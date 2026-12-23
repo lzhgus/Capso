@@ -148,6 +148,36 @@ public protocol HTMLFrameRasterizing: Sendable {
         canvasSize: CGSize,
         outputScale: CGFloat
     ) async throws -> CIImage
+
+    /// Synchronous, lock-guarded cache lookup returning an already-rasterized frame
+    /// without crossing an `async` suspension or `@MainActor` hop.
+    /// Returns `nil` on cache miss or when the implementation does not support synchronous lookup.
+    func cachedFrame(
+        payload: HTMLOverlayPayload,
+        localTime: TimeInterval,
+        duration: TimeInterval,
+        canvasSize: CGSize,
+        outputScale: CGFloat
+    ) -> CIImage?
+
+    /// Batch-rasterizes a strip of timestamps for the same payload, canvas size, and output scale,
+    /// returning one `CIImage` per entry in `localTimes` in matching order.
+    func renderFrames(
+        payload: HTMLOverlayPayload,
+        localTimes: [TimeInterval],
+        duration: TimeInterval,
+        canvasSize: CGSize,
+        outputScale: CGFloat
+    ) async throws -> [CIImage]
+
+    /// Pre-renders and caches a strip of timestamps for the same payload, canvas size, and output scale.
+    func prewarmFrames(
+        payload: HTMLOverlayPayload,
+        localTimes: [TimeInterval],
+        duration: TimeInterval,
+        canvasSize: CGSize,
+        outputScale: CGFloat
+    ) async throws
 }
 
 public extension HTMLFrameRasterizing {
@@ -163,6 +193,100 @@ public extension HTMLFrameRasterizing {
             localTime: localTime,
             duration: duration,
             canvasSize: canvasSize
+        )
+    }
+
+    func cachedFrame(
+        payload: HTMLOverlayPayload,
+        localTime: TimeInterval,
+        duration: TimeInterval,
+        canvasSize: CGSize,
+        outputScale: CGFloat
+    ) -> CIImage? {
+        nil
+    }
+
+    func cachedFrame(
+        payload: HTMLOverlayPayload,
+        localTime: TimeInterval,
+        duration: TimeInterval,
+        canvasSize: CGSize
+    ) -> CIImage? {
+        cachedFrame(
+            payload: payload,
+            localTime: localTime,
+            duration: duration,
+            canvasSize: canvasSize,
+            outputScale: 1.0
+        )
+    }
+
+    func renderFrames(
+        payload: HTMLOverlayPayload,
+        localTimes: [TimeInterval],
+        duration: TimeInterval,
+        canvasSize: CGSize,
+        outputScale: CGFloat
+    ) async throws -> [CIImage] {
+        var results: [CIImage] = []
+        results.reserveCapacity(localTimes.count)
+        for localTime in localTimes {
+            try Task.checkCancellation()
+            let frame = try await renderFrame(
+                payload: payload,
+                localTime: localTime,
+                duration: duration,
+                canvasSize: canvasSize,
+                outputScale: outputScale
+            )
+            results.append(frame)
+        }
+        return results
+    }
+
+    func renderFrames(
+        payload: HTMLOverlayPayload,
+        localTimes: [TimeInterval],
+        duration: TimeInterval,
+        canvasSize: CGSize
+    ) async throws -> [CIImage] {
+        try await renderFrames(
+            payload: payload,
+            localTimes: localTimes,
+            duration: duration,
+            canvasSize: canvasSize,
+            outputScale: 1.0
+        )
+    }
+
+    func prewarmFrames(
+        payload: HTMLOverlayPayload,
+        localTimes: [TimeInterval],
+        duration: TimeInterval,
+        canvasSize: CGSize,
+        outputScale: CGFloat
+    ) async throws {
+        _ = try await renderFrames(
+            payload: payload,
+            localTimes: localTimes,
+            duration: duration,
+            canvasSize: canvasSize,
+            outputScale: outputScale
+        )
+    }
+
+    func prewarmFrames(
+        payload: HTMLOverlayPayload,
+        localTimes: [TimeInterval],
+        duration: TimeInterval,
+        canvasSize: CGSize
+    ) async throws {
+        try await prewarmFrames(
+            payload: payload,
+            localTimes: localTimes,
+            duration: duration,
+            canvasSize: canvasSize,
+            outputScale: 1.0
         )
     }
 }
