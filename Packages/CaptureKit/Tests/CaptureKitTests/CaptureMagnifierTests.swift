@@ -256,5 +256,13 @@ struct CaptureMagnifierTests {
         #expect(abs(half.r - 199) <= 1)
         #expect(abs(half.g - 100) <= 1)
         #expect(half.b == 0)
+
+        // 4. Out-of-range premultiplied alpha pixel (c > alpha) in Display P3 clamps safely without crashing
+        let overRangeP3 = try makeImage(width: 1, height: 1, pixels: [255, 200, 180, 64], colorSpace: p3)
+        let overRangeSampler = CaptureMagnifierSampler(image: overRangeP3)
+        let clamped = try #require(overRangeSampler.samplePixel(x: 0, y: 0))
+        #expect((0...255).contains(clamped.r))
+        #expect((0...255).contains(clamped.g))
+        #expect((0...255).contains(clamped.b))
     }
 }

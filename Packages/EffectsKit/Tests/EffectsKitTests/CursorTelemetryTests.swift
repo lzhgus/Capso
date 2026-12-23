@@ -1243,4 +1243,77 @@ struct CursorTelemetryJournalTests {
         #expect(!FileManager.default.fileExists(atPath: jURL.path))
         #expect(try CursorTelemetry.load(from: url).events.map(\.timestamp) == [1.0])
     }
+
+    @Test("stopAndExportData performs zero disk I/O while stop compacts active journal")
+    func stopAndExportDataIsZeroIO() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-journal-zeroio-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("zeroio.cursor.json")
+        let jURL = CursorTelemetry.journalURL(for: url)
+
+        let telemetry = CursorTelemetry(recordingRect: rect, moveThrottleInterval: 0, fallbackHooks: nil, initialStartTime: 0.0)
+        #expect(telemetry.saveIfChanged(to: url))
+        let baseSnapshot = try Data(contentsOf: url)
+
+        telemetry.addEvent(timestamp: 1.0, globalPoint: CGPoint(x: 100, y: 100), type: .move)
+        #expect(telemetry.saveIfChanged(to: url))
+        #expect(FileManager.default.fileExists(atPath: jURL.path))
+        let journalBefore = try Data(contentsOf: jURL)
+
+        telemetry.addEvent(timestamp: 2.0, globalPoint: CGPoint(x: 200, y: 200), type: .leftClick)
+        let exported = telemetry.stopAndExportData()
+        #expect(exported.events.count == 2)
+        // stopAndExportData() must NOT rewrite base or compact/modify .journal synchronously.
+        #expect(try Data(contentsOf: url) == baseSnapshot)
+        #expect(try Data(contentsOf: jURL) == journalBefore)
+    }
+
+    @Test("Concurrent pause/resume and incremental saves stay consistent with exportData()")
+    func concurrentPauseResumeJournalParity() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-journal-concurrent-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("concurrent.cursor.json")
+
+        let telemetry = CursorTelemetry(recordingRect: rect, moveThrottleInterval: 0, fallbackHooks: nil, initialStartTime: 100.0)
+        telemetry.applyTapHealthUpdate(isHealthy: true)
+        #expect(telemetry.saveIfChanged(to: url))
+
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for cycle in 0..<20 {
+                    let base = 100.0 + Double(cycle) * 10.0
+                    for i in 0..<25 {
+                        telemetry.addEvent(
+                            timestamp: base + Double(i) * 0.1,
+                            globalPoint: CGPoint(x: Double(i * 40), y: Double(cycle * 20)),
+                            type: i % 5 == 0 ? .leftClick : .move
+                        )
+                    }
+                    telemetry.pause(at: base + 3.0)
+                    telemetry.addEvent(timestamp: base + 4.0, globalPoint: CGPoint(x: 50, y: 50), type: .move)
+                    telemetry.resume(at: base + 6.0)
+                    telemetry.addEvent(timestamp: base + 7.0, globalPoint: CGPoint(x: 500, y: 500), type: .rightClick)
+                }
+            }
+            group.addTask {
+                for _ in 0..<40 {
+                    _ = telemetry.saveIfChanged(to: url)
+                    try? await Task.sleep(for: .milliseconds(1))
+                }
+            }
+        }
+
+        _ = telemetry.saveIfChanged(to: url)
+        let recovered = try CursorTelemetry.load(from: url)
+        let expected = telemetry.exportData()
+        #expect(recovered.events.count == expected.events.count)
+        for i in expected.events.indices {
+            #expect(abs(recovered.events[i].timestamp - expected.events[i].timestamp) < 1e-9)
+            #expect(recovered.events[i].type == expected.events[i].type)
+        }
+    }
 }

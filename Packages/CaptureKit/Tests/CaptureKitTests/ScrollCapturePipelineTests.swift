@@ -485,6 +485,20 @@ struct ScrollCapturePipelineTests {
             Issue.record("Expected .stopped after signalStop")
             return
         }
+
+        // Clean stream termination (hadError == false) drains the last buffered frame before reporting end.
+        let cleanMailbox = ScrollCaptureController.StreamFrameMailbox()
+        cleanMailbox.deliver(pb2)
+        cleanMailbox.markStreamEnded(hadError: false)
+        guard case .frame(let drained) = await cleanMailbox.nextEvent() else {
+            Issue.record("Expected buffered frame to drain before clean streamEnded")
+            return
+        }
+        #expect(ScrollCaptureController.verticalOffset(earlier: drained, later: pb2, area: area) == 0)
+        guard case .streamEnded(hadError: false) = await cleanMailbox.nextEvent() else {
+            Issue.record("Expected .streamEnded(hadError: false) after draining last frame")
+            return
+        }
     }
 
     @Test("Stream start failure and mid-session stream error gracefully fall back to polling")

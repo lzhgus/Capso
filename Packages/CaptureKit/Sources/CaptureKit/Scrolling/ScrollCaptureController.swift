@@ -218,7 +218,9 @@ public final class ScrollCaptureController: @unchecked Sendable {
         guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
             return .unsupportedFormat
         }
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else {
+            return .noChange
+        }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
 
         guard let rawBase = CVPixelBufferGetBaseAddress(pixelBuffer) else {
@@ -1139,9 +1141,13 @@ public final class ScrollCaptureController: @unchecked Sendable {
               CVPixelBufferGetPixelFormatType(later) == kCVPixelFormatType_32BGRA else {
             return nil
         }
-        CVPixelBufferLockBaseAddress(earlier, .readOnly)
+        guard CVPixelBufferLockBaseAddress(earlier, .readOnly) == kCVReturnSuccess else {
+            return nil
+        }
         defer { CVPixelBufferUnlockBaseAddress(earlier, .readOnly) }
-        CVPixelBufferLockBaseAddress(later, .readOnly)
+        guard CVPixelBufferLockBaseAddress(later, .readOnly) == kCVReturnSuccess else {
+            return nil
+        }
         defer { CVPixelBufferUnlockBaseAddress(later, .readOnly) }
 
         let widthA = CVPixelBufferGetWidth(earlier)
@@ -1325,7 +1331,9 @@ extension ScrollCaptureController {
             let waiterToResume: CheckedContinuation<StreamEvent, Never>? = state.withLock { s in
                 guard !s.isStopped, s.endedWithError == nil else { return nil }
                 s.endedWithError = hadError
-                s.latestFrame = nil
+                if hadError {
+                    s.latestFrame = nil
+                }
                 let waiter = s.waiter
                 s.waiter = nil
                 return waiter

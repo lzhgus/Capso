@@ -373,7 +373,9 @@ public final class CaptureMagnifierSampler: @unchecked Sendable {
                 transform: transform
             )
         case .directPixelBuffer(let buffer, let transform):
-            CVPixelBufferLockBaseAddress(buffer, .readOnly)
+            guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
+                return nil
+            }
             defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
             guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else {
                 return nil
@@ -455,17 +457,17 @@ public final class CaptureMagnifierSampler: @unchecked Sendable {
 
     @inline(__always)
     private static func unpremultiply(r: Int, g: Int, b: Int, alpha: Int) -> MagnifierPixelSample {
-        if alpha == 255 {
-            return MagnifierPixelSample(r: r, g: g, b: b)
+        if alpha >= 255 {
+            return MagnifierPixelSample(r: min(255, max(0, r)), g: min(255, max(0, g)), b: min(255, max(0, b)))
         }
-        if alpha == 0 {
+        if alpha <= 0 {
             return MagnifierPixelSample(r: 0, g: 0, b: 0)
         }
         let half = alpha >> 1
         return MagnifierPixelSample(
-            r: (r * 255 + half) / alpha,
-            g: (g * 255 + half) / alpha,
-            b: (b * 255 + half) / alpha
+            r: min(255, max(0, (r * 255 + half) / alpha)),
+            g: min(255, max(0, (g * 255 + half) / alpha)),
+            b: min(255, max(0, (b * 255 + half) / alpha))
         )
     }
 
@@ -507,7 +509,16 @@ public final class CaptureMagnifierSampler: @unchecked Sendable {
               !image.bitmapInfo.contains(.floatComponents) else {
             return nil
         }
-        let isLittle = image.bitmapInfo.contains(.byteOrder32Little)
+        let byteOrder = image.bitmapInfo.intersection(.byteOrderMask)
+        let isLittle: Bool
+        switch byteOrder {
+        case .byteOrder32Little:
+            isLittle = true
+        case .byteOrder32Big, .byteOrderDefault:
+            isLittle = false
+        default:
+            return nil
+        }
         switch (image.alphaInfo, isLittle) {
         case (.premultipliedLast, false): return .rgba(premultiplied: true)
         case (.last, false): return .rgba(premultiplied: false)

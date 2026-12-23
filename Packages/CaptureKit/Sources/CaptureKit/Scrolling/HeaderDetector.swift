@@ -52,9 +52,13 @@ enum HeaderDetector {
               CVPixelBufferGetPixelFormatType(frame2) == kCVPixelFormatType_32BGRA else {
             return (0, 0)
         }
-        CVPixelBufferLockBaseAddress(frame1, .readOnly)
+        guard CVPixelBufferLockBaseAddress(frame1, .readOnly) == kCVReturnSuccess else {
+            return (0, 0)
+        }
         defer { CVPixelBufferUnlockBaseAddress(frame1, .readOnly) }
-        CVPixelBufferLockBaseAddress(frame2, .readOnly)
+        guard CVPixelBufferLockBaseAddress(frame2, .readOnly) == kCVReturnSuccess else {
+            return (0, 0)
+        }
         defer { CVPixelBufferUnlockBaseAddress(frame2, .readOnly) }
 
         guard let base1 = CVPixelBufferGetBaseAddress(frame1)?.assumingMemoryBound(to: UInt8.self),

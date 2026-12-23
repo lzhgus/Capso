@@ -987,19 +987,23 @@ public final class CursorTelemetry: @unchecked Sendable {
     /// Compacts any active incremental journal into its canonical `.cursor.json` file
     /// and removes the `.journal` sidecar before returning.
     public func stop() {
-        let (tapTotal, nsTotal) = stateLock.withLock { (receivedEventCount, nsEventCount) }
-        Self.debugLog("stop() called; tap_total=\(tapTotal) ns_total=\(nsTotal)")
-        teardownResources()
-        // Waits for a save in progress, so the file can be removed once this returns.
-        saveQueue.sync {}
+        stopCaptureOnly()
         compactActiveJournalIfNeeded()
     }
 
     /// Synchronously stops capture and returns an immutable `Sendable` snapshot
     /// of collected cursor events without performing any disk I/O.
     public func stopAndExportData() -> CursorTelemetryData {
-        stop()
+        stopCaptureOnly()
         return exportData()
+    }
+
+    private func stopCaptureOnly() {
+        let (tapTotal, nsTotal) = stateLock.withLock { (receivedEventCount, nsEventCount) }
+        Self.debugLog("stop() called; tap_total=\(tapTotal) ns_total=\(nsTotal)")
+        teardownResources()
+        // Waits for a save in progress, so the file can be removed once this returns.
+        saveQueue.sync {}
     }
 
     private func teardownResources() {
@@ -1181,12 +1185,8 @@ public final class CursorTelemetry: @unchecked Sendable {
                 try? FileManager.default.removeItem(at: Self.journalURL(for: url))
                 stateLock.withLock {
                     journalBaseURL = url
-                    let concurrentOriginChange = (origin != snapOrigin)
-                    let concurrentRetroactivePause = pauses.count > snapPauses.count
-                        && pauses[snapPauses.count...].contains {
-                            $0.start <= built.maxRawEventTimestamp || $0.start <= built.maxRawKeystrokeTimestamp
-                        }
-                    if !concurrentOriginChange && !concurrentRetroactivePause {
+                    let pausesChanged = pauses.count != snapPauses.count || pauses.last?.end != snapPauses.last?.end
+                    if origin == snapOrigin && !pausesChanged {
                         flushedEventCount = snapEvents.count
                         flushedKeystrokeCount = snapKeystrokes.count
                         flushedOrigin = snapOrigin
@@ -1238,7 +1238,8 @@ public final class CursorTelemetry: @unchecked Sendable {
                     try CursorTelemetryCodec.appendBytes(bytes, to: Self.journalURL(for: url))
                 }
                 stateLock.withLock {
-                    if journalBaseURL == url && !needsBaseRewrite && origin == snapOrigin {
+                    let pausesChanged = pauses.count != snapPauses.count || pauses.last?.end != snapPauses.last?.end
+                    if journalBaseURL == url && !needsBaseRewrite && origin == snapOrigin && !pausesChanged {
                         flushedEventCount = newEventEnd
                         flushedKeystrokeCount = newKeystrokeEnd
                         flushedSkippedShape = built.trailingSkippedShape

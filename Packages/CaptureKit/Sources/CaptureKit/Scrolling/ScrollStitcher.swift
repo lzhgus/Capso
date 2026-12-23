@@ -286,7 +286,7 @@ public final class ScrollStitcher: @unchecked Sendable {
     /// without allocating an intermediate `CGImage`.
     public func setInitialFrame(_ pixelBuffer: CVPixelBuffer, colorSpace: CGColorSpace? = nil) {
         guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else { return }
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return }
         let pbWidth = CVPixelBufferGetWidth(pixelBuffer)
@@ -332,7 +332,9 @@ public final class ScrollStitcher: @unchecked Sendable {
         guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
             return .alignmentFailed
         }
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else {
+            return .alignmentFailed
+        }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else {
             return .alignmentFailed
