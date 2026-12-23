@@ -438,6 +438,25 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(titles(), groups + [close])
     }
 
+    func testContextClickAnywhereOnTheCardOpensTheMenu() throws {
+        let (window, suite) = try makeWindow(autoClose: false)
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        var opened: [NSMenu] = []
+        window.popUpContextMenu = { menu, _, _ in opened.append(menu) }
+        let size = window.frame.size
+        for location in [NSPoint(x: 4, y: size.height / 2), NSPoint(x: size.width - 60, y: size.height - 80)] {
+            for (type, flags) in [(NSEvent.EventType.rightMouseDown, NSEvent.ModifierFlags()), (.leftMouseDown, .control), (.leftMouseDown, [])] {
+                window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: location, modifierFlags: flags,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                )))
+            }
+        }
+        XCTAssertEqual(opened.count, 4)
+        XCTAssertTrue(opened.allSatisfy { $0 === window.contentView?.menu })
+    }
+
     func testContextMenuHoldsAutoCloseAndRefreshesPointerOnClose() throws {
         let (window, suite) = try makeWindow(autoClose: true, interval: 1)
         defer {
@@ -512,6 +531,42 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         source.mouseDragged(with: try event(.leftMouseDragged, x: 12))
         source.mouseDown(with: try event(.leftMouseDown, flags: .control))
         source.mouseDragged(with: try event(.leftMouseDragged, flags: .control, x: 12))
+    }
+
+    func testThumbnailDragsTheFileAndOpensThePreviewWhileTheBorderStillMovesTheCard() throws {
+        for cardSize in [QuickAccessCardSize.default, .small] {
+            let (window, suiteName) = try makeWindow(autoClose: false, cardSize: cardSize)
+            defer {
+                window.orderOut(nil)
+                UserDefaults.standard.removePersistentDomain(forName: suiteName)
+            }
+            var previewCount = 0
+            window.onPreview = { previewCount += 1 }
+            window.show()
+            settleRunLoop(for: 0.6)
+
+            let contentView = try XCTUnwrap(window.contentView)
+            let size = contentView.bounds.size
+            let imagePoint = NSPoint(x: size.width - 60, y: size.height - 80)
+            let source = try XCTUnwrap(contentView.hitTest(imagePoint) as? DragSourceNSView, "\(cardSize)")
+            XCTAssertEqual(source.bounds.size, cardSize.thumbnailSize)
+            XCTAssertNotNil(source.fileURLProvider())
+
+            for clickCount in 1...2 {
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                        with: type, location: imagePoint, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: clickCount, pressure: 1
+                    )))
+                }
+            }
+            XCTAssertEqual(previewCount, 1, "\(cardSize)")
+
+            let border = try XCTUnwrap(contentView.hitTest(NSPoint(x: 4, y: size.height / 2)))
+            XCTAssertFalse(border is DragSourceNSView)
+            XCTAssertTrue(border.mouseDownCanMoveWindow)
+        }
     }
 
     func testShowInFinderRevealsOnlyReadableSavedCapturesAndDismissesCard() throws {
@@ -1693,6 +1748,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         autoClose: Bool,
         interval: Int = 5,
         position: QuickAccessPosition = .bottomRight,
+        cardSize: QuickAccessCardSize = .default,
         image: CGImage? = nil,
         reduceMotion: Bool = false
     ) throws -> (QuickAccessWindow, String) {
@@ -1703,6 +1759,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settings.quickAccessAutoClose = autoClose
         settings.quickAccessAutoCloseInterval = interval
         settings.quickAccessPosition = position
+        settings.quickAccessCardSize = cardSize
 
         let window = QuickAccessWindow(
             result: CaptureResult(

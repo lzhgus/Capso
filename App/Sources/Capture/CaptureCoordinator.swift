@@ -1595,9 +1595,28 @@ final class CaptureCoordinator {
                 self.dismissAllInOneSession(flush: false)
             }
         }
-        toolbar.onCancel = { [weak self] in
-            self?.dismissAllInOneSession()
+        toolbar.onUploadRendered = { [weak self, weak toolbar] image, rect in
+            guard let self, let toolbar, self.allInOneToolbarWindow === toolbar,
+                  !self.isAllInOneActionInFlight else { return false }
+            self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+            let result = self.renderedAllInOneResult(
+                image: image,
+                rect: rect,
+                screen: screen,
+                sourceApp: metadata.sourceApplication
+            )
+            return await self.uploadEditedImage(
+                image,
+                from: result,
+                editor: toolbar.toolbarWindow ?? toolbar.selectionOverlayWindow
+            )
         }
+        let dismiss = { [weak self, weak toolbar] in
+            guard let self, let toolbar, self.allInOneToolbarWindow === toolbar else { return }
+            self.dismissAllInOneSession()
+        }
+        toolbar.onUploadFinished = dismiss
+        toolbar.onCancel = dismiss
 
         allInOneToolbarWindow = toolbar
         toolbar.show(flush: flush)
@@ -3410,6 +3429,10 @@ final class CaptureCoordinator {
                 self?.annotationWindow = nil
             },
             beginOCR: ocrCoordinator?.beginImageOCR(anchorScreen:),
+            onUpload: { [weak self] rendered in
+                guard let self else { return false }
+                return await self.uploadEditedImage(rendered, from: result, editor: self.annotationWindow)
+            },
             onClose: { [weak self] in
                 self?.annotationWindow = nil
             }
@@ -3918,6 +3941,29 @@ final class CaptureCoordinator {
         }
     }
 
+    private func renderedAllInOneResult(
+        image: CGImage,
+        rect: CGRect,
+        screen: NSScreen,
+        sourceApp: SourceApplication?
+    ) -> CaptureResult {
+        let captureRect = CGRect(
+            x: rect.origin.x,
+            y: screen.frame.height - rect.origin.y - rect.height,
+            width: rect.width,
+            height: rect.height
+        )
+        return CaptureResult(
+            image: image,
+            mode: .area,
+            captureRect: captureRect,
+            appName: sourceApp?.name,
+            appBundleIdentifier: sourceApp?.bundleIdentifier,
+            displayID: screen.displayID,
+            pixelScale: screen.backingScaleFactor
+        )
+    }
+
     @discardableResult
     func copyRenderedImageAsync(
         _ image: CGImage,
@@ -3963,40 +4009,14 @@ final class CaptureCoordinator {
         result: CaptureResult,
         coord: ShareCoordinator
     ) async {
-        let image = result.image
-        let pixelScale = result.pixelScale
-        let output = settings.screenshotOutputOptions
-
-        // Encode + write off the main actor so large images don't block the UI.
-        logDiagnostic("Cloud Share encode starting size=\(image.width)x\(image.height)")
-        let tempURL: URL? = await Task.detached(priority: .userInitiated) { () -> URL? in
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent(UUID().uuidString)
-                .appendingPathExtension(output.format.fileFormat.rawValue)
-            guard let data = ImageEncoders.default.encode(
-                image, format: output.format, quality: output.quality, pixelScale: pixelScale
-            ) else { return nil }
-            do {
-                try data.write(to: url)
-                return url
-            } catch {
-                return nil
-            }
-        }.value
-
-        guard let tempURL else {
-            logDiagnostic("Cloud Share encode failed")
-            Self.postNotification(
-                title: String(localized: "Cloud share failed"),
-                body: String(localized: "Couldn't encode capture for upload.")
-            )
-            return
-        }
-        defer { try? FileManager.default.removeItem(at: tempURL) }
-
         do {
-            logDiagnostic("Cloud Share upload starting")
-            let url = try await coord.upload(file: tempURL, contentType: output.format.mimeType)
+            logDiagnostic("Cloud Share upload starting size=\(result.image.width)x\(result.image.height)")
+            let url = try await EditedImageUpload.upload(
+                result.image,
+                pixelScale: result.pixelScale,
+                output: settings.screenshotOutputOptions,
+                using: coord
+            )
             // ShareCoordinator already copied the URL to clipboard on success.
             logDiagnostic("Cloud Share upload succeeded host=\(url.host ?? "unknown")")
             Self.postNotification(
@@ -4018,9 +4038,41 @@ final class CaptureCoordinator {
         }
     }
 
+    func uploadEditedImage(_ image: CGImage, from result: CaptureResult, editor: NSWindow?) async -> Bool {
+        await EditedImageUpload.uploadFromEditor(
+            image,
+            pixelScale: result.pixelScale,
+            output: settings.screenshotOutputOptions,
+            using: shareCoordinator,
+            networkPolicy: networkPolicy,
+            editor: editor
+        ) != nil
+    }
+
     private func logDiagnostic(_ message: String) {
         guard settings.diagnosticLoggingEnabled else { return }
         DiagnosticLogger.append(message, category: "Capture")
+    }
+
+    static func humanizeShareError(_ err: ShareError) -> String {
+        switch err {
+        case .invalidCredentials:
+            return String(localized: "Cloud credentials are invalid.")
+        case .network(let underlying):
+            return String(localized: "Network error: \(underlying)")
+        case .quotaExceeded:
+            return String(localized: "Cloud quota exceeded.")
+        case .publicAccessUnreachable:
+            return String(localized: "Upload OK but public URL unreachable.")
+        case .invalidURLPrefix(let reason):
+            return String(localized: "Invalid URL prefix: \(reason)")
+        case .notConfigured:
+            return String(localized: "Cloud Share is not configured.")
+        case .offline:
+            return String(localized: "Cloud Share is disabled in Offline Mode.")
+        case .unknown(let detail):
+            return detail
+        }
     }
 
     /// Post a macOS user notification. Requests authorization on the first call.

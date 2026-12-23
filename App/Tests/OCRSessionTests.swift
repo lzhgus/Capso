@@ -3,6 +3,7 @@ import AppKit
 import CaptureKit
 import OCRKit
 import SharedKit
+import class SwiftUI.NSHostingView
 import Synchronization
 import XCTest
 @testable import Capso
@@ -414,6 +415,41 @@ final class OCRSessionTests: XCTestCase {
         XCTAssertTrue(context.copies.isEmpty)
     }
 
+    func testUploadCompletionDoesNotDismissTheToolbarDuringAnOCRRender() async throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        let capture = CaptureCoordinator(settings: context.settings)
+        capture.ocrCoordinator = context.coordinator
+        context.coordinator.recognize = { _, _ in [] }
+        defer { capture.dismissAllInOneForTesting() }
+        let toolbar = try XCTUnwrap(capture.showAllInOneToolbarForTesting(
+            selectionRect: CGRect(x: 50, y: 100, width: 400, height: 250),
+            screen: context.screen, frozenImage: context.image
+        ))
+        let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+        let actions = try XCTUnwrap(session.actions)
+        var upload: CheckedContinuation<Bool, Never>?
+        toolbar.onUploadRendered = { _, _ in
+            await withCheckedContinuation { upload = $0 }
+        }
+        defer { upload?.resume(returning: false) }
+        actions.onUpload()
+        try await waitUntil { upload != nil }
+
+        let gate = PausedAnnotation()
+        defer { gate.resume.signal() }
+        session.document.addObject(gate)
+        actions.onOCR()
+        try await waitUntil { gate.started.withLock { $0 } }
+        upload?.resume(returning: true)
+        upload = nil
+        try await waitUntil { !session.isUploading }
+        XCTAssertTrue(session.isExporting)
+        gate.resume.signal()
+        try await waitUntil { context.coordinator.window?.session.state == .empty }
+        XCTAssertTrue(context.copies.isEmpty)
+    }
+
     func testMovingTheSelectionDuringOCRKeepsTheSourceOnlyForTheToolbarSave() async throws {
         let context = try Context()
         defer { context.cleanUp() }
@@ -734,9 +770,18 @@ final class OCRSessionTests: XCTestCase {
             rect: CGRect(x: 2, y: 2, width: 44, height: 20),
             style: StrokeStyle(color: .red, filled: true)
         ))
+        let gate = PausedAnnotation()
+        defer { gate.resume.signal() }
+        editor.document.addObject(gate)
 
         try await requireKeyWindow(editor)
         try await press(String(localized: "Extract Text"), in: editor)
+        try await waitUntil { gate.started.withLock { $0 } }
+        // A previous upload can finish while the editor is still rendering for OCR.
+        let host = try XCTUnwrap(editor.contentView as? NSHostingView<AnnotationEditorView>)
+        host.rootView.onUploadFinished()
+        XCTAssertTrue(editor.isVisible)
+        gate.resume.signal()
         try await waitUntil { context.coordinator.window?.firstResponder is NSTextView }
 
         let window = try XCTUnwrap(context.coordinator.window)

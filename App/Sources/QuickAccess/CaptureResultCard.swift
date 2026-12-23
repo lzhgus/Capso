@@ -117,7 +117,8 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    private var revealed: Bool { isHovering || (appearsActive && isFocused) || voiceOver }
+    private var isCollapsed: Bool { page?.isCollapsed ?? false }
+    private var revealed: Bool { !isCollapsed && (isHovering || (appearsActive && isFocused) || voiceOver) }
     private let shape = RoundedRectangle(cornerRadius: CaptureResultMetrics.radius, style: .continuous)
     private let mediaShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
 
@@ -169,9 +170,15 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
             }
         }
         .padding(8)
+        .accessibilityHidden(isCollapsed)
         .frame(width: panelSize.width, height: panelSize.height)
         .background(.ultraThinMaterial, in: shape)
         .overlay(shape.stroke(Color.primary.opacity(revealed ? 0.14 : 0.08), lineWidth: 0.5))
+        .overlay(alignment: .top) {
+            if isCollapsed {
+                collapsedGrabber
+            }
+        }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: revealed)
         .onHover {
             isHovering = $0
@@ -193,6 +200,24 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
                 .accessibilityHidden(true)
             }
         }
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+    }
+
+    private var collapsedGrabber: some View {
+        Button {
+            page?.onExpand?()
+        } label: {
+            Capsule()
+                .fill(Color.primary.opacity(0.35))
+                .frame(width: 36, height: 4)
+                .frame(maxWidth: .infinity)
+                .frame(height: CaptureResultPanel.collapsedPeekHeight, alignment: .top)
+                .padding(.top, 2)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Click or swipe up to show")
+        .accessibilityLabel(Text("Show screenshot"))
     }
 
     private func pageControls(_ page: CapturePreviewPage) -> some View {

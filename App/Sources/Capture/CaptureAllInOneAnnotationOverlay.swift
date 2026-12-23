@@ -23,6 +23,7 @@ struct CaptureAllInOneToolbarActions {
     let onArea: () -> Void
     let onPresetSelected: (CapturePreset.Choice) -> Void
     let onPin: () -> Void
+    let onUpload: () -> Void
     let onSave: () -> Void
     let onCopy: () -> Void
     let onCancel: () -> Void
@@ -763,9 +764,9 @@ final class AllInOneCanvasGeometryState: ObservableObject {
 final class AllInOneAnnotationSession: ObservableObject {
     /// What a rendered image is for. Only images that leave Capso are beautified.
     enum RenderPurpose: CaseIterable {
-        case copy, save, pin, ocr
+        case copy, save, upload, pin, ocr
 
-        var allowsBeautify: Bool { self == .copy || self == .save }
+        var allowsBeautify: Bool { self == .copy || self == .save || self == .upload }
     }
 
     typealias HighlighterTextRecognizer = @Sendable (CGImage) async throws -> [CGRect]
@@ -841,6 +842,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     /// Magnification of new loupes.
     @Published private(set) var savedLoupeMagnification: CGFloat
     @Published var isEditingText = false
+    @Published var isUploading = false
     @Published var refreshTrigger = 0
     @Published var commitEditingTrigger = 0
     @Published var subbarPointsUp = true
@@ -1471,42 +1473,75 @@ final class AllInOneAnnotationSession: ObservableObject {
         return BeautifyRenderer.render(image: annotated, settings: style) ?? annotated
     }
 
+    private func makeRenderSnapshot(for purpose: RenderPurpose) -> AllInOneRenderSnapshot {
+        let beautify: BeautifySettings? = if purpose.allowsBeautify, beautifyEnabled {
+            {
+                var style = BeautifySettings.saved(settings: settings)
+                style.isEnabled = true
+                return style.resolvedForBackgroundRendering()
+            }()
+        } else {
+            nil
+        }
+        return AllInOneRenderSnapshot(
+            sourceImage: sourceImage,
+            objects: document.objects.map { $0.copyForRendering() },
+            beautifySettings: beautify
+        )
+    }
+
+    private nonisolated static func renderOutputImage(from snapshot: AllInOneRenderSnapshot) -> CGImage? {
+        guard let annotated = AnnotationRenderer.render(
+            sourceImage: snapshot.sourceImage,
+            objects: snapshot.objects
+        ) else {
+            return nil
+        }
+        guard let beautify = snapshot.beautifySettings else { return annotated }
+        return BeautifyRenderer.render(image: annotated, settings: beautify) ?? annotated
+    }
+
+    /// Commits any active text edit and renders off the main actor for upload.
+    /// Always completes so the caller can reliably clear `isUploading` even if
+    /// edits or selection changes occur during rendering.
+    func renderImageForUpload() async -> CGImage? {
+        commitEditingTrigger += 1
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                continuation.resume()
+            }
+        }
+        let snapshot = makeRenderSnapshot(for: .upload)
+        return await Task.detached(priority: .userInitiated) {
+            Self.renderOutputImage(from: snapshot)
+        }.value
+    }
+
+    /// Verifies off the main actor that the session's current rendered output
+    /// still matches `expected` pixel-for-pixel, and that no edit occurred
+    /// while the verification render was running.
+    func matchesRenderedOutput(_ expected: CGImage, for purpose: RenderPurpose) async -> Bool {
+        let snapshot = makeRenderSnapshot(for: purpose)
+        let revision = currentExportEditRevision()
+        let latest = await Task.detached(priority: .userInitiated) {
+            Self.renderOutputImage(from: snapshot)
+        }.value
+        return currentExportEditRevision() == revision
+            && latest?.hasSamePixels(as: expected) == true
+    }
+
     func renderImage(
         for purpose: RenderPurpose = .pin,
         afterCommit completion: @escaping (CGImage?) -> Void
     ) {
         exportController.export(
             beforeCommit: { self.commitEditingTrigger += 1 },
-            makeSnapshot: {
-                let beautify: BeautifySettings? = if purpose.allowsBeautify, self.beautifyEnabled {
-                    {
-                        var style = BeautifySettings.saved(settings: self.settings)
-                        style.isEnabled = true
-                        return style.resolvedForBackgroundRendering()
-                    }()
-                } else {
-                    nil
-                }
-                return AllInOneRenderSnapshot(
-                    sourceImage: self.sourceImage,
-                    objects: self.document.objects.map { $0.copyForRendering() },
-                    beautifySettings: beautify
-                )
-            },
+            makeSnapshot: { self.makeRenderSnapshot(for: purpose) },
             captureEditGuard: { [weak self] in
                 let snapshotRevision = self?.currentExportEditRevision()
                 return { self?.currentExportEditRevision() == snapshotRevision }
             },
-            render: { snapshot in
-                guard let annotated = AnnotationRenderer.render(
-                    sourceImage: snapshot.sourceImage,
-                    objects: snapshot.objects
-                ) else {
-                    return nil
-                }
-                guard let beautify = snapshot.beautifySettings else { return annotated }
-                return BeautifyRenderer.render(image: annotated, settings: beautify) ?? annotated
-            },
+            render: { snapshot in Self.renderOutputImage(from: snapshot) },
             completion: completion
         )
     }
@@ -2061,8 +2096,13 @@ private struct AllInOneUnifiedToolbarView: View {
                 barDivider
 
                 SelectionResultActions(
-                    hasCanvas: true, onPin: actions.onPin, onSave: actions.onSave,
-                    onCancel: actions.onCancel, onCopy: actions.onCopy
+                    hasCanvas: true,
+                    onPin: actions.onPin,
+                    onSave: actions.onSave,
+                    onCancel: actions.onCancel,
+                    onCopy: actions.onCopy,
+                    isUploading: session.isUploading,
+                    onUpload: actions.onUpload
                 )
             }
         }

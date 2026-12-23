@@ -1,5 +1,5 @@
 <p align="right">
-  <a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a> | <strong>한국어</strong>
+  <a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja.md">日本語</a> | <strong>한국어</strong>
 </p>
 
 # Capso
@@ -50,7 +50,7 @@ brew install --cask capso
 
 ## 왜 오픈소스인가요?
 
-쓸 만한 macOS 스크린샷 도구는 대부분 유료입니다. CleanShot X는 $29, Cap은 $58입니다. 둘 다 훌륭한 앱이지만, 이런 핵심 생산성 기능이 꼭 유료여야 할 이유는 없다고 생각했습니다.
+쓸 만한 macOS 스크린샷 도구는 대부분 유료입니다. CleanShot X는 $29, Cap (cap.so)은 $58입니다. 둘 다 훌륭한 앱이지만, 이런 핵심 생산성 기능이 꼭 유료여야 할 이유는 없다고 생각했습니다.
 
 Capso는 그에 대한 우리의 답입니다. **완전한 네이티브 경험과 풍부한 기능을 제공하는 무료 대안**이며, 공개적으로 개발됩니다. CaptureKit, AnnotationKit, OCRKit 같은 핵심 기능은 독립적인 SPM 패키지로 구성되어 있어 여러분의 앱에도 그대로 가져다 쓸 수 있습니다.
 
@@ -121,11 +121,10 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 - **멀티 화면비 & 배경** — `Auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16`, 6종 그라데이션, Liquid Glass, 부드러운 그림자, 싱글 패스 내보내기
 
 ### 클라우드 공유 (선택)
-- **자체 저장소 사용** — 자신의 Cloudflare R2 버킷에 Capso가 업로드합니다. 호스팅 서비스를 운영하지 않습니다
-- **클라우드 공유** — 설정을 마친 후 **더 보기 → 클라우드에 업로드**를 선택하거나 Quick Access의 클라우드 아이콘을 클릭합니다.
-- **설정 마법사** — 환경설정 → 클라우드 공유에서 약 5분 만에 R2 구성, "연결 테스트"와 "재설정" 포함
+- **자체 저장소 사용** — 자신의 Cloudflare R2, AWS S3, Tencent Cloud COS 또는 Alibaba Cloud OSS 버킷에 Capso가 업로드합니다. 호스팅 서비스를 운영하지 않습니다
+- **원클릭 업로드** — 설정을 마친 후 **더 보기 → 클라우드에 업로드**를 선택하거나 Quick Access의 클라우드 아이콘을 클릭하거나, 주석 편집기나 인라인 주석 바에서 **⌘U**로 주석이 달린 이미지를 업로드합니다
+- **설정 마법사** — 환경설정 → 클라우드 공유에서 약 5분 만에 구성, "연결 테스트"와 "재설정" 포함
 - **프로젝트 비용 제로** — 파일도 저장소도 청구서도 모두 사용자 소유 (R2는 10 GB 무료 + 송신 수수료 0원)
-- 향후 지원 예정: Backblaze B2, AWS S3, 일반 S3 호환 스토리지
 
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="올인원 캡처 HUD" width="720"><br>
@@ -174,7 +173,7 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 
 ## 비교
 
-| | CleanShot X | Shottr | Cap | **Capso** |
+| | CleanShot X | Shottr | [Cap (cap.so)](https://cap.so) | **Capso** |
 |---|---|---|---|---|
 | 스크린샷 & 스크롤 | Full | Full | Basic | **Full** |
 | 올인원 HUD & 13×13 돋보기 | Yes | 돋보기만 | No | **Yes** |
@@ -187,6 +186,8 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 | 네이티브 Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6 + Metal)** |
 | 오픈소스 | No | No | Partial | **Yes (MIT)** |
 | 가격 | $29 | $8 | $58 | **Free** |
+
+Capso는 독립적인 프로젝트이며 [Cap (cap.so)](https://cap.so)와 아무런 관련이 없습니다.
 
 ---
 
@@ -267,7 +268,7 @@ swift test --package-path Packages/AnnotationKit
 - 자, 이미지 오버레이 등 추가 주석 도구
 - 텍스트 주석에서 이모지와 사용자 지정 폰트 지원
 - Raycast / Shortcuts 연동
-- 추가 S3 호환 클라우드 공유 제공자 (Backblaze B2, AWS S3)
+- 추가 S3 호환 클라우드 공유 제공자 (예: Backblaze B2)
 
 [오픈 이슈](https://github.com/lzhgus/Capso/issues) 에서 현재 우선순위를, [GitHub Releases](https://github.com/lzhgus/Capso/releases) 에서 버전 히스토리를 확인할 수 있습니다. 기여를 환영합니다.
 

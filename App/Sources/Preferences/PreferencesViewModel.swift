@@ -376,6 +376,17 @@ final class PreferencesViewModel {
         get { read(\.quickAccessFollowsPointer, from: \.quickAccessFollowsPointer) }
         set { write(\.quickAccessFollowsPointer, to: \.quickAccessFollowsPointer, value: newValue) }
     }
+    var quickAccessSwipeGestures: Bool {
+        get {
+            access(keyPath: \.quickAccessSwipeGestures)
+            return settings.quickAccessSwipeGestures
+        }
+        set {
+            withMutation(keyPath: \.quickAccessSwipeGestures) {
+                settings.quickAccessSwipeGestures = newValue
+            }
+        }
+    }
     var quickAccessCloseAfterDrag: Bool {
         get { read(\.quickAccessCloseAfterDrag, from: \.quickAccessCloseAfterDrag) }
         set { write(\.quickAccessCloseAfterDrag, to: \.quickAccessCloseAfterDrag, value: newValue) }

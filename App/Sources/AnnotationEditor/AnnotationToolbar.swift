@@ -32,6 +32,8 @@ struct AnnotationToolbar: View {
     let onCopy: () -> Void
     let onPin: () -> Void
     var onOCR: (() -> Void)?
+    let isUploading: Bool
+    let onUpload: () -> Void
     let dragThumbnail: NSImage
     var dragController: AnnotationDragController? = nil
     var onPrepareDrag: () -> Void = {}
@@ -246,6 +248,17 @@ struct AnnotationToolbar: View {
 
             AnnotationToolbarIconButton(systemName: "pin", help: "Pin", action: onPin)
                 .keyboardShortcut("p", modifiers: .command)
+
+            if isUploading {
+                AnnotationToolbarUploadProgress()
+            } else {
+                AnnotationToolbarIconButton(
+                    systemName: "icloud.and.arrow.up",
+                    help: "Upload to Cloud",
+                    action: onUpload
+                )
+                .keyboardShortcut("u", modifiers: .command)
+            }
 
             AnnotationToolbarIconButton(
                 systemName: "square.and.arrow.down",
