@@ -377,6 +377,25 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(titles(), groups + [close])
     }
 
+    func testContextClickAnywhereOnTheCardOpensTheMenu() throws {
+        let (window, suite) = try makeWindow(autoClose: false)
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        var opened: [NSMenu] = []
+        window.popUpContextMenu = { menu, _, _ in opened.append(menu) }
+        let size = window.frame.size
+        for location in [NSPoint(x: 4, y: size.height / 2), NSPoint(x: size.width - 60, y: size.height - 80)] {
+            for (type, flags) in [(NSEvent.EventType.rightMouseDown, NSEvent.ModifierFlags()), (.leftMouseDown, .control), (.leftMouseDown, [])] {
+                window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: location, modifierFlags: flags,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                )))
+            }
+        }
+        XCTAssertEqual(opened.count, 4)
+        XCTAssertTrue(opened.allSatisfy { $0 === window.contentView?.menu })
+    }
+
     func testContextMenuHoldsAutoCloseAndRefreshesPointerOnClose() throws {
         let (window, suite) = try makeWindow(autoClose: true, interval: 1)
         defer {

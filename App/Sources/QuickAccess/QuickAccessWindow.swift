@@ -36,6 +36,9 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     private var isPointerInside = false
     /// Screen location after a menu or save panel releases the pointer.
     var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
+    var popUpContextMenu: (NSMenu, NSEvent, NSView) -> Void = {
+        NSMenu.popUpContextMenu($0, with: $1, for: $2)
+    }
     private var alphaValueBeforeDrag: CGFloat?
     private var transitionWindow: QuickAccessTransitionWindow?
     private var isAnimatingEntrance = false
@@ -164,6 +167,17 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         rebuildContextMenu()
         self.contentView?.wantsLayer = true
         self.contentView?.layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        // SwiftUI does not show the hosting view's menu, so open it here.
+        let isContextClick = event.type == .rightMouseDown
+            || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+        if isContextClick, let contentView, let menu = contentView.menu {
+            popUpContextMenu(menu, event, contentView)
+            return
+        }
+        super.sendEvent(event)
     }
 
     private func rebuildContextMenu() {
