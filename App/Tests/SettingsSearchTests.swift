@@ -1,0 +1,258 @@
+import AppKit
+import KeyboardShortcuts
+import SwiftUI
+import XCTest
+@testable import Capso
+
+final class SettingsSearchTests: XCTestCase {
+    private func labels(_ query: String) -> [String] {
+        SettingsSearch.matches(query, includeUpdates: true, localize: { $0 }).map(\.label)
+    }
+
+    func testScrollingCaptureInChineseAndEnglish() throws {
+        let path = try XCTUnwrap(Bundle.main.path(forResource: "zh-Hans", ofType: "lproj"))
+        let chinese = try XCTUnwrap(Bundle(path: path))
+        for query in ["滚动", "  ScRoLL  ", "滚动  shortcuts", "快捷键\tSCROLL"] {
+            let results = SettingsSearch.matches(query, includeUpdates: true) {
+                chinese.localizedString(forKey: $0, value: nil, table: nil)
+            }
+            XCTAssertEqual(results.first?.tab, .shortcuts, query)
+            XCTAssertEqual(results.first?.label, "Scrolling Capture", query)
+        }
+    }
+
+    func testScrollingCaptureAliasesInEnglish() {
+        for query in ["滚动", "滚动截图", "长截图", "长图", "長截圖", "長圖", "gundong", "scroll", "long screenshot", "full page"] {
+            XCTAssertEqual(labels(query).first, "Scrolling Capture", query)
+        }
+    }
+
+    func testTermsCanSpanFieldsAndIgnoreDiacritics() {
+        XCTAssertEqual(labels("  sCrÓll\nCUSTOMIZABLE "), ["Scrolling Capture"])
+        XCTAssertEqual(labels("startup general log in"), ["Launch at Login"])
+        XCTAssertEqual(labels("timestamp font size"), ["Add Timestamp"])
+        XCTAssertEqual(labels("jpeg quality export"), ["Screenshot Format"])
+        XCTAssertEqual(labels("translation api key"), ["Provider"])
+        XCTAssertEqual(labels("upload bucket"), ["Cloud Share"])
+        XCTAssertTrue(labels("scroll microphone").isEmpty)
+    }
+
+    func testLabelPrefixThenSubstringThenOtherFieldsInIndexOrder() throws {
+        XCTAssertEqual(labels("capture   area").first, "Capture Area")
+        let matches = labels("capture")
+        XCTAssertEqual(Array(matches.prefix(3)), ["Capture Window Shadow", "Capture Presets", "Capture Area"])
+        let substring = try XCTUnwrap(matches.firstIndex(of: "Scrolling Capture"))
+        let other = try XCTUnwrap(matches.firstIndex(of: "Show Preview"))
+        XCTAssertLessThan(substring, other)
+        XCTAssertLessThan(try XCTUnwrap(matches.firstIndex(of: "Capture Previous Area")), substring)
+    }
+
+    func testEmptyAndUnmatchedQueries() {
+        for query in ["", " \t\n ", "xyznonexistent"] {
+            XCTAssertTrue(labels(query).isEmpty)
+        }
+    }
+
+    @MainActor
+    func testCommandKFocusAndRecorderPriority() throws {
+        // The test host may be inactive. Exercise both key states without activating it.
+        final class TestWindow: NSWindow {
+            var simulatedKey = false
+            override var isKeyWindow: Bool { simulatedKey }
+        }
+        let window = TestWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 100),
+                                styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        var focused = false
+        let host = NSHostingView(rootView: SettingsSearchField(
+            query: "scroll", isFocused: Binding(get: { focused }, set: { focused = $0 }),
+            search: { _ in }, move: { _ in }, submit: {}
+        ))
+        host.frame = NSRect(x: 0, y: 65, width: 280, height: 24)
+        let other = NSTextField(frame: NSRect(x: 0, y: 35, width: 280, height: 24))
+        let recorder = KeyboardShortcuts.RecorderCocoa(shortcut: nil)
+        recorder.conflictPolicy = .allowAll
+        window.contentView?.addSubview(host)
+        window.contentView?.addSubview(other)
+        window.contentView?.addSubview(recorder)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        func key(_ flags: NSEvent.ModifierFlags, ignoringModifiers: String = "k") throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: flags.contains(.capsLock) ? "K" : "k",
+                charactersIgnoringModifiers: ignoringModifiers, isARepeat: false, keyCode: 40
+            ))
+        }
+
+        XCTAssertFalse(host.performKeyEquivalent(with: try key(.command)))
+        window.simulatedKey = true
+        XCTAssertTrue(window.makeFirstResponder(other))
+        XCTAssertFalse(window.performKeyEquivalent(with: try key([])))
+        XCTAssertFalse(window.performKeyEquivalent(with: try key([.shift, .command])))
+        XCTAssertFalse(focused)
+        for event in try [key(.command, ignoringModifiers: "л"), key([.command, .capsLock]), key(.command)] {
+            XCTAssertTrue(window.makeFirstResponder(other))
+            XCTAssertFalse(focused)
+            XCTAssertTrue(window.performKeyEquivalent(with: event))
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+            XCTAssertTrue(focused)
+            XCTAssertEqual(editor.string, "scroll")
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 6))
+        }
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.setSelectedRange(NSRange(location: 2, length: 0))
+        XCTAssertTrue(window.performKeyEquivalent(with: try key(.command)))
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 6))
+
+        XCTAssertTrue(window.makeFirstResponder(recorder))
+        XCTAssertFalse(focused)
+        NSApp.sendEvent(try key(.command))
+        XCTAssertEqual(recorder.shortcut, KeyboardShortcuts.Shortcut(.k, modifiers: .command))
+        XCTAssertFalse(focused)
+    }
+
+    @MainActor
+    func testEmptyReturnKeepsFocusUntilEditingActuallyEnds() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 180, height: 30),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var focused = false
+        let host = NSHostingView(rootView: SettingsSearchField(
+            query: "", isFocused: Binding(get: { focused }, set: { focused = $0 }),
+            search: { _ in }, move: { _ in }, submit: { XCTFail("Empty query submitted") }
+        ))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func searchField(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField { return field }
+            return view.subviews.compactMap { searchField(in: $0) }.first
+        }
+        let field = try XCTUnwrap(searchField(in: host))
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        XCTAssertTrue(focused)
+        editor.insertNewline(nil)
+        XCTAssertNotNil(field.currentEditor())
+        XCTAssertTrue(focused)
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        XCTAssertNil(field.currentEditor())
+        XCTAssertFalse(focused)
+    }
+
+    @MainActor
+    func testMarkedTextKeepsNavigationCommandsInInputMethod() {
+        var actions: [String] = []
+        let field = SettingsSearchField(
+            query: "gun", isFocused: .constant(false), search: { actions.append($0) },
+            move: { actions.append(String($0)) }, submit: { actions.append("submit") }
+        )
+        let coordinator = field.makeCoordinator()
+        let control = NSTextField()
+        let editor = NSTextView()
+        let commands = [
+            #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)),
+            #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.cancelOperation(_:)),
+        ]
+        editor.setMarkedText("gun", selectedRange: NSRange(location: 3, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(editor.hasMarkedText())
+        for command in commands {
+            XCTAssertFalse(coordinator.control(control, textView: editor, doCommandBy: command))
+        }
+        XCTAssertTrue(actions.isEmpty)
+        editor.unmarkText()
+        for command in commands {
+            XCTAssertTrue(coordinator.control(control, textView: editor, doCommandBy: command))
+        }
+        XCTAssertEqual(actions, ["-1", "1", "submit", ""])
+    }
+
+    func testUpdatesRequireManager() {
+        XCTAssertEqual(labels("check frequency"), ["Check Frequency"])
+        XCTAssertTrue(SettingsSearch.matches("check frequency", includeUpdates: false).isEmpty)
+        XCTAssertFalse(SettingsSearch.matches("updates", includeUpdates: false).contains { $0.group == "Updates" })
+    }
+
+    func testUniqueDestinations() {
+        let keys = SettingsSearch.index.map { [$0.tab.rawValue, $0.group, $0.label] }
+        XCTAssertEqual(keys.count, Set(keys).count)
+        XCTAssertEqual(SettingsSearch.index.filter { $0.group == "Customizable Shortcuts" }.count, 21)
+    }
+
+    func testLocalizedDestinationsAreUnique() throws {
+        for language in Bundle.main.localizations {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
+            let bundle = try XCTUnwrap(Bundle(path: path))
+            var seen = Set<[String]>()
+            for entry in SettingsSearch.index {
+                let group = bundle.localizedString(forKey: entry.group, value: nil, table: nil)
+                let label = bundle.localizedString(forKey: entry.label, value: nil, table: nil)
+                let key = [entry.tab.rawValue, group, label]
+                XCTAssertTrue(seen.insert(key).inserted, "\(language): \(key)")
+            }
+        }
+    }
+
+    func testIndexMatchesPreferencesSources() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Preferences")
+        let tabs: [String: PreferencesTab] = [
+            "GeneralSettingsView": .general, "UpdatesSettingsSection": .general, "MoreAppsSection": .general,
+            "PermissionSettingsView": .permissions, "ScreenshotSettingsView": .screenshots,
+            "RecordingSettingsView": .recording, "QuickAccessSettingsView": .quickAccess,
+            "CloudShareSettingsView": .cloudShare, "ExportSettingsView": .export,
+            "OCRSettingsView": .ocr, "ShortcutSettingsView": .shortcuts,
+        ]
+        // Conditional rows and the fixed Contextual Shortcuts group use their parent's destination.
+        let excluded: [PreferencesTab: Set<String>] = [
+            .screenshots: ["Clipboard Format", "Position", "Format", "Color", "Font Size"],
+            .export: ["Screenshot Quality"],
+            .ocr: ["API Key", "Endpoint", "Model", "Connection"],
+            .cloudShare: [
+                "Provider", "Public URL Prefix", "Bucket", "Region / Endpoint", "Path Prefix",
+                "Automatically Upload New Captures", "Copy Link When Upload Starts",
+                "Change Provider", "Test Connection", "Reset Configuration",
+            ],
+            .shortcuts: ["Center 1:1 from click"],
+        ]
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+        var found = Set<SettingsSearch.Entry>()
+        let pattern = #/SettingGroup\(\s*title:\s*"([^"]+)"|(?:SettingRow\(\s*label:\s*|shortcutRow\(\s*|permissionRow\(\s*kind:[^,]+,\s*title:\s*)"([^"]+)"/#
+        for case let url as URL in files where url.pathExtension == "swift" {
+            let source = try String(contentsOf: url, encoding: .utf8)
+                .replacing(#/(?s)/\*.*?\*//#, with: "")
+                .replacing(#/(?m)(?:^|\h)//.*$/#, with: "")
+            let tab = tabs[url.deletingPathExtension().lastPathComponent]
+            let entries = SettingsSearch.index.filter { $0.tab == tab }
+            var group = ""
+            for match in source.matches(of: pattern) {
+                if let title = match.output.1 {
+                    group = String(title)
+                    continue
+                }
+                let label = String(try XCTUnwrap(match.output.2))
+                let page = try XCTUnwrap(tab, "Map \(url.lastPathComponent) to a tab")
+                if excluded[page, default: []].contains(label) {
+                    XCTAssertTrue(entries.contains { $0.keywords.contains(label) }, "Missing keyword: \(label)")
+                    continue
+                }
+                let entry = entries.first { !$0.targetsGroup && $0.group == group && $0.label == label }
+                found.insert(try XCTUnwrap(entry, "Missing from index: \(page) / \(group) / \(label)"))
+            }
+            for entry in entries where entry.targetsGroup {
+                let prefix = entry.tab == .cloudShare ? "Text(" : "SettingGroup(title: "
+                if source.contains("\(prefix)\"\(entry.group)\")"),
+                   entry.label == entry.group || source.contains("Text(\"\(entry.label)\")") {
+                    found.insert(entry)
+                }
+            }
+        }
+        for entry in SettingsSearch.index {
+            XCTAssertTrue(found.contains(entry), "Stale destination: \(entry)")
+        }
+    }
+}
