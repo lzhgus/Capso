@@ -1512,7 +1512,10 @@ final class CaptureCoordinator {
         }
         toolbar.onOCR = { [weak self, weak toolbar] rect in
             guard let self, let toolbar, self.allInOneToolbarWindow === toolbar,
-                  !self.isAllInOneActionInFlight, let ocr = self.ocrCoordinator else { return }
+                  !self.isAllInOneActionInFlight, toolbar.annotationOverlay?.session?.isExporting != true,
+                  let ocr = self.ocrCoordinator else { return }
+            let source = self.pendingSourceApplication
+            self.pendingSourceApplication = nil
             guard let overlay = toolbar.annotationOverlay else {
                 self.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .ocr)
                 return
@@ -1520,7 +1523,11 @@ final class CaptureCoordinator {
             let receive = ocr.beginImageOCR(anchorScreen: screen)
             overlay.renderImage(for: .ocr) { [weak self, weak toolbar] image in
                 guard let self, let toolbar, self.allInOneToolbarWindow === toolbar else { return }
-                guard let image else { NSSound.beep(); return }
+                guard let image else {
+                    self.pendingSourceApplication = source
+                    NSSound.beep()
+                    return
+                }
                 self.withAtomicWindowSwap {
                     receive(image)
                     self.dismissAllInOneSession(flush: false)
@@ -1619,8 +1626,10 @@ final class CaptureCoordinator {
     func showAllInOneToolbarForTesting(
         selectionRect: CGRect,
         screen: NSScreen,
-        frozenImage: CGImage?
+        frozenImage: CGImage?,
+        sourceApplication: SourceApplication? = nil
     ) -> CaptureAllInOneToolbarWindow? {
+        if let sourceApplication { pendingSourceApplication = sourceApplication }
         showAllInOneToolbar(selectionRect: selectionRect, screen: screen, frozenImage: frozenImage)
         return allInOneToolbarWindow
     }

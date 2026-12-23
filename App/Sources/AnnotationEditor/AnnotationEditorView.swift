@@ -560,7 +560,10 @@ struct AnnotationEditorView: View {
         redactionMode: Binding<RedactionMode>
     ) -> some View {
         let extract: (() -> Void)? = beginOCR.map { begin in
-            { performExportAction(begin(exportController.hostWindow?.screen)) }
+            {
+                guard !exportController.isInteractionLocked, !exportController.isClosed else { return }
+                performExportAction(begin(exportController.hostWindow?.screen))
+            }
         }
         return AnnotationToolbar(
             currentTool: currentTool,

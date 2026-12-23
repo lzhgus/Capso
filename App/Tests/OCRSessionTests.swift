@@ -315,7 +315,7 @@ final class OCRSessionTests: XCTestCase {
         XCTAssertTrue(context.copies.isEmpty)
     }
 
-    func testLiveToolbarCaptureFailureDoesNotChangeTheNextScreenshotAction() async throws {
+    func testLiveToolbarCaptureFailureDoesNotChangeTheNextScreenshotMetadata() async throws {
         let context = try Context()
         defer { context.cleanUp() }
         let coordinator = context.coordinator
@@ -323,8 +323,9 @@ final class OCRSessionTests: XCTestCase {
         capture.ocrCoordinator = coordinator
         defer { capture.dismissAllInOneForTesting() }
         let selection = CGRect(x: 50, y: 100, width: 400, height: 250)
+        let source = CaptureCoordinator.SourceApplication(name: "Live OCR", bundleIdentifier: "test.ocr.live")
         let toolbar = try XCTUnwrap(capture.showAllInOneToolbarForTesting(
-            selectionRect: selection, screen: context.screen, frozenImage: nil
+            selectionRect: selection, screen: context.screen, frozenImage: nil, sourceApplication: source
         ))
         let screen = context.screen
         context.settings.screenshotShowsCursor = true
@@ -335,11 +336,15 @@ final class OCRSessionTests: XCTestCase {
             throw CocoaError(.fileReadNoPermission)
         }
         toolbar.onOCR?(selection)
-        XCTAssertEqual(capture.takeCaptureMetadataSnapshot().action, .default)
+        let concurrent = capture.takeCaptureMetadataSnapshot()
+        XCTAssertEqual(concurrent.action, .default)
+        XCTAssertNotEqual(concurrent.sourceApplication, source)
         try await waitUntil { coordinator.toastWindow?.isVisible == true }
         XCTAssertEqual(coordinator.toastWindow?.screen, screen)
         XCTAssertNil(coordinator.window)
-        XCTAssertEqual(capture.takeCaptureMetadataSnapshot().action, .default)
+        let next = capture.takeCaptureMetadataSnapshot()
+        XCTAssertEqual(next.action, .default)
+        XCTAssertNotEqual(next.sourceApplication, source)
         XCTAssertTrue(context.copies.isEmpty)
     }
 
@@ -351,8 +356,9 @@ final class OCRSessionTests: XCTestCase {
         capture.ocrCoordinator = coordinator
         defer { capture.dismissAllInOneForTesting() }
         let selection = CGRect(x: 50, y: 100, width: 400, height: 250)
+        let source = CaptureCoordinator.SourceApplication(name: "Annotated OCR", bundleIdentifier: "test.ocr.render")
         let toolbar = try XCTUnwrap(capture.showAllInOneToolbarForTesting(
-            selectionRect: selection, screen: context.screen, frozenImage: context.image
+            selectionRect: selection, screen: context.screen, frozenImage: context.image, sourceApplication: source
         ))
         let canvas = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
         var recognitions = 0
@@ -362,13 +368,46 @@ final class OCRSessionTests: XCTestCase {
             return [TextRegion(text: "Newer", boundingBox: .zero, confidence: 1)]
         }
         toolbar.onOCR?(selection)
+        let concurrent = capture.takeCaptureMetadataSnapshot()
+        XCTAssertEqual(concurrent.action, .default)
+        XCTAssertNotEqual(concurrent.sourceApplication, source)
         coordinator.startOCR(image: context.image)
         let current = try XCTUnwrap(coordinator.window)
         let editor = try await focusedEditor(in: current)
         try await waitUntil { !canvas.isVisible }
+        let next = capture.takeCaptureMetadataSnapshot()
+        XCTAssertEqual(next.action, .default)
+        XCTAssertNotEqual(next.sourceApplication, source)
         XCTAssertTrue(coordinator.window === current)
         XCTAssertEqual(editor.string, "Newer")
         XCTAssertEqual(recognitions, 1)
+        XCTAssertTrue(context.copies.isEmpty)
+    }
+
+    func testRepeatedOCRDuringAnnotationExportKeepsTheOriginalRequest() async throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        let capture = CaptureCoordinator(settings: context.settings)
+        capture.ocrCoordinator = context.coordinator
+        defer { capture.dismissAllInOneForTesting() }
+        let selection = CGRect(x: 50, y: 100, width: 400, height: 250)
+        let source = CaptureCoordinator.SourceApplication(name: "First export", bundleIdentifier: "test.ocr.export")
+        let toolbar = try XCTUnwrap(capture.showAllInOneToolbarForTesting(
+            selectionRect: selection, screen: context.screen, frozenImage: context.image, sourceApplication: source
+        ))
+        let canvas = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
+        var recognitions = 0
+        context.coordinator.recognize = { _, _ in
+            recognitions += 1
+            return []
+        }
+
+        toolbar.onOCR?(selection)
+        toolbar.onOCR?(selection)
+        try await waitUntil { !canvas.isVisible }
+        try await waitUntil { context.coordinator.window?.session.state == .empty }
+        XCTAssertEqual(recognitions, 1)
+        XCTAssertNotEqual(capture.takeCaptureMetadataSnapshot().sourceApplication, source)
         XCTAssertTrue(context.copies.isEmpty)
     }
 
@@ -604,10 +643,10 @@ final class OCRSessionTests: XCTestCase {
         menu.performActionForItem(at: menu.index(of: item))
 
         let window = try XCTUnwrap(context.coordinator.window)
-        try await waitUntil { window.firstResponder is NSTextView }
+        let editor = try await focusedEditor(in: window)
         XCTAssertEqual(window.screen, pin.screen)
         XCTAssertTrue(pin.isVisible)
-        XCTAssertEqual((window.firstResponder as? NSTextView)?.string, "From pin")
+        XCTAssertEqual(editor.string, "From pin")
         XCTAssertTrue(context.copies.isEmpty)
     }
 
