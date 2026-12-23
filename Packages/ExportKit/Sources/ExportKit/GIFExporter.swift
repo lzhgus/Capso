@@ -1,14 +1,11 @@
 // Packages/ExportKit/Sources/ExportKit/GIFExporter.swift
-import Accelerate
 import AVFoundation
 import CoreGraphics
 import CoreMedia
 import CoreVideo
 import EditorKit
 import Foundation
-import ImageIO
 import SharedKit
-import UniformTypeIdentifiers
 
 /// Immutable, single-source-of-truth plan for animated GIF export shared across plain,
 /// composited, and async HTML GIF pipelines.
@@ -250,82 +247,6 @@ public struct GIFExportPlan: Sendable, Equatable {
             wasConstrainedByBudget: wasConstrainedByBudget,
             frameDuration: frameDuration
         )
-    }
-}
-
-/// Shared GIF frame timing, cumulative centisecond delay accounting, and `CGImageDestination`
-/// commit state used by both standard (`GIFExporter`) and async HTML (`CompositorExporter`) paths.
-struct GIFFrameWriter {
-    private var destination: CGImageDestination?
-    private let plan: GIFExportPlan
-    private let totalSeconds: Double
-    private var pendingImage: CGImage?
-    private(set) var writtenCentiseconds: Int = 0
-    private(set) var emittedCount: Int = 0
-
-    init(url: URL, plan: GIFExportPlan, totalSeconds: Double) throws {
-        self.destination = try GIFExporter.createGIFDestination(
-            url: url,
-            estimatedFrameCount: plan.maxFrameCount
-        )
-        self.plan = plan
-        self.totalSeconds = totalSeconds
-    }
-
-    var isAtFrameLimit: Bool {
-        emittedCount + (pendingImage != nil ? 1 : 0) >= plan.maxFrameCount
-    }
-
-    @discardableResult
-    mutating func append(_ image: CGImage, at pts: Double) -> Bool {
-        if let prev = pendingImage {
-            flushFrame(prev, until: pts)
-        }
-        if emittedCount < plan.maxFrameCount {
-            pendingImage = image
-            return true
-        } else {
-            pendingImage = nil
-            return false
-        }
-    }
-
-    mutating func finalize(
-        cancellationFlag: ExportCancellationFlag? = nil,
-        beforeFinalize: (() -> Void)? = nil
-    ) throws {
-        defer {
-            pendingImage = nil
-            destination = nil
-        }
-        if let last = pendingImage {
-            flushFrame(last, until: totalSeconds)
-            pendingImage = nil
-        }
-        guard emittedCount > 0 else {
-            throw ExportError.frameExtractionFailed
-        }
-        if cancellationFlag?.isCancelled == true || Task.isCancelled {
-            throw ExportError.cancelled
-        }
-        beforeFinalize?()
-        guard let activeDest = destination, CGImageDestinationFinalize(activeDest) else {
-            throw ExportError.gifCreationFailed
-        }
-    }
-
-    mutating func discard() {
-        pendingImage = nil
-        destination = nil
-    }
-
-    private mutating func flushFrame(_ image: CGImage, until endSeconds: Double) {
-        guard let activeDest = destination, emittedCount < plan.maxFrameCount else { return }
-        let targetCentiseconds = Int((endSeconds * 100.0).rounded())
-        let delayCentiseconds = max(2, targetCentiseconds - writtenCentiseconds)
-        GIFExporter.addGifFrame(dest: activeDest, image: image, delay: Double(delayCentiseconds) / 100.0)
-        writtenCentiseconds += delayCentiseconds
-        emittedCount += 1
     }
 }
 
@@ -720,9 +641,10 @@ public enum GIFExporter {
                         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return true }
                         guard let accepted = gifWriter.appendPixelBuffer(pixelBuffer, at: pts) else { return true }
 
-                        if accepted {
-                            nextSampleTime = plan.nextSampleTime(after: pts, emittedCount: gifWriter.emittedCount)
+                        if !accepted {
+                            return false
                         }
+                        nextSampleTime = plan.nextSampleTime(after: pts, emittedCount: gifWriter.emittedCount)
 
                         tracker.reportPTS(
                             pts,
@@ -818,161 +740,5 @@ public enum GIFExporter {
         }
         composition.instructions = [instruction]
         return composition
-    }
-
-    // MARK: - Shared Internal Helpers (also used by async HTML GIF pipeline)
-
-    static func createGIFDestination(url: URL, estimatedFrameCount: Int) throws -> CGImageDestination {
-        let fileProperties: [String: Any] = [
-            kCGImagePropertyGIFDictionary as String: [
-                kCGImagePropertyGIFLoopCount as String: 0,
-            ]
-        ]
-        guard let dest = CGImageDestinationCreateWithURL(
-            url as CFURL,
-            UTType.gif.identifier as CFString,
-            max(1, estimatedFrameCount),
-            nil
-        ) else {
-            throw ExportError.gifCreationFailed
-        }
-        CGImageDestinationSetProperties(dest, fileProperties as CFDictionary)
-        return dest
-    }
-
-    static func addGifFrame(dest: CGImageDestination, image: CGImage, delay: Double) {
-        let frameProperties: [String: Any] = [
-            kCGImagePropertyGIFDictionary as String: [
-                kCGImagePropertyGIFDelayTime as String: delay,
-                kCGImagePropertyGIFUnclampedDelayTime as String: delay,
-            ]
-        ]
-        CGImageDestinationAddImage(dest, image, frameProperties as CFDictionary)
-    }
-
-    /// Convert a `CVPixelBuffer` (BGRA) into a fully self-contained `CGImage` bounded by `targetSize`
-    /// with its own malloc'd RGBA8 sRGB pixel buffer (never retaining the source `CVPixelBuffer`).
-    static func makeStandaloneCGImage(
-        from pixelBuffer: CVPixelBuffer,
-        targetSize: CGSize,
-        colorSpace: CGColorSpace
-    ) -> CGImage? {
-        let srcWidth = CVPixelBufferGetWidth(pixelBuffer)
-        let srcHeight = CVPixelBufferGetHeight(pixelBuffer)
-        guard srcWidth > 0, srcHeight > 0 else { return nil }
-
-        let maxW = targetSize.width > 0 ? targetSize.width : CGFloat(srcWidth)
-        let maxH = targetSize.height > 0 ? targetSize.height : CGFloat(srcHeight)
-        let scaleW = CGFloat(srcWidth) > maxW ? maxW / CGFloat(srcWidth) : 1.0
-        let scaleH = CGFloat(srcHeight) > maxH ? maxH / CGFloat(srcHeight) : 1.0
-        let scaleFactor = min(1.0, min(scaleW, scaleH))
-
-        let dstWidth = max(1, Int((CGFloat(srcWidth) * scaleFactor).rounded()))
-        let dstHeight = max(1, Int((CGFloat(srcHeight) * scaleFactor).rounded()))
-        return makeStandaloneCGImage(
-            from: pixelBuffer,
-            dstWidth: dstWidth,
-            dstHeight: dstHeight,
-            colorSpace: colorSpace
-        )
-    }
-
-    private static func makeStandaloneCGImage(
-        from pixelBuffer: CVPixelBuffer,
-        dstWidth: Int,
-        dstHeight: Int,
-        colorSpace: CGColorSpace
-    ) -> CGImage? {
-        let srcWidth = CVPixelBufferGetWidth(pixelBuffer)
-        let srcHeight = CVPixelBufferGetHeight(pixelBuffer)
-        guard srcWidth > 0, srcHeight > 0 else { return nil }
-
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-
-        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
-        let srcBytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-
-        let (dstBytesPerRow, rowOverflow) = dstWidth.multipliedReportingOverflow(by: 4)
-        guard !rowOverflow else { return nil }
-        let (dstByteCount, byteOverflow) = dstBytesPerRow.multipliedReportingOverflow(by: dstHeight)
-        guard !byteOverflow, dstByteCount > 0 else { return nil }
-        guard let dstBuffer = malloc(dstByteCount) else { return nil }
-
-        var srcVImage = vImage_Buffer(
-            data: baseAddress,
-            height: vImagePixelCount(srcHeight),
-            width: vImagePixelCount(srcWidth),
-            rowBytes: srcBytesPerRow
-        )
-        var dstVImage = vImage_Buffer(
-            data: dstBuffer,
-            height: vImagePixelCount(dstHeight),
-            width: vImagePixelCount(dstWidth),
-            rowBytes: dstBytesPerRow
-        )
-
-        // Convert little-endian BGRA [B, G, R, A] -> big-endian RGBA [R, G, B, A].
-        var permuteMap: [UInt8] = [2, 1, 0, 3]
-        let vError: vImage_Error
-        if dstWidth == srcWidth && dstHeight == srcHeight {
-            vError = vImagePermuteChannels_ARGB8888(
-                &srcVImage,
-                &dstVImage,
-                &permuteMap,
-                vImage_Flags(kvImageNoFlags)
-            )
-        } else {
-            let scaleError = vImageScale_ARGB8888(
-                &srcVImage,
-                &dstVImage,
-                nil,
-                vImage_Flags(kvImageHighQualityResampling)
-            )
-            if scaleError == kvImageNoError {
-                vError = vImagePermuteChannels_ARGB8888(
-                    &dstVImage,
-                    &dstVImage,
-                    &permuteMap,
-                    vImage_Flags(kvImageNoFlags)
-                )
-            } else {
-                vError = scaleError
-            }
-        }
-        guard vError == kvImageNoError else {
-            free(dstBuffer)
-            return nil
-        }
-
-        let dstBitmapInfo: UInt32 =
-            CGBitmapInfo.byteOrder32Big.rawValue |
-            CGImageAlphaInfo.premultipliedLast.rawValue
-
-        guard let dstProvider = CGDataProvider(
-            dataInfo: nil,
-            data: dstBuffer,
-            size: dstByteCount,
-            releaseData: { _, data, _ in
-                free(UnsafeMutableRawPointer(mutating: data))
-            }
-        ) else {
-            free(dstBuffer)
-            return nil
-        }
-
-        return CGImage(
-            width: dstWidth,
-            height: dstHeight,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: dstBytesPerRow,
-            space: colorSpace,
-            bitmapInfo: CGBitmapInfo(rawValue: dstBitmapInfo),
-            provider: dstProvider,
-            decode: nil,
-            shouldInterpolate: false,
-            intent: .defaultIntent
-        )
     }
 }

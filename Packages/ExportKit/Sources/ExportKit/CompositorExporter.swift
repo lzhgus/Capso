@@ -264,13 +264,6 @@ public enum CompositorExporter {
                     applySoftLimiter: built.applyNormalizationLimiter
                 )
 
-            let writerSettings = VideoCodecSettings.videoOutputSettings(
-                size: outSize,
-                fps: Double(fps),
-                quality: quality,
-                codec: effectiveCodec
-            )
-
             tracker.report(stage: .compositing, fraction: 0.08, forceEmit: true)
 
             try await DirectMetalCompositedExporter.exportMP4(
@@ -280,7 +273,8 @@ public enum CompositorExporter {
                 targetSize: outSize,
                 fps: Double(fps),
                 fixedFrameRate: fixedRate,
-                videoWriterSettings: writerSettings,
+                quality: quality,
+                codec: effectiveCodec,
                 audioConfig: audioConfig,
                 ciContext: makeExportCIContext(),
                 destination: staging.stagingURL,

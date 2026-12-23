@@ -271,13 +271,6 @@ enum SinglePassMP4Pipeline {
             let (renderCompositor, partitionedBlur) = effects.makeRenderContext(targetSize: targetSize)
             let frameDuration = 1.0 / max(1, fps)
             let resolvedTimeline = timeline
-            let writerSettings = videoSettings(
-                size: targetSize,
-                fps: fps,
-                quality: quality,
-                codec: codec,
-                colorProperties: FrameEffects.outputColorProperties
-            )
             let fixedRate = effects.rendersAtFixedRate(resolvedTimeline)
 
             try await DirectMetalCompositedExporter.exportMP4(
@@ -287,7 +280,9 @@ enum SinglePassMP4Pipeline {
                 targetSize: targetSize,
                 fps: fps,
                 fixedFrameRate: fixedRate,
-                videoWriterSettings: writerSettings,
+                quality: quality,
+                codec: codec,
+                colorProperties: FrameEffects.outputColorProperties,
                 audioConfig: audioConfig,
                 ciContext: ExportCIContext.shared,
                 destination: destination,

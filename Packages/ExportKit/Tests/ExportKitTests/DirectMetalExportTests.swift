@@ -5,6 +5,7 @@ import CoreGraphics
 import CoreImage
 import CoreMedia
 import EditorKit
+import EffectsKit
 import Foundation
 import ImageIO
 import SharedKit
@@ -218,6 +219,47 @@ struct DirectMetalExportTests {
         )
         #expect(DirectMetalCompositedExporter.canUseDirectPipeline(
             videoTrack: gapTrack,
+            preferredTransform: .identity
+        ) == false)
+
+        // Single-segment track with an empty LEADING gap -> safe fallback to AVMutableVideoComposition.
+        let leadingGapComp = AVMutableComposition()
+        let leadingGapTrack = try #require(leadingGapComp.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ))
+        try leadingGapTrack.insertTimeRange(
+            CMTimeRange(start: .zero, duration: CMTime(seconds: 0.5, preferredTimescale: 600)),
+            of: srcTrack1,
+            at: CMTime(seconds: 0.2, preferredTimescale: 600)
+        )
+        let leadingHasEmpty = leadingGapTrack.segments.contains { $0.isEmpty }
+        #expect(leadingGapTrack.segments.filter({ !$0.isEmpty }).count == 1)
+        #expect(leadingHasEmpty)
+        #expect(DirectMetalCompositedExporter.canUseDirectPipeline(
+            videoTrack: leadingGapTrack,
+            preferredTransform: .identity
+        ) == false)
+
+        // Single-segment track with an empty gap inserted at .zero -> safe fallback to AVMutableVideoComposition.
+        let shiftedGapComp = AVMutableComposition()
+        let shiftedGapTrack = try #require(shiftedGapComp.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ))
+        try shiftedGapTrack.insertTimeRange(
+            CMTimeRange(start: .zero, duration: CMTime(seconds: 0.5, preferredTimescale: 600)),
+            of: srcTrack1,
+            at: .zero
+        )
+        shiftedGapTrack.insertEmptyTimeRange(
+            CMTimeRange(start: .zero, duration: CMTime(seconds: 0.2, preferredTimescale: 600))
+        )
+        let shiftedHasEmpty = shiftedGapTrack.segments.contains { $0.isEmpty }
+        #expect(shiftedGapTrack.segments.filter({ !$0.isEmpty }).count == 1)
+        #expect(shiftedHasEmpty)
+        #expect(DirectMetalCompositedExporter.canUseDirectPipeline(
+            videoTrack: shiftedGapTrack,
             preferredTransform: .identity
         ) == false)
 
@@ -445,8 +487,8 @@ struct DirectMetalExportTests {
                 "Expected pure green without SMPTE-C shift in independent-timing GIF, got \(px)")
     }
 
-    @Test("Direct Metal trim + speed + dual-audio composited exports complete repeatedly without decoder pool deadlock", .timeLimit(.minutes(1)))
-    func directMetalTrimSpeedDualAudioRepeatedStress() async throws {
+    @Test("AVMutableVideoComposition fallback for trim + 2.0x speed + dual-audio composited exports completes repeatedly without deadlock", .timeLimit(.minutes(1)))
+    func avMutableVideoCompositionFallbackTrimSpeedDualAudioRepeatedStress() async throws {
         let source = try await DualAudioFixture.make(
             audioTrackCount: 2,
             durationSeconds: 1.5,
@@ -457,22 +499,37 @@ struct DirectMetalExportTests {
         )
         defer { try? FileManager.default.removeItem(at: source) }
 
+        let trims = [TrimRegion(startTime: 0.4, endTime: 0.6)]
+        let speeds = [SpeedSegment(startTime: 0.8, endTime: 1.3, rate: 2.0, preservesPitch: true)]
+
+        // Explicitly confirm 2.0x speed routes to the AVMutableVideoComposition fallback, not direct Metal.
+        let built = try await ExportCompositionBuilder.build(
+            asset: AVURLAsset(url: source),
+            trimRegions: trims,
+            speedSegments: speeds
+        )
+        let scaledTrack = try #require(built.videoTrack)
+        #expect(DirectMetalCompositedExporter.canUseDirectPipeline(
+            videoTrack: scaledTrack,
+            preferredTransform: .identity
+        ) == false)
+
         var project = RecordingProject(
             sourceVideoURL: source,
             showsCursor: false,
             videoDuration: 1.5,
             videoSize: CGSize(width: 320, height: 180),
             recordingAreaSize: CGSize(width: 320, height: 180),
-            trimRegions: [TrimRegion(startTime: 0.4, endTime: 0.6)],
+            trimRegions: trims,
             backgroundStyle: BackgroundStyle(enabled: true, padding: 12, cornerRadius: 6, shadowEnabled: true),
-            speedSegments: [SpeedSegment(startTime: 0.8, endTime: 1.3, rate: 2.0, preservesPitch: true)]
+            speedSegments: speeds
         )
         project.audioMix = AudioMixSettings(systemVolume: 0.9, microphoneVolume: 0.8)
 
-        // Run 4 concurrent + 4 sequential exports exercising NV12FrameSampler on scaleTimeRange compositions.
+        // Run 4 concurrent + 4 sequential exports exercising AVMutableVideoComposition fallback on scaleTimeRange compositions.
         try await withThrowingTaskGroup(of: Void.self) { group in
             for i in 0..<4 {
-                let dest = tempURL("stress-par-\(i)", ext: "mp4")
+                let dest = tempURL("fallback-stress-par-\(i)", ext: "mp4")
                 let proj = project
                 group.addTask {
                     defer { try? FileManager.default.removeItem(at: dest) }
@@ -493,7 +550,7 @@ struct DirectMetalExportTests {
         }
 
         for i in 0..<4 {
-            let dest = tempURL("stress-seq-\(i)", ext: "mp4")
+            let dest = tempURL("fallback-stress-seq-\(i)", ext: "mp4")
             defer { try? FileManager.default.removeItem(at: dest) }
             let out = try await CompositorExporter.export(
                 source: source,
@@ -507,6 +564,341 @@ struct DirectMetalExportTests {
             let dur = try await AVURLAsset(url: out).load(.duration).seconds
             #expect(dur > 0.8 && dur < 1.3)
         }
+    }
+
+    @Test("Direct Metal fixedFrameRate MP4 stress & parity with 1.0x trims, captions, keystrokes, and dual audio", .timeLimit(.minutes(1)))
+    func directMetalFixedFrameRateTrimOverlaysStressAndParity() async throws {
+        // 2.0s timeline: [0.0, 0.5) RED, [0.5, 0.9) GREEN (cut), [0.9, 1.5) BLUE, [1.5, 2.0) YELLOW
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 2,
+            durationSeconds: 2.0,
+            width: 320,
+            height: 240,
+            color: { t in
+                if t < 0.5 { return (1, 0, 0) }
+                if t < 0.9 { return (0, 1, 0) }
+                if t < 1.5 { return (0, 0, 1) }
+                return (1, 1, 0)
+            },
+            audio: { _, t in Float(0.2 * sin(2.0 * .pi * 440.0 * t)) }
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let trims = [TrimRegion(startTime: 0.5, endTime: 0.9)]
+        let built = try await ExportCompositionBuilder.build(
+            asset: AVURLAsset(url: source),
+            trimRegions: trims
+        )
+        let trimmedTrack = try #require(built.videoTrack)
+        #expect(
+            DirectMetalCompositedExporter.canUseDirectPipeline(
+                videoTrack: trimmedTrack,
+                preferredTransform: .identity
+            ) == true,
+            "1.0x multi-cut trimmed composition must take the DirectMetalCompositedExporter fast path"
+        )
+
+        let captionStyle = CaptionStyle(size: .large, appearance: .light)
+        let captions = [
+            CaptionCue(startTime: 0.0, endTime: 1.9, text: "Direct Metal Fixed FPS"),
+        ]
+        let captionTimeline = CaptionTimeline(cues: captions)
+        let keystrokeOverlay = KeystrokeOverlayStyle(size: .large, appearance: .light)
+        let keystrokeTimeline = KeystrokeTimeline(events: [
+            KeystrokeEvent(timestamp: 0.1, label: "A", isCommand: false),
+            KeystrokeEvent(timestamp: 1.0, label: "B", isCommand: false),
+        ])
+
+        var project = RecordingProject(
+            sourceVideoURL: source,
+            showsCursor: false,
+            videoDuration: 2.0,
+            videoSize: CGSize(width: 320, height: 240),
+            recordingAreaSize: CGSize(width: 320, height: 240),
+            trimRegions: trims,
+            backgroundStyle: BackgroundStyle(enabled: true, padding: 12, cornerRadius: 6, shadowEnabled: false),
+            keystrokeOverlay: keystrokeOverlay,
+            captions: captions,
+            captionStyle: captionStyle
+        )
+        project.audioMix = AudioMixSettings(systemVolume: 0.9, microphoneVolume: 0.8)
+
+        // Fork project (with crop) also takes DirectMetalCompositedExporter.exportMP4 with fixedFrameRate == true.
+        var forkProject = project
+        forkProject.cropRect = NormalizedRect(x: 0.05, y: 0.05, width: 0.9, height: 0.9)
+
+        // 1. Concurrent stress: 4 parallel exports (standard + fork, H.264 + HEVC) all with fixedFrameRate == true
+        //    and canUseDirectPipeline == true.
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for i in 0..<4 {
+                let dest = tempURL("direct-fixedfps-par-\(i)", ext: "mp4")
+                let proj = (i % 2 == 0) ? project : forkProject
+                group.addTask {
+                    defer { try? FileManager.default.removeItem(at: dest) }
+                    let out = try await CompositorExporter.export(
+                        source: source,
+                        project: proj,
+                        cursorTimeline: nil,
+                        zoomInterpolator: nil,
+                        keystrokeTimeline: keystrokeTimeline,
+                        keystrokeOverlay: keystrokeOverlay,
+                        captionTimeline: captionTimeline,
+                        captionStyle: captionStyle,
+                        destination: dest,
+                        quality: .web,
+                        codec: i % 2 == 0 ? .h264 : .hevc
+                    )
+                    let outAsset = AVURLAsset(url: out)
+                    let dur = try await outAsset.load(.duration).seconds
+                    #expect(dur > 1.45 && dur < 1.75, "Expected ~1.6s trimmed duration, got \(dur)")
+                    let audioTracks = try await outAsset.loadTracks(withMediaType: .audio)
+                    #expect(audioTracks.count == 1)
+                }
+            }
+            for try await _ in group {}
+        }
+
+        // 2. Sequential parity check: verify segment colors (RED -> BLUE -> YELLOW, no leaked GREEN).
+        let parityDest = tempURL("direct-fixedfps-parity", ext: "mp4")
+        defer { try? FileManager.default.removeItem(at: parityDest) }
+        _ = try await CompositorExporter.export(
+            source: source,
+            project: project,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            keystrokeTimeline: keystrokeTimeline,
+            keystrokeOverlay: keystrokeOverlay,
+            captionTimeline: captionTimeline,
+            captionStyle: captionStyle,
+            destination: parityDest,
+            quality: .maximum,
+            codec: .h264
+        )
+        let parityAsset = AVURLAsset(url: parityDest)
+        let gen = AVAssetImageGenerator(asset: parityAsset)
+        gen.requestedTimeToleranceBefore = .zero
+        gen.requestedTimeToleranceAfter = .zero
+        let (imgRed, _) = try await gen.image(at: CMTime(seconds: 0.25, preferredTimescale: 600))
+        let (imgBlue, _) = try await gen.image(at: CMTime(seconds: 0.80, preferredTimescale: 600))
+        let (imgYellow, _) = try await gen.image(at: CMTime(seconds: 1.35, preferredTimescale: 600))
+        // Sample upper-center (above caption/keystroke overlays) to verify underlying video parity.
+        let pRed = try samplePixelTopDown(imgRed, x: imgRed.width / 2, y: imgRed.height / 4)
+        let pBlue = try samplePixelTopDown(imgBlue, x: imgBlue.width / 2, y: imgBlue.height / 4)
+        let pYellow = try samplePixelTopDown(imgYellow, x: imgYellow.width / 2, y: imgYellow.height / 4)
+        #expect(pRed.r > 180 && pRed.g < 70 && pRed.b < 70, "Expected RED before cut, got \(pRed)")
+        #expect(pBlue.b > 180 && pBlue.r < 70 && pBlue.g < 70, "Expected BLUE after cut (no green leak), got \(pBlue)")
+        #expect(pYellow.r > 180 && pYellow.g > 180 && pYellow.b < 80, "Expected YELLOW tail, got \(pYellow)")
+    }
+
+    @Test("NV12FrameSampler records explicit frameExtractionFailed error and never repeats frozen frame when clonePixelBuffer fails", .timeLimit(.minutes(1)))
+    func nv12FrameSamplerFailsExplicitlyOnCloneFailure() async throws {
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 0,
+            durationSeconds: 0.6,
+            width: 160,
+            height: 120
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let asset = AVURLAsset(url: source)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+
+        // 1. Single-output mode: clone fails on frame 2 after frames 0 and 1 succeed.
+        do {
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(
+                track: track,
+                outputSettings: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                ]
+            )
+            output.alwaysCopiesSampleData = false
+            reader.add(output)
+            #expect(reader.startReading())
+            defer { reader.cancelReading() }
+
+            var calls = 0
+            var sampler = DirectMetalCompositedExporter.NV12FrameSampler(
+                source: .single(output),
+                cloneOverride: { pb in
+                    calls += 1
+                    return calls <= 2 ? pb : nil
+                }
+            )
+            defer { sampler.releaseAll() }
+
+            // Frame 0 succeeds (init prefetched frame 0; sample(0) moves it to current and prefetches frame 1).
+            #expect(sampler.sample(at: 0.0) != nil)
+            #expect(sampler.failedError == nil)
+
+            // Advancing past frame 1 attempts to prefetch frame 2 -> cloneOverride returns nil -> must fail!
+            let failedSample = sampler.sample(at: 0.2)
+            #expect(failedSample == nil, "Must return nil rather than silently repeating frozen frame")
+            #expect(sampler.failedError is ExportError)
+            if case .frameExtractionFailed = sampler.failedError as? ExportError {
+                // Expected
+            } else {
+                Issue.record("Expected ExportError.frameExtractionFailed, got \(String(describing: sampler.failedError))")
+            }
+        }
+
+        // 2. Segmented mode: clone fails on frame 0 -> init records failure and sample() returns nil.
+        do {
+            let plan = DirectMetalCompositedExporter.DirectSegmentPlan(
+                sourceAsset: asset,
+                sourceTrack: track,
+                segments: [
+                    DirectMetalCompositedExporter.DirectVideoSegment(
+                        sourceRange: CMTimeRange(start: .zero, duration: CMTime(seconds: 0.5, preferredTimescale: 600)),
+                        targetRange: CMTimeRange(start: .zero, duration: CMTime(seconds: 0.5, preferredTimescale: 600))
+                    ),
+                ]
+            )
+            let segReader = DirectMetalCompositedExporter.SegmentedNV12Reader(plan: plan)
+            defer { segReader.cancel() }
+
+            var sampler = DirectMetalCompositedExporter.NV12FrameSampler(
+                source: .segmented(segReader),
+                cloneOverride: { _ in nil }
+            )
+            defer { sampler.releaseAll() }
+
+            #expect(sampler.sample(at: 0.0) == nil)
+            if case .frameExtractionFailed = sampler.failedError as? ExportError {
+                // Expected
+            } else {
+                Issue.record("Expected ExportError.frameExtractionFailed in segmented mode, got \(String(describing: sampler.failedError))")
+            }
+        }
+    }
+
+    @Test("DirectMetalCompositedExporter honors finite sessionRange and throws frameExtractionFailed when clipped segments are empty", .timeLimit(.minutes(1)))
+    func directMetalSessionRangeAndEmptyClippedSegments() async throws {
+        // 1.8s source: [0.0, 0.6) RED, [0.6, 1.2) BLUE, [1.2, 1.8) GREEN
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 1,
+            durationSeconds: 1.8,
+            width: 320,
+            height: 240,
+            color: { t in
+                if t < 0.6 { return (1, 0, 0) }
+                if t < 1.2 { return (0, 0, 1) }
+                return (0, 1, 0)
+            },
+            audio: { _, t in Float(0.2 * sin(2.0 * .pi * 440.0 * t)) }
+        )
+        let subrangeDest = tempURL("session-subrange", ext: "mp4")
+        let emptyDest = tempURL("session-empty", ext: "mp4")
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: subrangeDest)
+            try? FileManager.default.removeItem(at: emptyDest)
+        }
+
+        let asset = AVURLAsset(url: source)
+        let vTrack = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let aTracks = try await asset.loadTracks(withMediaType: .audio)
+
+        // 1. Finite subrange [0.6, 1.2) should export only the ~0.6s BLUE slice (both video and audio).
+        let subrange = CMTimeRange(
+            start: CMTime(seconds: 0.6, preferredTimescale: 600),
+            duration: CMTime(seconds: 0.6, preferredTimescale: 600)
+        )
+        try await DirectMetalCompositedExporter.exportMP4(
+            asset: asset,
+            videoTrack: vTrack,
+            sessionRange: subrange,
+            targetSize: CGSize(width: 320, height: 240),
+            fps: 30,
+            fixedFrameRate: false,
+            quality: .maximum,
+            codec: .h264,
+            audioConfig: DirectMetalCompositedExporter.AudioLaneConfig(
+                tracks: aTracks,
+                audioMix: nil,
+                audioTimePitchAlgorithm: nil,
+                pcmSettings: AudioMixHelper.pcmMixSettings,
+                aacSettings: AudioMixHelper.aacOutputSettings(for: .maximum),
+                postMixGain: 1.0,
+                applySoftLimiter: false
+            ),
+            ciContext: ExportCIContext.shared,
+            destination: subrangeDest,
+            composeFrame: { src, _, _ in src },
+            onProgress: { _ in }
+        )
+        let subAsset = AVURLAsset(url: subrangeDest)
+        let subDur = try await subAsset.load(.duration).seconds
+        #expect(subDur > 0.45 && subDur < 0.75, "Expected ~0.6s subrange export, got \(subDur)")
+        let gen = AVAssetImageGenerator(asset: subAsset)
+        gen.requestedTimeToleranceBefore = .zero
+        gen.requestedTimeToleranceAfter = .zero
+        let (subCG, _) = try await gen.image(at: CMTime(seconds: 0.25, preferredTimescale: 600))
+        let px = try samplePixelTopDown(subCG, x: subCG.width / 2, y: subCG.height / 2)
+        #expect(px.b > 180 && px.r < 70 && px.g < 70, "Expected BLUE subrange frame, got \(px)")
+
+        // 2. Multi-cut track clipped to a disjoint sessionRange -> effectiveSegments.isEmpty throws frameExtractionFailed.
+        let built = try await ExportCompositionBuilder.build(
+            asset: asset,
+            trimRegions: [TrimRegion(startTime: 0.6, endTime: 1.0)]
+        )
+        let splicedTrack = try #require(built.videoTrack)
+        let disjointRange = CMTimeRange(
+            start: CMTime(seconds: 10.0, preferredTimescale: 600),
+            duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+        )
+        do {
+            try await DirectMetalCompositedExporter.exportMP4(
+                asset: built.composition,
+                videoTrack: splicedTrack,
+                sessionRange: disjointRange,
+                targetSize: CGSize(width: 320, height: 240),
+                fps: 30,
+                fixedFrameRate: false,
+                quality: .web,
+                codec: .h264,
+                audioConfig: nil,
+                ciContext: ExportCIContext.shared,
+                destination: emptyDest,
+                composeFrame: { src, _, _ in src },
+                onProgress: { _ in }
+            )
+            Issue.record("Expected ExportError.frameExtractionFailed when clipped segments are empty")
+        } catch ExportError.frameExtractionFailed {
+            // Expected
+        }
+    }
+
+    @Test("CameraFrameSampler preserves untagged SD pure green without SMPTE-C shift and copies NV12 surfaces safely", .timeLimit(.minutes(1)))
+    func cameraFrameSamplerUntaggedSDGreenAndSafeCaching() async throws {
+        let cameraURL = try await DualAudioFixture.make(
+            audioTrackCount: 0,
+            durationSeconds: 1.0,
+            width: 320,
+            height: 240,
+            color: { _ in (0, 1, 0) }
+        )
+        defer { try? FileManager.default.removeItem(at: cameraURL) }
+
+        let sampler = try await CameraFrameSampler(url: cameraURL)
+        let ctx = ExportCIContext.shared
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+
+        // Sample across > 10 frames (exceeding cacheSize 4 + upcoming 1 = 5 surfaces) to confirm
+        // alwaysCopiesSampleData = true never stalls VideoToolbox and preserves Rec.709 green.
+        var sampledCount = 0
+        for step in 0..<15 {
+            let t = Double(step) * 0.06
+            guard let img = sampler.frame(at: t) else { continue }
+            sampledCount += 1
+            if step == 7 {
+                let cg = try #require(ctx.createCGImage(img, from: img.extent, format: .RGBA8, colorSpace: sRGB))
+                let px = try samplePixelTopDown(cg, x: cg.width / 2, y: cg.height / 2)
+                #expect(px.g > 190 && px.r < 80 && px.b < 80,
+                        "Expected untagged SD camera pure green without SMPTE-C shift, got \(px)")
+            }
+        }
+        #expect(sampledCount == 15)
     }
 
     @Test("Multi-cut per-segment Direct Metal NV12 MP4 & GIF exports preserve exact segment colors, cuts, and monotonic PTS across standard and fork pipelines", .timeLimit(.minutes(1)))

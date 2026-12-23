@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import CoreGraphics
 import CoreImage
@@ -6,9 +7,216 @@ import Foundation
 import ImageIO
 import SharedKit
 import Testing
+import UniformTypeIdentifiers
 
 @testable import EditorKit
 @testable import ExportKit
+
+/// Legacy ImageIO-backed GIF writer retained strictly for A/B microbenchmark comparisons
+/// against `StreamingGIFWriter`.
+private struct LegacyGIFFrameWriter {
+    private var destination: CGImageDestination?
+    private let plan: GIFExportPlan
+    private let totalSeconds: Double
+    private var pendingImage: CGImage?
+    private(set) var writtenCentiseconds: Int = 0
+    private(set) var emittedCount: Int = 0
+
+    init(url: URL, plan: GIFExportPlan, totalSeconds: Double) throws {
+        self.destination = try Self.createGIFDestination(
+            url: url,
+            estimatedFrameCount: plan.maxFrameCount
+        )
+        self.plan = plan
+        self.totalSeconds = totalSeconds
+    }
+
+    @discardableResult
+    mutating func append(_ image: CGImage, at pts: Double) -> Bool {
+        if let prev = pendingImage {
+            flushFrame(prev, until: pts)
+        }
+        if emittedCount < plan.maxFrameCount {
+            pendingImage = image
+            return true
+        } else {
+            pendingImage = nil
+            return false
+        }
+    }
+
+    mutating func finalize(
+        cancellationFlag: ExportCancellationFlag? = nil,
+        beforeFinalize: (() -> Void)? = nil
+    ) throws {
+        defer {
+            pendingImage = nil
+            destination = nil
+        }
+        if let last = pendingImage {
+            flushFrame(last, until: totalSeconds)
+            pendingImage = nil
+        }
+        guard emittedCount > 0 else {
+            throw ExportError.frameExtractionFailed
+        }
+        if cancellationFlag?.isCancelled == true || Task.isCancelled {
+            throw ExportError.cancelled
+        }
+        beforeFinalize?()
+        guard let activeDest = destination, CGImageDestinationFinalize(activeDest) else {
+            throw ExportError.gifCreationFailed
+        }
+    }
+
+    mutating func discard() {
+        pendingImage = nil
+        destination = nil
+    }
+
+    private mutating func flushFrame(_ image: CGImage, until endSeconds: Double) {
+        guard let activeDest = destination, emittedCount < plan.maxFrameCount else { return }
+        let targetCentiseconds = Int((endSeconds * 100.0).rounded())
+        let delayCentiseconds = max(2, targetCentiseconds - writtenCentiseconds)
+        Self.addGifFrame(dest: activeDest, image: image, delay: Double(delayCentiseconds) / 100.0)
+        writtenCentiseconds += delayCentiseconds
+        emittedCount += 1
+    }
+
+    static func createGIFDestination(url: URL, estimatedFrameCount: Int) throws -> CGImageDestination {
+        let fileProperties: [String: Any] = [
+            kCGImagePropertyGIFDictionary as String: [
+                kCGImagePropertyGIFLoopCount as String: 0,
+            ]
+        ]
+        guard let dest = CGImageDestinationCreateWithURL(
+            url as CFURL,
+            UTType.gif.identifier as CFString,
+            max(1, estimatedFrameCount),
+            nil
+        ) else {
+            throw ExportError.gifCreationFailed
+        }
+        CGImageDestinationSetProperties(dest, fileProperties as CFDictionary)
+        return dest
+    }
+
+    static func addGifFrame(dest: CGImageDestination, image: CGImage, delay: Double) {
+        let frameProperties: [String: Any] = [
+            kCGImagePropertyGIFDictionary as String: [
+                kCGImagePropertyGIFDelayTime as String: delay,
+                kCGImagePropertyGIFUnclampedDelayTime as String: delay,
+            ]
+        ]
+        CGImageDestinationAddImage(dest, image, frameProperties as CFDictionary)
+    }
+
+    static func makeStandaloneCGImage(
+        from pixelBuffer: CVPixelBuffer,
+        targetSize: CGSize,
+        colorSpace: CGColorSpace
+    ) -> CGImage? {
+        let srcWidth = CVPixelBufferGetWidth(pixelBuffer)
+        let srcHeight = CVPixelBufferGetHeight(pixelBuffer)
+        guard srcWidth > 0, srcHeight > 0 else { return nil }
+
+        let maxW = targetSize.width > 0 ? targetSize.width : CGFloat(srcWidth)
+        let maxH = targetSize.height > 0 ? targetSize.height : CGFloat(srcHeight)
+        let scaleW = CGFloat(srcWidth) > maxW ? maxW / CGFloat(srcWidth) : 1.0
+        let scaleH = CGFloat(srcHeight) > maxH ? maxH / CGFloat(srcHeight) : 1.0
+        let scaleFactor = min(1.0, min(scaleW, scaleH))
+
+        let dstWidth = max(1, Int((CGFloat(srcWidth) * scaleFactor).rounded()))
+        let dstHeight = max(1, Int((CGFloat(srcHeight) * scaleFactor).rounded()))
+
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+        let srcBytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+
+        let (dstBytesPerRow, rowOverflow) = dstWidth.multipliedReportingOverflow(by: 4)
+        guard !rowOverflow else { return nil }
+        let (dstByteCount, byteOverflow) = dstBytesPerRow.multipliedReportingOverflow(by: dstHeight)
+        guard !byteOverflow, dstByteCount > 0 else { return nil }
+        guard let dstBuffer = malloc(dstByteCount) else { return nil }
+
+        var srcVImage = vImage_Buffer(
+            data: baseAddress,
+            height: vImagePixelCount(srcHeight),
+            width: vImagePixelCount(srcWidth),
+            rowBytes: srcBytesPerRow
+        )
+        var dstVImage = vImage_Buffer(
+            data: dstBuffer,
+            height: vImagePixelCount(dstHeight),
+            width: vImagePixelCount(dstWidth),
+            rowBytes: dstBytesPerRow
+        )
+
+        var permuteMap: [UInt8] = [2, 1, 0, 3]
+        let vError: vImage_Error
+        if dstWidth == srcWidth && dstHeight == srcHeight {
+            vError = vImagePermuteChannels_ARGB8888(
+                &srcVImage,
+                &dstVImage,
+                &permuteMap,
+                vImage_Flags(kvImageNoFlags)
+            )
+        } else {
+            let scaleError = vImageScale_ARGB8888(
+                &srcVImage,
+                &dstVImage,
+                nil,
+                vImage_Flags(kvImageHighQualityResampling)
+            )
+            if scaleError == kvImageNoError {
+                vError = vImagePermuteChannels_ARGB8888(
+                    &dstVImage,
+                    &dstVImage,
+                    &permuteMap,
+                    vImage_Flags(kvImageNoFlags)
+                )
+            } else {
+                vError = scaleError
+            }
+        }
+        guard vError == kvImageNoError else {
+            free(dstBuffer)
+            return nil
+        }
+
+        let dstBitmapInfo: UInt32 =
+            CGBitmapInfo.byteOrder32Big.rawValue |
+            CGImageAlphaInfo.premultipliedLast.rawValue
+
+        guard let dstProvider = CGDataProvider(
+            dataInfo: nil,
+            data: dstBuffer,
+            size: dstByteCount,
+            releaseData: { _, data, _ in
+                free(UnsafeMutableRawPointer(mutating: data))
+            }
+        ) else {
+            free(dstBuffer)
+            return nil
+        }
+
+        return CGImage(
+            width: dstWidth,
+            height: dstHeight,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: dstBytesPerRow,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: dstBitmapInfo),
+            provider: dstProvider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )
+    }
+}
 
 /// Reproducible microbenchmarks and end-to-end multi-frame export benchmarks for ExportKit.
 /// Uses `ContinuousClock` and opaque checksum accumulators to prevent dead-code elimination.
@@ -263,6 +471,10 @@ struct ExportPerformanceBenchmarkTests {
         return sb
     }
 
+    private static var shouldRunMicrobenchmarks: Bool {
+        ProcessInfo.processInfo.environment["EXPORTKIT_RUN_BENCHMARKS"] == "1"
+    }
+
     private static var shouldRunHeavyVideoBenchmarks: Bool {
         if ProcessInfo.processInfo.environment["EXPORTKIT_RUN_VIDEO_BENCHMARKS"] == "1" {
             return true
@@ -272,7 +484,11 @@ struct ExportPerformanceBenchmarkTests {
         }
     }
 
-    @Test("Microbenchmarks: timeline, ramps, audio limiter, size estimator, direct GIF encoder", .timeLimit(.minutes(1)))
+    @Test(
+        "Microbenchmarks: timeline, ramps, audio limiter, size estimator, direct GIF encoder",
+        .enabled(if: ExportPerformanceBenchmarkTests.shouldRunMicrobenchmarks),
+        .timeLimit(.minutes(1))
+    )
     func runMicrobenchmarks() async throws {
         let clock = ContinuousClock()
         var report: [String] = []
@@ -469,11 +685,11 @@ struct ExportPerformanceBenchmarkTests {
 
             let legacyScreenStart = clock.now
             do {
-                var writer = try GIFFrameWriter(url: legacyScreenURL, plan: plan, totalSeconds: plan.totalSeconds)
+                var writer = try LegacyGIFFrameWriter(url: legacyScreenURL, plan: plan, totalSeconds: plan.totalSeconds)
                 defer { writer.discard() }
                 for i in 0..<frameCount {
                     let pb = uniqueBuffers[(i / 3) % uniqueBuffers.count]
-                    let cg = try #require(GIFExporter.makeStandaloneCGImage(from: pb, targetSize: plan.targetSize, colorSpace: sRGB))
+                    let cg = try #require(LegacyGIFFrameWriter.makeStandaloneCGImage(from: pb, targetSize: plan.targetSize, colorSpace: sRGB))
                     _ = writer.append(cg, at: Double(i) / 15.0)
                 }
                 try writer.finalize()
@@ -512,11 +728,11 @@ struct ExportPerformanceBenchmarkTests {
 
             let legacyMotionStart = clock.now
             do {
-                var writer = try GIFFrameWriter(url: legacyMotionURL, plan: plan, totalSeconds: plan.totalSeconds)
+                var writer = try LegacyGIFFrameWriter(url: legacyMotionURL, plan: plan, totalSeconds: plan.totalSeconds)
                 defer { writer.discard() }
                 for i in 0..<frameCount {
                     let pb = uniqueBuffers[i % uniqueBuffers.count]
-                    let cg = try #require(GIFExporter.makeStandaloneCGImage(from: pb, targetSize: plan.targetSize, colorSpace: sRGB))
+                    let cg = try #require(LegacyGIFFrameWriter.makeStandaloneCGImage(from: pb, targetSize: plan.targetSize, colorSpace: sRGB))
                     _ = writer.append(cg, at: Double(i) / 15.0)
                 }
                 try writer.finalize()
@@ -1434,6 +1650,110 @@ struct ExportPerformanceBenchmarkTests {
         #expect(throws: ExportError.self) {
             try writer2.finalize()
         }
+    }
+
+    @Test("StreamingGIFWriter clears buffered payloads and rejects further appends on terminal write failure or cancellation")
+    func streamingGIFWriterStopsAndClearsBuffersOnTerminalWriteFailure() async throws {
+        final class FailingWriteCookie {
+            var remainingHeaderWrites = 1
+        }
+        let cookie = FailingWriteCookie()
+        let cookiePtr = Unmanaged.passRetained(cookie).toOpaque()
+
+        guard let fp = funopen(
+            cookiePtr,
+            nil,
+            { rawCookie, _, len -> Int32 in
+                guard let rawCookie else { return -1 }
+                let state = Unmanaged<FailingWriteCookie>.fromOpaque(rawCookie).takeUnretainedValue()
+                if state.remainingHeaderWrites > 0 {
+                    state.remainingHeaderWrites -= 1
+                    return len
+                }
+                errno = ENOSPC
+                return -1
+            },
+            nil,
+            { rawCookie -> Int32 in
+                if let rawCookie {
+                    Unmanaged<FailingWriteCookie>.fromOpaque(rawCookie).release()
+                }
+                return 0
+            }
+        ) else {
+            Unmanaged<FailingWriteCookie>.fromOpaque(cookiePtr).release()
+            Issue.record("Failed to open funopen FILE*")
+            return
+        }
+
+        let plan = GIFExportPlan.make(
+            sourceSize: CGSize(width: 64, height: 64),
+            quality: .web,
+            totalSeconds: 1.0,
+            maxFrames: 20
+        )
+        // Use unbuffered I/O (`bufferSize: 0`) so the very first frame write hits ENOSPC immediately.
+        let writer = try StreamingGIFWriter(file: fp, plan: plan, totalSeconds: 1.0, bufferSize: 0)
+        defer { writer.discard() }
+
+        // Frame 0 + Frame 1 resolve frame 0's delay and trigger drainReadyFramesOnIOQueue -> ENOSPC.
+        let f0 = try #require(writer.dequeueFrameBuffer())
+        memset(f0.bytes, 10, f0.byteCount)
+        #expect(writer.append(f0, at: 0.0))
+
+        let f1 = try #require(writer.dequeueFrameBuffer())
+        memset(f1.bytes, 90, f1.byteCount)
+        #expect(writer.append(f1, at: 0.1))
+
+        // Wait briefly for encode + ioQueue to observe ENOSPC and clear ready buffers.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !writer.hasWriteError && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(writer.hasWriteError, "Expected ioQueue write failure to set writeError")
+        #expect(writer.bufferedPayloadCount == 0, "Expected readyPayloads to be cleared on write failure")
+        #expect(writer.bufferedDelayCount == 0, "Expected readyDelays to be cleared on write failure")
+
+        // Subsequent append (unique and duplicate) and appendPixelBuffer must immediately return false
+        // without buffering additional frames.
+        let f2 = try #require(writer.dequeueFrameBuffer())
+        memset(f2.bytes, 180, f2.byteCount)
+        #expect(writer.append(f2, at: 0.2) == false)
+
+        let fDup = try #require(writer.dequeueFrameBuffer())
+        memset(fDup.bytes, 90, fDup.byteCount)
+        #expect(writer.append(fDup, at: 0.3) == false)
+
+        var pbOpt: CVPixelBuffer?
+        CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            64,
+            64,
+            kCVPixelFormatType_32BGRA,
+            nil,
+            &pbOpt
+        )
+        let pb = try #require(pbOpt)
+        #expect(writer.appendPixelBuffer(pb, at: 0.4) == false)
+        #expect(writer.bufferedPayloadCount == 0)
+        #expect(writer.bufferedDelayCount == 0)
+
+        do {
+            try writer.finalize()
+            Issue.record("Expected ExportError.gifCreationFailed from finalize after write error")
+        } catch ExportError.gifCreationFailed {
+            // Expected
+        }
+
+        // Cancelled / discarded writer also immediately returns false on append & appendPixelBuffer.
+        let cancelURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-fastgif-reject-\(UUID().uuidString).gif")
+        defer { try? FileManager.default.removeItem(at: cancelURL) }
+        let cancelledWriter = try StreamingGIFWriter(url: cancelURL, plan: plan, totalSeconds: 1.0)
+        cancelledWriter.discard()
+        let fAfterCancel = try #require(cancelledWriter.dequeueFrameBuffer())
+        #expect(cancelledWriter.append(fAfterCancel, at: 0.0) == false)
+        #expect(cancelledWriter.appendPixelBuffer(pb, at: 0.1) == false)
     }
 
     @Test("SinglePassMP4Pipeline exits promptly on immediate cancellation without continuation hang", .timeLimit(.minutes(1)))

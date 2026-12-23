@@ -70,10 +70,10 @@ private final class GIFWorkerScratch: @unchecked Sendable {
         // Always scan every pixel (stride 1) so 100% of occupied bins enter `usedBins` and receive a
         // valid LUT entry; cap per-bin accumulation at 16M so UInt32 sums (<= 4.08e9) never overflow.
         usedBins.removeAll(keepingCapacity: true)
-        let bgra32 = UnsafeRawPointer(bgra).assumingMemoryBound(to: UInt32.self)
+        let raw = UnsafeRawPointer(bgra)
         var idx = 0
         while idx < pixelCount {
-            let px = bgra32[idx]
+            let px = raw.load(fromByteOffset: idx &* 4, as: UInt32.self)
             // Little-endian BGRA: byte0=B, byte1=G, byte2=R, byte3=A
             let b = px & 0xFF
             let g = (px >> 8) & 0xFF
@@ -118,7 +118,7 @@ private final class GIFWorkerScratch: @unchecked Sendable {
             guard let dstPtr = dst.baseAddress else { return }
             var dstIdx = 0
             while dstIdx < pixelCount {
-                let px = bgra32[dstIdx]
+                let px = raw.load(fromByteOffset: dstIdx &* 4, as: UInt32.self)
                 let r5: UInt32 = (px >> 19) & 0x1F
                 let g5: UInt32 = (px >> 11) & 0x1F
                 let b5: UInt32 = (px >> 3) & 0x1F
@@ -537,7 +537,7 @@ final class StreamingGIFWriter: @unchecked Sendable {
     private let totalSeconds: Double
 
     private let file: UnsafeMutablePointer<FILE>?
-    private let fileBuffer: UnsafeMutablePointer<CChar>
+    private let fileBuffer: UnsafeMutablePointer<CChar>?
     private let ioQueue = DispatchQueue(label: "com.capso.exportkit.gif.io", qos: .userInitiated)
     private let encodeQueue = DispatchQueue(
         label: "com.capso.exportkit.gif.encode",
@@ -558,7 +558,20 @@ final class StreamingGIFWriter: @unchecked Sendable {
     private var submittedCount: Int = 0
     private var closed: Bool = false
 
-    init(url: URL, plan: GIFExportPlan, totalSeconds: Double) throws {
+    convenience init(url: URL, plan: GIFExportPlan, totalSeconds: Double) throws {
+        let path = url.path(percentEncoded: false)
+        guard let fp = fopen(path, "wb") else {
+            throw ExportError.gifCreationFailed
+        }
+        try self.init(file: fp, plan: plan, totalSeconds: totalSeconds, bufferSize: 64 * 1024)
+    }
+
+    init(
+        file fp: UnsafeMutablePointer<FILE>,
+        plan: GIFExportPlan,
+        totalSeconds: Double,
+        bufferSize: Int = 64 * 1024
+    ) throws {
         self.width = plan.targetWidth
         self.height = plan.targetHeight
         self.plan = plan
@@ -573,13 +586,14 @@ final class StreamingGIFWriter: @unchecked Sendable {
             }
         }
 
-        self.fileBuffer = .allocate(capacity: 64 * 1024)
-        let path = url.path(percentEncoded: false)
-        guard let fp = fopen(path, "wb") else {
-            self.fileBuffer.deallocate()
-            throw ExportError.gifCreationFailed
+        if bufferSize > 0 {
+            let buf = UnsafeMutablePointer<CChar>.allocate(capacity: bufferSize)
+            setvbuf(fp, buf, _IOFBF, bufferSize)
+            self.fileBuffer = buf
+        } else {
+            setvbuf(fp, nil, _IONBF, 0)
+            self.fileBuffer = nil
         }
-        setvbuf(fp, self.fileBuffer, _IOFBF, 64 * 1024)
         self.file = fp
 
         try writeHeader(to: fp)
@@ -587,11 +601,23 @@ final class StreamingGIFWriter: @unchecked Sendable {
 
     deinit {
         discard()
-        fileBuffer.deallocate()
+        fileBuffer?.deallocate()
     }
 
     var isAtFrameLimit: Bool {
         emittedCount + (hasPendingFrame ? 1 : 0) >= plan.maxFrameCount
+    }
+
+    var bufferedPayloadCount: Int {
+        state.withLock { $0.readyPayloads.count }
+    }
+
+    var bufferedDelayCount: Int {
+        state.withLock { $0.readyDelays.count }
+    }
+
+    var hasWriteError: Bool {
+        state.withLock { $0.writeError != nil }
     }
 
     /// Checks out a pooled BGRA frame buffer of `targetWidth × targetHeight` (allocating on miss).
@@ -615,6 +641,9 @@ final class StreamingGIFWriter: @unchecked Sendable {
     /// quantization, and LZW completely.
     @discardableResult
     func appendPixelBuffer(_ pixelBuffer: CVPixelBuffer, at pts: Double) -> Bool? {
+        if state.withLock({ $0.cancelled || $0.writeError != nil }) {
+            return false
+        }
         let srcWidth = CVPixelBufferGetWidth(pixelBuffer)
         let srcHeight = CVPixelBufferGetHeight(pixelBuffer)
         guard srcWidth > 0, srcHeight > 0 else { return nil }
@@ -692,6 +721,10 @@ final class StreamingGIFWriter: @unchecked Sendable {
     }
 
     private func appendDuplicate(at pts: Double) -> Bool {
+        if state.withLock({ $0.cancelled || $0.writeError != nil }) {
+            hasPendingFrame = false
+            return false
+        }
         if hasPendingFrame {
             flushPendingDelay(until: pts)
         }
@@ -703,74 +736,28 @@ final class StreamingGIFWriter: @unchecked Sendable {
         submittedCount += 1
         pendingFrameIndex = frameIdx
         hasPendingFrame = true
-        state.withLock { $0.readyPayloads[frameIdx] = .duplicateOfPrevious }
+        let accepted = state.withLock { s -> Bool in
+            guard !s.cancelled, s.writeError == nil else { return false }
+            s.readyPayloads[frameIdx] = .duplicateOfPrevious
+            return true
+        }
+        guard accepted else {
+            hasPendingFrame = false
+            return false
+        }
         scheduleFlush()
         return true
-    }
-
-    /// Copies or scales a `CVPixelBuffer` (32BGRA) directly into a pooled `GIFRawBGRAFrame`
-    /// without BGRA->RGBA permutation or `CGImage` allocation.
-    func copyPixelBuffer(_ pixelBuffer: CVPixelBuffer) -> GIFRawBGRAFrame? {
-        let srcWidth = CVPixelBufferGetWidth(pixelBuffer)
-        let srcHeight = CVPixelBufferGetHeight(pixelBuffer)
-        guard srcWidth > 0, srcHeight > 0 else { return nil }
-        guard let frame = dequeueFrameBuffer() else { return nil }
-
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
-            recycleFrameBuffer(frame)
-            return nil
-        }
-
-        let srcBytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        let dstBytesPerRow = width * 4
-
-        if srcWidth == width && srcHeight == height {
-            if srcBytesPerRow == dstBytesPerRow {
-                memcpy(frame.bytes, baseAddress, frame.byteCount)
-            } else {
-                let srcPtr = baseAddress.assumingMemoryBound(to: UInt8.self)
-                for y in 0..<height {
-                    memcpy(
-                        frame.bytes.advanced(by: y * dstBytesPerRow),
-                        srcPtr.advanced(by: y * srcBytesPerRow),
-                        dstBytesPerRow
-                    )
-                }
-            }
-            return frame
-        }
-
-        var srcVImage = vImage_Buffer(
-            data: baseAddress,
-            height: vImagePixelCount(srcHeight),
-            width: vImagePixelCount(srcWidth),
-            rowBytes: srcBytesPerRow
-        )
-        var dstVImage = vImage_Buffer(
-            data: frame.bytes,
-            height: vImagePixelCount(height),
-            width: vImagePixelCount(width),
-            rowBytes: dstBytesPerRow
-        )
-        let err = vImageScale_ARGB8888(
-            &srcVImage,
-            &dstVImage,
-            nil,
-            vImage_Flags(kvImageNoFlags)
-        )
-        guard err == kvImageNoError else {
-            recycleFrameBuffer(frame)
-            return nil
-        }
-        return frame
     }
 
     /// Submits a frame at `pts`. Starts parallel encoding immediately if distinct from previous frame,
     /// and resolves the previous pending frame's centisecond delay.
     @discardableResult
     func append(_ frame: GIFRawBGRAFrame, at pts: Double) -> Bool {
+        if state.withLock({ $0.cancelled || $0.writeError != nil }) {
+            hasPendingFrame = false
+            recycleFrameBuffer(frame)
+            return false
+        }
         if hasPendingFrame {
             flushPendingDelay(until: pts)
         }
@@ -788,7 +775,15 @@ final class StreamingGIFWriter: @unchecked Sendable {
         if let prev = previousFrame, frame.equals(prev) {
             // Pixel-identical to previous frame: zero quantization & zero LZW!
             recycleFrameBuffer(frame)
-            state.withLock { $0.readyPayloads[frameIdx] = .duplicateOfPrevious }
+            let accepted = state.withLock { s -> Bool in
+                guard !s.cancelled, s.writeError == nil else { return false }
+                s.readyPayloads[frameIdx] = .duplicateOfPrevious
+                return true
+            }
+            guard accepted else {
+                hasPendingFrame = false
+                return false
+            }
             scheduleFlush()
             return true
         }
@@ -803,11 +798,12 @@ final class StreamingGIFWriter: @unchecked Sendable {
         previousFrame = frame
 
         workerSemaphore.wait()
-        let cancelled = state.withLock { $0.cancelled }
-        if cancelled {
+        let aborted = state.withLock { $0.cancelled || $0.writeError != nil }
+        if aborted {
             if frame.releaseOwner() {
                 recycleFrameBuffer(frame)
             }
+            hasPendingFrame = false
             workerSemaphore.signal()
             return false
         }
@@ -823,12 +819,18 @@ final class StreamingGIFWriter: @unchecked Sendable {
                 workerSemaphore.signal()
                 workerGroup.leave()
             }
-            if state.withLock({ $0.cancelled }) { return }
+            if state.withLock({ $0.cancelled || $0.writeError != nil }) { return }
             let scratch = scratchPoolLock.withLock { $0.popLast() } ?? GIFWorkerScratch()
             let encoded = scratch.encodeFramePayload(bgra: frame.bytes, width: w, height: h)
             scratchPoolLock.withLock { $0.append(scratch) }
-            state.withLock { $0.readyPayloads[frameIdx] = .bytes(encoded) }
-            scheduleFlush()
+            let shouldFlush = state.withLock { s -> Bool in
+                guard !s.cancelled, s.writeError == nil else { return false }
+                s.readyPayloads[frameIdx] = .bytes(encoded)
+                return true
+            }
+            if shouldFlush {
+                scheduleFlush()
+            }
         }
         return true
     }
@@ -844,6 +846,9 @@ final class StreamingGIFWriter: @unchecked Sendable {
             hasPendingFrame = false
         }
         guard emittedCount > 0 else {
+            if let ioError = state.withLock({ $0.writeError }) {
+                throw ioError
+            }
             throw ExportError.frameExtractionFailed
         }
         if cancellationFlag?.isCancelled == true || Task.isCancelled {
@@ -888,7 +893,11 @@ final class StreamingGIFWriter: @unchecked Sendable {
     /// Cancels workers, waits until all worker tasks have exited (so no further `scheduleFlush()`
     /// can be enqueued), then closes `FILE*` strictly on `ioQueue`.
     private func shutdownAndCloseFile() {
-        state.withLock { $0.cancelled = true }
+        state.withLock { s in
+            s.cancelled = true
+            s.readyPayloads.removeAll()
+            s.readyDelays.removeAll()
+        }
         workerGroup.wait()
         ioQueue.sync { [self] in
             closeFileOnIOQueue()
@@ -911,8 +920,14 @@ final class StreamingGIFWriter: @unchecked Sendable {
         let idx = pendingFrameIndex
         writtenCentiseconds += delayCentiseconds
         emittedCount += 1
-        state.withLock { $0.readyDelays[idx] = clampedDelay }
-        scheduleFlush()
+        let shouldFlush = state.withLock { s -> Bool in
+            guard !s.cancelled, s.writeError == nil else { return false }
+            s.readyDelays[idx] = clampedDelay
+            return true
+        }
+        if shouldFlush {
+            scheduleFlush()
+        }
     }
 
     private func scheduleFlush() {
@@ -961,7 +976,11 @@ final class StreamingGIFWriter: @unchecked Sendable {
                 return fwrite(base, 1, raw.count, fp) == raw.count
             }
             if !gceOK || !bodyOK {
-                state.withLock { $0.writeError = ExportError.gifCreationFailed }
+                state.withLock { s in
+                    s.writeError = ExportError.gifCreationFailed
+                    s.readyPayloads.removeAll()
+                    s.readyDelays.removeAll()
+                }
                 return
             }
         }

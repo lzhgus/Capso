@@ -1,5 +1,7 @@
 import AVFoundation
+import CoreGraphics
 import CoreImage
+import CoreMedia
 import os
 
 /// Reads the camera video alongside an export, one frame per requested source time.
@@ -34,9 +36,12 @@ final class CameraFrameSampler: Sendable {
     /// Restarts begin early, so that the frame on screen at the requested time is included.
     private static let preroll: TimeInterval = 1
 
+    private static let rec709ColorSpace = CGColorSpace(name: CGColorSpace.itur_709)
+
     private let asset: AVURLAsset
     private let transform: CGAffineTransform
     private let duration: TimeInterval
+    private let hasExplicitColorPrimaries: Bool
     private let state: OSAllocatedUnfairLock<State>
 
     init(url: URL) async throws {
@@ -46,6 +51,14 @@ final class CameraFrameSampler: Sendable {
         }
         state = OSAllocatedUnfairLock(uncheckedState: State(track: track))
         duration = try await asset.load(.duration).seconds
+        if let desc = (try? await track.load(.formatDescriptions))?.first {
+            hasExplicitColorPrimaries = CMFormatDescriptionGetExtension(
+                desc,
+                extensionKey: kCMFormatDescriptionExtension_ColorPrimaries
+            ) != nil
+        } else {
+            hasExplicitColorPrimaries = false
+        }
 
         // Track transforms are y-down, Core Image is y-up.
         let flip = CGAffineTransform(scaleX: 1, y: -1)
@@ -88,7 +101,14 @@ final class CameraFrameSampler: Sendable {
     }
 
     private func makeOrientedImage(from pixelBuffer: CVPixelBuffer) -> CIImage {
-        let base = CIImage(cvPixelBuffer: pixelBuffer)
+        // Untagged SD NV12 buffers otherwise default to NTSC SMPTE-C primaries in CoreImage,
+        // shifting pure green toward yellow/red compared to Rec. 709 composition rendering.
+        let base: CIImage
+        if !hasExplicitColorPrimaries, let rec709 = Self.rec709ColorSpace {
+            base = CIImage(cvPixelBuffer: pixelBuffer, options: [.colorSpace: rec709])
+        } else {
+            base = CIImage(cvPixelBuffer: pixelBuffer)
+        }
         if transform.isIdentity {
             let origin = base.extent.origin
             return origin == .zero ? base : base.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
@@ -110,7 +130,10 @@ final class CameraFrameSampler: Sendable {
         let output = AVAssetReaderTrackOutput(track: state.track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
         ])
-        output.alwaysCopiesSampleData = false
+        // Always copy decoded NV12 surfaces out of the VideoToolbox decoder pool because up to
+        // `cacheSize` (4) recent + 1 upcoming frames stay cached; pinning 5 hardware decoder
+        // surfaces can starve/deadlock VideoToolbox.
+        output.alwaysCopiesSampleData = true
         guard reader.canAdd(output) else { throw ExportError.frameExtractionFailed }
         reader.add(output)
         if time > 0 {
