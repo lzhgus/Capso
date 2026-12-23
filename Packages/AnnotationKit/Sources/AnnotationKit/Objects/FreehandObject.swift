@@ -1,8 +1,9 @@
 import CoreGraphics
 import Foundation
 import os
+import Synchronization
 
-public final class FreehandObject: AnnotationObject, @unchecked Sendable {
+public final class FreehandObject: AnnotationObject, TrackedAnnotationObject, @unchecked Sendable {
     /// Default minimum distance (in image pixels) between consecutive sampled
     /// points when drawing freehand strokes.
     public static let defaultMinimumPointDistance: CGFloat = 1.5
@@ -79,28 +80,51 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
     }
 
     public let id = ObjectID()
+    internal let spatialTag = AnnotationMutationTracker.allocateTag()
+    private let _mutationRevision = Atomic<UInt64>(0)
+    internal var lastCapturedDragSessionID: UInt64 = 0
+
+    internal var mutationRevision: UInt64 {
+        _mutationRevision.load(ordering: .relaxed)
+    }
+
+    @inline(__always)
+    private func willMutate() {
+        AnnotationMutationTracker.willMutate(self)
+    }
+
+    @inline(__always)
+    private func didMutate() {
+        _mutationRevision.wrappingAdd(1, ordering: .relaxed)
+        AnnotationMutationTracker.didMutate(tag: spatialTag)
+    }
+
     public var style: StrokeStyle {
+        willSet { willMutate() }
         didSet {
             if style.lineWidth != oldValue.lineWidth {
                 cacheLock.withLock { state in
                     state.cachedStrokedPath = nil
                 }
             }
+            didMutate()
         }
     }
+    private var _points: [CGPoint]
     public var points: [CGPoint] {
-        didSet {
-            if !isPerformingInternalPointMutation {
-                invalidateCache()
-            }
+        get { _points }
+        set {
+            willMutate()
+            _points = newValue
+            invalidateCache()
+            didMutate()
         }
     }
 
     private let cacheLock = OSAllocatedUnfairLock(initialState: PathCacheState())
-    private var isPerformingInternalPointMutation = false
 
     public init(points: [CGPoint] = [], style: StrokeStyle = StrokeStyle()) {
-        self.points = points
+        self._points = points
         self.style = style
     }
 
@@ -111,7 +135,7 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
         _ point: CGPoint,
         minimumDistance: CGFloat = FreehandObject.defaultMinimumPointDistance
     ) -> CGRect? {
-        if let last = points.last, minimumDistance > 0 {
+        if let last = _points.last, minimumDistance > 0 {
             let dx = point.x - last.x
             let dy = point.y - last.y
             if dx * dx + dy * dy < minimumDistance * minimumDistance {
@@ -119,18 +143,17 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
             }
         }
 
-        let countBeforeAppend = points.count
-        isPerformingInternalPointMutation = true
-        points.append(point)
-        isPerformingInternalPointMutation = false
+        willMutate()
+        let countBeforeAppend = _points.count
+        _points.append(point)
         let padding = max(style.lineWidth, 1)
 
         let changedPathBounds: CGRect = cacheLock.withLock { state in
             let dirtyPathRect: CGRect
             if let existing = state.incrementalState, existing.pointCount == countBeforeAppend {
-                dirtyPathRect = Self.appendLatestPoint(in: points, to: existing)
+                dirtyPathRect = Self.appendLatestPoint(in: _points, to: existing)
             } else {
-                let rebuilt = Self.buildIncrementalState(from: points)
+                let rebuilt = Self.buildIncrementalState(from: _points)
                 state.incrementalState = rebuilt
                 dirtyPathRect = rebuilt.totalPathBounds
             }
@@ -141,6 +164,7 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
             state.cachedStrokedPath = nil
             return dirtyPathRect
         }
+        didMutate()
 
         guard !changedPathBounds.isNull else { return nil }
         return changedPathBounds.insetBy(dx: -padding, dy: -padding)
@@ -155,20 +179,20 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
         to targetBounds: CGRect
     ) {
         guard originalBounds.width > 0, originalBounds.height > 0 else { return }
-        let count = min(points.count, originalPoints.count)
+        let count = min(_points.count, originalPoints.count)
         guard count > 0 else { return }
         let scaleX = targetBounds.width / originalBounds.width
         let scaleY = targetBounds.height / originalBounds.height
 
-        isPerformingInternalPointMutation = true
+        willMutate()
         for i in 0..<count {
-            points[i] = CGPoint(
+            _points[i] = CGPoint(
                 x: targetBounds.origin.x + (originalPoints[i].x - originalBounds.origin.x) * scaleX,
                 y: targetBounds.origin.y + (originalPoints[i].y - originalBounds.origin.y) * scaleY
             )
         }
-        isPerformingInternalPointMutation = false
         invalidateCache()
+        didMutate()
     }
 
     /// Invalidate cached smoothed path and hit-test stroked path after external point mutations.
@@ -262,13 +286,12 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
     public func move(by delta: CGSize) {
         guard delta.width != 0 || delta.height != 0 else { return }
 
-        let countBefore = points.count
-        isPerformingInternalPointMutation = true
-        for i in 0..<points.count {
-            points[i].x += delta.width
-            points[i].y += delta.height
+        willMutate()
+        let countBefore = _points.count
+        for i in 0..<_points.count {
+            _points[i].x += delta.width
+            _points[i].y += delta.height
         }
-        isPerformingInternalPointMutation = false
 
         cacheLock.withLock { state in
             var transform = CGAffineTransform(translationX: delta.width, y: delta.height)
@@ -309,6 +332,7 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
                 state.cachedStrokedPath = nil
             }
         }
+        didMutate()
     }
 
     public func copy() -> any AnnotationObject {

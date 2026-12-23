@@ -3,8 +3,9 @@ import CoreGraphics
 import Foundation
 import os
 import SharedKit
+import Synchronization
 
-public final class TextObject: AnnotationObject, @unchecked Sendable {
+public final class TextObject: AnnotationObject, TrackedAnnotationObject, @unchecked Sendable {
     private static let glyphTraceStrokeWidth: CGFloat = 3.0
 
     private struct FontCacheKey: Hashable {
@@ -27,15 +28,61 @@ public final class TextObject: AnnotationObject, @unchecked Sendable {
     }
 
     public let id = ObjectID()
-    public var style: StrokeStyle
-    public var text: String
-    public var origin: CGPoint
-    public var boxSize: CGSize?
-    public var fontSize: CGFloat
-    public var fontName: String
-    public var fillColor: AnnotationColor?
-    public var outlineColor: AnnotationColor?
-    public var glyphStrokeColor: AnnotationColor?
+    internal let spatialTag = AnnotationMutationTracker.allocateTag()
+    private let _mutationRevision = Atomic<UInt64>(0)
+    internal var lastCapturedDragSessionID: UInt64 = 0
+
+    internal var mutationRevision: UInt64 {
+        _mutationRevision.load(ordering: .relaxed)
+    }
+
+    @inline(__always)
+    private func willMutate() {
+        AnnotationMutationTracker.willMutate(self)
+    }
+
+    @inline(__always)
+    private func didMutate() {
+        _mutationRevision.wrappingAdd(1, ordering: .relaxed)
+        AnnotationMutationTracker.didMutate(tag: spatialTag)
+    }
+
+    public var style: StrokeStyle {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var text: String {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var origin: CGPoint {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var boxSize: CGSize? {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var fontSize: CGFloat {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var fontName: String {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var fillColor: AnnotationColor? {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var outlineColor: AnnotationColor? {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var glyphStrokeColor: AnnotationColor? {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
 
     private let sizeCacheLock = OSAllocatedUnfairLock<IntrinsicSizeCache?>(initialState: nil)
 
@@ -191,8 +238,7 @@ public final class TextObject: AnnotationObject, @unchecked Sendable {
     }
 
     public func move(by delta: CGSize) {
-        origin.x += delta.width
-        origin.y += delta.height
+        origin = CGPoint(x: origin.x + delta.width, y: origin.y + delta.height)
     }
 
     public func copy() -> any AnnotationObject {

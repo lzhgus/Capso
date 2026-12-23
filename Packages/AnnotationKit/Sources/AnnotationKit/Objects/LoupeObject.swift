@@ -3,12 +3,13 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import os
+import Synchronization
 
 /// A round magnifier that enlarges what lies under its center.
 ///
 /// It never samples the screenshot by itself: `AnnotationRenderer.drawObjects` hands it
 /// pixels that already include every redaction, so hidden content can't reappear enlarged.
-public final class LoupeObject: AnnotationObject, @unchecked Sendable {
+public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unchecked Sendable {
     public static let minimumRadius: CGFloat = 24
     /// The choices offered in the toolbars. The ends are also the allowed range.
     public static let magnifications: [CGFloat] = [1.5, 2, 3, 4]
@@ -53,13 +54,46 @@ public final class LoupeObject: AnnotationObject, @unchecked Sendable {
     private static let maxRingSpriteCacheEntries = 24
 
     public let id = ObjectID()
-    public var style: StrokeStyle
-    public var center: CGPoint
+    internal let spatialTag = AnnotationMutationTracker.allocateTag()
+    private let _mutationRevision = Atomic<UInt64>(0)
+    internal var lastCapturedDragSessionID: UInt64 = 0
+
+    internal var mutationRevision: UInt64 {
+        _mutationRevision.load(ordering: .relaxed)
+    }
+
+    @inline(__always)
+    private func willMutate() {
+        AnnotationMutationTracker.willMutate(self)
+    }
+
+    @inline(__always)
+    private func didMutate() {
+        _mutationRevision.wrappingAdd(1, ordering: .relaxed)
+        AnnotationMutationTracker.didMutate(tag: spatialTag)
+    }
+
+    public var style: StrokeStyle {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var center: CGPoint {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
     public var radius: CGFloat {
-        didSet { radius = Self.clampedRadius(radius) }
+        willSet { willMutate() }
+        didSet {
+            radius = Self.clampedRadius(radius)
+            didMutate()
+        }
     }
     public var magnification: CGFloat {
-        didSet { magnification = Self.clampedMagnification(magnification) }
+        willSet { willMutate() }
+        didSet {
+            magnification = Self.clampedMagnification(magnification)
+            didMutate()
+        }
     }
 
     public init(
@@ -354,8 +388,7 @@ public final class LoupeObject: AnnotationObject, @unchecked Sendable {
     }
 
     public func move(by delta: CGSize) {
-        center.x += delta.width
-        center.y += delta.height
+        center = CGPoint(x: center.x + delta.width, y: center.y + delta.height)
     }
 
     public func copy() -> any AnnotationObject {

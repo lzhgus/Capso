@@ -1,12 +1,44 @@
 import Foundation
 import CoreGraphics
+import Synchronization
 
-public final class LineObject: AnnotationObject, @unchecked Sendable {
+public final class LineObject: AnnotationObject, TrackedAnnotationObject, @unchecked Sendable {
     public let id = ObjectID()
-    public var style: StrokeStyle
-    public var start: CGPoint
-    public var end: CGPoint
-    public var controlPoint: CGPoint?
+    internal let spatialTag = AnnotationMutationTracker.allocateTag()
+    private let _mutationRevision = Atomic<UInt64>(0)
+    internal var lastCapturedDragSessionID: UInt64 = 0
+
+    internal var mutationRevision: UInt64 {
+        _mutationRevision.load(ordering: .relaxed)
+    }
+
+    @inline(__always)
+    private func willMutate() {
+        AnnotationMutationTracker.willMutate(self)
+    }
+
+    @inline(__always)
+    private func didMutate() {
+        _mutationRevision.wrappingAdd(1, ordering: .relaxed)
+        AnnotationMutationTracker.didMutate(tag: spatialTag)
+    }
+
+    public var style: StrokeStyle {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var start: CGPoint {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var end: CGPoint {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var controlPoint: CGPoint? {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
 
     public init(start: CGPoint, end: CGPoint, style: StrokeStyle = StrokeStyle()) {
         self.start = start
@@ -71,12 +103,11 @@ public final class LineObject: AnnotationObject, @unchecked Sendable {
     }
 
     public func move(by delta: CGSize) {
-        start.x += delta.width
-        start.y += delta.height
-        end.x += delta.width
-        end.y += delta.height
-        controlPoint?.x += delta.width
-        controlPoint?.y += delta.height
+        start = CGPoint(x: start.x + delta.width, y: start.y + delta.height)
+        end = CGPoint(x: end.x + delta.width, y: end.y + delta.height)
+        if let cp = controlPoint {
+            controlPoint = CGPoint(x: cp.x + delta.width, y: cp.y + delta.height)
+        }
     }
 
     public func copy() -> any AnnotationObject {

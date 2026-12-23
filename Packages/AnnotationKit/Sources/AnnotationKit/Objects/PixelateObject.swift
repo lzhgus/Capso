@@ -2,8 +2,9 @@ import Accelerate
 import CoreGraphics
 import Foundation
 import os
+import Synchronization
 
-public final class PixelateObject: AnnotationObject, @unchecked Sendable {
+public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @unchecked Sendable {
     private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
     private static let preblurredCache = PreblurredCache()
     private static let prewarmQueue = DispatchQueue(
@@ -242,10 +243,41 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
     }
 
     public let id = ObjectID()
-    public var style: StrokeStyle
-    public var rect: CGRect
-    public var blockSize: CGFloat = 12
-    public var mode: RedactionMode
+    internal let spatialTag = AnnotationMutationTracker.allocateTag()
+    private let _mutationRevision = Atomic<UInt64>(0)
+    internal var lastCapturedDragSessionID: UInt64 = 0
+
+    internal var mutationRevision: UInt64 {
+        _mutationRevision.load(ordering: .relaxed)
+    }
+
+    @inline(__always)
+    private func willMutate() {
+        AnnotationMutationTracker.willMutate(self)
+    }
+
+    @inline(__always)
+    private func didMutate() {
+        _mutationRevision.wrappingAdd(1, ordering: .relaxed)
+        AnnotationMutationTracker.didMutate(tag: spatialTag)
+    }
+
+    public var style: StrokeStyle {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var rect: CGRect {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var blockSize: CGFloat = 12 {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var mode: RedactionMode {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
     private let cacheLock = OSAllocatedUnfairLock(initialState: CacheState())
 
     public init(rect: CGRect, blockSize: CGFloat = 12, mode: RedactionMode = .pixelate) {
@@ -774,8 +806,7 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
     }
 
     public func move(by delta: CGSize) {
-        rect.origin.x += delta.width
-        rect.origin.y += delta.height
+        rect = rect.offsetBy(dx: delta.width, dy: delta.height)
     }
 
     public func copy() -> any AnnotationObject {

@@ -1124,7 +1124,7 @@ final class AnnotationCanvasNSView: NSView {
         if currentTool == .spotlight {
             return true
         }
-        return document?.objects.contains(where: { $0 is SpotlightObject }) ?? false
+        return document?.hasSpotlights ?? false
     }
 
     /// Converts an image-space mutation (`previous ∪ current`) into a clipped
@@ -1436,15 +1436,9 @@ final class AnnotationCanvasNSView: NSView {
         lastDrawnObjectIDs.removeAll(keepingCapacity: true)
 
         if let doc = document {
-            let allObjects = doc.objects
-            var hasSpotlight = false
-            for object in allObjects where object is SpotlightObject {
-                hasSpotlight = true
-                break
-            }
-            if hasSpotlight, let img = sourceImage {
+            if doc.hasSpotlights, let img = sourceImage {
                 SpotlightObject.renderDim(
-                    for: allObjects,
+                    for: doc.objects,
                     canvas: CGRect(
                         origin: canvasOrigin,
                         size: CGSize(width: bounds.width / scale, height: bounds.height / scale)
@@ -1453,19 +1447,23 @@ final class AnnotationCanvasNSView: NSView {
                 )
             }
 
+            // Query the document's spatial index so partial dirty-rect redraws only visit
+            // objects near `dirtyImageRect` in exact bottom-to-top z-order.
+            let renderPad = doc.maxRenderOutset
+            let candidates = doc.objectsIntersecting(
+                dirtyImageRect.insetBy(dx: -renderPad, dy: -renderPad)
+            )
+
             // Lazily materialize `visibleObjects` only when a LoupeObject actually intersects
             // `dirtyImageRect`, avoiding per-draw array allocations on the common path.
             var cachedVisibleObjects: [any AnnotationObject]?
-            var visibleIndex = 0
-            for object in allObjects {
+            for object in candidates {
                 if let text = object as? TextObject, text === editingOriginalObject {
                     continue
                 }
                 if object is SpotlightObject {
                     continue
                 }
-                let currentVisibleIndex = visibleIndex
-                visibleIndex += 1
 
                 guard renderBounds(for: object).intersects(dirtyImageRect) else {
                     continue
@@ -1485,7 +1483,7 @@ final class AnnotationCanvasNSView: NSView {
                     if let cached = cachedVisibleObjects {
                         visibleObjects = cached
                     } else {
-                        let built = allObjects.filter { candidate in
+                        let built = doc.objects.filter { candidate in
                             if let text = candidate as? TextObject, text === editingOriginalObject {
                                 return false
                             }
@@ -1494,6 +1492,7 @@ final class AnnotationCanvasNSView: NSView {
                         cachedVisibleObjects = built
                         visibleObjects = built
                     }
+                    let currentVisibleIndex = visibleObjects.firstIndex(where: { $0 === loupe }) ?? visibleObjects.count
                     AnnotationRenderer.drawLoupe(
                         loupe,
                         at: currentVisibleIndex,
@@ -2117,6 +2116,7 @@ final class AnnotationCanvasNSView: NSView {
             case .incrementCounter:
                 doc.beginDrag()
                 selected.number += 1
+                doc.endDrag()
                 invalidateStaticImageMutation(previous: oldStaticRect, current: renderBounds(for: selected))
                 invalidateDynamicImageMutation(previous: oldRect, current: interactiveBounds(for: selected, isSelected: true))
             case .decrementCounter:
@@ -2126,6 +2126,7 @@ final class AnnotationCanvasNSView: NSView {
                 }
                 doc.beginDrag()
                 selected.number -= 1
+                doc.endDrag()
                 invalidateStaticImageMutation(previous: oldStaticRect, current: renderBounds(for: selected))
                 invalidateDynamicImageMutation(previous: oldRect, current: interactiveBounds(for: selected, isSelected: true))
             }
@@ -2465,6 +2466,7 @@ final class AnnotationCanvasNSView: NSView {
         let end = drag.end
 
         if activeResizeHandle != nil {
+            doc.endDrag()
             let resizedObject = doc.selectedObject
             let resizedStaticRect = resizedObject.map { renderBounds(for: $0) }
             let resizedRect = resizedObject.map { interactiveBounds(for: $0, isSelected: true) }
@@ -2487,11 +2489,12 @@ final class AnnotationCanvasNSView: NSView {
 
         let scale = effectiveZoomScale
         let objectCountBefore = doc.objects.count
-        let hadSpotlightBefore = doc.objects.contains(where: { $0 is SpotlightObject })
+        let hadSpotlightBefore = doc.hasSpotlights
         let finishedFreehandRect = activeFreehand.map { renderBounds(for: $0) }
         let draggedObject = dragObjectRef ?? dragObjectID.flatMap { id in doc.objects.first(where: { $0.id == id }) }
 
         if currentTool == .select {
+            doc.endDrag()
             dragObjectID = nil
             dragObjectRef = nil
             activeResizeHandle = nil
@@ -2650,7 +2653,7 @@ final class AnnotationCanvasNSView: NSView {
             let wasSpotlight = removed is SpotlightObject
             document?.removeSelected()
             if removed != nil {
-                let hasSpotlightAfter = document?.objects.contains(where: { $0 is SpotlightObject }) ?? false
+                let hasSpotlightAfter = document?.hasSpotlights ?? false
                 let needsFullStatic = wasSpotlight && !hasSpotlightAfter
                 invalidateStaticImageMutation(
                     previous: oldStaticRect,
@@ -2692,6 +2695,7 @@ final class AnnotationCanvasNSView: NSView {
         } else {
             document.moveObject(id: id, by: delta)
         }
+        document.endDrag()
         let newStaticRect = selected.map { renderBounds(for: $0) }
         let newInteractiveRect = selected.map { interactiveBounds(for: $0, isSelected: true) }
         if oldStaticRect != nil || newStaticRect != nil {
@@ -2753,7 +2757,7 @@ final class AnnotationCanvasNSView: NSView {
         let scale = zoomScale > 0 ? zoomScale : 1
         let offset = CGSize(width: 12 / scale, height: 12 / scale)
         let previousSelectedRect = document.selectedObject.map { interactiveBounds(for: $0, isSelected: true) }
-        let hadSpotlightBefore = document.objects.contains(where: { $0 is SpotlightObject })
+        let hadSpotlightBefore = document.hasSpotlights
         let countBefore = document.objects.count
         let changed: Bool
 
@@ -2894,6 +2898,7 @@ final class AnnotationCanvasNSView: NSView {
                 existing.fillColor = editorFillColor
                 existing.outlineColor = editorOutlineColor
                 existing.glyphStrokeColor = editorGlyphStrokeColor
+                doc.endDrag()
             }
         } else if !finalText.isEmpty {
             // Fresh edit with content → create a new TextObject using the

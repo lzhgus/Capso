@@ -1,14 +1,49 @@
 // Packages/AnnotationKit/Sources/AnnotationKit/Objects/ArrowObject.swift
 import Foundation
 import CoreGraphics
+import Synchronization
 
-public final class ArrowObject: AnnotationObject, @unchecked Sendable {
+public final class ArrowObject: AnnotationObject, TrackedAnnotationObject, @unchecked Sendable {
     public let id = ObjectID()
-    public var style: StrokeStyle
-    public var start: CGPoint
-    public var end: CGPoint
-    public var controlPoint: CGPoint?
-    public var headLength: CGFloat = 15
+    internal let spatialTag = AnnotationMutationTracker.allocateTag()
+    private let _mutationRevision = Atomic<UInt64>(0)
+    internal var lastCapturedDragSessionID: UInt64 = 0
+
+    internal var mutationRevision: UInt64 {
+        _mutationRevision.load(ordering: .relaxed)
+    }
+
+    @inline(__always)
+    private func willMutate() {
+        AnnotationMutationTracker.willMutate(self)
+    }
+
+    @inline(__always)
+    private func didMutate() {
+        _mutationRevision.wrappingAdd(1, ordering: .relaxed)
+        AnnotationMutationTracker.didMutate(tag: spatialTag)
+    }
+
+    public var style: StrokeStyle {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var start: CGPoint {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var end: CGPoint {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var controlPoint: CGPoint? {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var headLength: CGFloat = 15 {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
 
     public init(start: CGPoint, end: CGPoint, style: StrokeStyle = StrokeStyle()) {
         self.start = start

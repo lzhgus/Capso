@@ -5,8 +5,9 @@ import CoreText
 import Foundation
 import os
 import SharedKit
+import Synchronization
 
-public final class CounterObject: AnnotationObject, @unchecked Sendable {
+public final class CounterObject: AnnotationObject, TrackedAnnotationObject, @unchecked Sendable {
     private static let badgeStrokeColor = CGColor(gray: 0, alpha: 0.25)
     private static let whiteColor = CGColor(gray: 1, alpha: 1)
 
@@ -25,11 +26,45 @@ public final class CounterObject: AnnotationObject, @unchecked Sendable {
     private static let maxLabelCacheEntries = 256
 
     public let id = ObjectID()
-    public var style: StrokeStyle
-    public var center: CGPoint
-    public var tip: CGPoint?
-    public var radius: CGFloat
-    public var number: Int
+    internal let spatialTag = AnnotationMutationTracker.allocateTag()
+    private let _mutationRevision = Atomic<UInt64>(0)
+    internal var lastCapturedDragSessionID: UInt64 = 0
+
+    internal var mutationRevision: UInt64 {
+        _mutationRevision.load(ordering: .relaxed)
+    }
+
+    @inline(__always)
+    private func willMutate() {
+        AnnotationMutationTracker.willMutate(self)
+    }
+
+    @inline(__always)
+    private func didMutate() {
+        _mutationRevision.wrappingAdd(1, ordering: .relaxed)
+        AnnotationMutationTracker.didMutate(tag: spatialTag)
+    }
+
+    public var style: StrokeStyle {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var center: CGPoint {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var tip: CGPoint? {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var radius: CGFloat {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var number: Int {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
 
     public static let arrowClearance: CGFloat = 6
 
@@ -159,10 +194,10 @@ public final class CounterObject: AnnotationObject, @unchecked Sendable {
     }
 
     public func move(by delta: CGSize) {
-        center.x += delta.width
-        center.y += delta.height
-        tip?.x += delta.width
-        tip?.y += delta.height
+        center = CGPoint(x: center.x + delta.width, y: center.y + delta.height)
+        if let existingTip = tip {
+            tip = CGPoint(x: existingTip.x + delta.width, y: existingTip.y + delta.height)
+        }
     }
 
     public func copy() -> any AnnotationObject {

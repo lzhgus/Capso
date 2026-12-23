@@ -3,11 +3,12 @@ import Accelerate
 import CoreGraphics
 import CoreImage
 import Foundation
+import Synchronization
 
 /// Keeps an area bright while everything outside every spotlight is dimmed.
 /// The dimming is drawn once for all spotlights by `renderDim`, so several
 /// spotlights share one shade instead of stacking.
-public final class SpotlightObject: AnnotationObject, @unchecked Sendable {
+public final class SpotlightObject: AnnotationObject, TrackedAnnotationObject, @unchecked Sendable {
     public static let dimOpacity: CGFloat = 0.55
     public static let cornerRadius: CGFloat = 8
     private static let dimColor = CGColor(gray: 0, alpha: dimOpacity)
@@ -25,8 +26,33 @@ public final class SpotlightObject: AnnotationObject, @unchecked Sendable {
     private static let whiteCIColor = CIColor(red: 1, green: 1, blue: 1, alpha: 1)
 
     public let id = ObjectID()
-    public var style: StrokeStyle
-    public var rect: CGRect
+    internal let spatialTag = AnnotationMutationTracker.allocateTag()
+    private let _mutationRevision = Atomic<UInt64>(0)
+    internal var lastCapturedDragSessionID: UInt64 = 0
+
+    internal var mutationRevision: UInt64 {
+        _mutationRevision.load(ordering: .relaxed)
+    }
+
+    @inline(__always)
+    private func willMutate() {
+        AnnotationMutationTracker.willMutate(self)
+    }
+
+    @inline(__always)
+    private func didMutate() {
+        _mutationRevision.wrappingAdd(1, ordering: .relaxed)
+        AnnotationMutationTracker.didMutate(tag: spatialTag)
+    }
+
+    public var style: StrokeStyle {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
+    public var rect: CGRect {
+        willSet { willMutate() }
+        didSet { didMutate() }
+    }
 
     public init(rect: CGRect, style: StrokeStyle = StrokeStyle()) {
         self.rect = rect
@@ -43,7 +69,7 @@ public final class SpotlightObject: AnnotationObject, @unchecked Sendable {
     public func render(in ctx: CGContext) {}
 
     public func move(by delta: CGSize) {
-        rect.origin.x += delta.width; rect.origin.y += delta.height
+        rect = rect.offsetBy(dx: delta.width, dy: delta.height)
     }
 
     public func copy() -> any AnnotationObject {
