@@ -721,6 +721,18 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         try sendEscape(isRepeat: true)
         XCTAssertEqual(cancelCount, 0, "Holding Esc must not go on to cancel the capture")
 
+        // Dirty capture prompts inline discard confirmation instead of silently dropping annotations.
+        try sendEscape()
+        XCTAssertEqual(cancelCount, 0)
+        XCTAssertTrue(toolbar.annotationOverlay?.isConfirmingDiscard == true)
+
+        // Pressing Esc again dismisses the discard confirmation.
+        try sendEscape()
+        XCTAssertEqual(cancelCount, 0)
+        XCTAssertFalse(toolbar.annotationOverlay?.isConfirmingDiscard == true)
+
+        // Clean capture cancels immediately on Esc.
+        document.undo()
         try sendEscape()
         XCTAssertEqual(cancelCount, 1)
     }
@@ -1093,5 +1105,84 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             isARepeat: false,
             keyCode: keyCode
         ))
+    }
+
+    func testDirtyEscapeShowsInlineDiscardPromptInsteadOfSilentLoss() throws {
+        XCTAssertEqual(
+            AllInOneEscapeAction.resolve(
+                isEditingText: false,
+                isColorPanelVisible: false,
+                isExternalWindowKey: false,
+                hasSelectedObject: false,
+                hasUnsavedChanges: true,
+                isConfirmingDiscard: false
+            ),
+            .promptDiscard
+        )
+        XCTAssertEqual(
+            AllInOneEscapeAction.resolve(
+                isEditingText: false,
+                isColorPanelVisible: false,
+                isExternalWindowKey: false,
+                hasSelectedObject: false,
+                hasUnsavedChanges: true,
+                isConfirmingDiscard: true
+            ),
+            .dismissDiscardPrompt
+        )
+
+        let toolbar = try makeFrozenToolbar()
+        defer { toolbar.close() }
+        var cancelCount = 0
+        toolbar.onCancel = { cancelCount += 1 }
+        toolbar.show()
+
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let session = try XCTUnwrap(overlay.session)
+        let arrow = ArrowObject(start: .zero, end: CGPoint(x: 40, y: 40))
+        session.document.addObject(arrow)
+        session.document.clearSelection()
+        session.markChanged()
+
+        let canvasWindow = try XCTUnwrap(overlay.canvasWindow)
+        let escDown = try commandEvent(character: "\u{1B}", keyCode: 53, modifiers: [], windowNumber: canvasWindow.windowNumber)
+        XCTAssertNil(toolbar.handleKeyboardEvent(escDown))
+        XCTAssertEqual(cancelCount, 0)
+        XCTAssertTrue(overlay.isConfirmingDiscard)
+
+        // Pressing Esc again dismisses the discard prompt and keeps editing.
+        let escAgain = try commandEvent(character: "\u{1B}", keyCode: 53, modifiers: [], windowNumber: canvasWindow.windowNumber)
+        XCTAssertNil(toolbar.handleKeyboardEvent(escAgain))
+        XCTAssertEqual(cancelCount, 0)
+        XCTAssertFalse(overlay.isConfirmingDiscard)
+    }
+
+    func testStudioHandoffPassesLiveVectorDocumentIntoAnnotationEditorWindow() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let settings = AppSettings()
+        let coordinator = CaptureCoordinator(settings: settings)
+        defer {
+            coordinator.annotationWindow?.close()
+            coordinator.dismissAllInOneForTesting()
+        }
+
+        let frozenImage = try makeImage(size: screen.frame.size)
+        let toolbar = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
+            selectionRect: CGRect(x: 100, y: 200, width: 320, height: 220),
+            screen: screen,
+            frozenImage: frozenImage
+        ))
+
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let doc = try XCTUnwrap(overlay.annotationDocument)
+        let rectObj = RectangleObject(rect: CGRect(x: 20, y: 20, width: 80, height: 60))
+        doc.addObject(rectObj)
+
+        overlay.openInStudio()
+
+        let studio = try XCTUnwrap(coordinator.annotationWindow)
+        XCTAssertTrue(studio.document === doc)
+        XCTAssertEqual(studio.document.objects.count, 1)
+        XCTAssertTrue(studio.document.canUndo)
     }
 }

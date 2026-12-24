@@ -9,14 +9,14 @@ import XCTest
 
 @MainActor
 final class SubtitleCaptureTests: XCTestCase {
-    private func openMovie(_ movie: URL, on coordinator: CaptureCoordinator) async throws -> SubtitleCaptureWindow {
+    private func openMovie(_ movie: URL, on coordinator: CaptureCoordinator) async throws -> SubtitleCaptureController {
         coordinator.openPanelURLsProvider = { [movie] }
         coordinator.openSubtitleVideo()
         let deadline = Date(timeIntervalSinceNow: 3)
-        while coordinator.subtitleWindow == nil && Date() < deadline {
+        while coordinator.subtitleController == nil && Date() < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        return try XCTUnwrap(coordinator.subtitleWindow)
+        return try XCTUnwrap(coordinator.subtitleController)
     }
 
     func testFailedAutoSaveKeepsEditorOpenAndAllowsPNGRetry() async throws {
@@ -40,7 +40,7 @@ final class SubtitleCaptureTests: XCTestCase {
         await editor.operation?.value
         editor.finish(.done)
         await editor.operation?.value
-        XCTAssertTrue(coordinator.subtitleWindow === editor)
+        XCTAssertTrue(coordinator.subtitleController === editor)
         XCTAssertNotNil(editor.message)
         XCTAssertEqual(editor.session.stack.strips.count, 1)
 
@@ -48,9 +48,10 @@ final class SubtitleCaptureTests: XCTestCase {
         await editor.operation?.value
         editor.finish(.done)
         await editor.operation?.value
-        XCTAssertTrue(coordinator.subtitleWindow === editor)
+        XCTAssertTrue(coordinator.subtitleController === editor)
         editor.finish(.png(png))
         await editor.operation?.value
+        XCTAssertNil(coordinator.subtitleController)
         XCTAssertNil(coordinator.subtitleWindow)
         let file = try XCTUnwrap(CGImageSourceCreateWithURL(png as CFURL, nil))
         XCTAssertEqual(CGImageSourceGetType(file) as String?, "public.png")
@@ -82,7 +83,7 @@ final class SubtitleCaptureTests: XCTestCase {
     func testSavePanelReservesTheCompositionAndReleasesItAfterCancel() async throws {
         let frame = makeFrame(1)
         let session = try await SubtitleSession(source: .init(duration: nil, frameInterval: 0) { _ in frame })
-        let window = SubtitleCaptureWindow(session: session)
+        let window = SubtitleCaptureController(session: session)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
         defer { try? FileManager.default.removeItem(at: file) }
         var completions: [@MainActor () -> Void] = []
@@ -118,7 +119,7 @@ final class SubtitleCaptureTests: XCTestCase {
         let source = SubtitleSource(duration: 1, frameInterval: 0.25) { $0 < 0.75 ? black : white }
         let session = try await SubtitleSession(source: source)
         try await session.seek(to: 1)
-        let window = SubtitleCaptureWindow(session: session)
+        let window = SubtitleCaptureController(session: session)
         window.stepFrame(by: -1)
         await window.operation?.value
         window.capture()
@@ -133,7 +134,7 @@ final class SubtitleCaptureTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: movie) }
         for cancelSave in [false, true] {
             let session = try await SubtitleSession(source: .video(url: movie))
-            let window = SubtitleCaptureWindow(session: session)
+            let window = SubtitleCaptureController(session: session)
             let player = try XCTUnwrap(window.player)
             window.togglePlayback()
             // Hold the playhead on the second cue for both capture and pause.
@@ -178,7 +179,7 @@ final class SubtitleCaptureTests: XCTestCase {
         )
         defer { try? FileManager.default.removeItem(at: movie) }
         let session = try await SubtitleSession(source: .video(url: movie))
-        let window = SubtitleCaptureWindow(session: session)
+        let window = SubtitleCaptureController(session: session)
         for (step, target) in [(1, 0.1), (1, 0.2), (1, 1.0), (-1, 0.2), (-1, 0.1)] {
             window.stepFrame(by: step)
             await window.operation?.value
@@ -214,5 +215,30 @@ final class SubtitleCaptureTests: XCTestCase {
         XCTAssertLessThan(try XCTUnwrap(image.colorAt(x: 5, y: 100)).redComponent, 0.3)
         XCTAssertEqual(try XCTUnwrap(image.colorAt(x: 5, y: 126)).redComponent, 0.5, accuracy: 0.15)
         XCTAssertGreaterThan(try XCTUnwrap(image.colorAt(x: 5, y: 150)).redComponent, 0.8)
+    }
+
+    func testVideoSubtitleControllerUsesAlignedInlineDiscardConfirmation() async throws {
+        let frame = makeFrame(1)
+        let session = try await SubtitleSession(source: .init(duration: nil, frameInterval: 0) { _ in frame })
+        let controller = SubtitleCaptureController(session: session)
+        var closeCount = 0
+        controller.onClose = { closeCount += 1 }
+
+        try await session.append()
+        XCTAssertEqual(session.stack.strips.count, 1)
+
+        controller.requestCancel()
+        XCTAssertTrue(controller.isConfirmingDiscard)
+        XCTAssertEqual(closeCount, 0)
+        XCTAssertFalse(controller.canCapture)
+
+        controller.keepEditing()
+        XCTAssertFalse(controller.isConfirmingDiscard)
+        XCTAssertTrue(controller.canCapture)
+
+        controller.requestCancel()
+        controller.confirmDiscard()
+        XCTAssertEqual(closeCount, 1)
+        XCTAssertFalse(controller.isConfirmingDiscard)
     }
 }

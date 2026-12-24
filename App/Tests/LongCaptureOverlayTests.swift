@@ -21,11 +21,11 @@ final class LongCaptureOverlayTests: XCTestCase {
         return context.makeImage()!
     }
 
-    private func liveWindow() async throws -> SubtitleCaptureWindow {
+    private func liveWindow() async throws -> SubtitleCaptureController {
         let first = frame()
         let next = frame(shade: 0.8)
         let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in next }
-        return try await SubtitleCaptureWindow(session: SubtitleSession(source: source, firstFrame: first))
+        return try await SubtitleCaptureController(session: SubtitleSession(source: source, firstFrame: first))
     }
 
     private func coordinator(openEditorAfterCapture: Bool = false) throws -> CaptureCoordinator {
@@ -229,7 +229,8 @@ final class LongCaptureOverlayTests: XCTestCase {
         try await waitUntil { coordinator.longCaptureOverlay != nil }
         let overlay = try XCTUnwrap(coordinator.longCaptureOverlay)
         defer { overlay.close() }
-        let window = try XCTUnwrap(coordinator.subtitleWindow)
+        let window = try XCTUnwrap(coordinator.subtitleController)
+        XCTAssertNil(coordinator.subtitleWindow, "Live screen subtitles use pure SubtitleCaptureController without headless window")
         XCTAssertTrue(overlay.model.subtitles === window)
         XCTAssertTrue(coordinator.isCaptureSelectionActive)
         XCTAssertTrue(overlay.bandIsInteractive)
@@ -248,6 +249,7 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertFalse(overlay.handlesKey(36))
         overlay.model.finish()
         await window.operation?.value
+        XCTAssertNil(coordinator.subtitleController)
         XCTAssertNil(coordinator.subtitleWindow)
         XCTAssertNil(coordinator.longCaptureOverlay)
         XCTAssertFalse(coordinator.isCaptureSelectionActive)
@@ -365,7 +367,7 @@ final class LongCaptureOverlayTests: XCTestCase {
             await withCheckedContinuation { pending = $0 }
         }
         let session = try await SubtitleSession(source: source, firstFrame: frame())
-        let window = SubtitleCaptureWindow(session: session)
+        let window = SubtitleCaptureController(session: session)
         let model = LongCaptureModel(subtitles: window)
         window.onClose = { model.close() }
         model.start()
@@ -496,7 +498,11 @@ final class LongCaptureOverlayTests: XCTestCase {
         let first = try openScroll(on: coordinator)
         first.pressKey(36)
         try await waitUntil { first.model.frameCount == 1 }
+        // With frameCount > 0, pressing Esc prompts discard confirmation instead of losing frames silently.
         first.pressKey(53)
+        XCTAssertEqual(first.model.phase, .confirmingDiscard)
+        XCTAssertTrue(coordinator.longCaptureOverlay === first)
+        first.model.discard()
         XCTAssertNil(coordinator.longCaptureOverlay)
         let replacement = try openScroll(on: coordinator)
         try await waitUntil { worker == nil }
@@ -562,5 +568,61 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertEqual(overlay.model.phase, .closed)
         XCTAssertNil(coordinator.lastCaptureMetadata)
         XCTAssertFalse(coordinator.isCaptureSelectionActive)
+    }
+
+    func testScrollingDiscardGuardProtectsCapturedFramesAndSupportsKeepEditing() async throws {
+        let coordinator = try coordinator()
+        let image = frame()
+        coordinator.makeScrollCaptureController = { config in
+            ScrollCaptureController(config: config, frameProvider: { image })
+        }
+        defer {
+            coordinator.longCaptureOverlay?.close()
+            coordinator.dismissAllInOneForTesting()
+        }
+
+        let scroll = try openScroll(on: coordinator)
+        scroll.model.start()
+        try await waitUntil { scroll.model.frameCount == 1 }
+
+        // First cancel shows inline discard confirmation instead of discarding immediately.
+        scroll.model.cancel()
+        XCTAssertEqual(scroll.model.phase, .confirmingDiscard)
+        XCTAssertTrue(coordinator.longCaptureOverlay === scroll)
+
+        // Pressing cancel again (Keep Editing) resumes capturing without losing frames.
+        scroll.model.cancel()
+        XCTAssertEqual(scroll.model.phase, .capturing)
+        XCTAssertEqual(scroll.model.frameCount, 1)
+
+        // Explicit discard ends the capture.
+        scroll.model.cancel()
+        scroll.model.discard()
+        XCTAssertNil(coordinator.longCaptureOverlay)
+    }
+
+    func testScrollingSupportsDirectCopyActionAndModeSwitching() async throws {
+        let coordinator = try coordinator()
+        let image = frame()
+        coordinator.makeScrollCaptureController = { config in
+            ScrollCaptureController(config: config, frameProvider: { image })
+        }
+        defer {
+            coordinator.longCaptureOverlay?.close()
+            coordinator.dismissAllInOneForTesting()
+        }
+
+        let scroll = try openScroll(on: coordinator)
+        XCTAssertEqual(scroll.model.captureMode, .scroll)
+        XCTAssertTrue(scroll.model.canSwitchMode)
+        XCTAssertFalse(scroll.model.canExport)
+
+        scroll.model.start()
+        try await waitUntil { scroll.model.frameCount == 1 }
+        XCTAssertTrue(scroll.model.canExport)
+
+        scroll.model.copy()
+        try await waitUntil { coordinator.longCaptureOverlay == nil }
+        XCTAssertEqual(coordinator.lastCaptureMetadata?.mode, .scrolling)
     }
 }

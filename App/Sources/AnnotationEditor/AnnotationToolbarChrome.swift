@@ -2,13 +2,13 @@ import SwiftUI
 import AnnotationKit
 
 enum AnnotationToolbarChrome {
-    /// Fixed width accommodating the widest tool control row (`.arrow`: 76pt
-    /// slider + 6pt + 98pt stroke pattern + 6pt + 128pt arrow head = 314pt),
-    /// preventing horizontal shifts of `editGroup`/`undoGroup` on tool switch
-    /// and ensuring `AnnotationEditorWindow`'s initial `fittingSize` fits a
-    /// 1440pt display independent of the last-persisted tool.
-    static let strokeGroupWidth: CGFloat = 314
-    static let sliderWidth: CGFloat = 76
+    /// Compact fixed width accommodating every tool control row (`.pixelate`:
+    /// 68pt slider + 6pt + 138pt redaction mode + 6pt + 30pt auto-redact = 248pt;
+    /// `.arrow`: 68pt slider + 6pt + 86pt stroke pattern + 6pt + 38pt compact arrow
+    /// menu = 204pt), shrinking the toolbar so it fits laptop displays without
+    /// horizontal scrolling while preventing layout shifts across tool switches.
+    static let strokeGroupWidth: CGFloat = 248
+    static let sliderWidth: CGFloat = 68
 
     static func buttonBackground(
         isActive: Bool = false,
@@ -240,7 +240,7 @@ struct AnnotationToolbarRedactionModeControl: View {
         AnnotationToolbarSegmentedControl(
             options: RedactionMode.allCases,
             selection: $selection,
-            itemWidth: 48,
+            itemWidth: 44,
             help: "Redaction Mode",
             itemHelp: { $0.label }
         ) { mode in
@@ -433,36 +433,34 @@ struct AnnotationToolbarTextEffects: View {
     @Binding var trace: Bool
 
     var body: some View {
-        HStack(spacing: 4) {
-            TextEffectButton(help: "Text Fill", isOn: $fill) {
-                Image(systemName: "square.fill")
-                    .font(.system(size: 13, weight: .semibold))
-            }
-            TextEffectButton(help: "Text Box Outline", isOn: $outline) {
-                Image(systemName: "square")
-                    .font(.system(size: 13, weight: .semibold))
-            }
-            TextEffectButton(help: "Text Trace", isOn: $trace) {
-                Text(verbatim: "Aa")
-                    .font(.system(size: 12, weight: .semibold))
-            }
+        HStack(spacing: 2) {
+            TextEffectPill(title: String(localized: "Fill"), help: "Text Fill", isOn: $fill)
+            TextEffectPill(title: String(localized: "Outline"), help: "Text Box Outline", isOn: $outline)
+            TextEffectPill(title: String(localized: "Trace"), help: "Text Trace", isOn: $trace)
         }
+        .padding(2)
+        .background(Color.white.opacity(0.09))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
-    private struct TextEffectButton<Icon: View>: View {
+    private struct TextEffectPill: View {
+        let title: String
         let help: LocalizedStringResource
         @Binding var isOn: Bool
-        @ViewBuilder let icon: () -> Icon
 
         var body: some View {
             Button {
                 isOn.toggle()
             } label: {
-                icon()
-                    .foregroundStyle(.white)
-                    .frame(width: 32, height: 38)
-                    .background(AnnotationToolbarChrome.buttonBackground(isActive: isOn))
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isOn ? .white : Color.white.opacity(0.72))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .padding(.horizontal, 7)
+                    .frame(height: 26)
+                    .background(isOn ? Color.accentColor.opacity(0.48) : Color.white.opacity(0.001))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .buttonStyle(.plain)
             .floatingHelp(help)

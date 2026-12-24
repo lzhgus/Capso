@@ -129,19 +129,40 @@ struct AnnotationToolbar: View {
             }
 
             if currentTool == .arrow || currentTool == .line {
-                AnnotationToolbarStrokePatternControl(selection: $strokePattern)
+                AnnotationToolbarStrokePatternControl(selection: $strokePattern, itemWidth: 26)
             }
 
             if currentTool == .arrow {
-                AnnotationToolbarSegmentedControl(
-                    options: ArrowHeadStyle.allCases,
-                    selection: $arrowHead,
-                    itemWidth: 30,
-                    help: "Arrow Style",
-                    itemHelp: { $0.localizedName }
-                ) { style in
-                    ArrowHeadGlyph(style: style)
+                Menu {
+                    ForEach(ArrowHeadStyle.allCases, id: \.self) { style in
+                        Button {
+                            arrowHead = style
+                        } label: {
+                            HStack {
+                                Text(style.localizedName)
+                                if arrowHead == style {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        ArrowHeadGlyph(style: arrowHead)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 28)
+                    .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("Arrow Style")
+                .floatingHelp("Arrow Style")
             }
 
             if isFontSizeMode {

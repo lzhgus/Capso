@@ -18,8 +18,12 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     private var hasAppliedPreferredFrame = false
     private var alphaValueBeforeDrag: CGFloat?
     private let onCloseCallback: () -> Void
-    /// Injectable so tests never present a real modal alert.
-    var confirmDiscard: () -> Bool = { false }
+    /// Non-modal in-window discard confirmation banner state.
+    let closePromptState = AnnotationEditorClosePromptState()
+    /// Optional injectable confirmation hook for unit tests. When `nil`, dirty
+    /// closes present the non-modal in-window confirmation banner instead of
+    /// blocking the app with `NSAlert.runModal()`.
+    var confirmDiscard: (() -> Bool)? = nil
 
     private static let style: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
     private static let chromeHeight: CGFloat = 110
@@ -47,6 +51,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
 
     init(
         image: CGImage,
+        initialDocument: AnnotationDocument? = nil,
         anchorScreen: NSScreen? = nil,
         sourceAppName: String? = nil,
         sourceWindowTitle: String? = nil,
@@ -63,7 +68,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     ) {
         let imgW = CGFloat(image.width)
         let imgH = CGFloat(image.height)
-        self.document = AnnotationDocument(imageSize: CGSize(width: imgW, height: imgH))
+        self.document = initialDocument ?? AnnotationDocument(imageSize: CGSize(width: imgW, height: imgH))
         self.onCloseCallback = onClose
 
         // Prefer the screen where the capture originated (the one the user was
@@ -111,9 +116,6 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         // compute is the one that sticks.
         self.isRestorable = false
 
-        self.confirmDiscard = { [weak self] in
-            AnnotationEditorCloseGuard.presentDiscardAlert(above: self)
-        }
         self.delegate = self
 
         let initialBeautify = BeautifySettings.saved()
@@ -140,6 +142,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             screenshotOutput: screenshotOutput,
             screenshotFilenameTemplate: screenshotFilenameTemplate,
             exportController: exportController,
+            closePromptState: closePromptState,
             initialZoomScale: initialZoomScale,
             onSave: { [weak self] rendered in
                 // `onSave` may cancel (e.g. the user dismisses an "overwrite
@@ -198,6 +201,9 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             },
             onCancel: { [weak self] in
                 self?.requestClose()
+            },
+            onConfirmDiscard: { [weak self] in
+                self?.discardAndClose()
             }
         )
 
@@ -269,26 +275,41 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         return AnnotationEditorWindowGeometry.centeredFrame(size: frameSize, in: visibleFrame)
     }
 
-    /// Closes if there's nothing to lose, otherwise confirms with the user
-    /// first. Used by the toolbar's Close button and the red titlebar button
-    /// — never by Save/Copy/Pin, which call `close()` directly and should
-    /// never prompt. Esc never reaches this; see `AnnotationEscapePolicy`.
+    /// Closes if there's nothing to lose, otherwise shows the non-modal
+    /// in-window discard confirmation banner. Used by the toolbar's Close
+    /// button and the red titlebar button — never by Save/Copy/Pin, which call
+    /// `close()` directly and should never prompt.
     func requestClose() {
-        guard AnnotationEditorCloseGuard.shouldClose(
-            hasUnsavedChanges: document.hasUnsavedChanges,
-            confirmDiscard: confirmDiscard
-        ) else { return }
+        guard canCloseOrPromptDiscard() else { return }
         close()
     }
 
+    func discardAndClose() {
+        closePromptState.isShowingDiscardConfirmation = false
+        close()
+    }
+
+    private func canCloseOrPromptDiscard() -> Bool {
+        if let confirmDiscard {
+            return AnnotationEditorCloseGuard.shouldClose(
+                hasUnsavedChanges: document.hasUnsavedChanges,
+                confirmDiscard: confirmDiscard
+            )
+        }
+        guard document.hasUnsavedChanges else {
+            closePromptState.isShowingDiscardConfirmation = false
+            return true
+        }
+        closePromptState.isShowingDiscardConfirmation = true
+        return false
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        AnnotationEditorCloseGuard.shouldClose(
-            hasUnsavedChanges: document.hasUnsavedChanges,
-            confirmDiscard: confirmDiscard
-        )
+        canCloseOrPromptDiscard()
     }
 
     func windowWillClose(_ notification: Notification) {
+        closePromptState.isShowingDiscardConfirmation = false
         autoRedactor.cancel()
         onCloseCallback()
     }

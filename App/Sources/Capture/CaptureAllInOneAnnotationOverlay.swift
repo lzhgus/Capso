@@ -22,11 +22,56 @@ struct CaptureAllInOneToolbarActions {
     let onWindow: () -> Void
     let onArea: () -> Void
     let onPresetSelected: (CapturePreset.Choice) -> Void
+    let onOpenStudio: ((CGImage, AnnotationDocument) -> Void)?
     let onPin: () -> Void
     let onUpload: () -> Void
     let onSave: () -> Void
     let onCopy: () -> Void
     let onCancel: () -> Void
+
+    init(
+        presets: [CapturePreset.Choice],
+        activePreset: CapturePreset.Choice,
+        canCaptureSubtitles: Bool,
+        canShareToCloud: Bool,
+        canRecordSelection: Bool,
+        onLongCapture: @escaping (CaptureAllInOneToolbarWindow.LongCapture) -> Void,
+        onOCR: @escaping () -> Void,
+        onImageAction: @escaping (CaptureAllInOneToolbarWindow.ImageAction) -> Void,
+        onTimer: @escaping () -> Void,
+        onRecording: @escaping () -> Void,
+        onFullscreen: @escaping () -> Void,
+        onWindow: @escaping () -> Void,
+        onArea: @escaping () -> Void,
+        onPresetSelected: @escaping (CapturePreset.Choice) -> Void,
+        onOpenStudio: ((CGImage, AnnotationDocument) -> Void)? = nil,
+        onPin: @escaping () -> Void,
+        onUpload: @escaping () -> Void,
+        onSave: @escaping () -> Void,
+        onCopy: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.presets = presets
+        self.activePreset = activePreset
+        self.canCaptureSubtitles = canCaptureSubtitles
+        self.canShareToCloud = canShareToCloud
+        self.canRecordSelection = canRecordSelection
+        self.onLongCapture = onLongCapture
+        self.onOCR = onOCR
+        self.onImageAction = onImageAction
+        self.onTimer = onTimer
+        self.onRecording = onRecording
+        self.onFullscreen = onFullscreen
+        self.onWindow = onWindow
+        self.onArea = onArea
+        self.onPresetSelected = onPresetSelected
+        self.onOpenStudio = onOpenStudio
+        self.onPin = onPin
+        self.onUpload = onUpload
+        self.onSave = onSave
+        self.onCopy = onCopy
+        self.onCancel = onCancel
+    }
 }
 
 // MARK: - Grouped Tool Slots
@@ -348,6 +393,26 @@ final class CaptureAllInOneAnnotationOverlay {
         session?.document.selectedObject != nil
     }
 
+    var hasUnsavedChanges: Bool {
+        session?.document.hasUnsavedChanges ?? false
+    }
+
+    var isConfirmingDiscard: Bool {
+        session?.isConfirmingDiscard ?? false
+    }
+
+    func promptDiscardConfirmation() {
+        session?.requestDiscardConfirmation()
+    }
+
+    func dismissDiscardConfirmation() {
+        session?.dismissDiscardConfirmation()
+    }
+
+    func openInStudio() {
+        session?.openInStudio()
+    }
+
     func clearSelection() {
         session?.document.clearSelection()
         session?.markChanged()
@@ -644,6 +709,11 @@ final class CaptureAllInOneAnnotationOverlay {
         let deterministicHeight = showsSubbar ? Self.expandedContentHeight : Self.mainBarHeight
         let fallbackWidth: CGFloat = currentActions != nil ? 634 : 343
 
+        if session?.isConfirmingDiscard == true {
+            let width = measureInnerWidth(hostingView: hostingView) ?? 360
+            return CGSize(width: width, height: Self.mainBarHeight)
+        }
+
         if !showsSubbar {
             let width = measuredMainBarWidth ?? measureInnerWidth(hostingView: hostingView) ?? fallbackWidth
             return CGSize(width: width, height: deterministicHeight)
@@ -809,6 +879,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     @Published var style: AnnotationStyleState
     @Published var isEditingText = false
     @Published var isUploading = false
+    @Published var isConfirmingDiscard = false
     @Published var refreshTrigger = 0
     @Published var commitEditingTrigger = 0
     @Published var subbarPointsUp = true
@@ -902,7 +973,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     var showsSubbar: Bool {
-        subbarTool != nil
+        !isConfirmingDiscard && subbarTool != nil
     }
 
     var isFontSizeMode: Bool {
@@ -1121,6 +1192,39 @@ final class AllInOneAnnotationSession: ObservableObject {
         selectedObjectID = nil
         if hadSelection {
             refreshTrigger &+= 1
+        }
+    }
+
+    func requestDiscardConfirmation() {
+        guard !isConfirmingDiscard else { return }
+        showsColorPopover = false
+        showsSizePopover = false
+        detachColorPanel(orderOutIfElevated: true)
+        isConfirmingDiscard = true
+        onRequestToolbarLayout?()
+    }
+
+    func dismissDiscardConfirmation() {
+        guard isConfirmingDiscard else { return }
+        isConfirmingDiscard = false
+        onRequestToolbarLayout?()
+        onRequestCanvasFocus?()
+    }
+
+    func openInStudio() {
+        guard let onOpenStudio = actions?.onOpenStudio, !isExporting else { return }
+        isConfirmingDiscard = false
+        showsColorPopover = false
+        showsSizePopover = false
+        detachColorPanel(orderOutIfElevated: true)
+        if isEditingText {
+            commitEditingTrigger += 1
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let handoff = self.actions?.onOpenStudio else { return }
+                handoff(self.sourceImage, self.document)
+            }
+        } else {
+            onOpenStudio(sourceImage, document)
         }
     }
 
@@ -1764,6 +1868,60 @@ private struct AllInOneUnifiedToolbarView: View {
     // MARK: Main Single-Row Bar
 
     private var mainBarView: some View {
+        Group {
+            if session.isConfirmingDiscard {
+                discardConfirmationBar
+            } else {
+                standardMainBar
+            }
+        }
+    }
+
+    private var discardConfirmationBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.orange)
+            Text("Discard your edits?")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+
+            Button {
+                session.dismissDiscardConfirmation()
+            } label: {
+                Text("Keep Editing")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+
+            Button {
+                session.isConfirmingDiscard = false
+                session.actions?.onCancel()
+            } label: {
+                Text("Discard")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(Color.red.opacity(0.88), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(height: 44)
+        .fixedSize(horizontal: true, vertical: false)
+        .captureSurface()
+    }
+
+    private var standardMainBar: some View {
         HStack(spacing: 2) {
             ForEach(AllInOneToolSlot.allCases) { slot in
                 slotButton(slot)
@@ -1814,13 +1972,43 @@ private struct AllInOneUnifiedToolbarView: View {
 
                 moreActionsMenu(actions)
 
+                if actions.onOpenStudio != nil {
+                    Button {
+                        session.openInStudio()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "macwindow.badge.plus")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("Studio")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .frame(height: 30)
+                        .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                .stroke(Color.white.opacity(0.22), lineWidth: 0.5)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .help("Open in Studio")
+                }
+
                 barDivider
 
                 SelectionResultActions(
                     hasCanvas: true,
                     onPin: actions.onPin,
                     onSave: actions.onSave,
-                    onCancel: actions.onCancel,
+                    onCancel: {
+                        if session.document.hasUnsavedChanges {
+                            session.requestDiscardConfirmation()
+                        } else {
+                            actions.onCancel()
+                        }
+                    },
                     onCopy: actions.onCopy,
                     isUploading: session.isUploading,
                     onUpload: actions.onUpload
@@ -1896,11 +2084,6 @@ private struct AllInOneUnifiedToolbarView: View {
             Button("Translate", systemImage: "character.bubble") {
                 actions.onImageAction(.translate)
             }
-            Button("Share to Cloud", systemImage: "icloud.and.arrow.up") {
-                actions.onImageAction(.share)
-            }
-            .disabled(!actions.canShareToCloud)
-            .help(actions.canShareToCloud ? "Share to Cloud" : "Cloud Share is not configured.")
             Button("Self-Timer", systemImage: "timer", action: actions.onTimer)
             Button("Record Selection", systemImage: "video", action: actions.onRecording)
                 .disabled(!actions.canRecordSelection)
@@ -2327,7 +2510,7 @@ private struct AllInOneUnifiedToolbarView: View {
                     action: { session.toggleTextFill() }
                 )
                 textEffectPill(
-                    title: String(localized: "Box"),
+                    title: String(localized: "Outline"),
                     isOn: session.textOutlineEnabled,
                     help: "Text Box Outline",
                     action: { session.toggleTextOutline() }

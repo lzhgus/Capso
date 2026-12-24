@@ -7,100 +7,7 @@ import SharedKit
 
 @MainActor
 final class AnnotationEditorJitterTests: XCTestCase {
-    // MARK: - B6: InlineAnnotationEditorWindow
-
-    func testInlineBackdropDimmingAlphaMatchesUnifiedContract() {
-        XCTAssertEqual(InlineAnnotationEditorWindow.backdropDimmingAlpha, 0.38, accuracy: 0.0001)
-    }
-
-    func testInlineToolbarUsesExpandedHeightBudgetAndKeepsPrimaryRowStationaryBelow() {
-        let screenFrame = CGRect(x: 0, y: 0, width: 1512, height: 982)
-        // 38pt notch/menubar at top, 62pt Dock at bottom.
-        let visibleFrame = CGRect(x: 0, y: 62, width: 1512, height: 882)
-        let visibleTopLeft = InlineAnnotationToolbarLayout.visibleRectTopLeft(
-            screenFrame: screenFrame,
-            visibleFrame: visibleFrame
-        )
-        XCTAssertEqual(visibleTopLeft, CGRect(x: 0, y: 38, width: 1512, height: 882))
-
-        // Ample room below canvas.
-        let canvas = CGRect(x: 300, y: 200, width: 600, height: 300)
-        let compact = InlineAnnotationToolbarLayout.placement(
-            canvasRect: canvas,
-            visibleRectTopLeft: visibleTopLeft,
-            isExpanded: false
-        )
-        let expanded = InlineAnnotationToolbarLayout.placement(
-            canvasRect: canvas,
-            visibleRectTopLeft: visibleTopLeft,
-            isExpanded: true
-        )
-
-        XCTAssertEqual(compact.edge, .below)
-        XCTAssertEqual(expanded.edge, .below)
-        XCTAssertEqual(compact.primaryRowRect, expanded.primaryRowRect)
-        XCTAssertEqual(compact.rect.height, InlineAnnotationToolbarLayout.compactHeight)
-        XCTAssertEqual(expanded.rect.height, InlineAnnotationToolbarLayout.expandedHeight)
-        XCTAssertEqual(compact.rect.minY, expanded.rect.minY, accuracy: 0.001)
-    }
-
-    func testInlineToolbarNearBottomDoesNotTeleportWhenTogglingTextMode() {
-        let screenFrame = CGRect(x: 0, y: 0, width: 1512, height: 982)
-        let visibleFrame = CGRect(x: 0, y: 62, width: 1512, height: 882)
-        let visibleTopLeft = InlineAnnotationToolbarLayout.visibleRectTopLeft(
-            screenFrame: screenFrame,
-            visibleFrame: visibleFrame
-        )
-        // safeMaxY = 38 + 882 - 16 = 904.
-        // Place canvas.maxY = 810 -> 94pt room below (used to fit 58pt compact
-        // but NOT 102pt expanded, teleporting from below to above on `.text`).
-        let canvas = CGRect(x: 300, y: 510, width: 600, height: 300)
-
-        let compact = InlineAnnotationToolbarLayout.placement(
-            canvasRect: canvas,
-            visibleRectTopLeft: visibleTopLeft,
-            isExpanded: false
-        )
-        let expanded = InlineAnnotationToolbarLayout.placement(
-            canvasRect: canvas,
-            visibleRectTopLeft: visibleTopLeft,
-            isExpanded: true
-        )
-
-        // Must choose `.above` up front for BOTH states, and keep primary row anchored!
-        XCTAssertEqual(compact.edge, .above)
-        XCTAssertEqual(expanded.edge, .above)
-        XCTAssertEqual(compact.primaryRowRect, expanded.primaryRowRect)
-        XCTAssertEqual(compact.rect.maxY, expanded.rect.maxY, accuracy: 0.001)
-    }
-
-    func testInlineToolbarClampsAgainstNotchMenuBarAndDock() {
-        let screenFrame = CGRect(x: 0, y: 0, width: 1512, height: 982)
-        // 38pt notch/menubar at top, 62pt Dock at bottom, 70pt left Dock.
-        let visibleFrame = CGRect(x: 70, y: 62, width: 1442, height: 882)
-        let visibleTopLeft = InlineAnnotationToolbarLayout.visibleRectTopLeft(
-            screenFrame: screenFrame,
-            visibleFrame: visibleFrame
-        )
-        let safeMinY = visibleTopLeft.minY + InlineAnnotationToolbarLayout.margin
-        let safeMaxY = visibleTopLeft.maxY - InlineAnnotationToolbarLayout.margin
-        let safeMinX = visibleTopLeft.minX + InlineAnnotationToolbarLayout.margin
-        let safeMaxX = visibleTopLeft.maxX - InlineAnnotationToolbarLayout.margin
-
-        // Canvas spanning almost the entire screen height near top-left.
-        let canvas = CGRect(x: 10, y: 40, width: 500, height: 860)
-        for isExpanded in [false, true] {
-            let placement = InlineAnnotationToolbarLayout.placement(
-                canvasRect: canvas,
-                visibleRectTopLeft: visibleTopLeft,
-                isExpanded: isExpanded
-            )
-            XCTAssertGreaterThanOrEqual(placement.rect.minY, safeMinY - 0.001)
-            XCTAssertLessThanOrEqual(placement.rect.maxY, safeMaxY + 0.001)
-            XCTAssertGreaterThanOrEqual(placement.rect.minX, safeMinX - 0.001)
-            XCTAssertLessThanOrEqual(placement.rect.maxX, safeMaxX + 0.001)
-        }
-    }
+    // MARK: - Style Defaults Seeding
 
     func testInlineStyleDefaultsSeedPersistedLineWidthPerTool() {
         let suiteName = "InlineAnnotationStyleDefaultsTests.\(UUID().uuidString)"
@@ -425,27 +332,6 @@ final class AnnotationEditorJitterTests: XCTestCase {
         session.handleTextEditingEnded()
         XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .text, defaults: defaults), 60)
         XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .arrow, defaults: defaults), 3)
-    }
-
-    func testInlineCanvasGeometryPreservesNativeRetinaScaleUnderIntegralCropExpansion() {
-        // Fractional selection (300.4 x 200.3 pt) on 2x display -> `.integral`
-        // crop produces 602 x 402 px (+1.2 / +1.4 px). Should snap to exact 0.5
-        // display scale instead of 0.4985 resampling drift.
-        let scale = InlineAnnotationCanvasGeometry.displayScale(
-            imageSize: CGSize(width: 602, height: 402),
-            screenLocalRect: CGRect(x: 100.3, y: 200.7, width: 300.4, height: 200.3),
-            backingScaleFactor: 2
-        )
-        XCTAssertEqual(scale, 0.5, accuracy: 0.0001)
-
-        // Non-native image size (e.g., unit-test 100x100 image in 100x100 rect
-        // on 2x screen) falls back to CaptureDisplayGeometry.displayScale.
-        let fallbackScale = InlineAnnotationCanvasGeometry.displayScale(
-            imageSize: CGSize(width: 100, height: 100),
-            screenLocalRect: CGRect(x: 0, y: 0, width: 100, height: 100),
-            backingScaleFactor: 2
-        )
-        XCTAssertEqual(fallbackScale, 1.0, accuracy: 0.0001)
     }
 
     // MARK: - B7: Full AnnotationToolbar width stability

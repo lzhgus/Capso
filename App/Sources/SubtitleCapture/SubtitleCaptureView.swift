@@ -3,7 +3,7 @@ import CaptureKit
 import SwiftUI
 
 struct SubtitleCaptureView: View {
-    @Bindable var controller: SubtitleCaptureWindow
+    @Bindable var controller: SubtitleCaptureController
     private var session: SubtitleSession { controller.session }
     private var idle: Bool { controller.activity == .idle }
     private var scanning: Bool { controller.activity == .scanning }
@@ -15,13 +15,35 @@ struct SubtitleCaptureView: View {
                 sourcePane
                     .frame(maxWidth: .infinity)
                 Divider()
-                SubtitlePreview(session: session, editable: idle)
+                SubtitlePreview(session: session, editable: idle && !controller.isConfirmingDiscard)
                     .frame(minWidth: 264, idealWidth: 320, maxWidth: 340)
                     .background(.quaternary.opacity(0.35))
             }
             Divider()
-            footer
+            if controller.isConfirmingDiscard {
+                discardConfirmationBar
+            } else {
+                footer
+            }
         }
+    }
+
+    private var discardConfirmationBar: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text("Discard this subtitle capture?")
+                .font(.callout.weight(.medium))
+            Spacer()
+            Button("Keep Editing", action: controller.keepEditing)
+                .keyboardShortcut(.cancelAction)
+            Button("Discard", role: .destructive, action: controller.confirmDiscard)
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .background(.bar)
     }
 
     private var sourcePane: some View {
@@ -33,7 +55,7 @@ struct SubtitleCaptureView: View {
                 Button(action: controller.replaceFirstFrame) {
                     Label("Set First Frame", systemImage: "photo.badge.plus")
                 }
-                .disabled(!idle || !stack.strips.isEmpty)
+                .disabled(!idle || !stack.strips.isEmpty || controller.isConfirmingDiscard)
                 .help("Set the first frame before adding any subtitles.")
             }
 
@@ -53,14 +75,14 @@ struct SubtitleCaptureView: View {
                         }
                     }
                     .overlay {
-                        SubtitleBandOverlayHost(session: session, editable: idle)
+                        SubtitleBandOverlayHost(session: session, editable: idle && !controller.isConfirmingDiscard)
                     }
             }
             .clipShape(RoundedRectangle(cornerRadius: 8))
 
             if let duration = session.source.duration {
                 SubtitlePlaybackControls(controller: controller, duration: duration)
-                    .disabled(!idle)
+                    .disabled(!idle || controller.isConfirmingDiscard)
             }
             HStack {
                 Text("Drag to select the subtitle strip. Drag its edges to resize.")
@@ -68,20 +90,20 @@ struct SubtitleCaptureView: View {
                 Spacer()
                 Button("Reset") { session.band = SubtitleBand(frameHeight: session.currentFrame.height) }
                     .buttonStyle(.link)
-                    .disabled(!idle)
+                    .disabled(!idle || controller.isConfirmingDiscard)
             }
             .font(.callout)
 
             Divider()
             HStack(spacing: 12) {
                 Picker("Capture Mode", selection: $controller.mode) {
-                    Text("Manual").tag(SubtitleCaptureWindow.Mode.manual)
-                    Text("Automatic").tag(SubtitleCaptureWindow.Mode.automatic)
+                    Text("Manual").tag(SubtitleCaptureController.Mode.manual)
+                    Text("Automatic").tag(SubtitleCaptureController.Mode.automatic)
                 }
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 210, alignment: .leading)
                 .labelsHidden()
-                .disabled(!idle && !scanning)
+                .disabled((!idle && !scanning) || controller.isConfirmingDiscard)
                 Spacer()
                 captureButton
             }
@@ -127,7 +149,7 @@ struct SubtitleCaptureView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            Button("Cancel", action: controller.cancel)
+            Button("Cancel", action: controller.requestCancel)
                 .keyboardShortcut(.cancelAction)
                 .disabled(controller.activity == .exporting || controller.activity == .choosingFile)
             Text(verbatim: "\(stack.firstFrame.width) × \(stack.height) px")
@@ -287,7 +309,7 @@ struct SubtitlePreview: View {
 }
 
 private struct SubtitlePlaybackControls: View {
-    let controller: SubtitleCaptureWindow
+    let controller: SubtitleCaptureController
     let duration: TimeInterval
     @State private var scrub: TimeInterval?
 

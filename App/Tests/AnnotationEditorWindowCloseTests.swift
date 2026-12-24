@@ -21,25 +21,16 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
         return try XCTUnwrap(context.makeImage())
     }
 
-    private func makeWindow(onClose: @escaping () -> Void) throws -> AnnotationEditorWindow {
+    private func makeWindow(
+        initialDocument: AnnotationDocument? = nil,
+        onClose: @escaping () -> Void
+    ) throws -> AnnotationEditorWindow {
         AnnotationEditorWindow(
             image: try makeTestImage(),
+            initialDocument: initialDocument,
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
             onSave: { _ in true },
-            onCopy: { _ in },
-            onPin: { _, _ in },
-            onClose: onClose
-        )
-    }
-
-    private func makeInlineWindow(onClose: @escaping () -> Void) throws -> InlineAnnotationEditorWindow {
-        let screen = try XCTUnwrap(NSScreen.main)
-        return InlineAnnotationEditorWindow(
-            image: try makeTestImage(),
-            screen: screen,
-            screenLocalRect: CGRect(x: 0, y: 0, width: 2, height: 2),
-            onSave: { _ in },
             onCopy: { _ in },
             onPin: { _, _ in },
             onClose: onClose
@@ -81,6 +72,37 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
         XCTAssertEqual(closeCount, 1)
     }
 
+    func testDefaultDirtyCloseShowsNonModalInWindowBannerInsteadOfBlockingAlert() throws {
+        var closeCount = 0
+        let window = try makeWindow(onClose: { closeCount += 1 })
+        window.document.addObject(ArrowObject(start: .zero, end: CGPoint(x: 10, y: 10)))
+
+        window.requestClose()
+
+        XCTAssertEqual(closeCount, 0)
+        XCTAssertTrue(window.closePromptState.isShowingDiscardConfirmation)
+        XCTAssertNil(NSApp.modalWindow)
+
+        window.discardAndClose()
+
+        XCTAssertEqual(closeCount, 1)
+        XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
+    }
+
+    func testInitialDocumentPreservesLiveVectorAnnotationsAcrossStudioHandoff() throws {
+        let doc = AnnotationDocument(imageSize: CGSize(width: 2, height: 2))
+        let arrow = ArrowObject(start: .zero, end: CGPoint(x: 1, y: 1))
+        doc.addObject(arrow)
+
+        let window = try makeWindow(initialDocument: doc, onClose: {})
+        defer { window.close() }
+
+        XCTAssertTrue(window.document === doc)
+        XCTAssertEqual(window.document.objects.count, 1)
+        XCTAssertTrue(window.document.hasUnsavedChanges)
+        XCTAssertTrue(window.document.canUndo)
+    }
+
     func testWindowShouldCloseGuardsRedTitlebarButton() throws {
         var confirmCount = 0
         let window = try makeWindow(onClose: {})
@@ -106,29 +128,6 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
         window.close()
 
         XCTAssertEqual(confirmCount, 0)
-        XCTAssertEqual(closeCount, 1)
-    }
-
-    func testInlineRequestCloseTrio() throws {
-        var closeCount = 0
-        let cleanWindow = try makeInlineWindow(onClose: { closeCount += 1 })
-        cleanWindow.confirmDiscard = { true }
-        cleanWindow.requestClose()
-        XCTAssertEqual(closeCount, 1)
-
-        closeCount = 0
-        let declinedWindow = try makeInlineWindow(onClose: { closeCount += 1 })
-        declinedWindow.document.addObject(ArrowObject(start: .zero, end: CGPoint(x: 10, y: 10)))
-        declinedWindow.confirmDiscard = { false }
-        declinedWindow.requestClose()
-        XCTAssertEqual(closeCount, 0)
-        XCTAssertEqual(declinedWindow.document.objects.count, 1)
-
-        closeCount = 0
-        let confirmedWindow = try makeInlineWindow(onClose: { closeCount += 1 })
-        confirmedWindow.document.addObject(ArrowObject(start: .zero, end: CGPoint(x: 10, y: 10)))
-        confirmedWindow.confirmDiscard = { true }
-        confirmedWindow.requestClose()
         XCTAssertEqual(closeCount, 1)
     }
 }

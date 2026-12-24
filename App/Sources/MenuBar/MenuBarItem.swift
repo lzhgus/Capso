@@ -3,35 +3,34 @@ import SharedKit
 
 // Item and group raw values are persisted independently of the localized titles.
 enum MenuBarItem: String {
-    case allInOne, recordArea, moreCaptureTools
-    case pinFromClipboard, togglePins
+    case allInOne, translateText
+    case recordArea, cameraPiP
+    case togglePins
     case saveAllQuickAccess, closeAllQuickAccess, reopenQuickAccess
-    case editClipboardImage, openImageFile, openProject, openVideoFile
-    case cameraPiP
+    case editClipboardImage, openImageFile, openVideoFile, stitchVideoSubtitles
     case hideDesktopIcons
 
     var localizedTitle: String {
         switch self {
         case .allInOne: String(localized: "Smart Screenshot")
+        case .translateText: String(localized: "Translate Text…")
         case .recordArea: String(localized: "Smart Recording")
-        case .moreCaptureTools: String(localized: "More Capture Tools")
-        case .pinFromClipboard: String(localized: "Pin from Clipboard")
+        case .cameraPiP: String(localized: "Toggle Camera Overlay")
         case .togglePins: String(localized: "Hide All Pins")
         case .saveAllQuickAccess: String(localized: "Save All Screenshots in Quick Access")
         case .closeAllQuickAccess: String(localized: "Close All Screenshot Previews")
         case .reopenQuickAccess: String(localized: "Reopen Last Closed Screenshot")
         case .editClipboardImage: String(localized: "Edit Clipboard Image")
-        case .openImageFile: String(localized: "Open Image...")
-        case .openProject: String(localized: "Open Project...")
-        case .openVideoFile: String(localized: "Open Video...")
-        case .cameraPiP: String(localized: "Camera PiP")
+        case .openImageFile: String(localized: "Open Image…")
+        case .openVideoFile: String(localized: "Open Video / Project…")
+        case .stitchVideoSubtitles: String(localized: "Stitch Video Subtitles…")
         case .hideDesktopIcons: String(localized: "Hide Desktop Icons")
         }
     }
 }
 
 enum MenuBarGroup: String, CaseIterable {
-    case allInOne, screenshots, recording, other
+    case allInOne, recording, screenshots, other
 
     private var keyPrefix: String {
         "menuBar\(rawValue.prefix(1).uppercased())\(rawValue.dropFirst())"
@@ -43,15 +42,19 @@ enum MenuBarGroup: String, CaseIterable {
     var layout: ToolbarItemLayout<MenuBarItem> {
         let items: [MenuBarItem] = switch self {
         case .allInOne: [
-            .allInOne, .recordArea, .moreCaptureTools,
+            .allInOne, .translateText,
+        ]
+        case .recording: [
+            .recordArea, .cameraPiP,
         ]
         case .screenshots: [
-            .pinFromClipboard, .togglePins,
+            .togglePins,
             .saveAllQuickAccess, .closeAllQuickAccess, .reopenQuickAccess,
-            .editClipboardImage, .openImageFile, .openProject, .openVideoFile,
+            .editClipboardImage, .openImageFile, .openVideoFile, .stitchVideoSubtitles,
         ]
-        case .recording: [.cameraPiP]
-        case .other: [.hideDesktopIcons]
+        case .other: [
+            .hideDesktopIcons,
+        ]
         }
         return ToolbarItemLayout(defaultOrder: items)
     }

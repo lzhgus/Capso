@@ -25,6 +25,8 @@ struct AnnotationEditorView: View {
     let onDragStarted: () -> Void
     let onDragEnded: () -> Void
     let onCancel: () -> Void
+    var onConfirmDiscard: (() -> Void)? = nil
+    let closePromptState: AnnotationEditorClosePromptState
     /// Internal test seam allowing tests to invoke `applyPreset(_:)` directly.
     var onRegisterPresetApplier: ((@escaping (AnnotationStylePreset) -> Void) -> Void)? = nil
     /// Internal test seam exposing the created session without retaining it.
@@ -51,6 +53,7 @@ struct AnnotationEditorView: View {
         screenshotOutput: ScreenshotOutputOptions,
         screenshotFilenameTemplate: String,
         exportController: AnnotationExportController? = nil,
+        closePromptState: AnnotationEditorClosePromptState = AnnotationEditorClosePromptState(),
         initialZoomScale: CGFloat? = nil,
         onSave: @escaping (CGImage) -> Void,
         onSaveAs: @escaping (CGImage) -> Void,
@@ -62,6 +65,7 @@ struct AnnotationEditorView: View {
         onDragStarted: @escaping () -> Void,
         onDragEnded: @escaping () -> Void,
         onCancel: @escaping () -> Void,
+        onConfirmDiscard: (() -> Void)? = nil,
         onRegisterPresetApplier: ((@escaping (AnnotationStylePreset) -> Void) -> Void)? = nil,
         onSessionCreated: ((AnnotationToolSession) -> Void)? = nil
     ) {
@@ -73,6 +77,7 @@ struct AnnotationEditorView: View {
         self.pixelScale = pixelScale
         self.screenshotOutput = screenshotOutput
         self.screenshotFilenameTemplate = screenshotFilenameTemplate
+        self.closePromptState = closePromptState
         self.onSave = onSave
         self.onSaveAs = onSaveAs
         self.onCopy = onCopy
@@ -83,6 +88,7 @@ struct AnnotationEditorView: View {
         self.onDragStarted = onDragStarted
         self.onDragEnded = onDragEnded
         self.onCancel = onCancel
+        self.onConfirmDiscard = onConfirmDiscard
         self.onRegisterPresetApplier = onRegisterPresetApplier
         self.onSessionCreated = onSessionCreated
         self._sourceImage = State(initialValue: sourceImage)
@@ -305,7 +311,11 @@ struct AnnotationEditorView: View {
             }
         }
         .background(AnnotationEscapeKeyHandler {
-            session.handleEscape(isCropMode: isCropMode) { isCropMode = false }
+            if closePromptState.isShowingDiscardConfirmation {
+                closePromptState.isShowingDiscardConfirmation = false
+            } else {
+                session.handleEscape(isCropMode: isCropMode) { isCropMode = false }
+            }
         })
         .background(saveAsKeyHandler)
         .background(
@@ -395,6 +405,10 @@ struct AnnotationEditorView: View {
                 .background(Self.canvasBackground)
                 .disabled(exportController.isInteractionLocked)
 
+            if closePromptState.isShowingDiscardConfirmation {
+                discardConfirmationBanner
+            }
+
             if showBeautifyPanel {
                 BeautifyPanel(settings: beautifySettingsBinding)
                     .environment(\.colorScheme, .dark)
@@ -411,6 +425,42 @@ struct AnnotationEditorView: View {
             currentTool: $bindableSession.currentTool,
             isEnabled: !session.isEditingText && !exportController.isInteractionLocked
         )
+    }
+
+    private var discardConfirmationBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Discard your edits?")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("Your annotations haven't been saved and will be lost.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Button("Keep Editing") {
+                closePromptState.isShowingDiscardConfirmation = false
+            }
+            .buttonStyle(.bordered)
+            Button("Discard", role: .destructive) {
+                closePromptState.isShowingDiscardConfirmation = false
+                if let onConfirmDiscard {
+                    onConfirmDiscard()
+                } else {
+                    onCancel()
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.red)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color(white: 0.16))
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+        .environment(\.colorScheme, .dark)
     }
 
     private func toolbar(
@@ -797,6 +847,7 @@ struct AnnotationEditorView: View {
     }
 
     private func performExportAction(_ completion: @escaping (CGImage) -> Void) {
+        closePromptState.isShowingDiscardConfirmation = false
         exportController.export(
             beforeCommit: {
                 flushPendingBeautifyChanges()
