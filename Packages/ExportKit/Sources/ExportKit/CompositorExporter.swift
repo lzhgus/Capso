@@ -60,12 +60,13 @@ public struct SendableCIImage: @unchecked Sendable {
 /// `cursorImage` is used for every shape, and without either the sprites are made from the project.
 ///
 /// - Standard projects (including upstream speed segments, motion blur, camera overlay,
-///   keystrokes, captions, per-track audio mix & normalization) use `SinglePassMP4Pipeline`
-///   and `GIFExporter`.
+///   keystrokes, captions, per-track audio mix & normalization) use `DirectMetalCompositedExporter`
+///   / `MP4Exporter` and `GIFExporter`.
 /// - Projects using fork-specific timeline/visual features (crop, `CanvasAspectRatio`,
 ///   device frame, spotlight, 3D motion, stickers, bilingual subtitles, HTML motion overlays,
 ///   freeze frames, `SpeedSegment`, or `AudioMixSettings` ducking/loudness) use
-///   `ExportCompositionBuilder` + `MP4Exporter` / async HTML single-pass pipelines.
+///   `ExportCompositionBuilder` + `DirectMetalCompositedExporter` / `MP4Exporter` / async HTML
+///   single-pass pipelines.
 public enum CompositorExporter {
 
     public static func export(
@@ -111,12 +112,14 @@ public enum CompositorExporter {
 
         let needsForkPipeline = hasForkTimeline || hasForkAudio || hasHTML || hasForkVisual
         if !needsForkPipeline {
-            let video = try await SourceVideo.load(from: AVURLAsset(url: source))
+            let asset = AVURLAsset(url: source)
+            let video = try await SourceVideo.load(from: asset)
             let resolvedBlur = blurEffects.isEmpty
                 ? project.effectSegments.filter { $0.kind == .blur }
                 : blurEffects
-            return try await SinglePassMP4Pipeline.export(
-                source: source,
+            return try await exportStandardCompositedMP4(
+                asset: asset,
+                video: video,
                 trimRegions: applyTrimRegions ? project.trimRegions : [],
                 speedSegments: project.effectSegments.speedSegments,
                 effects: FrameEffects(
@@ -194,9 +197,11 @@ public enum CompositorExporter {
             cursorTimeline: cursorTimeline
         )
         let effectiveCodec = VideoCodecSettings.resolvedCodec(for: codec)
-        let subtitleIndex = SubtitleTimelineIndex(cues: project.subtitleCues)
-        let overlayInputs = await makeForkOverlayInputs(
-            for: project,
+        let frameResolver = await makeForkFrameStateResolver(
+            sourceDisplaySize: built.orientedSize,
+            project: project,
+            cursorTimeline: cursorTimeline,
+            zoomInterpolator: effectiveZoomInterpolator,
             cursorImage: cursorImage,
             cursorSprites: cursorSprites,
             cursorOverlayProvider: cursorOverlayProvider,
@@ -210,16 +215,10 @@ public enum CompositorExporter {
             return try await exportMP4WithAsyncHTMLPipeline(
                 built: built,
                 compositor: compositor,
-                cursorTimeline: cursorTimeline,
-                zoomInterpolator: effectiveZoomInterpolator,
+                frameResolver: frameResolver,
                 effects: effectiveEffects,
-                subtitleIndex: subtitleIndex,
-                subtitleStyle: project.subtitleStyle,
                 htmlSegments: htmlSegments,
                 htmlRasterizer: htmlRasterizer,
-                cursorImage: cursorImage,
-                cursorOverlayProvider: cursorOverlayProvider,
-                overlayInputs: overlayInputs,
                 destination: destination,
                 quality: quality,
                 codec: effectiveCodec,
@@ -238,12 +237,11 @@ public enum CompositorExporter {
             let outSize = VideoCodecSettings.targetSize(for: compositor.outputSize, quality: .maximum)
             let baseFPS = max(1, Int32(built.nominalFrameRate.rounded()))
             let hasRetiming = built.slices.contains { $0.kind == .freezeFrame || abs($0.rate - 1.0) > 0.001 }
-            let fixedRate = overlayInputs.hasTimedOverlays || hasRetiming
-            let fps = overlayInputs.hasTimedOverlays ? max(30, baseFPS) : baseFPS
+            let fixedRate = frameResolver.hasTimedOverlays || hasRetiming
+            let fps = frameResolver.hasTimedOverlays ? max(30, baseFPS) : baseFPS
             let frameDurationSec = 1.0 / Double(fps)
             let timelineMap = built.timelineMap
             let partitionedEffects = FrameCompositor.PartitionedEffects(effects: effectiveEffects)
-            let sourceDisplaySize = built.orientedSize
             let totalDuration = max(0.001, built.outputDuration)
             let sessionRange = CMTimeRange(
                 start: .zero,
@@ -280,29 +278,15 @@ public enum CompositorExporter {
                 destination: staging.stagingURL,
                 useRec709ColorSpace: false,
                 composeFrame: { sourceImage, outputTimeSec, _ in
-                    let sourceTimeSec = timelineMap.sourceTime(forOutputTime: outputTimeSec)?.sourceTime
-                        ?? max(0, outputTimeSec)
-                    let prevOutputTime = max(0, outputTimeSec - frameDurationSec)
-                    let prevSourceTimeSec = timelineMap.sourceTime(forOutputTime: prevOutputTime)?.sourceTime
-                        ?? max(0, prevOutputTime)
-                    let composed = composeBaseFrame(
+                    frameResolver.composeAndFit(
                         sourceImage: sourceImage,
-                        sourceDisplaySize: sourceDisplaySize,
-                        sourceTime: sourceTimeSec,
-                        previousSourceTime: prevSourceTimeSec,
+                        outputTime: outputTimeSec,
+                        frameDuration: frameDurationSec,
+                        timelineMap: timelineMap,
                         compositor: compositor,
-                        cursorTimeline: cursorTimeline,
-                        zoomInterpolator: effectiveZoomInterpolator,
-                        effects: [],
                         partitionedEffects: partitionedEffects,
-                        subtitleIndex: subtitleIndex,
-                        subtitleStyle: project.subtitleStyle,
-                        htmlOverlays: [],
-                        cursorImage: cursorImage.image,
-                        cursorOverlayProvider: cursorOverlayProvider,
-                        overlayInputs: overlayInputs
+                        targetSize: outSize
                     )
-                    return fitImage(composed, to: outSize)
                 },
                 onProgress: { rawFraction in
                     let mapped = min(0.96, 0.08 + 0.88 * rawFraction)
@@ -311,6 +295,9 @@ public enum CompositorExporter {
             )
 
             tracker.report(stage: .finalizing, fraction: 0.97)
+            if Task.isCancelled {
+                throw ExportError.cancelled
+            }
             try staging.commit()
             tracker.finish()
             return destination
@@ -319,15 +306,9 @@ public enum CompositorExporter {
         let videoComposition = try await buildVideoComposition(
             built: built,
             compositor: compositor,
-            cursorTimeline: cursorTimeline,
-            zoomInterpolator: effectiveZoomInterpolator,
+            frameResolver: frameResolver,
             effects: effectiveEffects,
-            subtitleIndex: subtitleIndex,
-            subtitleStyle: project.subtitleStyle,
-            cursorImage: cursorImage,
-            cursorOverlayProvider: cursorOverlayProvider,
-            overlayInputs: overlayInputs,
-            useIndependentFrameTiming: overlayInputs.hasTimedOverlays
+            useIndependentFrameTiming: frameResolver.hasTimedOverlays
         )
 
         return try await MP4Exporter.export(
@@ -335,6 +316,164 @@ public enum CompositorExporter {
             videoComposition: videoComposition,
             quality: quality,
             codec: effectiveCodec,
+            destination: destination,
+            stage: .compositing,
+            tracker: tracker
+        )
+    }
+
+    // MARK: - Standard Single-Pass Composited MP4 Pipeline
+
+    private static func exportStandardCompositedMP4(
+        asset: AVURLAsset,
+        video: SourceVideo,
+        trimRegions: [TrimRegion],
+        speedSegments: [RecordingEffectSegment],
+        effects: FrameEffects,
+        quality: ExportQuality,
+        codec: VideoCodec,
+        audioMix: [AudioTrackMix],
+        normalizeAudio: Bool,
+        precomputedNormalizationPlan: AudioNormalizationPlan?,
+        destination: URL,
+        progress: (@Sendable (Double) -> Void)?,
+        status: (@Sendable (ExportStatus) -> Void)?
+    ) async throws -> URL {
+        let tracker = ExportProgressTracker(progress: progress, status: status)
+        tracker.report(stage: .preparing, fraction: 0.0, forceEmit: true)
+
+        let duration = try await asset.load(.duration)
+        let sourceAudioTracks = try await MP4Exporter.loadMixTracks(from: asset, audioMix: audioMix)
+
+        let keptRanges = TrimRegion.keptRanges(duration: duration.seconds, removing: trimRegions)
+        var workingAsset: AVAsset = asset
+        var videoTrack = video.track
+        var workingAudio = sourceAudioTracks
+        var totalDuration = duration
+        var timeline = CompositionTimeline(keptRanges: keptRanges, speedSegments: speedSegments)
+
+        if !timeline.isFullUnmodified(sourceDuration: duration.seconds) {
+            tracker.report(stage: .trimming, fraction: 0.02)
+            let built = try await CompositionTimeline.buildComposition(
+                from: asset,
+                keptRanges: keptRanges,
+                speedSegments: speedSegments
+            )
+            guard let track = try await built.composition.loadTracks(withMediaType: .video).first else {
+                throw ExportError.frameExtractionFailed
+            }
+            workingAsset = built.composition
+            videoTrack = track
+            workingAudio = built.audioTracks.map { ($0.track, sourceAudioTracks[$0.sourceIndex].volume) }
+            totalDuration = built.duration
+            timeline = built.timeline
+        }
+
+        let effectiveCodec = VideoCodecSettings.resolvedCodec(for: codec)
+        let targetSize = ExportEncodingProfile.targetDimensions(sourceSize: effects.fullOutputSize, quality: quality)
+        let fps = effects.frameRate(for: video, timeline: timeline)
+        let sessionRange = CMTimeRange(start: .zero, duration: totalDuration)
+
+        // Direct decoupled Metal + NV12 + CVPixelBufferPool fast path for composited MP4 exports
+        // (falls back automatically to AVMutableVideoComposition for rotated/retimed/non-Metal clips).
+        if DirectMetalCompositedExporter.canUseDirectPipeline(
+            videoTrack: videoTrack,
+            preferredTransform: video.preferredTransform
+        ) {
+            let normGain: Float? = normalizeAudio
+                ? try await MP4Exporter.resolveNormalizationGain(
+                    for: workingAsset,
+                    audioTracks: workingAudio,
+                    timeRange: nil,
+                    precomputedPlan: precomputedNormalizationPlan
+                ) : nil
+            let audioConfig = MP4Exporter.makeTrackMixAudioLaneConfig(
+                tracks: workingAudio,
+                quality: quality,
+                normalizationGain: normGain
+            )
+            let (renderCompositor, partitionedBlur) = effects.makeRenderContext(targetSize: targetSize)
+            let frameDuration = 1.0 / max(1, fps)
+            let resolvedTimeline = timeline
+            let fixedRate = effects.rendersAtFixedRate(resolvedTimeline)
+
+            let staging = try ExportStagingFile.prepare(for: destination, fallbackExtension: "mp4")
+            defer { staging.cleanup() }
+
+            tracker.report(stage: .compositing, fraction: 0.05, forceEmit: true)
+
+            try await DirectMetalCompositedExporter.exportMP4(
+                asset: workingAsset,
+                videoTrack: videoTrack,
+                sessionRange: sessionRange,
+                targetSize: targetSize,
+                fps: fps,
+                fixedFrameRate: fixedRate,
+                quality: quality,
+                codec: effectiveCodec,
+                colorProperties: FrameEffects.outputColorProperties,
+                audioConfig: audioConfig,
+                ciContext: ExportCIContext.shared,
+                destination: staging.stagingURL,
+                useRec709ColorSpace: true,
+                composeFrame: { sourceImage, outputTime, _ in
+                    effects.composeOutputFrame(
+                        sourceImage,
+                        compositor: renderCompositor,
+                        partitionedBlur: partitionedBlur,
+                        timeline: resolvedTimeline,
+                        outputTime: outputTime,
+                        frameDuration: frameDuration,
+                        targetSize: targetSize
+                    )
+                },
+                onProgress: { rawFraction in
+                    let mapped = min(0.95, 0.05 + 0.9 * rawFraction)
+                    tracker.report(stage: .compositing, fraction: mapped)
+                }
+            )
+
+            tracker.report(stage: .finalizing, fraction: 0.97)
+            if Task.isCancelled {
+                throw ExportError.cancelled
+            }
+            try staging.commit()
+            tracker.finish()
+            return destination
+        }
+
+        let videoOutput = AVAssetReaderVideoCompositionOutput(
+            videoTracks: [videoTrack],
+            videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        )
+        videoOutput.videoComposition = try await effects.makeVideoComposition(
+            for: workingAsset,
+            timeline: timeline,
+            targetSize: targetSize,
+            fps: fps
+        )
+        videoOutput.alwaysCopiesSampleData = false
+
+        let videoInput = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: MP4Exporter.trackMixVideoOutputSettings(
+                size: targetSize,
+                fps: fps,
+                quality: quality,
+                codec: effectiveCodec,
+                colorProperties: FrameEffects.outputColorProperties
+            )
+        )
+        videoInput.expectsMediaDataInRealTime = false
+
+        return try await MP4Exporter.exportTrackMixEncoded(
+            asset: workingAsset,
+            sessionRange: sessionRange,
+            videoPair: (videoOutput, videoInput),
+            audioTracks: workingAudio,
+            normalizeAudio: normalizeAudio,
+            precomputedNormalizationPlan: precomputedNormalizationPlan,
+            quality: quality,
             destination: destination,
             stage: .compositing,
             tracker: tracker
@@ -497,9 +636,11 @@ public enum CompositorExporter {
             project.cropRect,
             cursorTimeline: cursorTimeline
         )
-        let subtitleIndex = SubtitleTimelineIndex(cues: project.subtitleCues)
-        let overlayInputs = await makeForkOverlayInputs(
-            for: project,
+        let frameResolver = await makeForkFrameStateResolver(
+            sourceDisplaySize: built.orientedSize,
+            project: project,
+            cursorTimeline: cursorTimeline,
+            zoomInterpolator: effectiveZoomInterpolator,
             cursorImage: cursorImage,
             cursorSprites: cursorSprites,
             cursorOverlayProvider: cursorOverlayProvider,
@@ -514,16 +655,10 @@ public enum CompositorExporter {
                 built: built,
                 compositor: compositor,
                 plan: plan,
-                cursorTimeline: cursorTimeline,
-                zoomInterpolator: effectiveZoomInterpolator,
+                frameResolver: frameResolver,
                 effects: effectiveEffects,
-                subtitleIndex: subtitleIndex,
-                subtitleStyle: project.subtitleStyle,
                 htmlSegments: htmlSegments,
                 htmlRasterizer: htmlRasterizer,
-                cursorImage: cursorImage,
-                cursorOverlayProvider: cursorOverlayProvider,
-                overlayInputs: overlayInputs,
                 destination: destination,
                 tracker: tracker
             )
@@ -540,7 +675,6 @@ public enum CompositorExporter {
             )
             let timelineMap = built.timelineMap
             let partitionedEffects = FrameCompositor.PartitionedEffects(effects: effectiveEffects)
-            let sourceDisplaySize = built.orientedSize
             let frameDurationSec = plan.frameDuration.seconds > 0
                 ? plan.frameDuration.seconds
                 : (1.0 / max(1.0, plan.targetFps))
@@ -555,29 +689,15 @@ public enum CompositorExporter {
                 ciContext: makeExportCIContext(),
                 destination: destination,
                 composeFrame: { sourceImage, outputTimeSec, _ in
-                    let sourceTimeSec = timelineMap.sourceTime(forOutputTime: outputTimeSec)?.sourceTime
-                        ?? max(0, outputTimeSec)
-                    let prevOutputTime = max(0, outputTimeSec - frameDurationSec)
-                    let prevSourceTimeSec = timelineMap.sourceTime(forOutputTime: prevOutputTime)?.sourceTime
-                        ?? max(0, prevOutputTime)
-                    let composed = composeBaseFrame(
+                    frameResolver.composeAndFit(
                         sourceImage: sourceImage,
-                        sourceDisplaySize: sourceDisplaySize,
-                        sourceTime: sourceTimeSec,
-                        previousSourceTime: prevSourceTimeSec,
+                        outputTime: outputTimeSec,
+                        frameDuration: frameDurationSec,
+                        timelineMap: timelineMap,
                         compositor: compositor,
-                        cursorTimeline: cursorTimeline,
-                        zoomInterpolator: effectiveZoomInterpolator,
-                        effects: [],
                         partitionedEffects: partitionedEffects,
-                        subtitleIndex: subtitleIndex,
-                        subtitleStyle: project.subtitleStyle,
-                        htmlOverlays: [],
-                        cursorImage: cursorImage.image,
-                        cursorOverlayProvider: cursorOverlayProvider,
-                        overlayInputs: overlayInputs
+                        targetSize: outSize
                     )
-                    return fitImage(composed, to: outSize)
                 },
                 tracker: tracker
             )
@@ -586,14 +706,8 @@ public enum CompositorExporter {
         let videoComposition = try await buildVideoComposition(
             built: built,
             compositor: compositor,
-            cursorTimeline: cursorTimeline,
-            zoomInterpolator: effectiveZoomInterpolator,
+            frameResolver: frameResolver,
             effects: effectiveEffects,
-            subtitleIndex: subtitleIndex,
-            subtitleStyle: project.subtitleStyle,
-            cursorImage: cursorImage,
-            cursorOverlayProvider: cursorOverlayProvider,
-            overlayInputs: overlayInputs,
             targetSizeOverride: plan.targetSize,
             frameDurationOverride: plan.frameDuration,
             useIndependentFrameTiming: true
@@ -731,34 +845,11 @@ public enum CompositorExporter {
         return (compositor, plan)
     }
 
-    private struct ForkOverlayInputs: Sendable {
-        let cursorSprites: CursorSpriteBank?
-        let motionBlur: MotionBlurLevel
-        let camera: CameraFrameSampler?
-        let cameraOverlay: CameraOverlayStyle
-        let keystrokeTimeline: KeystrokeTimeline?
-        let keystrokeOverlay: KeystrokeOverlayStyle
-        let captionTimeline: CaptionTimeline?
-        let captionStyle: CaptionStyle
-
-        var hasTimedOverlays: Bool {
-            keystrokeTimeline != nil || captionTimeline != nil || (camera != nil && cameraOverlay.enabled)
-        }
-
-        static let none = ForkOverlayInputs(
-            cursorSprites: nil,
-            motionBlur: .off,
-            camera: nil,
-            cameraOverlay: .default,
-            keystrokeTimeline: nil,
-            keystrokeOverlay: .default,
-            captionTimeline: nil,
-            captionStyle: .default
-        )
-    }
-
-    private static func makeForkOverlayInputs(
-        for project: RecordingProject,
+    private static func makeForkFrameStateResolver(
+        sourceDisplaySize: CGSize,
+        project: RecordingProject,
+        cursorTimeline: SmoothedCursorTimeline?,
+        zoomInterpolator: ZoomInterpolator?,
         cursorImage: SendableCIImage,
         cursorSprites: CursorSpriteBank?,
         cursorOverlayProvider: CursorOverlayProvider?,
@@ -766,21 +857,25 @@ public enum CompositorExporter {
         keystrokeOverlay: KeystrokeOverlayStyle,
         captionTimeline: CaptionTimeline?,
         captionStyle: CaptionStyle
-    ) async -> ForkOverlayInputs {
-        let showsKeystrokes = keystrokeOverlay.enabled
-            && keystrokeTimeline?.hasVisibleEvents(shortcutsOnly: keystrokeOverlay.shortcutsOnly) == true
-        let showsCaptions = captionStyle.enabled && captionTimeline?.isEmpty == false
-        return ForkOverlayInputs(
+    ) async -> ComposeFrameStateResolver {
+        ComposeFrameStateResolver(
+            sourceDisplaySize: sourceDisplaySize,
+            cursorTimeline: cursorTimeline,
+            zoomInterpolator: zoomInterpolator,
+            cursorImage: cursorImage,
             cursorSprites: cursorSprites ?? defaultSprites(
                 for: project, cursorImage: cursorImage, provider: cursorOverlayProvider
             ),
+            cursorOverlayProvider: cursorOverlayProvider,
             motionBlur: project.motionBlur,
             camera: await cameraSampler(for: project),
             cameraOverlay: project.cameraOverlay,
-            keystrokeTimeline: showsKeystrokes ? keystrokeTimeline : nil,
+            keystrokeTimeline: keystrokeTimeline,
             keystrokeOverlay: keystrokeOverlay,
-            captionTimeline: showsCaptions ? captionTimeline : nil,
-            captionStyle: captionStyle
+            captionTimeline: captionTimeline,
+            captionStyle: captionStyle,
+            subtitleIndex: SubtitleTimelineIndex(cues: project.subtitleCues),
+            subtitleStyle: project.subtitleStyle
         )
     }
 
@@ -798,19 +893,12 @@ public enum CompositorExporter {
     private static func buildVideoComposition(
         built: BuiltExportComposition,
         compositor: FrameCompositor,
-        cursorTimeline: SmoothedCursorTimeline?,
-        zoomInterpolator: ZoomInterpolator?,
+        frameResolver: ComposeFrameStateResolver,
         effects: [RecordingEffectSegment],
-        subtitleIndex: SubtitleTimelineIndex,
-        subtitleStyle: SubtitleStyle,
-        cursorImage: SendableCIImage,
-        cursorOverlayProvider: CursorOverlayProvider?,
-        overlayInputs: ForkOverlayInputs = .none,
         targetSizeOverride: CGSize? = nil,
         frameDurationOverride: CMTime? = nil,
         useIndependentFrameTiming: Bool = false
     ) async throws -> AVMutableVideoComposition {
-        let sourceDisplaySize = built.orientedSize
         let outSize: CGSize
         if let targetSizeOverride, targetSizeOverride.width > 0, targetSizeOverride.height > 0 {
             outSize = CGSize(
@@ -831,33 +919,15 @@ public enum CompositorExporter {
         let filterComposition = try await AVMutableVideoComposition.videoComposition(
             with: built.composition,
             applyingCIFiltersWithHandler: { request in
-                let sourceImage = request.sourceImage
-                let outputTimeSec = request.compositionTime.seconds
-                let sourceTimeSec = timelineMap.sourceTime(forOutputTime: outputTimeSec)?.sourceTime
-                    ?? max(0, outputTimeSec)
-                let prevOutputTime = max(0, outputTimeSec - frameDurationSec)
-                let prevSourceTimeSec = timelineMap.sourceTime(forOutputTime: prevOutputTime)?.sourceTime
-                    ?? max(0, prevOutputTime)
-
-                let composed = composeBaseFrame(
-                    sourceImage: sourceImage,
-                    sourceDisplaySize: sourceDisplaySize,
-                    sourceTime: sourceTimeSec,
-                    previousSourceTime: prevSourceTimeSec,
+                let finalImage = frameResolver.composeAndFit(
+                    sourceImage: request.sourceImage,
+                    outputTime: request.compositionTime.seconds,
+                    frameDuration: frameDurationSec,
+                    timelineMap: timelineMap,
                     compositor: compositor,
-                    cursorTimeline: cursorTimeline,
-                    zoomInterpolator: zoomInterpolator,
-                    effects: [],
                     partitionedEffects: partitionedEffects,
-                    subtitleIndex: subtitleIndex,
-                    subtitleStyle: subtitleStyle,
-                    htmlOverlays: [],
-                    cursorImage: cursorImage.image,
-                    cursorOverlayProvider: cursorOverlayProvider,
-                    overlayInputs: overlayInputs
+                    targetSize: outSize
                 )
-
-                let finalImage = fitImage(composed, to: outSize)
                 request.finish(with: finalImage, context: ciContextBox.value)
             }
         )
@@ -875,16 +945,10 @@ public enum CompositorExporter {
     private static func exportMP4WithAsyncHTMLPipeline(
         built: BuiltExportComposition,
         compositor: FrameCompositor,
-        cursorTimeline: SmoothedCursorTimeline?,
-        zoomInterpolator: ZoomInterpolator?,
+        frameResolver: ComposeFrameStateResolver,
         effects: [RecordingEffectSegment],
-        subtitleIndex: SubtitleTimelineIndex,
-        subtitleStyle: SubtitleStyle,
         htmlSegments: [RecordingEffectSegment],
         htmlRasterizer: any HTMLFrameRasterizing,
-        cursorImage: SendableCIImage,
-        cursorOverlayProvider: CursorOverlayProvider?,
-        overlayInputs: ForkOverlayInputs = .none,
         destination: URL,
         quality: ExportQuality,
         codec: VideoCodec,
@@ -981,7 +1045,6 @@ public enum CompositorExporter {
 
         let ciContextBox = UncheckedSendableBox(makeExportCIContext())
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        let sourceDisplaySize = built.orientedSize
         let outputRect = CGRect(origin: .zero, size: outSize)
         let totalDuration = max(0.001, built.outputDuration)
         let timelineMap = built.timelineMap
@@ -1059,7 +1122,7 @@ public enum CompositorExporter {
 
                         let renderedBufferBox: UncheckedSendableBox<CVPixelBuffer>?
                         if hasActiveHTMLOverlay(in: sortedHTMLSegments, at: sourceTimeSec) {
-                            let srcBufferBox: UncheckedSendableBox<CVPixelBuffer>? = try await ExportBlockingExecutor.media.run { flag in
+                            let srcBufferBox: UncheckedSendableBox<CVPixelBuffer>? = try await BoundedBlockingExecutor.exportMedia.run { flag in
                                 try flag.checkCancellation()
                                 guard let pb = samplerHolder.sampler.pixelBuffer(at: outputTimeSec) else {
                                     return nil
@@ -1079,28 +1142,18 @@ public enum CompositorExporter {
                             )
                             let overlayPairs = overlays.map { (UncheckedSendableBox($0.image), $0.rect) }
 
-                            renderedBufferBox = try await ExportBlockingExecutor.media.run { flag in
+                            renderedBufferBox = try await BoundedBlockingExecutor.exportMedia.run { flag in
                                 try flag.checkCancellation()
                                 let dst = try autoreleasepool { () -> CVPixelBuffer in
-                                    let srcCI = CIImage(cvPixelBuffer: srcBufferBox.value)
-                                    let baseComposed = composeBaseFrame(
-                                        sourceImage: srcCI,
-                                        sourceDisplaySize: sourceDisplaySize,
-                                        sourceTime: sourceTimeSec,
+                                    let baseComposed = frameResolver.compose(
+                                        sourceImage: CIImage(cvPixelBuffer: srcBufferBox.value),
+                                        at: sourceTimeSec,
                                         previousSourceTime: prevSourceTimeSec,
                                         compositor: compositor,
-                                        cursorTimeline: cursorTimeline,
-                                        zoomInterpolator: zoomInterpolator,
-                                        effects: [],
                                         partitionedEffects: partitionedEffects,
-                                        subtitleIndex: subtitleIndex,
-                                        subtitleStyle: subtitleStyle,
-                                        htmlOverlays: overlayPairs.map { ($0.0.value, $0.1) },
-                                        cursorImage: cursorImage.image,
-                                        cursorOverlayProvider: cursorOverlayProvider,
-                                        overlayInputs: overlayInputs
+                                        htmlOverlays: overlayPairs.map { ($0.0.value, $0.1) }
                                     )
-                                    let finalCI = fitImage(baseComposed, to: outSize)
+                                    let finalCI = ComposeFrameStateResolver.fitImage(baseComposed, to: outSize)
                                     let dstBuffer = try allocatePixelBuffer(
                                         from: adaptorBox.value.pixelBufferPool,
                                         size: outSize
@@ -1118,31 +1171,20 @@ public enum CompositorExporter {
                         } else {
                             // No active HTML overlay at this timestamp: fuse read + compose + GPU render
                             // into a single executor hop to eliminate redundant actor/queue round-trips.
-                            renderedBufferBox = try await ExportBlockingExecutor.media.run { flag in
+                            renderedBufferBox = try await BoundedBlockingExecutor.exportMedia.run { flag in
                                 try flag.checkCancellation()
                                 guard let pb = samplerHolder.sampler.pixelBuffer(at: outputTimeSec) else {
                                     return nil
                                 }
                                 let dst = try autoreleasepool { () -> CVPixelBuffer in
-                                    let srcCI = CIImage(cvPixelBuffer: pb)
-                                    let baseComposed = composeBaseFrame(
-                                        sourceImage: srcCI,
-                                        sourceDisplaySize: sourceDisplaySize,
-                                        sourceTime: sourceTimeSec,
+                                    let baseComposed = frameResolver.compose(
+                                        sourceImage: CIImage(cvPixelBuffer: pb),
+                                        at: sourceTimeSec,
                                         previousSourceTime: prevSourceTimeSec,
                                         compositor: compositor,
-                                        cursorTimeline: cursorTimeline,
-                                        zoomInterpolator: zoomInterpolator,
-                                        effects: [],
-                                        partitionedEffects: partitionedEffects,
-                                        subtitleIndex: subtitleIndex,
-                                        subtitleStyle: subtitleStyle,
-                                        htmlOverlays: [],
-                                        cursorImage: cursorImage.image,
-                                        cursorOverlayProvider: cursorOverlayProvider,
-                                        overlayInputs: overlayInputs
+                                        partitionedEffects: partitionedEffects
                                     )
-                                    let finalCI = fitImage(baseComposed, to: outSize)
+                                    let finalCI = ComposeFrameStateResolver.fitImage(baseComposed, to: outSize)
                                     let dstBuffer = try allocatePixelBuffer(
                                         from: adaptorBox.value.pixelBufferPool,
                                         size: outSize
@@ -1233,16 +1275,10 @@ public enum CompositorExporter {
         built: BuiltExportComposition,
         compositor: FrameCompositor,
         plan: GIFExportPlan,
-        cursorTimeline: SmoothedCursorTimeline?,
-        zoomInterpolator: ZoomInterpolator?,
+        frameResolver: ComposeFrameStateResolver,
         effects: [RecordingEffectSegment],
-        subtitleIndex: SubtitleTimelineIndex,
-        subtitleStyle: SubtitleStyle,
         htmlSegments: [RecordingEffectSegment],
         htmlRasterizer: any HTMLFrameRasterizing,
-        cursorImage: SendableCIImage,
-        cursorOverlayProvider: CursorOverlayProvider?,
-        overlayInputs: ForkOverlayInputs = .none,
         destination: URL,
         tracker: ExportProgressTracker
     ) async throws -> URL {
@@ -1296,7 +1332,6 @@ public enum CompositorExporter {
 
         let ciContextBox = UncheckedSendableBox(makeExportCIContext())
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        let sourceDisplaySize = built.orientedSize
         let outW = plan.targetWidth
         let outH = plan.targetHeight
         let outSize = CGSize(width: outW, height: outH)
@@ -1351,7 +1386,7 @@ public enum CompositorExporter {
 
                 let stepResult: (eof: Bool, keepGoing: Bool)
                 if hasActiveHTMLOverlay(in: sortedHTMLSegments, at: sourceTimeSec) {
-                    let srcBufferBox: UncheckedSendableBox<CVPixelBuffer>? = try await ExportBlockingExecutor.media.run { flag in
+                    let srcBufferBox: UncheckedSendableBox<CVPixelBuffer>? = try await BoundedBlockingExecutor.exportMedia.run { flag in
                         try flag.checkCancellation()
                         guard let pb = pipelineState.frameSampler.pixelBuffer(at: pts) else {
                             return nil
@@ -1370,29 +1405,19 @@ public enum CompositorExporter {
                     )
                     let overlayPairs = overlays.map { (UncheckedSendableBox($0.image), $0.rect) }
 
-                    let keepGoing: Bool = try await ExportBlockingExecutor.media.run { flag in
+                    let keepGoing: Bool = try await BoundedBlockingExecutor.exportMedia.run { flag in
                         try flag.checkCancellation()
                         guard let frame = pipelineState.gifWriter.dequeueFrameBuffer() else { return true }
                         autoreleasepool {
-                            let srcCI = CIImage(cvPixelBuffer: srcBufferBox.value)
-                            let baseComposed = composeBaseFrame(
-                                sourceImage: srcCI,
-                                sourceDisplaySize: sourceDisplaySize,
-                                sourceTime: sourceTimeSec,
+                            let baseComposed = frameResolver.compose(
+                                sourceImage: CIImage(cvPixelBuffer: srcBufferBox.value),
+                                at: sourceTimeSec,
                                 previousSourceTime: prevSourceTimeSec,
                                 compositor: compositor,
-                                cursorTimeline: cursorTimeline,
-                                zoomInterpolator: zoomInterpolator,
-                                effects: [],
                                 partitionedEffects: partitionedEffects,
-                                subtitleIndex: subtitleIndex,
-                                subtitleStyle: subtitleStyle,
-                                htmlOverlays: overlayPairs.map { ($0.0.value, $0.1) },
-                                cursorImage: cursorImage.image,
-                                cursorOverlayProvider: cursorOverlayProvider,
-                                overlayInputs: overlayInputs
+                                htmlOverlays: overlayPairs.map { ($0.0.value, $0.1) }
                             )
-                            let finalCI = fitImage(baseComposed, to: outSize)
+                            let finalCI = ComposeFrameStateResolver.fitImage(baseComposed, to: outSize)
                             ciContextBox.value.render(
                                 finalCI,
                                 toBitmap: frame.bytes,
@@ -1406,32 +1431,21 @@ public enum CompositorExporter {
                     }
                     stepResult = (false, keepGoing)
                 } else {
-                    stepResult = try await ExportBlockingExecutor.media.run { flag in
+                    stepResult = try await BoundedBlockingExecutor.exportMedia.run { flag in
                         try flag.checkCancellation()
                         guard let pb = pipelineState.frameSampler.pixelBuffer(at: pts) else {
                             return (true, false)
                         }
                         guard let frame = pipelineState.gifWriter.dequeueFrameBuffer() else { return (false, true) }
                         autoreleasepool {
-                            let srcCI = CIImage(cvPixelBuffer: pb)
-                            let baseComposed = composeBaseFrame(
-                                sourceImage: srcCI,
-                                sourceDisplaySize: sourceDisplaySize,
-                                sourceTime: sourceTimeSec,
+                            let baseComposed = frameResolver.compose(
+                                sourceImage: CIImage(cvPixelBuffer: pb),
+                                at: sourceTimeSec,
                                 previousSourceTime: prevSourceTimeSec,
                                 compositor: compositor,
-                                cursorTimeline: cursorTimeline,
-                                zoomInterpolator: zoomInterpolator,
-                                effects: [],
-                                partitionedEffects: partitionedEffects,
-                                subtitleIndex: subtitleIndex,
-                                subtitleStyle: subtitleStyle,
-                                htmlOverlays: [],
-                                cursorImage: cursorImage.image,
-                                cursorOverlayProvider: cursorOverlayProvider,
-                                overlayInputs: overlayInputs
+                                partitionedEffects: partitionedEffects
                             )
-                            let finalCI = fitImage(baseComposed, to: outSize)
+                            let finalCI = ComposeFrameStateResolver.fitImage(baseComposed, to: outSize)
                             ciContextBox.value.render(
                                 finalCI,
                                 toBitmap: frame.bytes,
@@ -1473,7 +1487,7 @@ public enum CompositorExporter {
         }
 
         do {
-            try await ExportBlockingExecutor.media.run { flag in
+            try await BoundedBlockingExecutor.exportMedia.run { flag in
                 try pipelineState.gifWriter.finalize(cancellationFlag: flag) {
                     tracker.report(stage: .finalizing, fraction: 0.98)
                 }
@@ -1609,125 +1623,6 @@ public enum CompositorExporter {
         compOutput.videoComposition = videoComp
         compOutput.alwaysCopiesSampleData = false
         return compOutput
-    }
-
-    private static func composeBaseFrame(
-        sourceImage: CIImage,
-        sourceDisplaySize: CGSize,
-        sourceTime: TimeInterval,
-        previousSourceTime: TimeInterval? = nil,
-        compositor: FrameCompositor,
-        cursorTimeline: SmoothedCursorTimeline?,
-        zoomInterpolator: ZoomInterpolator?,
-        effects: [RecordingEffectSegment],
-        partitionedEffects: FrameCompositor.PartitionedEffects? = nil,
-        subtitleIndex: SubtitleTimelineIndex,
-        subtitleStyle: SubtitleStyle,
-        htmlOverlays: [(image: CIImage, rect: NormalizedRect)],
-        cursorImage: CIImage?,
-        cursorOverlayProvider: CursorOverlayProvider?,
-        overlayInputs: ForkOverlayInputs = .none
-    ) -> CIImage {
-        let sourceRect = CGRect(origin: .zero, size: sourceDisplaySize)
-
-        let cursorPos = cursorTimeline?.position(at: sourceTime)
-        let zoomTransform: FrameTransform
-        if let interp = zoomInterpolator {
-            let cp = cursorPos.map { (x: $0.x, y: $0.y) }
-            zoomTransform = interp.transform(at: sourceTime, cursorPosition: cp)
-        } else {
-            zoomTransform = .identity
-        }
-
-        let blurParams: MotionBlurParameters
-        if overlayInputs.motionBlur != .off,
-           let interp = zoomInterpolator,
-           let prevTime = previousSourceTime {
-            let prevCursor = cursorTimeline?.position(at: prevTime)
-            blurParams = .compute(
-                from: interp.transform(at: prevTime, cursorPosition: prevCursor),
-                to: zoomTransform,
-                frameSize: sourceDisplaySize,
-                level: overlayInputs.motionBlur
-            )
-        } else {
-            blurParams = .none
-        }
-
-        let resolvedCursor: (image: CIImage, hotspot: CGPoint?)?
-        if let sprites = overlayInputs.cursorSprites {
-            if let provider = cursorOverlayProvider {
-                resolvedCursor = provider.styledCursor(at: sourceTime, sprites: sprites).map { ($0.image, $0.hotspot) }
-            } else {
-                let arrow = sprites.sprite(for: .arrow)
-                resolvedCursor = (arrow.image, arrow.hotspot)
-            }
-        } else if let cursorImg = cursorImage {
-            if let provider = cursorOverlayProvider {
-                resolvedCursor = provider.styledCursor(cursorImg, at: sourceTime).map { ($0, nil) }
-            } else {
-                resolvedCursor = (cursorImg, nil)
-            }
-        } else {
-            resolvedCursor = nil
-        }
-
-        let clickRipple: CIImage? = (overlayInputs.cursorSprites?.targetHeight ?? cursorImage?.extent.height).flatMap { height in
-            guard let provider = cursorOverlayProvider else { return nil }
-            if provider.styleConfig.clickRippleRadius > 0 {
-                return provider.rippleImage(at: sourceTime)
-            }
-            return provider.rippleImage(at: sourceTime, fullRadius: height * 1.3)
-        }
-
-        let activeCue: SubtitleCue? = subtitleStyle.enabled
-            ? subtitleIndex.cue(at: sourceTime)
-            : nil
-
-        let cameraFrame = overlayInputs.camera?.frame(at: sourceTime)
-        let keystrokeDisplay = overlayInputs.keystrokeTimeline?.activeDisplay(
-            at: sourceTime,
-            shortcutsOnly: overlayInputs.keystrokeOverlay.shortcutsOnly
-        )
-        let captionText = overlayInputs.captionTimeline?.activeCue(at: sourceTime)?.text
-
-        let cgCursorPos = cursorPos.map { CGPoint(x: $0.x, y: $0.y) }
-        return compositor.compose(
-            frame: sourceImage.cropped(to: sourceRect),
-            zoomTransform: zoomTransform,
-            cursorPosition: cgCursorPos,
-            cursorImage: resolvedCursor?.image,
-            cursorHotspot: resolvedCursor?.hotspot,
-            clickRipple: clickRipple,
-            time: sourceTime,
-            effects: partitionedEffects == nil ? effects : [],
-            partitionedEffects: partitionedEffects,
-            motionBlur: blurParams,
-            cameraFrame: cameraFrame,
-            cameraOverlay: overlayInputs.cameraOverlay,
-            keystrokeDisplay: keystrokeDisplay,
-            keystrokeStyle: overlayInputs.keystrokeOverlay,
-            captionText: captionText,
-            captionStyle: overlayInputs.captionStyle,
-            subtitleCue: activeCue,
-            subtitleStyle: subtitleStyle,
-            htmlOverlays: htmlOverlays
-        )
-    }
-
-    private static func fitImage(_ image: CIImage, to targetSize: CGSize) -> CIImage {
-        let outputRect = CGRect(origin: .zero, size: targetSize)
-        let currentExtent = image.extent
-        if abs(currentExtent.width - targetSize.width) > 0.5 || abs(currentExtent.height - targetSize.height) > 0.5,
-           currentExtent.width > 0, currentExtent.height > 0 {
-            let scaleX = targetSize.width / currentExtent.width
-            let scaleY = targetSize.height / currentExtent.height
-            return image
-                .transformed(by: CGAffineTransform(translationX: -currentExtent.origin.x, y: -currentExtent.origin.y))
-                .transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
-                .cropped(to: outputRect)
-        }
-        return image.cropped(to: outputRect)
     }
 
     private struct RenderedHTMLOverlay: @unchecked Sendable {
@@ -1878,26 +1773,13 @@ private extension CMTime {
     }
 }
 
-/// Everything needed to render one edited frame.
+/// Everything needed to render one edited frame on the standard single-pass pipeline.
 struct FrameEffects: Sendable {
     let sourceSize: CGSize
     let backgroundStyle: BackgroundStyle
     let fullLayout: FrameCompositor.Layout
-    let cursorTimeline: SmoothedCursorTimeline?
-    let zoomInterpolator: ZoomInterpolator?
     let blurEffects: [RecordingEffectSegment]
-    let cursorImage: SendableCIImage
-    let cursorSprites: CursorSpriteBank?
-    let cursorOverlayProvider: CursorOverlayProvider?
-    let motionBlur: MotionBlurLevel
-    let camera: CameraFrameSampler?
-    let cameraOverlay: CameraOverlayStyle
-    /// `nil` when no keystrokes would be visible.
-    let keystrokeTimeline: KeystrokeTimeline?
-    let keystrokeOverlay: KeystrokeOverlayStyle
-    /// `nil` when no captions would be visible.
-    let captionTimeline: CaptionTimeline?
-    let captionStyle: CaptionStyle
+    let resolver: ComposeFrameStateResolver
 
     /// Full `1.0x` output canvas size computed purely from geometry with zero rasterization.
     var fullOutputSize: CGSize { fullLayout.outputSize }
@@ -1926,36 +1808,31 @@ struct FrameEffects: Sendable {
             backgroundStyle: backgroundStyle,
             outputScale: 1.0
         )
-        self.cursorTimeline = cursorTimeline
-        self.zoomInterpolator = zoomInterpolator
         self.blurEffects = blurEffects
-        self.cursorImage = cursorImage
-        self.cursorSprites = cursorSprites
-        self.cursorOverlayProvider = cursorOverlayProvider
-        self.motionBlur = motionBlur
-        self.camera = camera
-        self.cameraOverlay = cameraOverlay
-        let showsKeystrokes = keystrokeOverlay.enabled
-            && keystrokeTimeline?.hasVisibleEvents(shortcutsOnly: keystrokeOverlay.shortcutsOnly) == true
-        self.keystrokeTimeline = showsKeystrokes ? keystrokeTimeline : nil
-        self.keystrokeOverlay = keystrokeOverlay
-        self.captionTimeline = captionStyle.enabled && captionTimeline?.isEmpty == false ? captionTimeline : nil
-        self.captionStyle = captionStyle
-    }
-
-    /// Keystrokes, captions, and the camera feed change while the screen is still, when a recording
-    /// has no frames to draw them on.
-    private var hasTimedOverlays: Bool {
-        keystrokeTimeline != nil || captionTimeline != nil || (camera != nil && cameraOverlay.enabled)
+        self.resolver = ComposeFrameStateResolver(
+            sourceDisplaySize: sourceSize,
+            cursorTimeline: cursorTimeline,
+            zoomInterpolator: zoomInterpolator,
+            cursorImage: cursorImage,
+            cursorSprites: cursorSprites,
+            cursorOverlayProvider: cursorOverlayProvider,
+            motionBlur: motionBlur,
+            camera: camera,
+            cameraOverlay: cameraOverlay,
+            keystrokeTimeline: keystrokeTimeline,
+            keystrokeOverlay: keystrokeOverlay,
+            captionTimeline: captionTimeline,
+            captionStyle: captionStyle
+        )
     }
 
     func rendersAtFixedRate(_ timeline: CompositionTimeline) -> Bool {
-        timeline.hasSpeedChanges || hasTimedOverlays
+        timeline.hasSpeedChanges || resolver.hasTimedOverlays
     }
 
     func frameRate(for video: SourceVideo, timeline: CompositionTimeline) -> Double {
         guard rendersAtFixedRate(timeline) else { return video.fps }
-        return hasTimedOverlays ? max(30, video.steadyFPS) : video.steadyFPS
+        return resolver.hasTimedOverlays ? max(30, video.steadyFPS) : video.steadyFPS
     }
 
     /// Rendered frames are Rec. 709; the writer has to tag them the same way.
@@ -2003,14 +1880,27 @@ struct FrameEffects: Sendable {
         frameDuration: TimeInterval,
         targetSize: CGSize
     ) -> CIImage {
-        render(
-            frame,
-            compositor: compositor,
-            partitionedBlur: partitionedBlur,
+        var result = resolver.compose(
+            sourceImage: frame,
             at: timeline.sourceTime(forCompositionTime: outputTime),
-            previousTime: timeline.previousSourceTime(forCompositionTime: outputTime, frameDuration: frameDuration),
-            targetSize: targetSize
+            previousSourceTime: timeline.previousSourceTime(
+                forCompositionTime: outputTime,
+                frameDuration: frameDuration
+            ),
+            compositor: compositor,
+            partitionedEffects: partitionedBlur
         )
+
+        let outputSize = compositor.outputSize
+        if abs(targetSize.width - outputSize.width) > 0.5 || abs(targetSize.height - outputSize.height) > 0.5 {
+            // Fill rather than fit: rounding to even sizes would otherwise leave a hairline edge.
+            let scale = max(targetSize.width / outputSize.width, targetSize.height / outputSize.height)
+            result = result.transformed(
+                by: CGAffineTransform(scaleX: scale, y: scale),
+                highQualityDownsample: true
+            )
+        }
+        return result.cropped(to: CGRect(origin: .zero, size: targetSize))
     }
 
     /// Effects are keyed to source time, so composition time goes through `timeline` first.
@@ -2050,84 +1940,5 @@ struct FrameEffects: Sendable {
         composition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
         composition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
         return composition
-    }
-
-    private func zoomTransform(
-        at time: TimeInterval,
-        cursorPosition: (x: Double, y: Double)?
-    ) -> FrameTransform {
-        zoomInterpolator?.transform(at: time, cursorPosition: cursorPosition) ?? .identity
-    }
-
-    /// Click squeeze and idle fade are baked into the image; `nil` when the cursor is hidden.
-    private func cursor(at time: TimeInterval) -> (image: CIImage, hotspot: CGPoint?)? {
-        if let cursorSprites {
-            guard let cursorOverlayProvider else {
-                let sprite = cursorSprites.sprite(for: .arrow)
-                return (sprite.image, sprite.hotspot)
-            }
-            return cursorOverlayProvider.styledCursor(at: time, sprites: cursorSprites).map { ($0.image, $0.hotspot) }
-        }
-        guard let image = cursorImage.image else { return nil }
-        guard let cursorOverlayProvider else { return (image, nil) }
-        return cursorOverlayProvider.styledCursor(image, at: time).map { ($0, nil) }
-    }
-
-    private func render(
-        _ frame: CIImage,
-        compositor: FrameCompositor,
-        partitionedBlur: FrameCompositor.PartitionedEffects,
-        at time: TimeInterval,
-        previousTime: TimeInterval,
-        targetSize: CGSize
-    ) -> CIImage {
-        let cursorPosition = cursorTimeline?.position(at: time)
-        let zoomTransform = zoomTransform(at: time, cursorPosition: cursorPosition)
-        let blurParams: MotionBlurParameters
-        if motionBlur == .off || zoomInterpolator == nil {
-            blurParams = .none
-        } else {
-            let prevCursor = cursorTimeline?.position(at: previousTime)
-            blurParams = .compute(
-                from: self.zoomTransform(at: previousTime, cursorPosition: prevCursor),
-                to: zoomTransform,
-                frameSize: sourceSize,
-                level: motionBlur
-            )
-        }
-
-        let cursor = cursor(at: time)
-        let ripple = (cursorSprites?.targetHeight ?? cursorImage.image?.extent.height).flatMap { height in
-            cursorOverlayProvider?.rippleImage(at: time, fullRadius: height * 1.3)
-        }
-
-        var result = compositor.compose(
-            frame: frame.cropped(to: CGRect(origin: .zero, size: sourceSize)),
-            zoomTransform: zoomTransform,
-            cursorPosition: cursorPosition.map { CGPoint(x: $0.x, y: $0.y) },
-            cursorImage: cursor?.image,
-            cursorHotspot: cursor?.hotspot,
-            clickRipple: ripple,
-            time: time,
-            partitionedEffects: partitionedBlur,
-            motionBlur: blurParams,
-            cameraFrame: camera?.frame(at: time),
-            cameraOverlay: cameraOverlay,
-            keystrokeDisplay: keystrokeTimeline?.activeDisplay(at: time, shortcutsOnly: keystrokeOverlay.shortcutsOnly),
-            keystrokeStyle: keystrokeOverlay,
-            captionText: captionTimeline?.activeCue(at: time)?.text,
-            captionStyle: captionStyle
-        )
-
-        let outputSize = compositor.outputSize
-        if abs(targetSize.width - outputSize.width) > 0.5 || abs(targetSize.height - outputSize.height) > 0.5 {
-            // Fill rather than fit: rounding to even sizes would otherwise leave a hairline edge.
-            let scale = max(targetSize.width / outputSize.width, targetSize.height / outputSize.height)
-            result = result.transformed(
-                by: CGAffineTransform(scaleX: scale, y: scale),
-                highQualityDownsample: true
-            )
-        }
-        return result.cropped(to: CGRect(origin: .zero, size: targetSize))
     }
 }

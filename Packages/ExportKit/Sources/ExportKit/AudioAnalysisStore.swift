@@ -998,9 +998,9 @@ public actor AudioAnalysisStore {
     /// Runs a synchronous blocking PCM operation on the bounded dedicated GCD audio executor
     /// (avoiding Swift cooperative thread-pool starvation) with full task cancellation propagation.
     private nonisolated static func runDetachedCancellable<T: Sendable>(
-        _ operation: @escaping @Sendable (ExportCancellationFlag) throws -> T
+        _ operation: @escaping @Sendable (BlockingCancellationFlag) throws -> T
     ) async throws -> T {
-        try await ExportBlockingExecutor.audio.run(operation)
+        try await BoundedBlockingExecutor.exportAudio.run(operation)
     }
 
     private nonisolated static func quantizedMilli(_ value: Double, fallback: Double) -> Int {

@@ -88,34 +88,30 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
     // MARK: - Import Custom .html
 
     private var customHTMLSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionLabel("Custom Component")
+        inspectorCardSection("Custom Component") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(coordinator.recordingText("Import a self-contained offline .html overlay declaring <script id=\"capso-params\">."))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
 
-            settingCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(coordinator.recordingText("Import a self-contained offline .html overlay declaring <script id=\"capso-params\">."))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-
-                    Button {
-                        importCustomHTMLFile()
-                    } label: {
-                        Label(coordinator.recordingText("Import Custom .html…"), systemImage: "doc.badge.plus")
-                            .font(.system(size: 12, weight: .medium))
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-
-                    if let warning = importWarningMessage {
-                        Text(warning)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.orange)
-                    }
+                Button {
+                    importCustomHTMLFile()
+                } label: {
+                    Label(coordinator.recordingText("Import Custom .html…"), systemImage: "doc.badge.plus")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                if let warning = importWarningMessage {
+                    Text(warning)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.orange)
+                }
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
     }
 
@@ -223,6 +219,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
     ) -> some View {
         let currentValue = payload.parameters[param.key] ?? param.defaultValue
         let builtIn = payload.nonBlankCustomHTML == nil
+            && BuiltInMotionTemplates.all.contains(where: { $0.id == payload.templateID })
         let label = builtIn ? coordinator.recordingText(param.label) : param.label
 
         switch param.kind {
@@ -301,74 +298,44 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
             let minVal = param.minValue ?? 0
             let maxVal = param.maxValue ?? 100
             let step = param.step ?? 1
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(label)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(step >= 1 ? "\(Int(val.rounded()))" : String(format: "%.2f", val))
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                }
-                Slider(
-                    value: Binding(
-                        get: { val },
-                        set: { coordinator.setHTMLOverlayParameter(id: segmentID, key: param.key, value: .number($0)) }
-                    ),
-                    in: minVal...maxVal,
-                    step: step,
-                    onEditingChanged: coordinator.handleUndoableSliderEditingChanged
-                )
-                .controlSize(.small)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            inspectorSliderRow(
+                Text(verbatim: label),
+                valueText: step >= 1 ? "\(Int(val.rounded()))" : String(format: "%.2f", val),
+                value: Binding(
+                    get: { val },
+                    set: { coordinator.setHTMLOverlayParameter(id: segmentID, key: param.key, value: .number($0)) }
+                ),
+                range: minVal...maxVal,
+                step: step,
+                readoutWeight: .regular
+            )
 
         case .boolean:
             let flag = currentValue.boolValue ?? param.defaultValue.boolValue ?? false
-            HStack {
-                Text(label)
-                    .font(.system(size: 12.5))
-                Spacer()
-                Toggle(
-                    "",
-                    isOn: Binding(
-                        get: { flag },
-                        set: { coordinator.setHTMLOverlayParameter(id: segmentID, key: param.key, value: .bool($0)) }
-                    )
-                )
-                .toggleStyle(.switch)
-                .controlSize(.small)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            inspectorToggleRow(
+                Text(verbatim: label),
+                isOn: Binding(
+                    get: { flag },
+                    set: { coordinator.setHTMLOverlayParameter(id: segmentID, key: param.key, value: .bool($0)) }
+                ),
+                verticalPadding: 8
+            )
 
         case .select:
             let options = param.options ?? []
             let selected = currentValue.stringValue ?? options.first ?? ""
-            HStack {
-                Text(label)
-                    .font(.system(size: 12.5))
-                Spacer()
-                Picker(
-                    "",
-                    selection: Binding(
-                        get: { selected },
-                        set: { coordinator.setHTMLOverlayParameter(id: segmentID, key: param.key, value: .string($0)) }
-                    )
-                ) {
-                    ForEach(options, id: \.self) { opt in
-                        Text(builtIn ? coordinator.recordingText(opt.capitalized) : opt.capitalized).tag(opt)
-                    }
+            settingPickerRow(
+                Text(verbatim: label),
+                selection: Binding(
+                    get: { selected },
+                    set: { coordinator.setHTMLOverlayParameter(id: segmentID, key: param.key, value: .string($0)) }
+                ),
+                width: 115
+            ) {
+                ForEach(options, id: \.self) { opt in
+                    Text(verbatim: builtIn ? coordinator.recordingText(opt.capitalized) : opt).tag(opt)
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .controlSize(.small)
-                .frame(width: 115)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
         }
     }
 

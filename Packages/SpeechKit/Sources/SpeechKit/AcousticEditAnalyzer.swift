@@ -4,6 +4,7 @@ import Accelerate
 @preconcurrency import AVFoundation
 import EditorKit
 import Foundation
+import SharedKit
 
 /// Classification of an acoustic or transcript-derived cut candidate.
 public enum AcousticCutKind: String, Codable, Sendable, CaseIterable, Equatable, Hashable {
@@ -206,16 +207,16 @@ public struct AcousticEditAnalyzer: Sendable {
         let estimatedFrameCount: Int
     }
 
-    private let pcmExecutor: SpeechPCMExecutor
+    private let pcmExecutor: BoundedBlockingExecutor
     private let onSampleBufferRead: (@Sendable () -> Void)?
 
     public init() {
-        self.pcmExecutor = .shared
+        self.pcmExecutor = .speechPCM
         self.onSampleBufferRead = nil
     }
 
     init(
-        pcmExecutor: SpeechPCMExecutor = .shared,
+        pcmExecutor: BoundedBlockingExecutor = .speechPCM,
         onSampleBufferRead: (@Sendable () -> Void)? = nil
     ) {
         self.pcmExecutor = pcmExecutor
@@ -1008,7 +1009,7 @@ public struct AcousticEditAnalyzer: Sendable {
 
     private static func extractEnvelopeSynchronously(
         context: SendableEnvelopeContext,
-        cancellationFlag: SpeechCancellationFlag,
+        cancellationFlag: BlockingCancellationFlag,
         onSampleBufferRead: (@Sendable () -> Void)?
     ) throws -> (envelope: [Float], totalSamplesRead: Int) {
         try cancellationFlag.checkCancellation()

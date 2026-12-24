@@ -362,52 +362,32 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
                     if frame.kind == .macOSWindow {
                         cardDivider
-                        HStack {
-                            Text(coordinator.recordingText("Title"))
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                            TextField(
-                                coordinator.recordingText("Window title"),
-                                text: coordinator.coalescedTextUndoBinding(
-                                    reading: canvas,
-                                    \.deviceFrame.title,
-                                    writing: \.deviceFrame.title,
-                                    owner: .deviceFrameTitle
-                                )
+                        deviceFrameTextRow(
+                            label: "Title",
+                            placeholder: coordinator.recordingText("Window title"),
+                            field: .title,
+                            owner: .deviceFrameTitle,
+                            text: coordinator.coalescedTextUndoBinding(
+                                reading: canvas,
+                                \.deviceFrame.title,
+                                writing: \.deviceFrame.title,
+                                owner: .deviceFrameTitle
                             )
-                            .focused($focusedDeviceField, equals: .title)
-                            .onSubmit {
-                                coordinator.commitUndoGroup(owner: .deviceFrameTitle)
-                            }
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11.5))
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
+                        )
                     } else if frame.kind == .minimalBrowser {
                         cardDivider
-                        HStack {
-                            Text(coordinator.recordingText("URL"))
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                            TextField(
-                                "https://example.com",
-                                text: coordinator.coalescedTextUndoBinding(
-                                    reading: canvas,
-                                    \.deviceFrame.urlText,
-                                    writing: \.deviceFrame.urlText,
-                                    owner: .deviceFrameURL
-                                )
+                        deviceFrameTextRow(
+                            label: "URL",
+                            placeholder: "https://example.com",
+                            field: .url,
+                            owner: .deviceFrameURL,
+                            text: coordinator.coalescedTextUndoBinding(
+                                reading: canvas,
+                                \.deviceFrame.urlText,
+                                writing: \.deviceFrame.urlText,
+                                owner: .deviceFrameURL
                             )
-                            .focused($focusedDeviceField, equals: .url)
-                            .onSubmit {
-                                coordinator.commitUndoGroup(owner: .deviceFrameURL)
-                            }
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11.5))
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
+                        )
                     }
                 }
             }
@@ -429,52 +409,71 @@ struct EditorSettingsPanel: EditorInspectorStyling {
         }
     }
 
+    private func deviceFrameTextRow(
+        label: String,
+        placeholder: String,
+        field: DeviceFrameTextFieldKind,
+        owner: EditorCoordinator.UndoGroupOwner,
+        text: Binding<String>
+    ) -> some View {
+        HStack {
+            Text(coordinator.recordingText(label))
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            TextField(placeholder, text: text)
+                .focused($focusedDeviceField, equals: field)
+                .onSubmit {
+                    coordinator.commitUndoGroup(owner: owner)
+                }
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11.5))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
     private var cropAndAspectSection: some View {
         let canvas = coordinator.canvasSlice
-        return VStack(alignment: .leading, spacing: 8) {
-            sectionLabel("Crop & Aspect Ratio")
-
-            settingCard {
-                settingPickerRow(
-                    "Aspect Ratio",
-                    selection: coordinator.undoableBinding(
-                        reading: canvas,
-                        \.aspectRatio,
-                        writing: \.aspectRatio
-                    )
-                ) {
-                    ForEach(CanvasAspectRatio.presets, id: \.self) { ratio in
-                        Text(coordinator.recordingText(ratio.displayName)).tag(ratio)
-                    }
+        return inspectorCardSection("Crop & Aspect Ratio") {
+            settingPickerRow(
+                "Aspect Ratio",
+                selection: coordinator.undoableBinding(
+                    reading: canvas,
+                    \.aspectRatio,
+                    writing: \.aspectRatio
+                )
+            ) {
+                ForEach(CanvasAspectRatio.presets, id: \.self) { ratio in
+                    Text(coordinator.recordingText(ratio.displayName)).tag(ratio)
                 }
+            }
 
-                cardDivider
+            cardDivider
 
-                HStack(spacing: 8) {
-                    Button {
-                        coordinator.toggleCropMode()
-                    } label: {
-                        Label(
-                            coordinator.recordingText(canvas.isCropModeActive ? "Done Cropping" : "Edit Crop"),
-                            systemImage: "crop"
-                        )
-                        .font(.system(size: 11.5, weight: .medium))
-                        .frame(maxWidth: .infinity)
+            HStack(spacing: 8) {
+                Button {
+                    coordinator.toggleCropMode()
+                } label: {
+                    Label(
+                        coordinator.recordingText(canvas.isCropModeActive ? "Done Cropping" : "Edit Crop"),
+                        systemImage: "crop"
+                    )
+                    .font(.system(size: 11.5, weight: .medium))
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                if canvas.cropRect != nil {
+                    Button("Reset") {
+                        coordinator.resetCrop()
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-
-                    if canvas.cropRect != nil {
-                        Button("Reset") {
-                            coordinator.resetCrop()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
     }
 
@@ -757,7 +756,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             sectionLabel("Keystrokes")
 
             settingCard {
-                keystrokeToggleRow("Show Keystrokes", isOn: Binding(
+                compactToggleRow("Show Keystrokes", isOn: Binding(
                     get: { canvas.keystrokeOverlay.enabled },
                     set: { coordinator.setKeystrokeOverlayEnabled($0) }
                 ))
@@ -765,9 +764,9 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                 if overlay.enabled {
                     cardDivider
 
-                    keystrokeToggleRow(
+                    compactToggleRow(
                         "Shortcuts Only",
-                        subtext: "Hide regular typing, show modifier shortcuts only.",
+                        subtext: Text("Hide regular typing, show modifier shortcuts only."),
                         isOn: Binding(
                             get: { canvas.keystrokeOverlay.shortcutsOnly },
                             set: { coordinator.setKeystrokeShortcutsOnly($0) }
@@ -812,30 +811,6 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             .animation(.easeInOut(duration: 0.2), value: overlay.enabled)
             .disabled(coordinator.isExporting)
         }
-    }
-
-    private func keystrokeToggleRow(
-        _ label: LocalizedStringKey, subtext: LocalizedStringKey? = nil, isOn: Binding<Bool>
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center) {
-                Text(label)
-                    .font(.system(size: 13))
-                Spacer()
-                Toggle(isOn: isOn) { Text(label) }
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-            }
-
-            if let subtext {
-                Text(subtext)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 
     // MARK: - Camera Section
@@ -927,53 +902,34 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
     private var audioSection: some View {
         let audio = coordinator.audioSlice
-        return VStack(alignment: .leading, spacing: 8) {
-            sectionLabel("Audio")
-
-            settingCard {
-                ForEach(audio.audioTracks) { track in
-                    if track.id != audio.audioTracks.first?.id {
-                        cardDivider
-                    }
-                    audioTrackRow(track)
-                }
-                if audio.hasAudio {
+        return inspectorCardSection("Audio") {
+            ForEach(audio.audioTracks) { track in
+                if track.id != audio.audioTracks.first?.id {
                     cardDivider
-                    normalizeAudioRow
-                    cardDivider
-                    cutSilencesRow
                 }
+                audioTrackRow(track)
             }
-            .disabled(coordinator.isExporting)
+            if audio.hasAudio {
+                cardDivider
+                normalizeAudioRow
+                cardDivider
+                cutSilencesRow
+            }
         }
+        .disabled(coordinator.isExporting)
     }
 
     private var normalizeAudioRow: some View {
         let audio = coordinator.audioSlice
         let isEnabled = !audio.isAllAudioMuted && !coordinator.isExporting
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center) {
-                Text("Normalize Audio")
-                    .font(.system(size: 13))
-                Spacer()
-                Toggle(isOn: Binding(
-                    get: { audio.normalizeAudio },
-                    set: { coordinator.setNormalizeAudio($0) }
-                )) {
-                    Text("Normalize Audio")
-                }
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .accessibilityLabel(Text("Normalize Audio"))
-            }
-
-            Text(normalizeAudioSubtext)
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        return compactToggleRow(
+            "Normalize Audio",
+            subtext: Text(normalizeAudioSubtext),
+            isOn: Binding(
+                get: { audio.normalizeAudio },
+                set: { coordinator.setNormalizeAudio($0) }
+            )
+        )
         .disabled(!isEnabled)
         .opacity(isEnabled ? 1.0 : 0.4)
     }
@@ -1163,7 +1119,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                 if hasCaptions {
                     cardDivider
 
-                    keystrokeToggleRow("Show Captions", isOn: Binding(
+                    compactToggleRow("Show Captions", isOn: Binding(
                         get: { captions.captionStyle.enabled },
                         set: { coordinator.setCaptionsEnabled($0) }
                     ))
@@ -1325,59 +1281,55 @@ struct EditorSettingsPanel: EditorInspectorStyling {
     // MARK: - Export Section
 
     private var exportSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionLabel("Export")
+        inspectorCardSection("Export") {
+            settingPickerRow("Quality", selection: $coordinator.exportQuality, width: 130) {
+                Text("Maximum").tag(ExportQuality.maximum)
+                Text("Social").tag(ExportQuality.social)
+                Text("Web").tag(ExportQuality.web)
+            }
 
-            settingCard {
-                settingPickerRow("Quality", selection: $coordinator.exportQuality, width: 130) {
-                    Text("Maximum").tag(ExportQuality.maximum)
-                    Text("Social").tag(ExportQuality.social)
-                    Text("Web").tag(ExportQuality.web)
-                }
-
-                if coordinator.outputFormat == .mp4 {
-                    cardDivider
-
-                    settingPickerRow("Codec", selection: $coordinator.videoCodec, width: 130) {
-                        ForEach(VideoCodec.allCases, id: \.self) { codec in
-                            Text(verbatim: codec.displayName).tag(codec)
-                        }
-                    }
-                }
-
+            if coordinator.outputFormat == .mp4 {
                 cardDivider
 
-                HStack {
-                    Text("Estimated Size")
-                        .font(.system(size: 13))
-                    Spacer()
-                    Text(verbatim: coordinator.estimatedExportSizeText)
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                settingPickerRow("Codec", selection: $coordinator.videoCodec, width: 130) {
+                    ForEach(VideoCodec.allCases, id: \.self) { codec in
+                        Text(verbatim: codec.displayName).tag(codec)
+                    }
+                }
+            }
+
+            cardDivider
+
+            HStack {
+                Text("Estimated Size")
+                    .font(.system(size: 13))
+                Spacer()
+                Text(verbatim: coordinator.estimatedExportSizeText)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+            cardDivider
+
+            HStack {
+                if let status = coordinator.projectSaveStatusText {
+                    Text(verbatim: status)
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-
-                cardDivider
-
-                HStack {
-                    if let status = coordinator.projectSaveStatusText {
-                        Text(verbatim: status)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button(action: { coordinator.presentSaveProjectPanel() }) {
-                        Label("Save Project…", systemImage: "square.and.arrow.down")
-                    }
-                    .controlSize(.small)
-                    .fixedSize()
+                Spacer()
+                Button(action: { coordinator.presentSaveProjectPanel() }) {
+                    Label("Save Project…", systemImage: "square.and.arrow.down")
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .controlSize(.small)
+                .fixedSize()
             }
-            .disabled(coordinator.isExporting)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
+        .disabled(coordinator.isExporting)
     }
 
     // MARK: - Undoable Bindings
@@ -1428,82 +1380,78 @@ struct EditorSettingsPanel: EditorInspectorStyling {
     private var timelineEffectsSection: some View {
         let timeline = coordinator.timelineSlice
         let canvas = coordinator.canvasSlice
-        return VStack(alignment: .leading, spacing: 8) {
-            sectionLabel("Timeline Effects")
+        return inspectorCardSection("Timeline Effects") {
+            autoZoomRow
 
-            settingCard {
-                autoZoomRow
+            cardDivider
 
+            settingPickerRow(
+                "Motion Blur",
+                selection: discreteBinding(reading: canvas, \.motionBlur, writing: \.motionBlur)
+            ) {
+                Text("Off").tag(MotionBlurLevel.off)
+                Text("Low").tag(MotionBlurLevel.low)
+                Text("Medium").tag(MotionBlurLevel.medium)
+                Text("High").tag(MotionBlurLevel.high)
+            }
+
+            cardDivider
+
+            HStack {
+                Text(coordinator.recordingText("Add Segment"))
+                    .font(.system(size: 12.5))
+                Spacer()
+                addEffectMenu
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+
+            cardDivider
+
+            let totalCount = timeline.effectSegments.count +
+                timeline.timelineCuts.count +
+                timeline.speedSegments.count +
+                timeline.freezeFrameSegments.count
+            HStack {
+                Text(coordinator.recordingText("Active Segments"))
+                    .font(.system(size: 12.5))
+                Spacer()
+                Text("\(totalCount)")
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+
+            if let cut = timeline.selectedCutRegion {
                 cardDivider
-
-                settingPickerRow(
-                    "Motion Blur",
-                    selection: discreteBinding(reading: canvas, \.motionBlur, writing: \.motionBlur)
-                ) {
-                    Text("Off").tag(MotionBlurLevel.off)
-                    Text("Low").tag(MotionBlurLevel.low)
-                    Text("Medium").tag(MotionBlurLevel.medium)
-                    Text("High").tag(MotionBlurLevel.high)
-                }
-
+                selectedCutControls(cut)
                 cardDivider
-
-                HStack {
-                    Text(coordinator.recordingText("Add Segment"))
-                        .font(.system(size: 12.5))
-                    Spacer()
-                    addEffectMenu
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-
+                deleteButton(coordinator.recordingText("Delete Cut")) { coordinator.removeTrimRegion(id: cut.id) }
+            } else if let speed = timeline.selectedSpeedSegment {
                 cardDivider
-
-                let totalCount = timeline.effectSegments.count +
-                    timeline.timelineCuts.count +
-                    timeline.speedSegments.count +
-                    timeline.freezeFrameSegments.count
-                HStack {
-                    Text(coordinator.recordingText("Active Segments"))
-                        .font(.system(size: 12.5))
-                    Spacer()
-                    Text("\(totalCount)")
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                selectedSpeedControls(speed)
+                cardDivider
+                deleteButton(coordinator.recordingText("Delete Speed")) { coordinator.removeSpeedSegment(id: speed.id) }
+            } else if let freeze = timeline.selectedFreezeSegment {
+                cardDivider
+                selectedFreezeControls(freeze)
+                cardDivider
+                deleteButton(coordinator.recordingText("Delete Freeze Frame")) { coordinator.removeFreezeFrame(id: freeze.id) }
+            } else if let segment = timeline.selectedEffectSegment {
+                cardDivider
+                selectedEffectControls(segment)
+                cardDivider
+                deleteButton(coordinator.recordingText("Delete %@", coordinator.recordingText(segment.kind.displayName))) {
+                    coordinator.removeEffectSegment(id: segment.id)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-
-                if let cut = timeline.selectedCutRegion {
-                    cardDivider
-                    selectedCutControls(cut)
-                    cardDivider
-                    deleteButton(coordinator.recordingText("Delete Cut")) { coordinator.removeTrimRegion(id: cut.id) }
-                } else if let speed = timeline.selectedSpeedSegment {
-                    cardDivider
-                    selectedSpeedControls(speed)
-                    cardDivider
-                    deleteButton(coordinator.recordingText("Delete Speed")) { coordinator.removeSpeedSegment(id: speed.id) }
-                } else if let freeze = timeline.selectedFreezeSegment {
-                    cardDivider
-                    selectedFreezeControls(freeze)
-                    cardDivider
-                    deleteButton(coordinator.recordingText("Delete Freeze Frame")) { coordinator.removeFreezeFrame(id: freeze.id) }
-                } else if let segment = timeline.selectedEffectSegment {
-                    cardDivider
-                    selectedEffectControls(segment)
-                    cardDivider
-                    deleteButton(coordinator.recordingText("Delete %@", coordinator.recordingText(segment.kind.displayName))) {
-                        coordinator.removeEffectSegment(id: segment.id)
-                    }
-                } else {
-                    cardDivider
-                    Text(coordinator.recordingText("Select a segment on the timeline or add a new effect above."))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                }
+            } else {
+                cardDivider
+                Text(coordinator.recordingText("Select a segment on the timeline or add a new effect above."))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
             }
         }
     }
@@ -1913,11 +1861,14 @@ struct EditorSettingsPanel: EditorInspectorStyling {
         case followCursor, center
     }
 
+    private func effectSegment(id: UUID) -> RecordingEffectSegment? {
+        coordinator.timelineSlice.effectSegments.first { $0.id == id }
+    }
+
     private func zoomLevelBinding(for id: UUID) -> Binding<Double> {
         Binding(
             get: {
-                guard let segment = coordinator.timelineSlice.effectSegments.first(where: { $0.id == id }),
-                      case .zoom(let payload) = segment.payload else { return 1.5 }
+                guard case .zoom(let payload) = effectSegment(id: id)?.payload else { return 1.5 }
                 return payload.zoomLevel
             },
             set: { coordinator.setZoomLevel(id: id, level: $0) }
@@ -1927,8 +1878,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
     private func focusModeBinding(for id: UUID) -> Binding<ZoomFocusTag> {
         Binding(
             get: {
-                guard let segment = coordinator.timelineSlice.effectSegments.first(where: { $0.id == id }),
-                      case .zoom(let payload) = segment.payload else { return .followCursor }
+                guard case .zoom(let payload) = effectSegment(id: id)?.payload else { return .followCursor }
                 if case .followCursor = payload.focusMode { return .followCursor }
                 return .center
             },
@@ -1944,8 +1894,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
     private func blurRadiusBinding(for id: UUID) -> Binding<Double> {
         Binding(
             get: {
-                guard let segment = coordinator.timelineSlice.effectSegments.first(where: { $0.id == id }),
-                      case .blur(let payload) = segment.payload else { return 18 }
+                guard case .blur(let payload) = effectSegment(id: id)?.payload else { return 18 }
                 return payload.radius
             },
             set: { coordinator.setBlurRadius(id: id, radius: $0) }
@@ -1958,8 +1907,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
     }
 
     private func speedPayload(for id: UUID) -> SpeedEffectPayload {
-        guard let segment = coordinator.timelineSlice.effectSegments.first(where: { $0.id == id }),
-              case .speed(let payload) = segment.payload else { return SpeedEffectPayload() }
+        guard case .speed(let payload) = effectSegment(id: id)?.payload else { return SpeedEffectPayload() }
         return payload
     }
 
@@ -1975,77 +1923,6 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             get: { speedPayload(for: id).muteAudio },
             set: { coordinator.updateSpeedMuteAudio(id: id, muteAudio: $0) }
         )
-    }
-
-    // MARK: - Reusable Components
-
-    private func settingToggleRow(_ label: String, isOn: Binding<Bool>) -> some View {
-        HStack {
-            inspectorLabel(label)
-                .font(.system(size: 12.5))
-            Spacer()
-            Toggle("", isOn: isOn)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .frame(minHeight: 34)
-    }
-
-    private func verticalSliderRow(
-        _ label: String,
-        value: Binding<Double>,
-        range: ClosedRange<Double>,
-        unit: String,
-        precision: Int = 0,
-        step: Double = 1
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                inspectorLabel(label)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if precision > 0 {
-                    let format = "%.\(precision)f\(unit)"
-                    let display = unit == "x"
-                        ? coordinator.effectMultiplier(value.wrappedValue, importedFormat: format)
-                        : coordinator.recordingText(format, value.wrappedValue)
-                    Text(display)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                } else {
-                    Text("\(Int(value.wrappedValue))\(unit)")
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            Slider(
-                value: value,
-                in: range,
-                step: step,
-                onEditingChanged: coordinator.handleUndoableSliderEditingChanged
-            )
-                .controlSize(.small)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-    }
-
-    private func settingPickerRow<SelectionValue: Hashable, Content: View>(
-        _ label: String,
-        selection: Binding<SelectionValue>,
-        width: CGFloat = 110,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        inspectorPicker(inspectorLabel(label), width: max(124, width)) {
-            Picker("", selection: selection) {
-                content()
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
     }
 }
 

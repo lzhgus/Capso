@@ -1400,7 +1400,7 @@ struct ExportPerformanceBenchmarkTests {
             memset(f.bytes, Int32(40 + i * 50), f.byteCount)
             #expect(writer1.append(f, at: Double(i) * 0.1))
         }
-        let flag = ExportCancellationFlag()
+        let flag = BlockingCancellationFlag()
         flag.cancel()
         #expect(throws: ExportError.self) {
             try writer1.finalize(cancellationFlag: flag)
@@ -1518,7 +1518,7 @@ struct ExportPerformanceBenchmarkTests {
         #expect(cancelledWriter.appendPixelBuffer(pb, at: 0.1) == false)
     }
 
-    @Test("SinglePassMP4Pipeline exits promptly on immediate cancellation without continuation hang", .timeLimit(.minutes(1)))
+    @Test("Unified MP4/Cut export exits promptly on immediate cancellation without continuation hang", .timeLimit(.minutes(1)))
     func singlePassMP4ImmediateCancellationDoesNotHang() async throws {
         let source = try await DualAudioFixture.make(audioTrackCount: 1, durationSeconds: 1.0)
         let dest = FileManager.default.temporaryDirectory
@@ -1528,18 +1528,30 @@ struct ExportPerformanceBenchmarkTests {
             try? FileManager.default.removeItem(at: dest)
         }
 
-        // Repeatedly cancel immediately after launch to stress TranscodeJob.run cancellation interleaving.
-        for _ in 0..<5 {
+        // Repeatedly cancel immediately after launch to stress reader/writer cancellation interleaving
+        // on both the trimmed CutExporter path and the direct MP4Exporter path.
+        for iteration in 0..<6 {
             let task = Task {
-                try await SinglePassMP4Pipeline.export(
-                    source: source,
-                    trimRegions: [TrimRegion(startTime: 0.4, endTime: 0.6)],
-                    quality: .web,
-                    codec: .h264,
-                    destination: dest,
-                    progress: nil,
-                    status: nil
-                )
+                if iteration.isMultiple(of: 2) {
+                    return try await CutExporter.exportMP4(
+                        source: source,
+                        trimRegions: [TrimRegion(startTime: 0.4, endTime: 0.6)],
+                        quality: .web,
+                        codec: .h264,
+                        destination: dest,
+                        progress: nil,
+                        status: nil
+                    )
+                } else {
+                    return try await MP4Exporter.export(
+                        source: source,
+                        quality: .web,
+                        codec: .h264,
+                        destination: dest,
+                        progress: nil,
+                        status: nil
+                    )
+                }
             }
             task.cancel()
             do {

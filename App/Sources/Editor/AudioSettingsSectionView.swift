@@ -17,101 +17,108 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
     private var trackLevelsSection: some View {
         let audio = coordinator.audioSlice
         let mix = audio.audioMix
-        return VStack(alignment: .leading, spacing: 8) {
-            sectionLabel("Track Mix")
-
-            settingCard {
-                HStack {
-                    Label(coordinator.recordingText("Detected Tracks"), systemImage: "waveform")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(audio.audioTrackCount == 0 ? "None" : "\(audio.audioTrackCount)")
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-
-                cardDivider
-
-                // System Audio
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Label("System Audio", systemImage: mix.systemMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Spacer()
-                        Text("\(Int((mix.systemMuted ? 0 : mix.systemVolume) * 100))%")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.tertiary)
-                        Button {
-                            coordinator.recordUndoSnapshot()
-                            coordinator.project.audioMix.systemMuted.toggle()
-                        } label: {
-                            Image(systemName: mix.systemMuted ? "speaker.slash" : "speaker.wave.1")
-                                .font(.system(size: 11))
-                                .foregroundStyle(mix.systemMuted ? .red : .secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help(coordinator.recordingText(mix.systemMuted ? "Unmute System Audio" : "Mute System Audio"))
-                    }
-
-                    Slider(
-                        value: coordinator.coalescedUndoBinding(
-                            reading: audio,
-                            \.audioMix.systemVolume,
-                            writing: \.audioMix.systemVolume
-                        ),
-                        in: 0...2.0,
-                        step: 0.05,
-                        onEditingChanged: coordinator.handleAudioSliderEditingChanged
-                    )
-                    .controlSize(.small)
-                    .disabled(mix.systemMuted)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-
-                cardDivider
-
-                // Microphone Audio
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Label("Microphone", systemImage: mix.microphoneMuted ? "mic.slash.fill" : "mic.fill")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Spacer()
-                        Text("\(Int((mix.microphoneMuted ? 0 : mix.microphoneVolume) * 100))%")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.tertiary)
-                        Button {
-                            coordinator.recordUndoSnapshot()
-                            coordinator.project.audioMix.microphoneMuted.toggle()
-                        } label: {
-                            Image(systemName: mix.microphoneMuted ? "mic.slash" : "mic")
-                                .font(.system(size: 11))
-                                .foregroundStyle(mix.microphoneMuted ? .red : .secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help(coordinator.recordingText(mix.microphoneMuted ? "Unmute Microphone" : "Mute Microphone"))
-                    }
-
-                    Slider(
-                        value: coordinator.coalescedUndoBinding(
-                            reading: audio,
-                            \.audioMix.microphoneVolume,
-                            writing: \.audioMix.microphoneVolume
-                        ),
-                        in: 0...2.0,
-                        step: 0.05,
-                        onEditingChanged: coordinator.handleAudioSliderEditingChanged
-                    )
-                    .controlSize(.small)
-                    .disabled(mix.microphoneMuted)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+        return inspectorCardSection("Track Mix") {
+            HStack {
+                Label(coordinator.recordingText("Detected Tracks"), systemImage: "waveform")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(audio.audioTrackCount == 0 ? "None" : "\(audio.audioTrackCount)")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+
+            cardDivider
+
+            audioMixChannelRow(
+                label: "System Audio",
+                volume: mix.systemVolume,
+                isMuted: mix.systemMuted,
+                activeIcon: "speaker.wave.2.fill",
+                mutedIcon: "speaker.slash.fill",
+                activeButtonIcon: "speaker.wave.1",
+                mutedButtonIcon: "speaker.slash",
+                muteHelp: "Mute System Audio",
+                unmuteHelp: "Unmute System Audio",
+                volumeBinding: coordinator.coalescedUndoBinding(
+                    reading: audio,
+                    \.audioMix.systemVolume,
+                    writing: \.audioMix.systemVolume
+                ),
+                toggleMute: {
+                    coordinator.recordUndoSnapshot()
+                    coordinator.project.audioMix.systemMuted.toggle()
+                }
+            )
+
+            cardDivider
+
+            audioMixChannelRow(
+                label: "Microphone",
+                volume: mix.microphoneVolume,
+                isMuted: mix.microphoneMuted,
+                activeIcon: "mic.fill",
+                mutedIcon: "mic.slash.fill",
+                activeButtonIcon: "mic",
+                mutedButtonIcon: "mic.slash",
+                muteHelp: "Mute Microphone",
+                unmuteHelp: "Unmute Microphone",
+                volumeBinding: coordinator.coalescedUndoBinding(
+                    reading: audio,
+                    \.audioMix.microphoneVolume,
+                    writing: \.audioMix.microphoneVolume
+                ),
+                toggleMute: {
+                    coordinator.recordUndoSnapshot()
+                    coordinator.project.audioMix.microphoneMuted.toggle()
+                }
+            )
         }
+    }
+
+    private func audioMixChannelRow(
+        label: LocalizedStringKey,
+        volume: Double,
+        isMuted: Bool,
+        activeIcon: String,
+        mutedIcon: String,
+        activeButtonIcon: String,
+        mutedButtonIcon: String,
+        muteHelp: String,
+        unmuteHelp: String,
+        volumeBinding: Binding<Double>,
+        toggleMute: @escaping () -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(label, systemImage: isMuted ? mutedIcon : activeIcon)
+                    .font(.system(size: 12.5, weight: .medium))
+                Spacer()
+                Text("\(Int((isMuted ? 0 : volume) * 100))%")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                Button(action: toggleMute) {
+                    Image(systemName: isMuted ? mutedButtonIcon : activeButtonIcon)
+                        .font(.system(size: 11))
+                        .foregroundStyle(isMuted ? .red : .secondary)
+                }
+                .buttonStyle(.plain)
+                .help(coordinator.recordingText(isMuted ? unmuteHelp : muteHelp))
+            }
+
+            Slider(
+                value: volumeBinding,
+                in: 0...2.0,
+                step: 0.05,
+                onEditingChanged: coordinator.handleAudioSliderEditingChanged
+            )
+            .controlSize(.small)
+            .disabled(isMuted)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     // MARK: - Voice Ducking
@@ -123,53 +130,32 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
             sectionLabel("Voice Ducking")
 
             settingCard {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(coordinator.recordingText("Auto-Duck System Audio"))
-                            .font(.system(size: 12.5))
-                        Text(coordinator.recordingText("Lower system sound while speaking on mic."))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
-                    }
-                    Spacer()
-                    Toggle("", isOn: coordinator.undoableBinding(
+                inspectorToggleRow(
+                    Text(coordinator.recordingText("Auto-Duck System Audio")),
+                    subtitle: Text(coordinator.recordingText("Lower system sound while speaking on mic.")),
+                    isOn: coordinator.undoableBinding(
                         reading: audio,
                         \.audioMix.duckingEnabled,
                         writing: \.audioMix.duckingEnabled
-                    ))
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                    ),
+                    verticalPadding: 10
+                )
 
                 if mix.duckingEnabled {
                     cardDivider
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(coordinator.recordingText("Attenuation"))
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(String(format: "%.0f dB", mix.duckingAttenuationDB))
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.tertiary)
-                        }
-                        Slider(
-                            value: coordinator.coalescedUndoBinding(
-                                reading: audio,
-                                \.audioMix.duckingAttenuationDB,
-                                writing: \.audioMix.duckingAttenuationDB
-                            ),
-                            in: -24 ... -3,
-                            step: 1,
-                            onEditingChanged: coordinator.handleAudioSliderEditingChanged
-                        )
-                        .controlSize(.small)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    inspectorSliderRow(
+                        Text(coordinator.recordingText("Attenuation")),
+                        valueText: String(format: "%.0f dB", mix.duckingAttenuationDB),
+                        value: coordinator.coalescedUndoBinding(
+                            reading: audio,
+                            \.audioMix.duckingAttenuationDB,
+                            writing: \.audioMix.duckingAttenuationDB
+                        ),
+                        range: -24 ... -3,
+                        step: 1,
+                        onEditingChanged: coordinator.handleAudioSliderEditingChanged
+                    )
 
                     cardDivider
 
@@ -205,53 +191,32 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
             sectionLabel("Loudness")
 
             settingCard {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(coordinator.recordingText("Normalize Loudness"))
-                            .font(.system(size: 12.5))
-                        Text(coordinator.recordingText("Balance overall output level for playback."))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
-                    }
-                    Spacer()
-                    Toggle("", isOn: coordinator.undoableBinding(
+                inspectorToggleRow(
+                    Text(coordinator.recordingText("Normalize Loudness")),
+                    subtitle: Text(coordinator.recordingText("Balance overall output level for playback.")),
+                    isOn: coordinator.undoableBinding(
                         reading: audio,
                         \.audioMix.normalizeLoudness,
                         writing: \.audioMix.normalizeLoudness
-                    ))
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                    ),
+                    verticalPadding: 10
+                )
 
                 if mix.normalizeLoudness {
                     cardDivider
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(coordinator.recordingText("Target Level"))
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(String(format: "%.0f dBFS", mix.targetLoudnessDBFS))
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.tertiary)
-                        }
-                        Slider(
-                            value: coordinator.coalescedUndoBinding(
-                                reading: audio,
-                                \.audioMix.targetLoudnessDBFS,
-                                writing: \.audioMix.targetLoudnessDBFS
-                            ),
-                            in: -24 ... -10,
-                            step: 1,
-                            onEditingChanged: coordinator.handleAudioSliderEditingChanged
-                        )
-                        .controlSize(.small)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    inspectorSliderRow(
+                        Text(coordinator.recordingText("Target Level")),
+                        valueText: String(format: "%.0f dBFS", mix.targetLoudnessDBFS),
+                        value: coordinator.coalescedUndoBinding(
+                            reading: audio,
+                            \.audioMix.targetLoudnessDBFS,
+                            writing: \.audioMix.targetLoudnessDBFS
+                        ),
+                        range: -24 ... -10,
+                        step: 1,
+                        onEditingChanged: coordinator.handleAudioSliderEditingChanged
+                    )
                 }
             }
             .animation(.easeInOut(duration: 0.15), value: mix.normalizeLoudness)

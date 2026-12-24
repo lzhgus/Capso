@@ -4,6 +4,7 @@
 import EditorKit
 import Foundation
 import os
+import SharedKit
 import Testing
 @testable import SpeechKit
 
@@ -156,7 +157,7 @@ struct UnifiedStreamingSpeechTests {
                 .filter { $0.hasPrefix("capso-speech-") && $0.hasSuffix(".wav") } ?? []
         )
 
-        let executor = SpeechPCMExecutor(maxConcurrentOperations: 2)
+        let executor = BoundedBlockingExecutor(maxConcurrentOperations: 2)
         let extractor = AVAudioTrackExtractor(pcmExecutor: executor)
         let words = [
             TranscriptWord(text: "um", startTime: 0.05, endTime: 0.25),

@@ -540,9 +540,9 @@ struct ExportPerformanceFixTests {
         return (pixel[0], pixel[1], pixel[2], pixel[3])
     }
 
-    @Test("ExportBlockingExecutor enforces max concurrency and cancels queued waiters without leaking permits")
+    @Test("BoundedBlockingExecutor enforces max concurrency and cancels queued waiters without leaking permits")
     func blockingExecutorCapsConcurrencyAndCancelsQueuedWaiters() async throws {
-        let executor = ExportBlockingExecutor(maxConcurrentOperations: 2, queueLabel: "test.export.blocking")
+        let executor = BoundedBlockingExecutor(maxConcurrentOperations: 2, queueLabel: "test.export.blocking")
         let twoRunning = DispatchSemaphore(value: 0)
         let releaseActive = DispatchSemaphore(value: 0)
         let activeCount = OSAllocatedUnfairLock(initialState: 0)
@@ -586,7 +586,7 @@ struct ExportPerformanceFixTests {
 
         do {
             _ = try await queued.value
-            Issue.record("Expected queued ExportBlockingExecutor waiter to throw CancellationError")
+            Issue.record("Expected queued BoundedBlockingExecutor waiter to throw CancellationError")
         } catch {
             #expect(error is CancellationError)
         }

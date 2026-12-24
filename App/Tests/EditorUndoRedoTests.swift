@@ -1,5 +1,6 @@
 import AVFoundation
 import EditorKit
+import ExportKit
 import Observation
 import os
 import XCTest
@@ -595,6 +596,129 @@ final class EditorUndoRedoTests: XCTestCase {
         await writer.finishWriting()
         XCTAssertEqual(writer.status, .completed)
         return movie
+    }
+
+    func testTimelineDragUndoGroupCommitsCleanlyBeforeSubsequentEdit() throws {
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+
+        coordinator.addZoomSegment(at: 5)
+        let id = try XCTUnwrap(coordinator.selectedEffectSegmentID)
+
+        // Simulate a timeline drag using `.timelineDrag` owner without leaking an open gesture transaction.
+        coordinator.beginUndoGroup(owner: .timelineDrag)
+        for start in stride(from: 6.0, through: 15.0, by: 3.0) {
+            coordinator.moveEffectSegment(id: id, to: start)
+        }
+        coordinator.commitUndoGroup(owner: .timelineDrag)
+
+        // A subsequent discrete edit must be its own undo step rather than merging into the drag.
+        coordinator.setZoomLevel(id: id, level: 2.5)
+        XCTAssertEqual(coordinator.project.effectSegments.first?.startTime, 15)
+        if case .zoom(let payload) = coordinator.project.effectSegments.first?.payload {
+            XCTAssertEqual(payload.zoomLevel, 2.5)
+        } else {
+            XCTFail("Expected zoom segment")
+        }
+
+        // First undo reverts only the zoom level change, leaving the dragged position intact.
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.effectSegments.first?.startTime, 15)
+        if case .zoom(let payload) = coordinator.project.effectSegments.first?.payload {
+            XCTAssertEqual(payload.zoomLevel, 1.5)
+        } else {
+            XCTFail("Expected zoom segment")
+        }
+
+        // Second undo reverts the entire timeline drag in a single step back to 5s.
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.effectSegments.first?.startTime, 5)
+    }
+
+    func testStaleExportCallbacksAreIgnoredAfterReplacementOrCancellation() async {
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+
+        var handledCount = 0
+        var targetCount = 0
+        var waitingContinuation: CheckedContinuation<Void, Never>?
+        let onHandled: @MainActor () -> Void = {
+            handledCount += 1
+            if let continuation = waitingContinuation, handledCount >= targetCount {
+                waitingContinuation = nil
+                continuation.resume()
+            }
+        }
+
+        func waitForTotalCallbacks(_ expectedTotal: Int) async {
+            if handledCount >= expectedTotal { return }
+            targetCount = expectedTotal
+            await withCheckedContinuation { continuation in
+                if handledCount >= expectedTotal {
+                    continuation.resume()
+                } else {
+                    waitingContinuation = continuation
+                }
+            }
+        }
+
+        let sessionA = coordinator.beginExportCallbackSession()
+        let callbacksA = coordinator.makeExportCallbacks(sessionToken: sessionA, onCallbackHandled: onHandled)
+
+        callbacksA.progress(0.4)
+        callbacksA.status(ExportStatus(stage: .encoding, fractionCompleted: 0.45))
+        await waitForTotalCallbacks(2)
+        XCTAssertEqual(coordinator.exportProgress, 0.45, accuracy: 1e-6)
+        XCTAssertEqual(coordinator.exportStatusMessage, ExportStage.encoding.userDescription)
+
+        // Start replacement export session B; stale callbacks from A must be ignored.
+        let sessionB = coordinator.beginExportCallbackSession()
+        let callbacksB = coordinator.makeExportCallbacks(sessionToken: sessionB, onCallbackHandled: onHandled)
+        callbacksB.progress(0.1)
+        callbacksB.status(ExportStatus(stage: .preparing, fractionCompleted: 0.1))
+        callbacksA.progress(0.95)
+        callbacksA.status(ExportStatus(stage: .finalizing, fractionCompleted: 0.99))
+        await waitForTotalCallbacks(6)
+
+        XCTAssertEqual(coordinator.exportProgress, 0.1, accuracy: 1e-6)
+        XCTAssertEqual(coordinator.exportStatusMessage, ExportStage.preparing.userDescription)
+
+        // Cancelling invalidates session B as well.
+        coordinator.cancelExport()
+        callbacksB.progress(0.8)
+        callbacksB.status(ExportStatus(stage: .finalizing, fractionCompleted: 0.9))
+        await waitForTotalCallbacks(8)
+
+        XCTAssertEqual(coordinator.exportProgress, 0.1, accuracy: 1e-6)
+        XCTAssertEqual(coordinator.exportStatusMessage, ExportStage.preparing.userDescription)
+    }
+
+    func testMovedSegmentRangeClampsMalformedReversedRangesAtBothBoundaries() throws {
+        // Malformed reversed range (start > end) at the lower boundary (newStart < 0).
+        let atStart = try XCTUnwrap(
+            EditorCoordinator.movedSegmentRange(
+                start: 10,
+                end: 4,
+                to: -5,
+                bounds: (lower: 0, upper: 60)
+            )
+        )
+        XCTAssertEqual(atStart.start, 0, accuracy: 1e-9)
+        XCTAssertEqual(atStart.end, 0, accuracy: 1e-9)
+        XCTAssertGreaterThanOrEqual(atStart.end, atStart.start)
+
+        // Malformed reversed range at the upper boundary (newStart > upper).
+        let atEnd = try XCTUnwrap(
+            EditorCoordinator.movedSegmentRange(
+                start: 10,
+                end: 4,
+                to: 75,
+                bounds: (lower: 0, upper: 60)
+            )
+        )
+        XCTAssertEqual(atEnd.start, 60, accuracy: 1e-9)
+        XCTAssertEqual(atEnd.end, 60, accuracy: 1e-9)
+        XCTAssertGreaterThanOrEqual(atEnd.end, atEnd.start)
     }
 
     private func playerVolumes(_ coordinator: EditorCoordinator) throws -> [Float] {

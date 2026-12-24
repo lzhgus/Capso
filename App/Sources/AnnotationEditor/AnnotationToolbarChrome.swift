@@ -253,7 +253,7 @@ struct AnnotationToolbarRedactionModeControl: View {
 }
 
 struct AnnotationToolbarLoupeMagnificationControl: View {
-    static let storageKey = "annotationLoupeMagnification"
+    static let storageKey = AnnotationStyleDefaults.Key.loupeMagnification
 
     @Binding var selection: CGFloat
 
@@ -330,17 +330,100 @@ struct AnnotationToolbarAutoRedactButton: View {
 
 struct AnnotationToolbarStrokePatternControl: View {
     @Binding var selection: StrokePattern
+    var itemWidth: CGFloat = 30
 
     var body: some View {
         AnnotationToolbarSegmentedControl(
             options: StrokePattern.allCases,
             selection: $selection,
-            itemWidth: 30,
+            itemWidth: itemWidth,
             help: "Stroke Pattern",
             itemHelp: { $0.rawValue.capitalized }
         ) { pattern in
             StrokePatternGlyph(pattern: pattern)
         }
+    }
+}
+
+struct AnnotationToolbarUndoRedoGroup: View {
+    let canUndo: Bool
+    let canRedo: Bool
+    let onUndo: () -> Void
+    let onRedo: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            AnnotationToolbarIconButton(
+                systemName: "arrow.uturn.backward",
+                help: "Undo",
+                isEnabled: canUndo,
+                action: onUndo
+            )
+            .keyboardShortcut("z", modifiers: .command)
+
+            AnnotationToolbarIconButton(
+                systemName: "arrow.uturn.forward",
+                help: "Redo",
+                isEnabled: canRedo,
+                action: onRedo
+            )
+            .keyboardShortcut("z", modifiers: [.command, .shift])
+        }
+    }
+}
+
+struct AnnotationToolbarCopyActionButton: View {
+    let isEditingText: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let button = AnnotationToolbarIconButton(
+            systemName: "doc.on.doc",
+            help: "Copy Image and Close (⌘C · ⏎ · ⌘⇧C)",
+            action: action
+        )
+        .keyboardShortcut("c", modifiers: [.command, .shift])
+
+        if isEditingText {
+            // Leave ⌘C and Return to the text field being edited.
+            button
+        } else {
+            button.background {
+                ZStack {
+                    hiddenShortcut(.return, modifiers: [])
+                    // Plain ⌘C only reaches here when the canvas declined it,
+                    // i.e. no annotation object is selected (issue #236/#237).
+                    hiddenShortcut(KeyEquivalent("c"), modifiers: .command)
+                }
+            }
+        }
+    }
+
+    private func hiddenShortcut(
+        _ key: KeyEquivalent,
+        modifiers: EventModifiers
+    ) -> some View {
+        Button(action: action) { EmptyView() }
+            .keyboardShortcut(key, modifiers: modifiers)
+            .buttonStyle(.plain)
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Zero-size key-equivalent button so Esc keeps working without focus without
+/// closing the editor — see `AnnotationEscapePolicy` for precedence.
+struct AnnotationEscapeKeyHandler: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { EmptyView() }
+            .buttonStyle(.plain)
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .accessibilityHidden(true)
+            .keyboardShortcut(.escape, modifiers: [])
     }
 }
 

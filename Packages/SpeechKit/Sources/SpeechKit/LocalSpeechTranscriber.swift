@@ -4,7 +4,16 @@
 import EditorKit
 import Foundation
 import os
+import SharedKit
 @preconcurrency import Speech
+
+extension BoundedBlockingExecutor {
+    /// Process-wide bounded background executor for synchronous `AVAssetReader` PCM loops in `SpeechKit`.
+    static let speechPCM = BoundedBlockingExecutor(
+        maxConcurrentOperations: 2,
+        queueLabel: "com.capso.speechkit.pcm.executor"
+    )
+}
 
 /// Audio track selection policy when extracting speech from multi-track recordings.
 public enum AudioTrackSelection: String, CaseIterable, Codable, Sendable, Equatable, Hashable {
@@ -256,16 +265,16 @@ enum AudioTrackSelector {
 public struct AVAudioTrackExtractor: StreamingAudioTrackExtracting, Sendable {
     private static let sampleRate: Double = 16_000.0
 
-    private let pcmExecutor: SpeechPCMExecutor
+    private let pcmExecutor: BoundedBlockingExecutor
     private let onSampleBufferRead: (@Sendable () -> Void)?
 
     public init() {
-        self.pcmExecutor = .shared
+        self.pcmExecutor = .speechPCM
         self.onSampleBufferRead = nil
     }
 
     init(
-        pcmExecutor: SpeechPCMExecutor = .shared,
+        pcmExecutor: BoundedBlockingExecutor = .speechPCM,
         onSampleBufferRead: (@Sendable () -> Void)? = nil
     ) {
         self.pcmExecutor = pcmExecutor
@@ -447,7 +456,7 @@ public struct AVAudioTrackExtractor: StreamingAudioTrackExtracting, Sendable {
         context: SendableExtractionContext,
         captureEnvelope: Bool,
         envelopeFrameDuration: TimeInterval,
-        cancellationFlag: SpeechCancellationFlag,
+        cancellationFlag: BlockingCancellationFlag,
         onSampleBufferRead: (@Sendable () -> Void)?,
         onBuffer: @Sendable (AVAudioPCMBuffer) -> Void
     ) throws -> StreamingPCMDecodeResult {

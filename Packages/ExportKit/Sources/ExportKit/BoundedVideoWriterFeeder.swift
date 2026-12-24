@@ -3,6 +3,7 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Foundation
+import SharedKit
 
 struct SendablePixelBufferFrame: @unchecked Sendable {
     let pixelBuffer: CVPixelBuffer
@@ -187,7 +188,7 @@ final class BoundedVideoWriterFeeder: @unchecked Sendable {
     func enqueueBlocking(
         pixelBuffer: CVPixelBuffer,
         pts: CMTime,
-        cancellationFlag: ExportCancellationFlag
+        cancellationFlag: BlockingCancellationFlag
     ) throws {
         condition.lock()
         while pendingFrames.count >= maxBufferedFrames && terminatedError == nil && !finished {

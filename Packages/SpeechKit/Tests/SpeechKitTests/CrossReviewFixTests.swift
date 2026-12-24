@@ -4,6 +4,7 @@ import AVFoundation
 import EditorKit
 import Foundation
 import os
+import SharedKit
 import Testing
 @testable import SpeechKit
 
@@ -145,7 +146,7 @@ struct SpeechCrossReviewFixTests {
         ])
         defer { try? FileManager.default.removeItem(at: wavURL) }
 
-        let executor = SpeechPCMExecutor(maxConcurrentOperations: 2)
+        let executor = BoundedBlockingExecutor(maxConcurrentOperations: 2)
         let pcmReadCount = OSAllocatedUnfairLock(initialState: 0)
         let analyzer = AcousticEditAnalyzer(
             pcmExecutor: executor,
@@ -180,11 +181,11 @@ struct SpeechCrossReviewFixTests {
         #expect(result.candidates.contains { $0.kind == .repeatedTake })
     }
 
-    // MARK: - SPEC-6: Bounded SpeechPCMExecutor & Cancellation Propagation
+    // MARK: - SPEC-6: Bounded BoundedBlockingExecutor & Cancellation Propagation
 
-    @Test("SpeechPCMExecutor enforces concurrency cap of 2 and cancels queued waiters cleanly", .timeLimit(.minutes(1)))
+    @Test("BoundedBlockingExecutor enforces concurrency cap of 2 and cancels queued waiters cleanly", .timeLimit(.minutes(1)))
     func speechPCMExecutorEnforcesConcurrencyLimitAndCancelsQueued() async throws {
-        let executor = SpeechPCMExecutor(maxConcurrentOperations: 2)
+        let executor = BoundedBlockingExecutor(maxConcurrentOperations: 2)
         let running = OSAllocatedUnfairLock(initialState: 0)
         let maxObserved = OSAllocatedUnfairLock(initialState: 0)
         let enteredSem = DispatchSemaphore(value: 0)
@@ -284,7 +285,7 @@ struct SpeechCrossReviewFixTests {
         ])
         defer { try? FileManager.default.removeItem(at: wavURL) }
 
-        let executor = SpeechPCMExecutor(maxConcurrentOperations: 2)
+        let executor = BoundedBlockingExecutor(maxConcurrentOperations: 2)
 
         // 1. Run 4 concurrent real WAV operations across both analyzer and extractor -> peak <= 2.
         let resultsCount = try await withThrowingTaskGroup(of: Int.self) { group in

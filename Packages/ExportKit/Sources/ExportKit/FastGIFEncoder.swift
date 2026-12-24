@@ -4,6 +4,7 @@ import CoreGraphics
 import CoreVideo
 import Foundation
 import os
+import SharedKit
 
 /// Reusable per-worker scratch buffers for zero-allocation color quantization and LZW encoding.
 private final class GIFWorkerScratch: @unchecked Sendable {
@@ -836,7 +837,7 @@ final class StreamingGIFWriter: @unchecked Sendable {
     }
 
     func finalize(
-        cancellationFlag: ExportCancellationFlag? = nil,
+        cancellationFlag: BlockingCancellationFlag? = nil,
         beforeFinalize: (() -> Void)? = nil
     ) throws {
         defer { shutdownAndCloseFile() }

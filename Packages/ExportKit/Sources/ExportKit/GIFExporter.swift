@@ -584,7 +584,7 @@ public enum GIFExporter {
         // CGImageDestinationFinalize (quantization/LZW) onto the bounded GCD media executor
         // so Swift's cooperative thread pool is never starved.
         do {
-            try await ExportBlockingExecutor.media.run { flag in
+            try await BoundedBlockingExecutor.exportMedia.run { flag in
                 let reader = readerBox.value
                 let readerOutput = readerOutputBox.value
                 guard reader.startReading() else {

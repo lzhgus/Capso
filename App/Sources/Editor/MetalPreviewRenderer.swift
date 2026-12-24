@@ -271,6 +271,11 @@ final class MetalPreviewRenderer: NSObject {
     private var inFlightHTMLGeneration: UInt64 = 0
     private var inFlightHTMLTime: TimeInterval = .nan
     private var inFlightHTMLCanvasSize: CGSize = .zero
+    /// Committed HTML snapshot key. Intentionally tracks `logicalOutputSize` (not quantized
+    /// `effectiveScale`) so interactive/paused drawable resizes do not trigger redundant
+    /// WKWebView viewport reflows at the same timestamp (see
+    /// `testHTMLOverlayCanvasSizeRemainsLogicalOutputSizeAcrossPreviewDrawableResizes`);
+    /// subsequent seeks or edits rasterize at the updated `effectiveScale`.
     private var lastCommittedHTMLGeneration: UInt64?
     private var lastCommittedHTMLTime: TimeInterval?
     private var lastCommittedHTMLCanvasSize: CGSize?
@@ -339,6 +344,52 @@ final class MetalPreviewRenderer: NSObject {
         return nil
     }
 
+    // MARK: - Consolidated Render State
+
+    struct RenderState {
+        var videoPreferredTransform: CGAffineTransform = .identity
+        var sourceSize: CGSize
+        var backgroundStyle: EditorKit.BackgroundStyle
+        var cropRect: NormalizedRect? = nil
+        var aspectRatio: CanvasAspectRatio = .auto
+        var deviceFrame: DeviceFrameStyle = .none
+        var zoomSegments: [ZoomSegment] = []
+        var zoomSegmentsRevision: UInt64? = nil
+        var effectSegments: [RecordingEffectSegment] = []
+        var effectSegmentsRevision: UInt64? = nil
+        var subtitleCues: [SubtitleCue] = []
+        var subtitleStyle: SubtitleStyle = .default
+        var subtitleTimingRevision: UInt64? = nil
+        var subtitleTextRevision: UInt64? = nil
+        var htmlFrameRasterizer: (any HTMLFrameRasterizing)? = nil
+        var cursorTimeline: SmoothedCursorTimeline? = nil
+        var cursorTimelineRevision: Int = 0
+        var cursorImage: CIImage? = nil
+        var cursorSprites: CursorSpriteBank? = nil
+        var cursorOverlayProvider: CursorOverlayProvider? = nil
+        var motionBlur: MotionBlurLevel = .off
+        var sourceFPS: Double = 30
+        var cameraOverlay: CameraOverlayStyle = .default
+        var keystrokeTimeline: KeystrokeTimeline = KeystrokeTimeline(events: [])
+        var keystrokeTimelineRevision: UInt64? = nil
+        var keystrokeOverlay: KeystrokeOverlayStyle = .default
+        var captionTimeline: CaptionTimeline = CaptionTimeline(cues: [])
+        var captionTimelineRevision: UInt64? = nil
+        var captionStyle: CaptionStyle = .default
+        var hasCamera: Bool = false
+        var nominalFrameRate: Double = 60.0
+
+        var hasTimeVaryingOverlays: Bool {
+            cursorTimeline != nil
+                || !zoomSegments.isEmpty
+                || !effectSegments.isEmpty
+                || (subtitleStyle.enabled && !subtitleCues.isEmpty)
+                || (hasCamera && cameraOverlay.enabled)
+                || (keystrokeOverlay.enabled && !keystrokeTimeline.events.isEmpty)
+                || (captionStyle.enabled && !captionTimeline.cues.isEmpty)
+        }
+    }
+
     // MARK: - Init
 
     /// Returns `nil` when no Metal device is available (e.g., CI simulator).
@@ -372,21 +423,59 @@ final class MetalPreviewRenderer: NSObject {
     }
 
     func teardown() {
-        htmlRefreshTask?.cancel()
-        htmlRefreshTask = nil
-        htmlThrottleTimerTask?.cancel()
-        htmlThrottleTimerTask = nil
-        isHTMLRefreshInFlight = false
-        inFlightHTMLTime = .nan
-        inFlightHTMLCanvasSize = .zero
-        clearCommittedHTMLSnapshotKey()
-        needsTrailingHTMLRefresh = false
-        pendingHTMLRefreshTime = nil
-        htmlRefreshGeneration &+= 1
+        cancelHTMLRefreshTasks(clearCommittedKey: true, bumpGeneration: true)
         cachedHTMLOverlays.removeAll()
     }
 
     // MARK: - Public API
+
+    /// Applies a consolidated preview `RenderState` snapshot in one pass, returning `true`
+    /// when any compositing-relevant setting changed.
+    @discardableResult
+    func apply(_ state: RenderState) -> Bool {
+        var changed = false
+        if updateVideoPreferredTransform(state.videoPreferredTransform) { changed = true }
+        if updateCompositor(
+            sourceSize: state.sourceSize,
+            backgroundStyle: state.backgroundStyle,
+            cropRect: state.cropRect,
+            aspectRatio: state.aspectRatio,
+            deviceFrame: state.deviceFrame
+        ) { changed = true }
+        if updateZoom(
+            segments: state.zoomSegments,
+            frameSize: state.sourceSize,
+            revision: state.zoomSegmentsRevision
+        ) { changed = true }
+        if updateEffects(state.effectSegments, revision: state.effectSegmentsRevision) { changed = true }
+        if updateSubtitles(
+            cues: state.subtitleCues,
+            style: state.subtitleStyle,
+            timingRevision: state.subtitleTimingRevision,
+            textRevision: state.subtitleTextRevision
+        ) { changed = true }
+        if updateHTMLRasterizer(state.htmlFrameRasterizer) { changed = true }
+        if updateCursorTimeline(state.cursorTimeline, revision: state.cursorTimelineRevision) { changed = true }
+        if updateCursor(
+            image: state.cursorImage,
+            sprites: state.cursorSprites,
+            provider: state.cursorOverlayProvider
+        ) { changed = true }
+        if updateMotionBlur(state.motionBlur, sourceFPS: state.sourceFPS) { changed = true }
+        if updateCameraOverlay(state.cameraOverlay) { changed = true }
+        if updateKeystrokes(
+            timeline: state.keystrokeTimeline,
+            style: state.keystrokeOverlay,
+            revision: state.keystrokeTimelineRevision
+        ) { changed = true }
+        if updateCaptions(
+            timeline: state.captionTimeline,
+            style: state.captionStyle,
+            revision: state.captionTimelineRevision
+        ) { changed = true }
+        nominalFrameRate = state.nominalFrameRate
+        return changed
+    }
 
     /// Updates the source video track's AVFoundation `preferredTransform` applied before compositing.
     @discardableResult
@@ -658,14 +747,15 @@ final class MetalPreviewRenderer: NSObject {
         return true
     }
 
-    func updateHTMLRasterizer(_ rasterizer: (any HTMLFrameRasterizing)?) {
+    @discardableResult
+    func updateHTMLRasterizer(_ rasterizer: (any HTMLFrameRasterizing)?) -> Bool {
         if htmlFrameRasterizer == nil && rasterizer == nil {
-            return
+            return false
         }
         if let lhs = htmlFrameRasterizer,
            let rhs = rasterizer,
            (lhs as AnyObject) === (rhs as AnyObject) {
-            return
+            return false
         }
 
         htmlFrameRasterizer = rasterizer
@@ -676,13 +766,7 @@ final class MetalPreviewRenderer: NSObject {
         lastHTMLRefreshUptime = 0
 
         if rasterizer == nil {
-            htmlRefreshTask?.cancel()
-            htmlRefreshTask = nil
-            isHTMLRefreshInFlight = false
-            inFlightHTMLTime = .nan
-            inFlightHTMLCanvasSize = .zero
-            needsTrailingHTMLRefresh = false
-            pendingHTMLRefreshTime = nil
+            cancelHTMLRefreshTasks(clearCommittedKey: false, bumpGeneration: false)
             cachedHTMLOverlays.removeAll()
             markCompositingDirty()
         } else if isHTMLRefreshInFlight {
@@ -691,6 +775,7 @@ final class MetalPreviewRenderer: NSObject {
         } else if !htmlOverlayEffects.isEmpty, let view = idleView {
             scheduleHTMLOverlayRefreshIfNeeded(at: lastFrameTime, in: view)
         }
+        return true
     }
 
     /// Replaces the cursor timeline used to composite cursor overlays.
@@ -737,6 +822,45 @@ final class MetalPreviewRenderer: NSObject {
         lastCommittedHTMLCanvasSize = nil
     }
 
+    private func cancelHTMLRefreshTasks(clearCommittedKey: Bool, bumpGeneration: Bool) {
+        htmlRefreshTask?.cancel()
+        htmlRefreshTask = nil
+        htmlThrottleTimerTask?.cancel()
+        htmlThrottleTimerTask = nil
+        isHTMLRefreshInFlight = false
+        inFlightHTMLTime = .nan
+        inFlightHTMLCanvasSize = .zero
+        needsTrailingHTMLRefresh = false
+        pendingHTMLRefreshTime = nil
+        if clearCommittedKey {
+            clearCommittedHTMLSnapshotKey()
+        }
+        if bumpGeneration {
+            htmlRefreshGeneration &+= 1
+        }
+    }
+
+    private func commitHTMLOverlayCacheHit(
+        _ resolved: [CachedHTMLOverlayFrame],
+        at time: TimeInterval,
+        canvasSize: CGSize,
+        in view: MTKView,
+        allowPausedDraw: Bool
+    ) {
+        cachedHTMLOverlays = resolved
+        lastCommittedHTMLGeneration = htmlRefreshGeneration
+        lastCommittedHTMLTime = time
+        lastCommittedHTMLCanvasSize = canvasSize
+        lastHTMLRefreshUptime = ProcessInfo.processInfo.systemUptime
+        htmlOverlayRefreshCount += 1
+        htmlOverlaySyncCacheHitCount += 1
+        markCompositingDirty()
+        needsDrawableRedraw = true
+        if allowPausedDraw, !isPlaying {
+            requestPausedDraw(in: view)
+        }
+    }
+
     private func currentHTMLCanvasSize(for view: MTKView) -> CGSize {
         compositor?.logicalOutputSize ?? (lastSourceSize.width > 0 ? lastSourceSize : view.drawableSize)
     }
@@ -777,32 +901,15 @@ final class MetalPreviewRenderer: NSObject {
 
         guard !resolved.isEmpty else { return false }
 
-        htmlThrottleTimerTask?.cancel()
-        htmlThrottleTimerTask = nil
-        if isHTMLRefreshInFlight {
-            htmlRefreshTask?.cancel()
-            htmlRefreshTask = nil
-            isHTMLRefreshInFlight = false
-            inFlightHTMLTime = .nan
-            inFlightHTMLCanvasSize = .zero
-            htmlRefreshGeneration &+= 1
-        }
-        needsTrailingHTMLRefresh = false
-        pendingHTMLRefreshTime = nil
-
-        cachedHTMLOverlays = resolved
-        lastCommittedHTMLGeneration = htmlRefreshGeneration
-        lastCommittedHTMLTime = time
-        lastCommittedHTMLCanvasSize = canvasSize
-        lastHTMLRefreshUptime = ProcessInfo.processInfo.systemUptime
-        htmlOverlayRefreshCount += 1
-        htmlOverlaySyncCacheHitCount += 1
-        markCompositingDirty()
-        needsDrawableRedraw = true
-
-        if allowPausedDraw, !isPlaying {
-            requestPausedDraw(in: view)
-        }
+        let wasInFlight = isHTMLRefreshInFlight
+        cancelHTMLRefreshTasks(clearCommittedKey: false, bumpGeneration: wasInFlight)
+        commitHTMLOverlayCacheHit(
+            resolved,
+            at: time,
+            canvasSize: canvasSize,
+            in: view,
+            allowPausedDraw: allowPausedDraw
+        )
         return true
     }
 
@@ -954,19 +1061,13 @@ final class MetalPreviewRenderer: NSObject {
         }
 
         if asyncMisses.isEmpty {
-            let resolved = syncResolved.map(\.1)
-            cachedHTMLOverlays = resolved
-            lastCommittedHTMLGeneration = htmlRefreshGeneration
-            lastCommittedHTMLTime = time
-            lastCommittedHTMLCanvasSize = canvasSize
-            lastHTMLRefreshUptime = ProcessInfo.processInfo.systemUptime
-            htmlOverlayRefreshCount += 1
-            htmlOverlaySyncCacheHitCount += 1
-            markCompositingDirty()
-            needsDrawableRedraw = true
-            if !isPlaying {
-                requestPausedDraw(in: view)
-            }
+            commitHTMLOverlayCacheHit(
+                syncResolved.map(\.1),
+                at: time,
+                canvasSize: canvasSize,
+                in: view,
+                allowPausedDraw: true
+            )
             return
         }
 
@@ -1206,29 +1307,49 @@ final class MetalPreviewRenderer: NSObject {
         return true
     }
 
+    private func updateRevisionedOverlay<Timeline: Equatable, Element, Style: Equatable>(
+        timeline: Timeline,
+        elements: KeyPath<Timeline, [Element]>,
+        storedTimeline: inout Timeline,
+        lastRevision: inout UInt64?,
+        revision: UInt64?,
+        style: Style,
+        storedStyle: inout Style
+    ) -> Bool {
+        let styleChanged = style != storedStyle
+        if let revision, lastRevision == revision {
+            guard styleChanged else { return false }
+            storedStyle = style
+            markCompositingDirty()
+            return true
+        }
+        let timelineChanged = !Self.sameArrayStorage(timeline[keyPath: elements], storedTimeline[keyPath: elements])
+            && timeline != storedTimeline
+        lastRevision = revision
+        guard timelineChanged || styleChanged else { return false }
+        if timelineChanged {
+            storedTimeline = timeline
+        }
+        storedStyle = style
+        markCompositingDirty()
+        return true
+    }
+
     @discardableResult
     func updateKeystrokes(
         timeline: KeystrokeTimeline,
         style: KeystrokeOverlayStyle,
         revision: UInt64? = nil
     ) -> Bool {
-        let styleChanged = style != keystrokeOverlay
-        if let revision, lastKeystrokeTimelineRevision == revision {
-            guard styleChanged else { return false }
-            keystrokeOverlay = style
-            markCompositingDirty()
-            return true
-        }
-        let timelineChanged = !Self.sameArrayStorage(timeline.events, keystrokeTimeline.events)
-            && timeline != keystrokeTimeline
-        lastKeystrokeTimelineRevision = revision
-        guard timelineChanged || styleChanged else { return false }
-        if timelineChanged {
-            keystrokeTimeline = timeline
-        }
-        keystrokeOverlay = style
-        markCompositingDirty()
-        return true
+        updateRevisionedOverlay(
+            timeline: timeline,
+            elements: \.events,
+            storedTimeline: &keystrokeTimeline,
+            lastRevision: &lastKeystrokeTimelineRevision,
+            revision: revision,
+            style: style,
+            storedStyle: &keystrokeOverlay
+        )
     }
 
     @discardableResult
@@ -1237,23 +1358,15 @@ final class MetalPreviewRenderer: NSObject {
         style: CaptionStyle,
         revision: UInt64? = nil
     ) -> Bool {
-        let styleChanged = style != captionStyle
-        if let revision, lastCaptionTimelineRevision == revision {
-            guard styleChanged else { return false }
-            captionStyle = style
-            markCompositingDirty()
-            return true
-        }
-        let timelineChanged = !Self.sameArrayStorage(timeline.cues, captionTimeline.cues)
-            && timeline != captionTimeline
-        lastCaptionTimelineRevision = revision
-        guard timelineChanged || styleChanged else { return false }
-        if timelineChanged {
-            captionTimeline = timeline
-        }
-        captionStyle = style
-        markCompositingDirty()
-        return true
+        updateRevisionedOverlay(
+            timeline: timeline,
+            elements: \.cues,
+            storedTimeline: &captionTimeline,
+            lastRevision: &lastCaptionTimelineRevision,
+            revision: revision,
+            style: style,
+            storedStyle: &captionStyle
+        )
     }
 
     internal func activeCaptionText(at time: TimeInterval) -> String? {

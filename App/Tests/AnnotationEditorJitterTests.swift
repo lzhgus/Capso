@@ -115,13 +115,316 @@ final class AnnotationEditorJitterTests: XCTestCase {
         defaults.set(9.0, forKey: "annotationShapeWidth")
         defaults.set(StrokePattern.dashed.rawValue, forKey: "annotationStrokePattern")
 
-        XCTAssertEqual(InlineAnnotationStyleDefaults.persistedTool(defaults: defaults), .text)
-        XCTAssertEqual(InlineAnnotationStyleDefaults.persistedLineWidth(for: .text, defaults: defaults), 72)
-        XCTAssertEqual(InlineAnnotationStyleDefaults.persistedLineWidth(for: .pixelate, defaults: defaults), 28)
-        XCTAssertEqual(InlineAnnotationStyleDefaults.persistedLineWidth(for: .counter, defaults: defaults), 34)
-        XCTAssertEqual(InlineAnnotationStyleDefaults.persistedLineWidth(for: .highlighter, defaults: defaults), 50)
-        XCTAssertEqual(InlineAnnotationStyleDefaults.persistedLineWidth(for: .arrow, defaults: defaults), 9)
-        XCTAssertEqual(InlineAnnotationStyleDefaults.persistedStrokePattern(defaults: defaults), .dashed)
+        XCTAssertEqual(AnnotationStyleDefaults.loadTool(defaults: defaults), .text)
+        XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .text, defaults: defaults, fallbacks: .standard), 72)
+        XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .pixelate, defaults: defaults, fallbacks: .standard), 28)
+        XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .counter, defaults: defaults, fallbacks: .standard), 34)
+        XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .highlighter, defaults: defaults, fallbacks: .standard), 50)
+        XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .arrow, defaults: defaults, fallbacks: .standard), 9)
+        XCTAssertEqual(AnnotationStyleDefaults.loadStrokePattern(defaults: defaults), .dashed)
+    }
+
+    // MARK: - Phase 3: AnnotationToolSession Lifecycle, Sync & Text-Edit Isolation
+
+    private func waitUntil(
+        timeout: TimeInterval = 2.0,
+        _ condition: () -> Bool
+    ) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        while !condition() && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.005))
+        }
+        return condition()
+    }
+
+    private func waitForDefaultsDidChange(
+        on defaults: UserDefaults,
+        trigger: () -> Void
+    ) {
+        let didNotify = expectation(
+            forNotification: UserDefaults.didChangeNotification,
+            object: defaults
+        )
+        trigger()
+        wait(for: [didNotify], timeout: 2.0)
+        // Drain main queue so observers queued on `.main` finish running synchronously.
+        let drained = expectation(description: "main queue drained")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 2.0)
+    }
+
+    func testAnnotationToolSessionDeallocatesCleanlyAfterEditorViewTeardown() throws {
+        let image = try Self.makeSolidCGImage(width: 320, height: 240)
+        weak var weakSession: AnnotationToolSession?
+
+        autoreleasepool {
+            let document = AnnotationDocument(imageSize: CGSize(width: 320, height: 240))
+            let view = AnnotationEditorView(
+                sourceImage: image,
+                document: document,
+                autoRedactor: AutoRedactor(screen: { nil }),
+                sourceAppName: nil,
+                sourceWindowTitle: nil,
+                captureDate: Date(),
+                screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.9),
+                screenshotFilenameTemplate: "Screenshot",
+                initialZoomScale: 1.0,
+                onSave: { _ in },
+                onSaveAs: { _ in },
+                onCopy: { _ in },
+                onPin: { _ in },
+                onUpload: { _ in false },
+                onUploadFinished: {},
+                onDragStarted: {},
+                onDragEnded: {},
+                onCancel: {},
+                onSessionCreated: { weakSession = $0 }
+            )
+
+            let hostingView = NSHostingView(rootView: view)
+            hostingView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = hostingView
+            window.orderBack(nil)
+            hostingView.layoutSubtreeIfNeeded()
+            XCTAssertTrue(waitUntil { weakSession != nil })
+
+            window.orderOut(nil)
+            window.close()
+            window.contentView = nil
+        }
+
+        XCTAssertTrue(
+            waitUntil { autoreleasepool { weakSession == nil } },
+            "AnnotationToolSession must not leak via view-capturing closures after teardown"
+        )
+    }
+
+    func testSimultaneousToolSessionsSyncStyleChangesWithoutOverwritingNewerDefaultsOnTeardown() throws {
+        let suite = "AnnotationToolSessionSyncTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let image = try Self.makeSolidCGImage(width: 200, height: 150)
+        let sessionA = AnnotationToolSession(
+            document: AnnotationDocument(imageSize: CGSize(width: 200, height: 150)),
+            sourceImage: image,
+            defaults: defaults
+        )
+        let sessionB = AnnotationToolSession(
+            document: AnnotationDocument(imageSize: CGSize(width: 200, height: 150)),
+            sourceImage: image,
+            defaults: defaults
+        )
+        defer {
+            sessionA.handleDisappear()
+            sessionB.handleDisappear()
+        }
+
+        // Mutate all style properties on sessionB -> sessionA must converge cleanly.
+        waitForDefaultsDidChange(on: defaults) {
+            sessionB.style.color = .blue
+            sessionB.style.filled = true
+            sessionB.style.strokePattern = .dashed
+            sessionB.style.arrowHead = .tapered
+            sessionB.style.redactionMode = .blur
+            sessionB.style.textFillEnabled = true
+            sessionB.style.textOutlineEnabled = true
+            sessionB.style.textStrokeEnabled = false
+            sessionB.setLoupeMagnification(3.0)
+            sessionB.style.lineWidth = 11
+            sessionB.saveCurrentStyleAsPreset()
+            sessionB.currentTool = .rectangle
+        }
+
+        XCTAssertTrue(waitUntil { sessionA.currentTool == .rectangle && sessionA.presets.count == 1 })
+        XCTAssertEqual(sessionA.currentTool, .rectangle)
+        XCTAssertEqual(sessionA.style.color, .blue)
+        XCTAssertTrue(sessionA.style.filled)
+        XCTAssertEqual(sessionA.style.strokePattern, .dashed)
+        XCTAssertEqual(sessionA.style.arrowHead, .tapered)
+        XCTAssertEqual(sessionA.style.redactionMode, .blur)
+        XCTAssertTrue(sessionA.style.textFillEnabled)
+        XCTAssertTrue(sessionA.style.textOutlineEnabled)
+        XCTAssertFalse(sessionA.style.textStrokeEnabled)
+        XCTAssertEqual(sessionA.style.loupeMagnification, 3.0)
+        XCTAssertEqual(sessionA.style.lineWidth, 11)
+        XCTAssertEqual(sessionA.presets.count, 1)
+
+        // Active slider scrub on sessionA is protected from external width clobber.
+        sessionA.handleSizeSliderEditingChanged(true)
+        sessionA.sliderValue = 19
+        waitForDefaultsDidChange(on: defaults) {
+            sessionB.style.lineWidth = 6
+        }
+        XCTAssertEqual(sessionA.style.lineWidth, 19)
+        sessionA.handleSizeSliderEditingChanged(false)
+        XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .rectangle, defaults: defaults), 19)
+
+        // Closing sessionA after sessionB updates width to 14 must NOT overwrite 14 with a stale value.
+        sessionA.stopObservingDefaults()
+        sessionB.style.lineWidth = 14
+        XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .rectangle, defaults: defaults), 14)
+        sessionA.handleDisappear()
+        XCTAssertEqual(
+            AnnotationStyleDefaults.loadWidth(for: .rectangle, defaults: defaults),
+            14,
+            "Teardown of an inactive session must never overwrite newer UserDefaults widths"
+        )
+    }
+
+    func testExternalToolSwitchDuringActiveSliderDragDefersUntilDragEndsWithoutClobberingWidths() throws {
+        let suite = "AnnotationToolSessionSliderToolSwitch.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        AnnotationStyleDefaults.saveTool(.rectangle, defaults: defaults)
+        AnnotationStyleDefaults.saveWidth(4, for: .rectangle, defaults: defaults)
+        AnnotationStyleDefaults.saveWidth(12, for: .pixelate, defaults: defaults)
+
+        let image = try Self.makeSolidCGImage(width: 200, height: 150)
+        let sessionA = AnnotationToolSession(
+            document: AnnotationDocument(imageSize: CGSize(width: 200, height: 150)),
+            sourceImage: image,
+            defaults: defaults
+        )
+        let sessionB = AnnotationToolSession(
+            document: AnnotationDocument(imageSize: CGSize(width: 200, height: 150)),
+            sourceImage: image,
+            defaults: defaults
+        )
+        defer {
+            sessionA.handleDisappear()
+            sessionB.handleDisappear()
+        }
+
+        // Session A begins scrubbing rectangle stroke width.
+        sessionA.handleSizeSliderEditingChanged(true)
+        sessionA.sliderValue = 18
+
+        // Session B switches tool to pixelate and updates block size to 28 while A is still dragging.
+        waitForDefaultsDidChange(on: defaults) {
+            sessionB.currentTool = .pixelate
+            sessionB.style.lineWidth = 28
+        }
+
+        // Session A must stay on rectangle at width 18 throughout the drag.
+        XCTAssertEqual(sessionA.currentTool, .rectangle)
+        XCTAssertEqual(sessionA.style.lineWidth, 18)
+
+        // Releasing the slider persists 18 under rectangle, preserves pixelate blockSize 28,
+        // and reconciles deferred external defaults onto session A.
+        sessionA.handleSizeSliderEditingChanged(false)
+        XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .rectangle, defaults: defaults), 18)
+        XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .pixelate, defaults: defaults), 28)
+        XCTAssertEqual(sessionA.currentTool, .pixelate)
+        XCTAssertEqual(sessionA.style.lineWidth, 28)
+    }
+
+    func testEndingTextEditAfterPersistedFontChangeDoesNotOverwriteNewerExternalFontSize() throws {
+        let suite = "AnnotationToolSessionTextEditExternalFont.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        AnnotationStyleDefaults.saveTool(.text, defaults: defaults)
+        AnnotationStyleDefaults.saveWidth(48, for: .text, defaults: defaults)
+
+        let image = try Self.makeSolidCGImage(width: 200, height: 150)
+        let sessionA = AnnotationToolSession(
+            document: AnnotationDocument(imageSize: CGSize(width: 200, height: 150)),
+            sourceImage: image,
+            defaults: defaults
+        )
+        let sessionB = AnnotationToolSession(
+            document: AnnotationDocument(imageSize: CGSize(width: 200, height: 150)),
+            sourceImage: image,
+            defaults: defaults
+        )
+        defer {
+            sessionA.handleDisappear()
+            sessionB.handleDisappear()
+        }
+
+        // Session A starts editing text and persists 60pt immediately (non-drag adjustment).
+        sessionA.handleTextEditingStarted(fontSize: 48, hasFill: false, hasOutline: false, hasStroke: true)
+        sessionA.sliderValue = 60
+        XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .text, defaults: defaults), 60)
+
+        // Session B later saves 72pt while Session A is still editing.
+        waitForDefaultsDidChange(on: defaults) {
+            sessionB.style.lineWidth = 72
+        }
+        XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .text, defaults: defaults), 72)
+        XCTAssertEqual(sessionA.effectiveTextFontSize, 60, "Active text edit on A stays at 60pt until finished")
+
+        // Ending Session A's edit must NOT overwrite 72pt back to 60pt, and reconciles A to 72pt.
+        sessionA.handleTextEditingEnded()
+        XCTAssertEqual(
+            AnnotationStyleDefaults.loadWidth(for: .text, defaults: defaults),
+            72,
+            "Ending text edit after an already-persisted font change must not clobber newer external defaults"
+        )
+        XCTAssertEqual(sessionA.effectiveTextFontSize, 72)
+    }
+
+    func testToolSwitchDuringInlineTextEditingPreservesLiveAndPersistedFontSize() throws {
+        let suite = "AnnotationToolSessionTextEditSwitch.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        AnnotationStyleDefaults.saveTool(.text, defaults: defaults)
+        AnnotationStyleDefaults.saveWidth(48, for: .text, defaults: defaults)
+        AnnotationStyleDefaults.saveWidth(3, for: .arrow, defaults: defaults)
+
+        let image = try Self.makeSolidCGImage(width: 200, height: 150)
+        let session = AnnotationToolSession(
+            document: AnnotationDocument(imageSize: CGSize(width: 200, height: 150)),
+            sourceImage: image,
+            defaults: defaults
+        )
+        defer { session.handleDisappear() }
+
+        // 1. Toolbar-driven tool change (.text -> .arrow) during active 48pt text edit.
+        session.handleTextEditingStarted(fontSize: 48, hasFill: false, hasOutline: false, hasStroke: true)
+        XCTAssertEqual(session.effectiveTextFontSize, 48)
+        XCTAssertEqual(session.sliderValue, 48)
+
+        session.currentTool = .arrow
+        XCTAssertEqual(session.effectiveTextFontSize, 48, "Switching to arrow mid-edit must not shrink live text fontSize to 3")
+        XCTAssertEqual(session.sliderValue, 48)
+        XCTAssertEqual(session.style.lineWidth, 3)
+
+        session.handleTextEditingEnded()
+        XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .text, defaults: defaults), 48)
+        XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .arrow, defaults: defaults), 3)
+        XCTAssertEqual(session.sliderValue, 3)
+
+        // 2. Externally synchronized tool change (.text -> .arrow via UserDefaults) during active 56pt text edit.
+        session.currentTool = .text
+        session.handleTextEditingStarted(fontSize: 56, hasFill: true, hasOutline: false, hasStroke: true)
+        session.sliderValue = 60
+        XCTAssertEqual(session.effectiveTextFontSize, 60)
+
+        waitForDefaultsDidChange(on: defaults) {
+            AnnotationStyleDefaults.saveTool(.arrow, defaults: defaults)
+            AnnotationStyleDefaults.saveTextFillEnabled(false, defaults: defaults)
+        }
+
+        XCTAssertTrue(waitUntil { session.currentTool == .arrow })
+        XCTAssertEqual(session.currentTool, .arrow)
+        XCTAssertEqual(session.effectiveTextFontSize, 60, "External tool sync mid-edit must preserve live font size")
+        XCTAssertTrue(session.style.textFillEnabled, "External sync mid-edit must preserve active text effects")
+        XCTAssertEqual(session.style.lineWidth, 3)
+
+        session.handleTextEditingEnded()
+        XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .text, defaults: defaults), 60)
+        XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .arrow, defaults: defaults), 3)
     }
 
     func testInlineCanvasGeometryPreservesNativeRetinaScaleUnderIntegralCropExpansion() {

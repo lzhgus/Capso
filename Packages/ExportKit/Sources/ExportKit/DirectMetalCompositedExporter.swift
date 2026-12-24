@@ -411,7 +411,7 @@ enum DirectMetalCompositedExporter {
 
                 // Decoupled NV12 decode + Metal GPU compositing lane feeding the bounded writer ring.
                 group.addTask {
-                    try await ExportBlockingExecutor.media.run { flag in
+                    try await BoundedBlockingExecutor.exportMedia.run { flag in
                         let vReader = videoReaderBox?.value
                         let vOut = videoOutputBox?.value
                         let segReader = segmentedReaderBox?.value
@@ -761,7 +761,7 @@ enum DirectMetalCompositedExporter {
         tracker.report(stage: .compositing, fraction: 0.06, forceEmit: true)
 
         do {
-            try await ExportBlockingExecutor.media.run { flag in
+            try await BoundedBlockingExecutor.exportMedia.run { flag in
                 let reader = readerBox?.value
                 let vOut = outputBox?.value
                 let segReader = segmentedReaderBox?.value

@@ -320,23 +320,11 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.isInjectedCopyShortcut {
-            return true
-        }
-        if routeAnnotationClipboardShortcutToCanvas(event) || routeUndoShortcutToTextEditing(event) {
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
+        handleAnnotationKeyEquivalent(event) || super.performKeyEquivalent(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.isInjectedCopyShortcut {
-            return
-        }
-        if event.type == .keyDown,
-           routeAnnotationClipboardShortcutToCanvas(event) {
-            return
-        }
+        guard !handleAnnotationSendEvent(event) else { return }
         super.sendEvent(event)
     }
 }

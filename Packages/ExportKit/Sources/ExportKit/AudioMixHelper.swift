@@ -262,7 +262,7 @@ public enum AudioMixHelper {
         guard duration.isFinite, duration > 0 else { return [] }
         let assetBox = UncheckedSendableBox(asset)
         let trackBox = UncheckedSendableBox(micAssetTrack)
-        let micBuckets = try await ExportBlockingExecutor.audio.run { flag in
+        let micBuckets = try await BoundedBlockingExecutor.exportAudio.run { flag in
             try extractMicrophoneRMSBuckets(
                 asset: assetBox.value,
                 track: trackBox.value,
@@ -378,7 +378,7 @@ public enum AudioMixHelper {
         track: AVAssetTrack,
         duration: TimeInterval,
         bucketCount: Int,
-        cancellationFlag: ExportCancellationFlag? = nil,
+        cancellationFlag: BlockingCancellationFlag? = nil,
         onSampleBufferRead: (@Sendable () -> Void)? = nil
     ) throws -> [Float] {
         try cancellationFlag?.checkCancellation()
@@ -839,7 +839,7 @@ public enum AudioMixHelper {
         audioTracks: [AVAssetTrack],
         audioMix: AVAudioMix?,
         preGain: Float = 1.0,
-        cancellationFlag: ExportCancellationFlag? = nil,
+        cancellationFlag: BlockingCancellationFlag? = nil,
         onSampleBufferRead: (@Sendable () -> Void)? = nil
     ) throws -> PreMixLoudnessMeasurement {
         try cancellationFlag?.checkCancellation()
@@ -939,7 +939,7 @@ public enum AudioMixHelper {
         let assetBox = UncheckedSendableBox(asset)
         let tracksBox = UncheckedSendableBox(audioTracks)
         let mixBox = UncheckedSendableBox(audioMix)
-        let measurement = try await ExportBlockingExecutor.audio.run { flag in
+        let measurement = try await BoundedBlockingExecutor.exportAudio.run { flag in
             try measurePreMixLoudness(
                 asset: assetBox.value,
                 audioTracks: tracksBox.value,

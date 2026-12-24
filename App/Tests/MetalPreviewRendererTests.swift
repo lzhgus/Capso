@@ -1343,6 +1343,109 @@ final class MetalPreviewRendererTests: XCTestCase {
         return pixelBuffer
     }
 
+    func testRemovingHTMLRasterizerWhilePausedTriggersRedrawAndClearsOverlay() async throws {
+        let sourceSize = CGSize(width: 640, height: 360)
+        let player = StubCurrentTimePlayer()
+        player.stubbedTime = CMTime(seconds: 0.5, preferredTimescale: 600)
+        let output = StubVideoOutput(pixelBufferAttributes: nil)
+        guard let renderer = MetalPreviewRenderer(player: player, videoOutput: output) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+        defer { renderer.teardown() }
+
+        let view = CountingDrawableMTKView(
+            frame: CGRect(origin: .zero, size: sourceSize),
+            device: renderer.device
+        )
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.autoResizeDrawable = false
+        view.framebufferOnly = false
+        view.drawableSize = sourceSize
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
+        view.delegate = renderer
+
+        let spy = CanvasSizeSpyHTMLRasterizer()
+        let overlaySegment = RecordingEffectSegment(
+            startTime: 0.0,
+            endTime: 5.0,
+            payload: .htmlOverlay(
+                HTMLOverlayPayload(
+                    templateID: "lower-third",
+                    parameters: ["title": .string("Visible")],
+                    rect: NormalizedRect(x: 0.05, y: 0.72, width: 0.45, height: 0.2)
+                )
+            )
+        )
+        var state = MetalPreviewRenderer.RenderState(
+            sourceSize: sourceSize,
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+
+        renderer.mtkView(view, drawableSizeWillChange: sourceSize)
+        XCTAssertTrue(renderer.apply(state))
+
+        // Deliver initial frame at 0.5s first so lastFrameTime matches player.stubbedTime
+        // before attaching the HTML overlay and rasterizer.
+        output.enqueue(try makeTwoTonePixelBuffer(width: 64, height: 36))
+        view.draw()
+
+        state.effectSegments = [overlaySegment]
+        state.htmlFrameRasterizer = spy
+        XCTAssertTrue(renderer.apply(state))
+        try await waitUntil { renderer.htmlOverlayRefreshCount == 1 && renderer.debugCachedHTMLOverlayCount == 1 }
+        view.draw()
+        XCTAssertEqual(renderer.debugCachedHTMLOverlayCount, 1)
+
+        let renderedBeforeRemoval = renderer.renderedFrameCount
+        let recompositedBeforeRemoval = renderer.recompositeCount
+
+        // Remove the rasterizer while paused (no seek, no playback): apply(_:) must report a
+        // state change so syncPlaybackState triggers a redraw and clears the displayed overlay.
+        state.htmlFrameRasterizer = nil
+        let changed = renderer.apply(state)
+        XCTAssertTrue(changed, "Removing htmlFrameRasterizer must report state change from apply(_:)")
+        XCTAssertEqual(renderer.debugCachedHTMLOverlayCount, 0)
+
+        renderer.syncPlaybackState(isPlaying: false, didSeek: false, settingsChanged: changed, in: view)
+        view.draw()
+        XCTAssertGreaterThan(renderer.recompositeCount, recompositedBeforeRemoval)
+        XCTAssertGreaterThan(renderer.renderedFrameCount, renderedBeforeRemoval)
+        XCTAssertEqual(renderer.debugCachedHTMLOverlayCount, 0)
+
+        // Repeatedly applying nil rasterizer must report no further change.
+        XCTAssertFalse(renderer.apply(state))
+    }
+
+    func testRenderStateHasTimeVaryingOverlaysCoversCameraKeystrokesAndCaptions() {
+        let base = MetalPreviewRenderer.RenderState(
+            sourceSize: CGSize(width: 640, height: 360),
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        XCTAssertFalse(base.hasTimeVaryingOverlays)
+
+        var withCamera = base
+        withCamera.hasCamera = true
+        withCamera.cameraOverlay = CameraOverlayStyle(enabled: true)
+        XCTAssertTrue(withCamera.hasTimeVaryingOverlays)
+
+        var withKeystrokes = base
+        withKeystrokes.keystrokeOverlay = KeystrokeOverlayStyle(enabled: true)
+        withKeystrokes.keystrokeTimeline = KeystrokeTimeline(events: [
+            KeystrokeEvent(timestamp: 1.0, label: "⌘K", isCommand: true)
+        ])
+        XCTAssertTrue(withKeystrokes.hasTimeVaryingOverlays)
+
+        var withCaptions = base
+        withCaptions.captionStyle = CaptionStyle(enabled: true)
+        withCaptions.captionTimeline = CaptionTimeline(cues: [
+            CaptionCue(startTime: 0.0, endTime: 1.0, text: "Hello")
+        ])
+        XCTAssertTrue(withCaptions.hasTimeVaryingOverlays)
+    }
+
     private func waitUntil(
         file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool
     ) async throws {

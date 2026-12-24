@@ -2,6 +2,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import SharedKit
 
 /// Shared event-driven `AVAssetReader` -> `AVAssetWriter` sample drainer supporting
 /// video-only, audio-only (M4A), and muxed video+audio (MP4) export pipelines.
@@ -18,10 +19,13 @@ enum AssetReaderWriterDrainer {
         let totalDuration: Double
         let stage: ExportStage
         let tracker: ExportProgressTracker
+        let onSampleAppended: (@Sendable (Int) -> Void)?
         let continuation: CheckedContinuation<Void, Error>
+        let cancellationFlag = BlockingCancellationFlag()
         var videoDone: Bool
         var audioDone: Bool
         var completed = false
+        var appendedSampleCount = 0
         var audioScratch: [Float] = []
         var statusObservation: NSKeyValueObservation?
 
@@ -37,6 +41,7 @@ enum AssetReaderWriterDrainer {
             totalDuration: Double,
             stage: ExportStage,
             tracker: ExportProgressTracker,
+            onSampleAppended: (@Sendable (Int) -> Void)?,
             continuation: CheckedContinuation<Void, Error>
         ) {
             self.queue = DispatchQueue(label: queueLabel)
@@ -50,6 +55,7 @@ enum AssetReaderWriterDrainer {
             self.totalDuration = totalDuration
             self.stage = stage
             self.tracker = tracker
+            self.onSampleAppended = onSampleAppended
             self.continuation = continuation
             self.videoDone = videoPair == nil
             self.audioDone = audioPair == nil
@@ -62,11 +68,15 @@ enum AssetReaderWriterDrainer {
         func start() {
             queue.async { [self] in
                 guard !completed else { return }
+                if cancellationFlag.isCancelled {
+                    cancelOnQueue()
+                    return
+                }
                 statusObservation = writer.observe(\.status, options: [.initial, .new]) { [weak self] _, _ in
                     guard let self else { return }
                     self.queue.async { [self] in
                         guard !self.completed, self.writer.status != .writing else { return }
-                        if self.writer.status == .cancelled {
+                        if self.writer.status == .cancelled || self.cancellationFlag.isCancelled {
                             self.cancelOnQueue()
                         } else {
                             self.fail(self.writer.error?.localizedDescription ?? "Writer failed while draining samples")
@@ -74,7 +84,7 @@ enum AssetReaderWriterDrainer {
                     }
                 }
                 if writer.status != .writing {
-                    if writer.status == .cancelled {
+                    if writer.status == .cancelled || cancellationFlag.isCancelled {
                         cancelOnQueue()
                     } else {
                         fail(writer.error?.localizedDescription ?? "Writer stopped before draining samples")
@@ -111,6 +121,7 @@ enum AssetReaderWriterDrainer {
         }
 
         func cancel() {
+            cancellationFlag.cancel()
             queue.async { [self] in
                 self.cancelOnQueue()
             }
@@ -147,12 +158,20 @@ enum AssetReaderWriterDrainer {
         ) {
             guard !completed else { return }
             while input.isReadyForMoreMediaData {
+                if cancellationFlag.isCancelled {
+                    cancelOnQueue()
+                    return
+                }
                 guard writer.status == .writing else {
                     fail(writer.error?.localizedDescription ?? failureMessage)
                     return
                 }
                 let keepGoing: Bool = autoreleasepool {
                     if let rawBuffer = output.copyNextSampleBuffer() {
+                        if cancellationFlag.isCancelled {
+                            cancelOnQueue()
+                            return false
+                        }
                         let pts = CMSampleBufferGetPresentationTimeStamp(rawBuffer).seconds
                         let buffer: CMSampleBuffer = isAudio
                             ? AudioMixHelper.processPostMixSampleBuffer(
@@ -167,6 +186,8 @@ enum AssetReaderWriterDrainer {
                             fail(writer.error?.localizedDescription ?? failureMessage)
                             return false
                         }
+                        appendedSampleCount += 1
+                        onSampleAppended?(appendedSampleCount)
                         // Prefer video PTS for progress when video is present; fall back to audio PTS.
                         if (!isAudio || videoPair == nil), pts.isFinite {
                             tracker.reportPTS(
@@ -230,7 +251,8 @@ enum AssetReaderWriterDrainer {
         totalDuration: Double,
         stage: ExportStage = .encoding,
         tracker: ExportProgressTracker,
-        queueLabel: String = "com.capso.exportkit.drain"
+        queueLabel: String = "com.capso.exportkit.drain",
+        onSampleAppended: (@Sendable (Int) -> Void)? = nil
     ) async throws {
         let slot = LockedSlot<DrainState>()
         try await withTaskCancellationHandler {
@@ -247,6 +269,7 @@ enum AssetReaderWriterDrainer {
                     totalDuration: totalDuration,
                     stage: stage,
                     tracker: tracker,
+                    onSampleAppended: onSampleAppended,
                     continuation: cont
                 )
                 if slot.store(state) {
@@ -273,6 +296,7 @@ enum AssetReaderWriterDrainer {
         let failureContext: String
         let onWaitingForReady: (@Sendable () -> Void)?
         let continuation: CheckedContinuation<Void, Error>
+        let cancellationFlag = BlockingCancellationFlag()
         var completed = false
         var audioScratch: [Float] = []
         var statusObservation: NSKeyValueObservation?
@@ -309,6 +333,10 @@ enum AssetReaderWriterDrainer {
         func start() {
             queue.async { [self] in
                 guard !completed else { return }
+                if cancellationFlag.isCancelled {
+                    finish(throwing: ExportError.cancelled)
+                    return
+                }
                 statusObservation = writer.observe(\.status, options: [.initial, .new]) { [weak self] _, _ in
                     guard let self else { return }
                     self.queue.async { [self] in
@@ -327,6 +355,7 @@ enum AssetReaderWriterDrainer {
         }
 
         func cancel() {
+            cancellationFlag.cancel()
             queue.async { [self] in
                 self.finish(throwing: ExportError.cancelled)
             }
@@ -334,7 +363,7 @@ enum AssetReaderWriterDrainer {
 
         private func handleWriterNotWriting() {
             guard !completed else { return }
-            if writer.status == .cancelled {
+            if writer.status == .cancelled || cancellationFlag.isCancelled {
                 finish(throwing: ExportError.cancelled)
             } else {
                 finish(throwing: ExportError.exportSessionFailed(
@@ -345,11 +374,19 @@ enum AssetReaderWriterDrainer {
 
         private func drain() {
             guard !completed else { return }
+            if cancellationFlag.isCancelled {
+                finish(throwing: ExportError.cancelled)
+                return
+            }
             if writer.status != .writing {
                 handleWriterNotWriting()
                 return
             }
             while input.isReadyForMoreMediaData {
+                if cancellationFlag.isCancelled {
+                    finish(throwing: ExportError.cancelled)
+                    return
+                }
                 guard !completed else { return }
                 guard writer.status == .writing else {
                     handleWriterNotWriting()
@@ -363,6 +400,10 @@ enum AssetReaderWriterDrainer {
                     }
                     guard let rawAudio else {
                         completeSuccessfully()
+                        return false
+                    }
+                    if cancellationFlag.isCancelled {
+                        finish(throwing: ExportError.cancelled)
                         return false
                     }
                     let processed = AudioMixHelper.processPostMixSampleBuffer(
