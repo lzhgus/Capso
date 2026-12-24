@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>/video/export</title>
+<style>
+:root{color-scheme:dark;--blue:#007aff;--blue-d:#0a84ff;--green:#30d158;--yellow:#ffd60a;--cyan:#53dbff;--trim:#ff9f0a;--sub:#b3b4bb;--font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif;--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace}
+*{box-sizing:border-box}
+body,h2{margin:0;padding:0}
+body{background:#e4e7ed;font:400 13px/1.25 var(--font);color:#f5f5f6;-webkit-font-smoothing:antialiased}
+button{appearance:none;border:0;background:none;margin:0;padding:0;font:inherit;color:inherit;white-space:nowrap;display:inline-flex;gap:5px;align-items:center;justify-content:center;flex:0 0 auto;line-height:1}
+button:disabled{opacity:.38}
+svg{display:block;flex:0 0 auto}
+svg.g{fill:none;stroke:currentColor;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round}
+svg.gf{fill:currentColor;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.s10{width:10px;height:10px}.s11{width:11px;height:11px}.s12{width:12px;height:12px}.s13{width:13px;height:13px}.s14{width:14px;height:14px}
+.row,.lights,.win-bar,.stack{display:flex;align-items:center}
+.stack{flex-direction:column}
+.flex{flex:1 1 0%;min-width:0}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.stage{width:1440px;height:900px;overflow:hidden;position:relative;margin:0 auto;isolation:isolate;background:#1e2736}
+@media (min-width:1440px) and (min-height:901px){.stage{height:min(100vh,1024px)}}
+@media (max-width:1439px){.stage{zoom:calc(100vw / 1440px)}}
+.wp{position:absolute;inset:0;background:radial-gradient(at 92% 20%,#9dbdc9 0,transparent 55%),radial-gradient(at 34% 102%,#8e9fc0 0,transparent 54%),linear-gradient(127deg,#304465,#617c93 52%,#475869)}
+.menubar{position:absolute;left:0;right:0;top:0;height:28px;padding:0 20px;gap:20px;background:#f4f8fdb8;color:#171b22;font-size:13px;display:flex;align-items:center;backdrop-filter:blur(24px)}
+.menubar b{font-weight:600}
+.win{position:absolute;left:60px;top:44px;width:1320px;height:824px;border-radius:14px;overflow:hidden;background:#292a2e;box-shadow:inset 0 .5px 0 #ffffff52,0 0 0 .5px #000a,0 22px 64px #0a14297a,0 2px 8px #0005;display:flex;flex-direction:column}
+.win-bar{height:34px;flex:0 0 auto;position:relative;justify-content:center;padding:0 12px;background:#35363b;color:#dddde1;border-bottom:1px solid #141518}
+.lights{position:absolute;left:13px;gap:8px}
+.lights i{width:12px;height:12px;border-radius:50%;background:#ff5c60;box-shadow:inset 0 0 0 .5px #0003;display:block}
+.lights i+i{background:#fac800}
+.lights i:last-child{background:#35c759}
+.t-mid{gap:8px;font-size:13px}
+.t-mid b{font-weight:650;color:#f1f1f4}
+.t-doc{font-size:12px;color:#9c9ea7;font-weight:450}
+.t-r{position:absolute;right:12px;gap:8px}
+.t-btn{height:22px;padding:0 9px;border-radius:5px;font-size:11.5px;font-weight:500;background:#ffffff1a;color:#f2f2f5;box-shadow:inset 0 0 0 .5px #ffffff24}
+.t-btn .kbd{font-family:var(--mono);font-size:9.5px;color:#a7a9b2;margin-left:2px}
+.wb{flex:1 1 0%;display:flex;min-height:0}
+.main{flex:1 1 0%;display:flex;flex-direction:column;min-width:0}
+.prev{flex:1 1 0%;background:#242528;padding:16px;display:flex;align-items:center;justify-content:center;position:relative;min-height:0}
+.vframe{width:800px;height:450px;position:relative;overflow:hidden;border-radius:5px;box-shadow:0 6px 24px #0006;background:linear-gradient(135deg,#364862,#16263a)}
+.vframe.framed .vcontent{inset:28px 48px;border-radius:13px;box-shadow:0 12px 26px #0008}
+.vcontent{position:absolute;inset:0;overflow:hidden;background:#0c131b}
+.vframe .movie{width:100%;height:100%;display:block}
+.vcam{position:absolute;bottom:20px;right:22px}
+.vcam .pip{width:86px;height:86px;border-radius:50%;overflow:hidden;box-shadow:0 4px 16px #0007,0 0 0 1.5px #ffffffe0}
+.vcam .host{width:100%;height:100%}
+.pdim{position:absolute;inset:0;z-index:6;background:#0000003d;display:flex;align-items:center;justify-content:center}
+.efloat{padding:18px 22px 16px;border-radius:14px;gap:11px;background:#2c2d33f2;backdrop-filter:blur(22px);box-shadow:inset 0 0 0 .5px #ffffff38,0 16px 36px #0007;min-width:268px}
+.etitle{font-size:13.5px;font-weight:600;color:#f6f7fa;letter-spacing:-.01em}
+.etitle .pct{font-family:var(--mono);color:#64b5ff;font-weight:650}
+.emeta{font-size:11px;color:#b1b3bc;margin-top:-5px}
+.ebar{width:220px;height:6px;border-radius:99px;background:linear-gradient(to right,var(--blue-d) 64%,#ffffff38 64%);box-shadow:inset 0 .5px 1px #0005}
+.ecancel{height:24px;padding:0 14px;border-radius:6px;font-size:12px;font-weight:500;background:#ffffff1f;color:#f5f5f7;box-shadow:inset 0 0 0 .5px #ffffff29;margin-top:2px}
+.dstrip{position:absolute;top:14px;right:16px;z-index:8;display:flex;align-items:center;gap:9px;padding:7px 10px 7px 11px;border-radius:10px;background:#32343cf2;backdrop-filter:blur(18px);box-shadow:inset 0 0 0 .5px #ffffff33,0 6px 20px #0005;font-size:11.5px}
+.dchk{color:var(--green)}
+.dcopy{display:flex;flex-direction:column;gap:1px}
+.dcopy b{font-weight:600;color:#f4f5f8;font-size:11.5px}
+.dcopy small{font-size:10px;color:#b5b8c2}
+.dsep{width:1px;height:18px;background:#ffffff24}
+.sbtn{height:22px;padding:0 8px;border-radius:5px;font-size:11px;font-weight:500;background:#ffffff1c;color:#fff;box-shadow:inset 0 0 0 .5px #ffffff1f}
+.sdism{height:22px;padding:0 7px;border-radius:5px;font-size:11px;font-weight:500;color:#c7c9d2;background:#ffffff0f}
+.tool{width:24px;height:24px;border-radius:6px;color:#e5e6eb}
+.div{width:1px;height:16px;background:#ffffff2e;margin:0 3px;flex:0 0 auto}
+.btn{height:23px;padding:0 9px;border-radius:5px;font-size:11.5px;font-weight:500;background:#ffffff1c;color:#fff;box-shadow:inset 0 0 0 .5px #ffffff1a,0 .5px 1px #0003}
+.btn.blue{background:var(--blue);box-shadow:inset 0 .5px 0 #ffffff38,0 .5px 1px #0004}
+.btn.plain{background:none;box-shadow:none;color:#cfd1da;padding:0 4px}
+.pop{padding:0 3px 0 8px;gap:6px}
+.pop .ch{width:15px;height:15px;border-radius:4px;background:#ffffff21;color:#e8e9ee;display:inline-flex;align-items:center;justify-content:center}
+.sw{width:29px;height:17px;border-radius:99px;padding:2px;background:#8588935c;box-shadow:inset 0 0 0 .5px #0002;justify-content:flex-start}
+.sw::before{content:"";width:13px;height:13px;border-radius:50%;background:#fff;box-shadow:0 .5px 2px #0005}
+.sw[aria-checked="true"]{background:var(--blue);justify-content:flex-end}
+.nseg{padding:2px;background:#ffffff0d;border:.5px solid #ffffff14;border-radius:6px;gap:2px}
+.nseg button{height:18px;padding:0 6px;font-size:10.5px;border-radius:4px;color:#c4c6ce}
+.nseg button[aria-pressed="true"]{background:#ffffff30;color:#fff;font-weight:500}
+.sl{position:relative;height:4px;border-radius:4px;display:inline-block;flex:0 0 auto;background:linear-gradient(to right,var(--blue-d) var(--p),#ffffff33 var(--p))}
+.sl::after{content:"";position:absolute;left:var(--p);top:50%;transform:translate(-50%,-50%);width:12px;height:12px;border-radius:50%;background:#fff;box-shadow:0 0 0 .5px #0004,0 1px 3px #0005}
+.tl{height:294px;flex:0 0 auto;padding:8px 16px;background:#303136;border-top:1px solid #131416;display:flex;flex-direction:column}
+.tr{height:30px;gap:7px;font-size:11px}
+.tr .mono{color:#c2c4cc;white-space:nowrap}
+.tr .mono b{color:#fff;font-weight:600}
+.exp{gap:5px;padding:3px 4px 3px 8px;border-radius:7px;background:#ffffff08;box-shadow:inset 0 0 0 .5px #ffffff12}
+.exp .est{font-size:11px;color:#c6c8d173;margin-right:2px}
+.exp .dot{color:#ffffff2e;font-size:10px}
+.exp .sep{width:1px;height:15px;background:#ffffff17;margin:0 2px}
+.thdr{height:18px;margin:6px 0 5px;font-size:10.5px;color:#c2c4cc;gap:10px}
+.sc-pill{height:19px;padding:0 8px;border-radius:99px;font-size:10.5px;font-weight:600;gap:4px;background:#0a84ff29;color:#82c4ff;box-shadow:inset 0 0 0 1px #59acff66}
+.hbtn{height:19px;padding:0 6px;border-radius:5px;font-size:10.5px;gap:4px;color:#c2c4cc}
+.hbtn.won{color:#54adff;background:#54adff1a}
+.tbody{position:relative}
+.mrk{height:16px;border-radius:3px;background:#ffffff09;position:relative;margin-bottom:2px}
+.mrk b{position:absolute;top:3px;width:9px;height:9px;background:var(--yellow);transform:translateX(-50%) rotate(45deg);box-shadow:0 0 0 1px #0008}
+.film{height:44px;border-radius:5px;overflow:hidden;position:relative;margin-bottom:5px;background:#274660}
+.film::before,.film::after{content:"";position:absolute;top:0;height:100%;width:8px;background:var(--trim);z-index:2}
+.film::before{left:0}.film::after{right:0}
+.ft{flex:1 1 0%;min-width:0;overflow:hidden;border-right:.5px solid #1e31424d}
+.ft svg{width:100%;height:44px}
+.waves{position:absolute;left:0;bottom:0;width:100%;height:27px}
+.cshade{position:absolute;inset:0;background:linear-gradient(to right,transparent 15%,#ff3b3057 15% 20%,transparent 20% 65%,#ff3b3057 65% 67.5%,transparent 67.5%)}
+.lanes{display:flex;flex-direction:column;gap:4px;padding:0 6px;border-radius:6px;background:#ffffff09}
+.lane{height:24px;border-radius:5px;background:#00000026;position:relative;display:flex;align-items:center;padding:0 7px;font-size:9px;font-weight:500;color:#ffffff85}
+.seg{position:absolute;top:2px;height:20px;border-radius:4px;padding:0 5px;display:flex;align-items:center;justify-content:center;gap:4px;font-size:10px;font-weight:600;color:#fff;box-shadow:inset 0 0 0 .5px #ffffff42;overflow:hidden}
+.seg em{font-style:normal;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ph{position:absolute;top:1px;bottom:0;width:2px;background:var(--yellow);z-index:4;box-shadow:0 0 2px #0008}
+.ph::before{content:"";position:absolute;top:-1px;left:-5px;width:12px;height:12px;background:var(--yellow);clip-path:polygon(0 0,100% 0,100% 50%,50% 100%,0 50%)}
+.tlab{display:flex;justify-content:space-between;font-size:10px;color:#b5b7c0;margin-top:4px}
+.insp{width:310px;flex:0 0 auto;display:flex;flex-direction:column;border-left:1px solid #141518;background:linear-gradient(155deg,#383a40,#2a2b2f)}
+.vtabs{padding:6px 8px;gap:2px;border-bottom:1px solid #ffffff14}
+.vtabs button{flex:1 1 0%;height:42px;border-radius:6px;flex-direction:column;gap:3px;font-size:9.5px;font-weight:500;color:var(--sub)}
+.vtabs button.on{background:#0a84ff2b;color:#59acff}
+.vins{flex:1 1 0%;padding:12px 14px;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.win h2{font-size:10.5px;text-transform:uppercase;letter-spacing:.8px;font-weight:600;margin:0 0 6px 2px;color:var(--sub)}
+.vbox{background:#ffffff0c;border-radius:8px;box-shadow:inset 0 0 0 .5px #ffffff17;overflow:hidden}
+.vr{padding:7px 10px;font-size:12px;min-height:31px;gap:6px}
+.vr+.vr{border-top:.5px solid #ffffff13}
+.vr .mono{font-size:10.5px;color:#c8cad2;min-width:34px;text-align:right}
+.scn{display:flex;gap:7px;overflow:hidden}
+.scn button{width:65px;gap:4px;flex-direction:column;font-size:9.5px;font-weight:500;color:#d5d7df;white-space:normal;text-align:center;line-height:1.15}
+.vsw{width:65px;height:30px;border-radius:6px;border:1px solid #ffffff24;display:flex;align-items:center;justify-content:center}
+.vsw::after{content:"";width:52px;height:17px;border-radius:3px;border:.75px solid #ffffff61;background:#ffffff29}
+.scn button.on .vsw{box-shadow:inset 0 0 0 2px var(--blue-d)}
+.crow{gap:9px}
+.crow i{width:19px;height:19px;border-radius:5px;box-shadow:inset 0 0 0 .5px #ffffff47;display:block}
+.crow i.ch{outline:1.5px solid #fff;outline-offset:1.5px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true"><defs>
+<path id="i-pl" d="M6 3 21 12 6 21Z"/>
+<path id="i-p" d="M8 5v14m8-14v14"/>
+<path id="i-c" d="m7 9 5-5 5 5M7 15l5 5 5-5"/>
+<path id="i-x" d="M5 21a3 3 0 1 1 0-6 3 3 0 1 1 0 6ZM5 9a3 3 0 1 1 0-6 3 3 0 1 1 0 6Zm2-1 14 12m-14-4L21 4"/>
+<path id="i-f" d="M5 22V4q3-2 7 0t7 0v10q-3 2-7 0t-7 0"/>
+<path id="i-s" d="M20 14a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM10 2h4m-2 0v4m6 2 2-2m-8 8 3-5"/>
+<path id="i-w" d="M2 10v5M6 6v12M10 3v18m4-13v8m4-11v13m4-8v4"/>
+<path id="i-r" d="M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Z"/>
+<path id="i-d" d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"/>
+<path id="i-y" d="M9 8V4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/>
+<path id="i-fl" d="M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2ZM2 10h20"/>
+<path id="i-a" d="M12 2l1.8 5.2L19 9l-5.2 1.8L12 16l-1.8-5.2L5 9l5.2-1.8zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/>
+</defs></svg>
+
+<main class="stage" aria-label="Capso video export">
+<div class="wp"></div>
+<div class="menubar">
+<b>Capso</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span>
+<span class="flex"></span>
+<svg class="g" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="12" cy="12" r="4"/></svg>
+<svg class="g" width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
+<svg class="g" width="15" height="15" viewBox="0 0 24 24" style="stroke-width:2.3" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
+<span>Sat Jul 18 &nbsp; 9:00 AM</span>
+</div>
+
+<section class="win">
+<div class="win-bar">
+<span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+<div class="row t-mid"><b>Recording Editor</b><span class="t-doc">Harbor Walk.capso</span></div>
+<div class="row t-r">
+<button class="t-btn" type="button"><svg class="g s12" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>Save Project<span class="kbd">⌘S</span></button>
+</div>
+</div>
+
+<div class="wb">
+<div class="main">
+<div class="prev">
+<div class="vframe framed">
+<div class="vcontent">
+<svg id="land" class="movie" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#215374"/><stop offset=".32" stop-color="#89a8b3"/><stop offset=".68" stop-color="#efbc99"/><stop offset="1" stop-color="#ffdb92"/></linearGradient>
+<linearGradient id="wat" x2=".02" y2="1"><stop stop-color="#f1bc88"/><stop offset=".34" stop-color="#638b9d"/><stop offset="1" stop-color="#123e5a"/></linearGradient>
+</defs>
+<path fill="url(#sky)" d="M0 0h1280v432H0z"/>
+<circle cx="834" cy="342" r="56" fill="#fff2c7"/>
+<g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"/></g>
+<path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"/>
+<path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"/>
+<path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"/>
+<path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"/>
+<path fill="url(#wat)" d="M0 423h1280v297H0z"/>
+<path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M20 434h36M110 462h48M220 495h62M340 532h74M470 572h56M620 440h46M760 472h64M910 510h82M1060 555h68M150 580h70M410 622h80M820 618h76M1000 465h60M530 490h58"/>
+<path stroke="#ffdfa5" stroke-width="3.2" opacity=".52" d="M740 434h24M770 462h38M792 492h54M748 524h46M778 556h62M756 590h48M788 626h56M734 448h44M764 478h58M782 510h42M744 542h52M772 574h44M752 608h54M796 644h48"/>
+<path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"/>
+</svg>
+<div class="vcam"><div class="pip">
+<svg viewBox="0 0 240 240" class="host" role="img" aria-label="Illustrated presenter">
+<defs>
+<linearGradient id="st" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#dfd5c0"/><stop offset="1" stop-color="#a49a8b"/></linearGradient>
+<linearGradient id="sk" x1="0" x2="1" y1=".25" y2=".8"><stop stop-color="#ffcfaa"/><stop offset="1" stop-color="#cd8461"/></linearGradient>
+</defs>
+<rect width="240" height="240" fill="url(#st)"/>
+<rect x="6" y="7" width="55" height="130" fill="#5a7275"/>
+<path d="M10 11h47v122H10z" fill="#d8f0f2"/>
+<path d="M33 13v120M10 71h47" stroke="#fff" stroke-width="4"/>
+<path d="M173 58h67v85h-67z" fill="#f3ece1"/>
+<path fill="#ae7f58" d="M166 89h74v6h-74zm0 41h74v6h-74z"/>
+<path fill="#385967" d="M202 66h6v23h-6zm12 3h5v20h-5zm3 33 6-2 7 28-6 2z"/>
+<path fill="#bb5f44" d="M208 62h6v27h-6zm-5 43h7v25h-7z"/>
+<path fill="#19293c" d="M45 198q-2-36 8-67 3-10 2-39 4-58 62-62 46-3 60 36 7 18 6 39l14 75z"/>
+<path fill="#c67b57" d="M99 137v33l-23 10q21 46 69 21l19-20-25-13v-32z"/>
+<path fill="url(#sk)" d="M75 86q6-35 47-34 39 1 42 41l-1 16q10-9 9 5-2 15-12 14-9 26-33 33-10 3-18-2-24-12-29-31-13 0-14-15 1-11 11-4Z"/>
+<path fill="#243041" d="M68 111q-7-65 49-73 58-2 54 66-23-7-38-42-19 31-59 33z"/>
+<g stroke-linecap="round" fill="none"><path d="M89 98q9-6 18-1m25 0q10-5 18 2" stroke="#4b322b" stroke-width="3"/><path d="M119 110l-3 14 7 1" stroke="#ac694d" stroke-width="2"/><path d="M78 107q13-5 35 1 0 17-13 17t-17-16m78-2q-13-5-35 1 0 17 13 17t17-16m-43 1q5-4 13 0" stroke="#27313c" stroke-width="2.5"/></g>
+<g fill="#342c2b"><ellipse cx="100" cy="111" rx="3.2" ry="4"/><ellipse cx="139" cy="111" rx="3.2" ry="4"/></g>
+<path fill="#9f493f" d="M106 134q15 4 28 0-13 17-28 0"/>
+<path fill="#fff7df" d="M109 135q11 2 22 0-11 7-22 0"/>
+<path fill="#e6a25b" d="M24 240q3-49 30-56l42-18q21 51 47 0l45 17q26 12 30 57z"/>
+<path fill="#f4c485" d="M96 164q4 17 24 26l-21 16-17-34zm47 0q-5 17-23 26l21 16 16-34z"/>
+</svg>
+</div></div>
+</div>
+</div>
+
+<div class="pdim">
+<div class="stack efloat">
+<div class="etitle">Exporting MP4 · <span class="pct">64%</span></div>
+<div class="emeta">HEVC · High · ~4.8 MB</div>
+<div class="ebar" role="progressbar" aria-valuenow="64" aria-valuemin="0" aria-valuemax="100"></div>
+<button class="ecancel" type="button">Cancel</button>
+</div>
+</div>
+
+<div class="dstrip" role="status">
+<span class="dchk"><svg class="g" width="15" height="15" viewBox="0 0 24 24" style="stroke-width:2.1" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7 12l3 3 7-7"/></svg></span>
+<div class="dcopy"><b>Saved to Desktop</b><small>Harbor Walk.gif · 3.2 MB</small></div>
+<span class="dsep" aria-hidden="true"></span>
+<button class="sbtn" type="button"><svg class="g s12" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-fl"/></svg>Reveal in Finder</button>
+<button class="sdism" type="button" aria-label="Dismiss"><svg class="g s10" viewBox="0 0 24 24" style="stroke-width:2.4" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>Dismiss</button>
+</div>
+</div>
+
+<div class="tl">
+<div class="row tr">
+<div class="row" style="gap:2px">
+<button class="tool" type="button" aria-label="Previous Frame"><svg class="gf s13" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v16m14-16L7 12l12 8Z"/></svg></button>
+<button class="tool" type="button" aria-label="Play"><svg class="gf s13" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pl"/></svg></button>
+<button class="tool" type="button" aria-label="Next Frame"><svg class="gf s13" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 4v16M5 4l12 8-12 8Z"/></svg></button>
+</div>
+<span class="mono"><b>00:24.0</b> / 00:40.0</span>
+<span class="div" aria-hidden="true"></span>
+<button class="tool" type="button" aria-label="Undo"><svg class="g s14" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 4-6 6 6 6m-5-6h11a5 5 0 0 1 0 10h-1"/></svg></button>
+<button class="tool" type="button" aria-label="Redo" disabled><svg class="g s14" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 6 6-6 6m5-6H9a5 5 0 0 0 0 10h1"/></svg></button>
+<button class="btn" type="button"><svg class="g s12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>Add<svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg></button>
+<span class="flex"></span>
+<div class="row exp" aria-disabled="true">
+<span class="mono est">~4.8 MB</span><span class="dot">·</span>
+<button class="btn pop" type="button" disabled>MP4<span class="ch"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-c"/></svg></span></button>
+<button class="btn pop" type="button" disabled>HEVC<span class="ch"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-c"/></svg></span></button>
+<button class="btn pop" type="button" disabled>High<span class="ch"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-c"/></svg></span></button>
+<span class="sep" aria-hidden="true"></span>
+<button class="btn" type="button" disabled><svg class="g s12" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-y"/></svg>Copy</button>
+<button class="btn blue" type="button" disabled><svg class="g s12" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-d"/></svg>Save</button>
+</div>
+</div>
+
+<div class="row thdr">
+<div class="row" style="gap:4px"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-x"/></svg>2 cuts</div>
+<div class="row" style="color:#ffd60a;gap:4px"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-f"/></svg>2 markers</div>
+<div class="row" style="color:#62caea;gap:4px"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-s"/></svg>1 speed · 1 freeze</div>
+<span class="flex"></span>
+<button class="sc-pill" type="button"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-x"/></svg><svg class="s10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-a"/></svg>Smart Cut…</button>
+<button class="hbtn" type="button"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-f"/></svg>Marker</button>
+<button class="hbtn won" type="button"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-w"/></svg>Waveform</button>
+<span class="mono" style="color:#d4d6de">Out: 00:36.0</span>
+</div>
+
+<div class="tbody">
+<div class="mrk"><b style="left:22%"></b><b style="left:69%"></b></div>
+<div class="film row">
+<span class="ft"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><use href="#land"/></svg></span>
+<span class="ft"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:brightness(.95)" aria-hidden="true"><use href="#land" transform="translate(-120 0) scale(1.2)"/></svg></span>
+<span class="ft"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:brightness(.96)" aria-hidden="true"><use href="#land" transform="translate(-120 0) scale(1.2)"/></svg></span>
+<span class="ft"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><use href="#land"/></svg></span>
+<span class="ft"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><use href="#land"/></svg></span>
+<span class="ft"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:hue-rotate(6deg)" aria-hidden="true"><use href="#land"/></svg></span>
+<span class="ft"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:hue-rotate(9deg)" aria-hidden="true"><use href="#land"/></svg></span>
+<span class="ft"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:hue-rotate(12deg)" aria-hidden="true"><use href="#land"/></svg></span>
+<span class="ft"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:hue-rotate(14deg)" aria-hidden="true"><use href="#land"/></svg></span>
+<span class="ft"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:hue-rotate(16deg)" aria-hidden="true"><use href="#land"/></svg></span>
+<svg viewBox="0 0 480 26" preserveAspectRatio="none" class="waves" stroke="#53dbff" stroke-opacity=".88" stroke-width="2.1" fill="none" aria-hidden="true"><path d="M4 20v4M10 14v10M16 10v14M22 17v7M28 8v16M34 15v9M40 7v17M46 16v8M52 10v14M58 18v6M64 12v12M70 22v2M76 23v1M82 23v1M88 23v1M94 22v2M100 9v15M106 14v10M112 11v13M118 18v6M124 8v16M130 15v9M136 12v12M142 19v5M148 10v14M154 7v17M160 16v8M166 13v11M172 18v6M178 9v15M184 14v10M190 8v16M196 17v7M202 11v13M208 16v8M214 19v5M220 10v14M226 14v10M232 7v17M238 15v9M244 12v12M250 18v6M256 9v15M262 15v9M268 11v13M274 19v5M280 13v11M286 8v16M292 16v8M298 11v13M304 22v2M310 23v1M316 23v1M322 23v1M328 14v10M334 8v16M340 15v9M346 10v14M352 18v6M358 12v12M364 7v17M370 16v8M376 11v13M382 18v6M388 9v15M394 15v9M400 13v11M406 7v17M412 16v8M418 11v13M424 18v6M430 10v14M436 14v10M442 8v16M448 17v7M454 12v12M460 18v6M466 11v13M472 15v9"/></svg>
+<div class="cshade"></div>
+</div>
+<div class="lanes">
+<div class="lane">Cut / Speed / Freeze
+<div class="seg" style="left:15%;width:5%;background:#d17620"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-x"/></svg><em>2.0s</em></div>
+<div class="seg" style="left:30%;width:10%;background:#1899b9"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-s"/></svg><em>2×</em></div>
+<div class="seg" style="left:57.5%;width:2.5%;background:#37b5a8"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-p"/></svg></div>
+<div class="seg" style="left:65%;width:2.5%;background:#d17620"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-x"/></svg></div>
+</div>
+<div class="lane">Zoom &amp; 3D
+<div class="seg" style="left:20.75%;width:10%;background:#4e83d7"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6.5 6.5"/></svg><em>1.5×</em></div>
+<div class="seg" style="left:68.75%;width:15%;background:#8258b6"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10V4h6m4 16h6v-6M4 4l16 16"/></svg><em>3D</em></div>
+</div>
+<div class="lane">Blur &amp; Spotlight
+<div class="seg" style="left:37.5%;width:20%;background:#8660be"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3l20 18M7 6Q4 8 2 12q6 9 14 6m4-2 2-4Q16 3 10 5"/></svg><em>Blur</em></div>
+<div class="seg" style="left:85%;width:10%;background:#bd831e"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8h10l-2 4v9H9v-9zm2 4h6M12 1v3"/></svg><em>Spotlight</em></div>
+</div>
+<div class="lane">Subtitles
+<div class="seg" style="left:20%;width:12.5%;background:#2f924d"><em>Today we’re…</em></div>
+<div class="seg" style="left:37.5%;width:17.5%;background:#2f924d"><em>The wind is…</em></div>
+<div class="seg" style="left:72.5%;width:17.5%;background:#2f924d"><em>Lights appear…</em></div>
+</div>
+<div class="lane">Motion &amp; Stickers
+<div class="seg" style="left:20%;width:10%;background:#35829e"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-r"/></svg><em>Lower Third</em></div>
+<div class="seg" style="left:92.5%;width:6.25%;background:#b05380"><em>★</em></div>
+</div>
+</div>
+<span class="ph" style="left:60%"></span>
+</div>
+<div class="tlab mono"><span>00:00.0</span><span>00:10.0</span><span>00:20.0</span><span>00:30.0</span><span>00:40.0</span></div>
+</div>
+</div>
+
+<aside class="insp">
+<div class="row vtabs" role="tablist">
+<button class="on" role="tab" aria-selected="true" type="button"><svg class="g s14" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-r"/></svg>Frame</button>
+<button role="tab" aria-selected="false" type="button"><svg class="g s14" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3Q10 12 2 12q8 0 8 9 0-9 8-9-8 0-8-9Zm8-1v6m-3-3h6m-2 11v5m-2-2h5"/></svg>Effects</button>
+<button role="tab" aria-selected="false" type="button"><svg class="g s14" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-w"/></svg>Audio</button>
+<button role="tab" aria-selected="false" type="button"><svg class="g s14" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h20v13H9l-4 3v-3H2ZM5 10h4m3 0h6M5 14h8m3 0h3"/></svg>Subtitles</button>
+<button role="tab" aria-selected="false" type="button"><svg class="g s14" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19 15 7l3 3L6 22zM12 10l3 3M6 3v6M3 6h6m10 7v6m-3-3h6"/></svg>Motion</button>
+</div>
+
+<div class="vins">
+<section>
+<h2>Scene Presets</h2>
+<div class="scn">
+<button type="button"><i class="vsw" style="background:#e6dfd2"></i>Clean Card</button>
+<button class="on" type="button"><i class="vsw" style="background:linear-gradient(112deg,#415470,#172334)"></i>Studio Dark</button>
+<button type="button"><i class="vsw" style="background:linear-gradient(45deg,#6f80ca,#77d5e2)"></i>Liquid Glass</button>
+<button type="button"><i class="vsw" style="background:linear-gradient(45deg,#d3c4cf,#f0ac96)"></i>Vertical</button>
+</div>
+</section>
+
+<section>
+<h2>Background</h2>
+<div class="vbox">
+<div class="vr row"><div>Enabled</div><span class="flex"></span><button class="sw" role="switch" aria-checked="true" aria-label="Enabled" type="button"></button></div>
+<div class="vr row"><div>Style</div><span class="flex"></span><div class="nseg row"><button aria-pressed="false" type="button">Solid</button><button aria-pressed="true" type="button">Gradient</button><button aria-pressed="false" type="button">Glass</button></div></div>
+<div class="vr row crow"><i style="background:#111827"></i><i style="background:#485269" class="ch"></i><i style="background:#ccdbea"></i><i style="background:#dac9b1"></i><i style="background:#826db2"></i><i style="background:#a0c2a7"></i><i style="background:#c8886a"></i><span class="flex"></span><svg class="g s14" viewBox="0 0 24 24" style="color:#c8cad2" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18c5 0-1-6 5-6 8 0 5-12-5-12M7 10h.1M11 7h.1M16 9h.1"/></svg></div>
+<div class="vr row"><div>Angle</div><span class="flex"></span><span class="sl" role="slider" aria-label="Angle" aria-valuenow="37.5" style="width:86px;--p:37.5%"></span><span class="mono">135°</span></div>
+<div class="vr row"><div>Padding</div><span class="flex"></span><span class="sl" role="slider" aria-label="Padding" aria-valuenow="33" style="width:86px;--p:33%"></span><span class="mono">48 px</span></div>
+<div class="vr row"><div>Corner Radius</div><span class="flex"></span><span class="sl" role="slider" aria-label="Corner Radius" aria-valuenow="48" style="width:86px;--p:48%"></span><span class="mono">24 px</span></div>
+<div class="vr row"><div>Shadow</div><span class="flex"></span><button class="sw" role="switch" aria-checked="true" aria-label="Shadow" type="button"></button></div>
+</div>
+</section>
+
+<section>
+<h2>Device Frame</h2>
+<div class="vbox">
+<div class="vr row"><div>Frame</div><span class="flex"></span><button class="btn pop" style="min-width:118px" type="button">None<span class="flex"></span><span class="ch"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-c"/></svg></span></button></div>
+</div>
+</section>
+
+<section>
+<h2>Crop &amp; Aspect Ratio</h2>
+<div class="vbox">
+<div class="vr row"><div>Aspect Ratio</div><span class="flex"></span><button class="btn pop" style="min-width:108px" type="button">16:9<span class="flex"></span><span class="ch"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-c"/></svg></span></button></div>
+<div class="vr row"><button class="btn" type="button"><svg class="g s12" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v16h16M2 6h16v16M11 13l10-10"/></svg>Edit Crop</button><span class="flex"></span><button class="btn plain" type="button">Reset</button></div>
+</div>
+</section>
+
+<section>
+<h2>Camera</h2>
+<div class="vbox">
+<div class="vr row"><div>Show Camera</div><span class="flex"></span><button class="sw" role="switch" aria-checked="true" aria-label="Show Camera" type="button"></button></div>
+<div class="vr row"><div>Position</div><span class="flex"></span><button class="btn pop" type="button">Bottom Right<span class="ch"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-c"/></svg></span></button></div>
+<div class="vr row"><div>Shape</div><span class="flex"></span><div class="nseg row"><button aria-pressed="false" type="button">Round</button><button aria-pressed="true" type="button">Circle</button><button aria-pressed="false" type="button">Square</button></div></div>
+<div class="vr row"><div>Size</div><span class="flex"></span><span class="sl" role="slider" aria-label="Size" aria-valuenow="40" style="width:86px;--p:40%"></span><span class="mono">18%</span></div>
+</div>
+</section>
+</div>
+</aside>
+</div>
+</section>
+</main>
+</body>
+</html>

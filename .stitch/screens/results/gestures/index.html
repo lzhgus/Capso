@@ -4,117 +4,271 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>/results/gestures</title>
 <style>
-:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --red: #ff3b30; --ink: #1f1f1f; --muted: #727272; --rule: #d8d8d8; --glass: rgba(27,31,39,.83); --frost: rgba(248,249,252,.89); --edge: inset 0 0 0 .5px #ffffff40; --shadow: 0 4px 18px #0004; --font: -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; font: 400 13px/1.24 var(--font); color: var(--ink); }
+:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --warning: #ff9400; --ink: #1f1f1f; --muted: #727272; --frost: rgba(248, 249, 252, .91); --font: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; --mono: ui-monospace, SFMono-Regular, Menlo, monospace; font: 400 13px/1.24 var(--font); color: var(--ink); }
 * { box-sizing: border-box; }
-body, h1, h2, h3, p, figure, ol, ul, li { margin: 0px; padding: 0px; }
-body { background: rgb(228, 231, 237); }
-.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0px auto; background: rgb(214, 225, 232); }
+body, h1, h2, h3, p, figure { margin: 0; padding: 0; }
+body { background: #e4e7ed; -webkit-font-smoothing: antialiased; }
+.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0 auto; background: #d6e1e8; }
 @media (min-width: 1440px) and (min-height: 901px) {
   .stage { height: min(100vh, 1024px); }
 }
 @media (max-width: 1439px) {
   .stage { zoom: calc(100vw / 1440px); }
 }
+button { appearance: none; border: 0; background: none; margin: 0; padding: 0; font: inherit; color: inherit; white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
+button:focus-visible { outline: 2px solid var(--blue-dark); outline-offset: 2px; }
 svg { display: block; flex: 0 0 auto; }
+.ic { fill: none; stroke: currentColor; stroke-width: 1.83; stroke-linecap: round; stroke-linejoin: round; }
+.center { display: flex; align-items: center; justify-content: center; }
 .flex { flex: 1 1 0%; }
-.frost { background: var(--frost); backdrop-filter: blur(32px) saturate(145%); box-shadow: rgba(255, 255, 255, 0.565) 0px 0px 0px 1px inset, rgba(0, 0, 0, 0.133) 0px 0px 0px 0.5px, rgba(0, 0, 0, 0.2) 0px 10px 35px; }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
-.photo { position: relative; background: rgb(251, 250, 244); overflow: hidden; display: block; isolation: isolate; color: rgb(25, 55, 54); container-type: inline-size; }
+.frost { background: var(--frost); backdrop-filter: blur(32px) saturate(145%); box-shadow: rgba(255, 255, 255, .6) 0 0 0 1px inset, rgba(0, 0, 0, .14) 0 0 0 .5px, rgba(0, 0, 0, .2) 0 10px 30px; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.photo { position: relative; background: #fbfaf4; overflow: hidden; display: block; isolation: isolate; color: #193736; container-type: inline-size; width: 100%; }
 .photo svg.art { display: block; width: 100%; height: auto; }
-.poster-copy { position: absolute; top: 15%; left: 6.3%; color: rgb(20, 56, 54); width: 39%; }
-.poster-copy .tagline { display: flex; align-items: center; gap: 1cqw; font: 600 1.17cqw / 1.3 ui-monospace, Menlo, monospace; letter-spacing: 0.08em; color: rgb(26, 105, 99); }
-.poster-copy .tagline::before { content: ""; height: 2px; width: 3.1cqw; background: currentcolor; }
-.poster-copy h2 { font: 600 6.5cqw / 0.99 Georgia, "Times New Roman", serif; letter-spacing: -0.055em; margin: 2.7cqw 0px 2.4cqw; }
-.poster-copy p { font-size: 1.56cqw; line-height: 1.55; font-weight: 500; letter-spacing: -0.01em; }
-.poster-copy .detail { border-top: 1px solid rgba(23, 66, 62, 0.25); margin-top: 2.6cqw; padding-top: 1.55cqw; width: 29cqw; font-size: 1.25cqw; display: flex; align-items: center; gap: 0.6cqw; }
+.poster-copy { position: absolute; top: 15%; left: 6.3%; color: #143836; width: 39%; }
+.poster-copy .tagline { display: flex; align-items: center; gap: 1cqw; font: 600 1.17cqw/1.3 var(--mono); letter-spacing: .08em; color: #1a6963; }
+.poster-copy .tagline::before { content: ""; height: 2px; width: 3.1cqw; background: currentColor; }
+.poster-copy h2 { font: 600 6.5cqw/1.08 Georgia, "Times New Roman", serif; letter-spacing: -.055em; margin: 2.12cqw 0 1.8cqw; color: #143836; }
+.poster-copy p { font-size: 1.56cqw; line-height: 1.55; font-weight: 500; letter-spacing: -.01em; color: #143836; }
+.poster-copy .detail { border-top: 1px solid rgba(23, 66, 62, .25); margin-top: 2.6cqw; padding-top: 1.55cqw; width: 29cqw; font-size: 1.25cqw; display: flex; align-items: center; gap: .6cqw; }
 .detail svg { width: 1.5cqw; height: 1.5cqw; }
-.poster-copy h2 { line-height: 1.08; margin: 2.12cqw 0px 1.8cqw; }
-.scroll-inner::-webkit-scrollbar { width: 6px; }
-.scroll-inner::-webkit-scrollbar-thumb { border-radius: 8px; background: rgba(40, 47, 62, 0.2); }
-.plate { height: 100%; padding: 48px 62px 50px; background: linear-gradient(124deg, rgb(232, 238, 243), rgb(247, 248, 250) 54%, rgb(226, 232, 238)); display: flex; flex-direction: column; color: rgb(26, 37, 52); }
-.plate > header { border-bottom: 1px solid rgba(24, 38, 55, 0.14); padding: 0px 0px 22px; display: flex; align-items: end; justify-content: space-between; margin-bottom: 24px; }
-.plate > header > div > div, .plate > header > b { font: 600 12px / 1.5 ui-monospace, Menlo, monospace; color: rgb(86, 110, 132); letter-spacing: 0.08em; }
-.plate > header > b { letter-spacing: 0.025em; font-size: 13px; font-weight: 500; }
-.plate h1 { font-size: 34px; letter-spacing: -1.1px; line-height: 1.1; margin-top: 7px; }
-.sample-grid { display: grid; grid-template-columns: repeat(2, minmax(0px, 1fr)); grid-auto-rows: 1fr; gap: 20px; flex: 1 1 0%; min-height: 0px; }
-.spec { position: relative; display: flex; flex-direction: column; border-radius: 14px; background: rgba(255, 255, 255, 0.6); border: 1px solid rgba(46, 68, 84, 0.1); }
-.spec > h2 { padding: 18px 21px 0px; display: flex; justify-content: space-between; font-size: 16px; font-weight: 600; letter-spacing: -0.015em; }
-.spec > h2 small { color: rgb(102, 120, 138); font: 500 12px / 1.6 ui-monospace, Menlo, monospace; letter-spacing: 0px; }
-.sample { display: flex; align-items: center; justify-content: center; flex: 1 1 0%; position: relative; min-height: 0px; }
-.quick-card { width: 288px; height: 200px; border-radius: 14px; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px 10px; color: var(--ink); background: rgba(238, 241, 246, 0.93); position: relative; }
-.media { position: relative; display: flex; align-items: center; width: 268px; height: 142px; overflow: hidden; border-radius: 7px; background: black; flex: 0 0 auto; }
-.media .photo { width: 100%; }
-.card-foot { height: 34px; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 268px; gap: 6px; padding: 0px 6px; }
-.caption small { font-size: 10px; color: rgb(85, 93, 102); font-weight: 500; }
-.ok-tick { width: 13px; height: 13px; border-radius: 50%; color: rgb(255, 255, 255); background: rgb(50, 198, 91); display: flex; align-items: center; justify-content: center; }
-.swipes .sample { padding: 15px 22px 20px; display: flex; flex-direction: column; gap: 13px; }
-.swipes .shot { width: 100%; flex: 1 1 auto; min-height: 220px; overflow: hidden; position: relative; border-radius: 9px; isolation: isolate; background: linear-gradient(125deg, rgb(93, 120, 144), rgb(165, 199, 196) 62%, rgb(224, 215, 186)); }
-.swipes .sample > p { font-size: 13px; color: rgb(66, 82, 101); line-height: 1.55; align-self: start; }
-.swipes .shot::before, .swipes .shot::after { content: ""; width: 145%; height: 90%; border-radius: 55%; position: absolute; left: -2%; bottom: -37%; transform: rotate(-14deg); z-index: -1; background: rgba(65, 105, 118, 0.8); }
-.swipes .shot::after { left: -44%; bottom: -52%; transform: rotate(13deg); background: rgba(44, 71, 91, 0.84); }
-.swipes .quick-card { position: absolute; right: 17px; bottom: 12px; }
-.swipes .media .photo { position: relative; }
-.swipes .closed .quick-card { right: -82px; opacity: 0.72; }
-.swipes .moving .quick-card { bottom: -82px; }
-.swipes .shown .quick-card { bottom: 0px; height: 22px; border-radius: 14px 14px 0 0; overflow: hidden; padding: 8px 10px 0px; }
-.swipes .shown .tucked-preview { height: 14px; width: 268px; border-radius: 7px 7px 0px 0px; background: linear-gradient(135deg, transparent 55%, rgb(130, 190, 187) 55%) 100% 8px / 152px 14px no-repeat, linear-gradient(rgb(10, 10, 11) 8px, rgb(248, 243, 233) 8px); }
-.swipes .shown .quick-card::before { content: ""; position: absolute; left: 126px; top: 2px; background: rgba(25, 28, 33, 0.35); width: 36px; height: 4px; border-radius: 8px; }
-.swipes .path { position: absolute; right: 320px; top: 50%; width: 125px; height: 22px; transform: translateY(-50%); color: white; filter: drop-shadow(rgba(38, 52, 69, 0.333) 0px 1px 3px); }
-.swipes .closed .path { right: 240px; }
-.swipes .moving .path { transform: translateY(-50%) rotate(90deg); }
-.swipes .shown .path { right: 103px; transform: translateY(-35%) rotate(-90deg); }
-.swipes .dragcopy { position: absolute; left: 28px; top: 36px; width: 143px; transform: rotate(-4deg); box-shadow: rgba(24, 37, 55, 0.25) 0px 5px 17px; border-radius: 5px; overflow: hidden; }
-.swipes .dragcopy .photo { width: 100%; }
-.swipes .cursor { position: absolute; left: 147px; top: 78px; color: white; filter: drop-shadow(rgba(32, 37, 52, 0.61) 0px 0.8px 2px); }
-.swipes .cursor svg { fill: rgb(32, 41, 49); stroke: white; stroke-width: 1.5; }
-.swipes .original .path { right: 322px; width: 70px; transform: rotate(198deg); }
-.swipes .ghost { position: absolute; right: 17px; bottom: 12px; width: 288px; height: 200px; border: 1px dashed rgba(255, 255, 255, 0.745); border-radius: 14px; }
+.plate { height: 100%; padding: 40px 52px 42px; background: linear-gradient(124deg, #e8eef3, #f7f8fa 54%, #e2e8ee); display: flex; flex-direction: column; color: #1a2534; }
+.plate > header { border-bottom: 1px solid rgba(24, 38, 55, .14); padding: 0 0 18px; display: flex; align-items: end; justify-content: space-between; margin-bottom: 20px; }
+.plate > header > div > div, .plate > header > b { font: 600 12px/1.5 var(--mono); color: #566e84; letter-spacing: .08em; }
+.plate > header > b { letter-spacing: .025em; font-size: 13px; font-weight: 500; }
+.plate h1 { font-size: 32px; letter-spacing: -1px; line-height: 1.1; margin-top: 6px; }
+.sample-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 18px; flex: 1 1 0%; min-height: 0; }
+.spec { position: relative; display: flex; flex-direction: column; border-radius: 14px; background: rgba(255, 255, 255, .64); border: 1px solid rgba(46, 68, 84, .1); }
+.spec > h2 { padding: 15px 18px 0; display: flex; justify-content: space-between; align-items: baseline; font-size: 15px; font-weight: 600; letter-spacing: -.015em; }
+.spec > h2 small { color: #66788a; font: 500 11.5px/1.5 var(--mono); letter-spacing: 0; }
+.sample { display: flex; flex-direction: column; align-items: center; justify-content: center; flex: 1 1 0%; position: relative; min-height: 0; padding: 12px 18px 15px; gap: 10px; }
+.sample > p { font-size: 12.5px; color: #425265; line-height: 1.48; align-self: start; }
+.shot { width: 100%; flex: 1 1 auto; min-height: 206px; overflow: hidden; position: relative; border-radius: 9px; isolation: isolate; background: linear-gradient(125deg, #5d7890, #a5c7c4 62%, #e0d7ba); }
+.shot::before, .shot::after { content: ""; width: 145%; height: 90%; border-radius: 55%; position: absolute; left: -2%; bottom: -37%; transform: rotate(-14deg); z-index: -1; background: rgba(65, 105, 118, .8); }
+.shot::after { left: -44%; bottom: -52%; transform: rotate(13deg); background: rgba(44, 71, 91, .84); }
+.quick-card { width: 288px; height: 200px; border-radius: 14px; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px 10px; color: var(--ink); background: rgba(238, 241, 246, .94); position: relative; }
+.media { position: relative; display: flex; align-items: center; width: 268px; height: 142px; overflow: hidden; border-radius: 7px; background: #000; flex: 0 0 auto; }
+.card-foot { height: 34px; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 268px; gap: 6px; padding: 0 6px; }
+.caption small { font-size: 10px; color: #555d66; font-weight: 500; }
+.ok-tick { width: 13px; height: 13px; border-radius: 50%; color: #fff; background: #32c65b; display: flex; align-items: center; justify-content: center; }
+.panel-close { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 24px; border-radius: 50%; background: rgba(248, 249, 250, .94); color: #363c44; box-shadow: inset 0 0 0 .5px rgba(24, 33, 50, .14), 0 1px 4px rgba(18, 27, 43, .14); }
+.media > .panel-close { position: absolute; top: 7px; right: 7px; z-index: 2; }
+.actions { display: flex; align-items: center; justify-content: center; padding: 3px 5px; gap: 3px; border-radius: 8px; background: rgba(0, 0, 0, .055); width: 100%; }
+.actions .tool { width: 29px; height: 28px; border-radius: 6px; color: #292e36; }
+.actions .tool.save { background: rgba(0, 122, 255, .92); color: #fff; }
+.actions .divider { width: 1px; height: 16px; background: rgba(0, 0, 0, .14); margin: 0 4px; }
+.loading-ring { display: inline-block; border-radius: 100%; background: repeating-conic-gradient(from -8deg, #747880 0deg, #747880 20deg, transparent 20deg, transparent 45deg); mask: radial-gradient(transparent 34%, #000 37%) intersect, conic-gradient(#000, rgba(0, 0, 0, .2)); }
+.status-pill { position: absolute; left: 7px; top: 7px; z-index: 2; display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px 0 6px; border-radius: 999px; background: rgba(27, 31, 39, .82); color: #fff; font-size: 10.5px; font-weight: 550; backdrop-filter: blur(12px); box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22), 0 2px 6px rgba(0, 0, 0, .25); }
+.status-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--warning); }
+.status-pill.copied { background: rgba(24, 96, 48, .88); }
+.status-pill.copied .dot { background: #5ce67e; }
+.shot .quick-card { position: absolute; right: 12px; bottom: 10px; transform-origin: bottom right; transform: scale(.82); }
+.shot.closed .quick-card { right: -70px; opacity: .74; }
+.shot.moving .quick-card { bottom: -68px; }
+.shot.shown .quick-card { bottom: 0; height: 22px; border-radius: 14px 14px 0 0; overflow: hidden; padding: 8px 10px 0; transform: scale(.86); }
+.shot.shown .tucked-preview { height: 14px; width: 268px; border-radius: 7px 7px 0 0; background: linear-gradient(135deg, transparent 55%, #82bebb 55%) 100% 8px / 152px 14px no-repeat, linear-gradient(#0a0a0b 8px, #f8f3e9 8px); }
+.shot.shown .quick-card::before { content: ""; position: absolute; left: 126px; top: 2px; background: rgba(25, 28, 33, .35); width: 36px; height: 4px; border-radius: 8px; }
+.shot .ghost { position: absolute; right: 12px; bottom: 10px; width: 236px; height: 164px; border: 1px dashed rgba(255, 255, 255, .76); border-radius: 12px; }
+.shot .path { position: absolute; right: 256px; top: 50%; width: 96px; height: 22px; transform: translateY(-50%); color: #fff; filter: drop-shadow(rgba(38, 52, 69, .35) 0 1px 3px); }
+.shot.original .path { right: 248px; top: 48%; width: 62px; transform: rotate(196deg); }
+.shot.closed .path { right: 196px; }
+.shot.moving .path { right: 254px; top: 44%; width: 88px; transform: rotate(90deg); }
+.shot.shown .path { right: 86px; top: 56%; width: 88px; transform: rotate(-90deg); }
+.shot .dragcopy { position: absolute; left: 18px; top: 28px; width: 122px; transform: rotate(-4deg); box-shadow: rgba(24, 37, 55, .28) 0 5px 17px; border-radius: 5px; overflow: hidden; }
+.shot .cursor { position: absolute; left: 120px; top: 64px; color: #fff; filter: drop-shadow(rgba(32, 37, 52, .6) 0 .8px 2px); }
+.shot .cursor svg { fill: #202931; stroke: #fff; stroke-width: 1.5; }
+.upload-stage { width: 100%; flex: 1 1 auto; min-height: 206px; display: flex; align-items: center; justify-content: center; border-radius: 9px; background: radial-gradient(at 80% 20%, rgba(124, 156, 178, .28), transparent 60%), linear-gradient(135deg, #2d3748, #3d4f64); }
+.upload-stage .quick-card { border: .5px solid rgba(255, 255, 255, .18); }
 </style>
 </head>
-<body><svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true"><defs><path id="icon-0" d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13m3-13a3 3 0 1 1-6 0 3 3 0 1 1 6 0"></path><path id="icon-1" d="m3 12 6 6L21 5"></path></defs></svg>
-<main class="stage" aria-label="Capso results gestures">
-<div class="plate swipes"><header><div><div>CAPSO &nbsp; / &nbsp; MACOS</div><h1>Quick Access gestures</h1></div><b>15 &nbsp; / &nbsp; Trackpad and pointer</b></header><div class="sample-grid"><section class="spec"><h2>Drag the image<small>Pointer</small></h2><div class="sample"><div class="shot original"><div class="quick-card frost "><div class="media"><div class="photo" role="img" aria-label="Screenshot preview" aria-description="Double-click to enlarge preview, or drag it into another app" title="Drag into another app, or double-click to preview"><svg class="art" id="art-qa" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 506" role="img" aria-label="A coastal hillside, evening sun and old buildings beside the water">
+<body>
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
   <defs>
-    <linearGradient id="walk-qa-sky" x2="0" y2="1"><stop stop-color="#7ac2c0"></stop><stop offset="1" stop-color="#ffdfac"></stop></linearGradient>
-    <linearGradient id="walk-qa-sea" x2=".2" y2="1"><stop stop-color="#62b7ae"></stop><stop offset="1" stop-color="#247575"></stop></linearGradient>
-    <clipPath id="walk-qa-arch"><path d="M420 506V300a311 311 0 0 1 622 0v206Z"></path></clipPath>
-  </defs>
-  <path fill="#f8f4e9" d="M0 0h1080v506H0z"></path>
-  <g clip-path="url(#walk-qa-arch)">
-    <path fill="url(#walk-qa-sky)" d="M397 0h675v506H397z"></path>
-    <circle cx="785" cy="155" r="80" fill="#ffda85"></circle>
-    <path d="M500 152h140q-54-7-73-15t-67 15M832 103h210q-87-8-117-12t-93 12" fill="#fff2ca" opacity=".78"></path>
-    <path fill="#83b4a9" d="M390 244Q493 141 611 201T843 206L1044 133v276H390Z"></path>
-    <path fill="#387e79" d="M412 321Q500 302 596 267Q702 245 800 274L980 201l90-39v250H412Z"></path>
-    <path fill="#226360" d="M400 282q140 22 248 91l239-48 161-133v233H400Z"></path>
-    <path fill="url(#walk-qa-sea)" d="M390 373h690v134H390Z"></path>
-    <path fill="none" stroke="#f5d493" opacity=".5" stroke-width="2.1" d="M396 423h11M457 430h58M518 437h49M579 444h40M640 451h31M701 458h22M762 465h13M823 472h60M884 479h51M945 486h42M401 493h33M462 500h24M523 423h15M584 430h62M645 437h53M706 444h44M767 451h35M828 458h26M889 465h17M950 472h64M406 479h55M467 486h46M528 493h37M589 500h28M650 423h19M711 430h66M772 437h57M833 444h48M894 451h39M955 458h30"></path>
-    <path fill="#205b59" d="M1042 247 959 273l-88 57-178 41-74 18-9 21 432 23Z"></path>
-    <path fill="#ef9e66" d="M659 277h244v116H659Z"></path>
-    <path fill="#ffc98d" d="M659 277h122v116H659Z"></path>
-    <path fill="#a54835" d="M650 278l34-28h202l26 28Z"></path>
-    <path fill="#492d2d" d="M781 278h124v8H781z"></path>
-    <g fill="#52403b"><path fill="#ffd9a1" d="M674 293h15v31h-15zM674 340h15v30h-15z"></path><path fill="#ffd9a1" d="M713 293h15v31h-15zM713 340h15v30h-15z"></path><path fill="#ffd9a1" d="M752 293h15v31h-15zM752 340h15v30h-15z"></path><path fill="#ffd9a1" d="M791 293h15v31h-15zM791 340h15v30h-15z"></path><path fill="#ffd9a1" d="M830 293h15v31h-15zM830 340h15v30h-15z"></path><path fill="#ffd9a1" d="M869 293h15v31h-15zM869 340h15v30h-15z"></path></g>
-    <path fill="#954535" d="M720 393v-37a15 15 0 0 1 30 0v37z"></path>
-    <path fill="#f5c07c" d="M853 213h61v177h-61z"></path>
-    <path fill="#db774c" d="M891 213h23v177h-23z"></path>
-    <path fill="#993e2b" d="M845 214h77l-39-63Z"></path>
-    <path fill="#6b473b" d="M863 253v-16a10 10 0 0 1 20 0v16z"></path>
-    <circle fill="#ffeacc" cx="874" cy="281" r="9"></circle>
-    <path stroke="#735343" stroke-width="2" fill="none" d="M874 275v7h4"></path>
-    <path fill="#ffd399" d="M604 324h64v68h-64z"></path>
-    <path fill="#b4543c" d="M598 325h77l-38-25Z"></path>
-    <path fill="#71423b" d="M620 344h9v17h-9zm21 0h9v17h-9z"></path>
-    <path fill="#163e3e" d="M580 395q180-17 460 7v31l-478-29Z"></path>
-    <g fill="#163d39">
-      <path d="M955 416q-55-41 4-244 39 123 15 186 0-154 42-231 42 159 6 304Z"></path>
-      <path d="M613 394q-36-84 4-171 35 106 5 170zm26-5q-17-67 7-134 24 90 1 135Z"></path>
+    <linearGradient id="walk-qa-sky" x2="0" y2="1"><stop stop-color="#7ac2c0"/><stop offset="1" stop-color="#ffdfac"/></linearGradient>
+    <linearGradient id="walk-qa-sea" x2=".2" y2="1"><stop stop-color="#62b7ae"/><stop offset="1" stop-color="#247575"/></linearGradient>
+    <clipPath id="walk-qa-arch"><path d="M420 506V300a311 311 0 0 1 622 0v206Z"/></clipPath>
+    <g id="art-qa">
+      <path fill="#f8f4e9" d="M0 0h1080v506H0z"/>
+      <g clip-path="url(#walk-qa-arch)">
+        <path fill="url(#walk-qa-sky)" d="M397 0h675v506H397z"/>
+        <circle cx="785" cy="155" r="80" fill="#ffda85"/>
+        <path d="M500 152h140q-54-7-73-15t-67 15M832 103h210q-87-8-117-12t-93 12" fill="#fff2ca" opacity=".78"/>
+        <path fill="#83b4a9" d="M390 244Q493 141 611 201T843 206L1044 133v276H390Z"/>
+        <path fill="#387e79" d="M412 321Q500 302 596 267Q702 245 800 274L980 201l90-39v250H412Z"/>
+        <path fill="#226360" d="M400 282q140 22 248 91l239-48 161-133v233H400Z"/>
+        <path fill="url(#walk-qa-sea)" d="M390 373h690v134H390Z"/>
+        <path fill="none" stroke="#f5d493" opacity=".5" stroke-width="2.1" d="M396 423h11M457 430h58M518 437h49M579 444h40M640 451h31M701 458h22M762 465h13M823 472h60M884 479h51M945 486h42M401 493h33M462 500h24M523 423h15M584 430h62M645 437h53M706 444h44M767 451h35M828 458h26M889 465h17M950 472h64M406 479h55M467 486h46M528 493h37M589 500h28M650 423h19M711 430h66M772 437h57M833 444h48M894 451h39M955 458h30"/>
+        <path fill="#205b59" d="M1042 247 959 273l-88 57-178 41-74 18-9 21 432 23Z"/>
+        <path fill="#ef9e66" d="M659 277h244v116H659Z"/>
+        <path fill="#ffc98d" d="M659 277h122v116H659Z"/>
+        <path fill="#a54835" d="M650 278l34-28h202l26 28Z"/>
+        <path fill="#492d2d" d="M781 278h124v8H781z"/>
+        <path fill="#ffd9a1" d="M674 293h15v31h-15zM674 340h15v30h-15zM713 293h15v31h-15zM713 340h15v30h-15zM752 293h15v31h-15zM752 340h15v30h-15zM791 293h15v31h-15zM791 340h15v30h-15zM830 293h15v31h-15zM830 340h15v30h-15zM869 293h15v31h-15zM869 340h15v30h-15z"/>
+        <path fill="#954535" d="M720 393v-37a15 15 0 0 1 30 0v37z"/>
+        <path fill="#f5c07c" d="M853 213h61v177h-61z"/>
+        <path fill="#db774c" d="M891 213h23v177h-23z"/>
+        <path fill="#993e2b" d="M845 214h77l-39-63Z"/>
+        <path fill="#6b473b" d="M863 253v-16a10 10 0 0 1 20 0v16z"/>
+        <circle fill="#ffeacc" cx="874" cy="281" r="9"/>
+        <path stroke="#735343" stroke-width="2" fill="none" d="M874 275v7h4"/>
+        <path fill="#ffd399" d="M604 324h64v68h-64z"/>
+        <path fill="#b4543c" d="M598 325h77l-38-25Z"/>
+        <path fill="#71423b" d="M620 344h9v17h-9zm21 0h9v17h-9z"/>
+        <path fill="#163e3e" d="M580 395q180-17 460 7v31l-478-29Z"/>
+        <path fill="#163d39" d="M955 416q-55-41 4-244 39 123 15 186 0-154 42-231 42 159 6 304ZM613 394q-36-84 4-171 35 106 5 170zm26-5q-17-67 7-134 24 90 1 135Z"/>
+        <path fill="#fff3d3" d="M525 369v50h-33zM530 385v34h21z"/>
+        <path fill="#9e4933" d="M490 422h67l-12 10h-45z"/>
+        <path d="M662 120q8-2 14 5 4-10 15-11m-67 40q8-2 12 4 5-8 13-9m27-66q6-1 9 3 4-5 10-6" stroke="#235451" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+      </g>
     </g>
-    <path fill="#fff3d3" d="M525 369v50h-33zM530 385v34h21z"></path>
-    <path fill="#9e4933" d="M490 422h67l-12 10h-45z"></path>
-    <path d="M662 120q8-2 14 5 4-10 15-11m-67 40q8-2 12 4 5-8 13-9m27-66q6-1 9 3 4-5 10-6" stroke="#235451" stroke-width="2.4" fill="none" stroke-linecap="round"></path>
-  </g>
-</svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg>Meet at the north entrance.</div></div></div></div><div class="card-foot caption"><span class="ok-tick"><svg class="glyph" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-1"></use></svg></span><b>Captured</b><span class="flex"></span><small class="mono">2148×1006 · Just now</small></div></div><div class="dragcopy"><div class="photo"><svg class="art" viewBox="0 0 1080 506" aria-label="City Photo Walk flyer" role="img"><use href="#art-qa"></use></svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg>Meet at the north entrance.</div></div></div></div><div class="cursor"><svg class="glyph" width="25" height="25" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3 20 13l-7 1 4 6-3 1-4-6-5 5z"></path></svg></div><svg class="path" viewBox="0 0 126 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5"><circle cx="7" cy="11" r="4" fill="white"></circle><path d="M9 11h109m-10-9 11 9-11 9"></path></svg></div><p>Drag the thumbnail into another app. Double-click to enlarge the preview.</p></div></section><section class="spec"><h2>Close a preview<small>Swipe toward the edge</small></h2><div class="sample"><div class="shot closed"><div class="ghost"></div><div class="quick-card frost "><div class="media"><div class="photo" role="img" aria-label="Screenshot preview" aria-description="Double-click to enlarge preview, or drag it into another app" title="Drag into another app, or double-click to preview"><svg class="art" viewBox="0 0 1080 506" aria-label="City Photo Walk flyer" role="img"><use href="#art-qa"></use></svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg>Meet at the north entrance.</div></div></div></div><div class="card-foot caption"><span class="ok-tick"><svg class="glyph" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-1"></use></svg></span><b>Captured</b><span class="flex"></span><small class="mono">2148×1006 · Just now</small></div></div><svg class="path" viewBox="0 0 126 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5"><circle cx="7" cy="11" r="4" fill="white"></circle><path d="M9 11h109m-10-9 11 9-11 9"></path></svg></div><p>Swipe toward the screen edge to close the preview. A short swipe springs back.</p></div></section><section class="spec"><h2>Tuck away the stack<small>Swipe down</small></h2><div class="sample"><div class="shot moving"><div class="quick-card frost "><div class="media"><div class="photo" role="img" aria-label="Screenshot preview" aria-description="Double-click to enlarge preview, or drag it into another app" title="Drag into another app, or double-click to preview"><svg class="art" viewBox="0 0 1080 506" aria-label="City Photo Walk flyer" role="img"><use href="#art-qa"></use></svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg>Meet at the north entrance.</div></div></div></div><div class="card-foot caption"><span class="ok-tick"><svg class="glyph" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-1"></use></svg></span><b>Captured</b><span class="flex"></span><small class="mono">2148×1006 · Just now</small></div></div><svg class="path" viewBox="0 0 126 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5"><circle cx="7" cy="11" r="4" fill="white"></circle><path d="M9 11h109m-10-9 11 9-11 9"></path></svg></div><p>Swipe down to move the previews to the bottom edge of the screen.</p></div></section><section class="spec"><h2>Show the stack<small>Click or swipe up</small></h2><div class="sample"><div class="shot shown"><div class="quick-card frost" role="button" tabindex="0" aria-label="Show screenshot" title="Click or swipe up to show"><div class="tucked-preview"></div></div><svg class="path" viewBox="0 0 126 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5"><circle cx="7" cy="11" r="4" fill="white"></circle><path d="M9 11h109m-10-9 11 9-11 9"></path></svg></div><p>Click the handle or swipe up to bring back the previews. The strip stays 22 pt tall.</p></div></section></div></div>
-</main>
+    <path id="ic-loc" d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13m3-13a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/>
+    <path id="ic-check" d="m3 12 6 6L21 5"/>
+    <path id="ic-ann" d="M20 12a9 9 0 1 1-8-9m-5 14 1-4L18 3l3 3-10 10zM16 5l3 3"/>
+    <path id="ic-copy" d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/>
+    <path id="ic-save" d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"/>
+    <path id="ic-pin" d="m9 4 1-1 11 11-1 1-3-1-5 4-1 3-8-8 3-1 4-5zm-2 13-5 5"/>
+    <path id="ic-more" d="M5 12h.25m6.75 0h.25M19 12h.25"/>
+    <path id="ic-x" d="M5 5l14 14M19 5 5 19"/>
+  </defs>
+</svg>
 
+<main class="stage" aria-label="Capso results gestures">
+  <div class="plate">
+    <header>
+      <div>
+        <div>CAPSO &nbsp; / &nbsp; MACOS &nbsp; / &nbsp; RESULTS</div>
+        <h1>Quick Access gestures &amp; cloud upload</h1>
+      </div>
+      <b>Trackpad, pointer &amp; sharing states</b>
+    </header>
+
+    <div class="sample-grid">
+      <!-- 1. Drag out -->
+      <section class="spec">
+        <h2>Drag the image<small>Pointer</small></h2>
+        <div class="sample">
+          <div class="shot original">
+            <div class="quick-card frost">
+              <div class="media">
+                <div class="photo"><svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div></div></div>
+              </div>
+              <div class="card-foot caption"><span class="ok-tick"><svg class="ic" width="10" height="10" viewBox="0 0 24 24"><use href="#ic-check"/></svg></span><b>Captured</b><span class="flex"></span><small class="mono">2148×1006 · Just now</small></div>
+            </div>
+            <div class="dragcopy">
+              <div class="photo"><svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div></div></div>
+            </div>
+            <div class="cursor"><svg width="24" height="24" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3 20 13l-7 1 4 6-3 1-4-6-5 5z"/></svg></div>
+            <svg class="path" viewBox="0 0 126 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5"><circle cx="7" cy="11" r="4" fill="#fff"/><path d="M9 11h109m-10-9 11 9-11 9"/></svg>
+          </div>
+          <p>Drag the thumbnail directly into another app. Double-click to open in FloatingScreenshotWindow.</p>
+        </div>
+      </section>
+
+      <!-- 2. Swipe dismiss -->
+      <section class="spec">
+        <h2>Close a preview<small>Swipe toward edge</small></h2>
+        <div class="sample">
+          <div class="shot closed">
+            <div class="ghost"></div>
+            <div class="quick-card frost">
+              <div class="media">
+                <div class="photo"><svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div></div></div>
+              </div>
+              <div class="card-foot caption"><span class="ok-tick"><svg class="ic" width="10" height="10" viewBox="0 0 24 24"><use href="#ic-check"/></svg></span><b>Captured</b><span class="flex"></span><small class="mono">2148×1006 · Just now</small></div>
+            </div>
+            <svg class="path" viewBox="0 0 126 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5"><circle cx="7" cy="11" r="4" fill="#fff"/><path d="M9 11h109m-10-9 11 9-11 9"/></svg>
+          </div>
+          <p>Swipe toward the screen edge to dismiss the card. A short swipe springs back into place.</p>
+        </div>
+      </section>
+
+      <!-- 3. Swipe down collapse -->
+      <section class="spec">
+        <h2>Tuck away the stack<small>Swipe down</small></h2>
+        <div class="sample">
+          <div class="shot moving">
+            <div class="quick-card frost">
+              <div class="media">
+                <div class="photo"><svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div></div></div>
+              </div>
+              <div class="card-foot caption"><span class="ok-tick"><svg class="ic" width="10" height="10" viewBox="0 0 24 24"><use href="#ic-check"/></svg></span><b>Captured</b><span class="flex"></span><small class="mono">2148×1006 · Just now</small></div>
+            </div>
+            <svg class="path" viewBox="0 0 126 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5"><circle cx="7" cy="11" r="4" fill="#fff"/><path d="M9 11h109m-10-9 11 9-11 9"/></svg>
+          </div>
+          <p>Swipe down to tuck the preview stack neatly against the bottom edge of the display.</p>
+        </div>
+      </section>
+
+      <!-- 4. Expand tucked stack -->
+      <section class="spec">
+        <h2>Show the stack<small>Click or swipe up</small></h2>
+        <div class="sample">
+          <div class="shot shown">
+            <div class="quick-card frost" role="button" tabindex="0" aria-label="Show screenshot"><div class="tucked-preview"></div></div>
+            <svg class="path" viewBox="0 0 126 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5"><circle cx="7" cy="11" r="4" fill="#fff"/><path d="M9 11h109m-10-9 11 9-11 9"/></svg>
+          </div>
+          <p>Click the 22 pt edge handle or swipe up to restore the active preview stack.</p>
+        </div>
+      </section>
+
+      <!-- 5. Cloud upload in progress -->
+      <section class="spec">
+        <h2>Uploading to Cloud<small>In progress</small></h2>
+        <div class="sample">
+          <div class="upload-stage">
+            <div class="quick-card frost">
+              <div class="media">
+                <div class="photo"><svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div></div></div>
+                <div class="status-pill"><span class="dot"></span><span>Auto-dismiss paused</span></div>
+                <button type="button" aria-label="Close preview" class="panel-close"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg></button>
+              </div>
+              <div class="card-foot">
+                <div class="actions" role="toolbar" aria-label="Quick Access actions">
+                  <button type="button" aria-label="Annotate" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-ann"/></svg></button>
+                  <button type="button" aria-label="Copy" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-copy"/></svg></button>
+                  <button type="button" aria-label="Save" class="tool save"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-save"/></svg></button>
+                  <span class="divider"></span>
+                  <button type="button" aria-label="Pin" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-pin"/></svg></button>
+                  <span class="center" style="width:29px;height:28px" aria-label="Uploading"><i class="loading-ring" style="width:16px;height:16px"></i></span>
+                  <span class="divider"></span>
+                  <button type="button" aria-label="More actions" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="stroke-width:2.8"><use href="#ic-more"/></svg></button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p>The upload slot switches to a spinner and pauses auto-dismiss until the cloud upload finishes.</p>
+        </div>
+      </section>
+
+      <!-- 6. Link copied checkmark -->
+      <section class="spec">
+        <h2>Link copied<small>Upload complete</small></h2>
+        <div class="sample">
+          <div class="upload-stage">
+            <div class="quick-card frost">
+              <div class="media">
+                <div class="photo"><svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div></div></div>
+                <div class="status-pill copied"><span class="dot"></span><span>Link copied</span></div>
+                <button type="button" aria-label="Close preview" class="panel-close"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg></button>
+              </div>
+              <div class="card-foot">
+                <div class="actions" role="toolbar" aria-label="Quick Access actions">
+                  <button type="button" aria-label="Annotate" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-ann"/></svg></button>
+                  <button type="button" aria-label="Copy" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-copy"/></svg></button>
+                  <button type="button" aria-label="Save" class="tool save"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-save"/></svg></button>
+                  <span class="divider"></span>
+                  <button type="button" aria-label="Pin" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-pin"/></svg></button>
+                  <span class="center" style="color:#27a64c;width:29px;height:28px" aria-label="Link copied"><svg class="ic" width="17" height="17" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7 12l3 3 7-7"/></svg></span>
+                  <span class="divider"></span>
+                  <button type="button" aria-label="More actions" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="stroke-width:2.8"><use href="#ic-more"/></svg></button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p>On success, the public link is copied to the clipboard and confirmed with a green checkmark.</p>
+        </div>
+      </section>
+    </div>
+  </div>
+</main>
 </body></html>

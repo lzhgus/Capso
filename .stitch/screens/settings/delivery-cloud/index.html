@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>/settings/delivery-cloud</title>
+<style>
+:root { color-scheme: light; --blue: #007aff; --green: #19ad46; --green-dot: #34c759; --amber-dot: #ff9400; --red: #ff3b30; --ink: #191b20; --muted: #6c707a; --font: -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif; --mono: ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace; font: 400 13px/1.24 var(--font); color: var(--ink); }
+* { box-sizing: border-box; }
+body, h1, h2, h3, p, figure, ol, ul, li { margin: 0; padding: 0; }
+body { background: rgb(228, 231, 237); -webkit-font-smoothing: antialiased; }
+.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0 auto; background: rgb(214, 225, 232); }
+@media (min-width: 1440px) and (min-height: 901px) { .stage { height: min(100vh, 1024px); } }
+@media (max-width: 1439px) { .stage { zoom: calc(100vw / 1440px); } }
+button, input, select, kbd { appearance: none; border: 0; background: none; margin: 0; padding: 0; font: inherit; color: inherit; white-space: nowrap; }
+button { display: inline-flex; gap: 5px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
+button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
+svg { display: block; flex: 0 0 auto; }
+.row, .center, .lights, .window-title, .stack { display: flex; align-items: center; }
+.center { justify-content: center; }
+.flex { flex: 1 1 0%; min-width: 0; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.lights { gap: 8px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; background: #ff5c60; box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.14); }
+.lights i + i { background: #fac800; }
+.lights i:last-child { background: #35c759; }
+.wallpaper { position: absolute; inset: 0; background: radial-gradient(at 95% 22%, rgb(157, 189, 201) 0, transparent 57%), radial-gradient(at 36% 105%, rgb(142, 159, 192) 0, transparent 56%), linear-gradient(127deg, rgb(48, 68, 101), rgb(97, 124, 147) 52%, rgb(71, 88, 105)); }
+.desktop-menu { position: absolute; left: 0; right: 0; top: 0; background: rgba(244, 248, 253, 0.72); color: rgb(23, 27, 34); height: 28px; display: flex; align-items: center; gap: 22px; padding: 0 21px; font-size: 13px; backdrop-filter: blur(25px); box-shadow: inset 0 -0.5px 0 rgba(255, 255, 255, 0.45); }
+.desktop-menu svg { margin: 0 -4px; }
+.float-center { position: absolute; left: 50%; top: 51.6%; width: max-content; height: max-content; }
+.native-win { overflow: hidden; border-radius: 14px; background: rgb(245, 245, 246); box-shadow: rgba(16, 21, 26, 0.34) 0 0 0 0.5px, rgba(255, 255, 255, 0.88) 0 0.5px 0 inset, rgba(10, 20, 41, 0.30) 0 18px 50px, rgba(16, 22, 35, 0.22) 0 2px 8px; }
+.native-win > .window-title { justify-content: center; position: relative; gap: 0; height: 32px; background: rgba(238, 241, 246, 0.78); border-bottom: 0.5px solid rgba(45, 53, 68, 0.12); font-size: 13px; font-weight: 700; color: #1f1f1f; }
+.native-win .window-title .lights { position: absolute; left: 13px; }
+.native-btn { background: #fff; color: #262627; border-radius: 5px; border: 0.5px solid rgba(0, 0, 0, 0.14); box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.07); min-height: 22px; padding: 2px 9px; font-size: 11.5px; font-weight: 500; gap: 4px; }
+.native-btn.danger { color: #c82219; }
+.switch { width: 29px; height: 17px; background: rgba(133, 136, 147, 0.34); box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.08); border-radius: 30px; justify-content: flex-start; padding: 2px; flex: 0 0 auto; }
+.switch::before { content: ""; border-radius: 100%; width: 13px; height: 13px; background: #fff; box-shadow: 0 0.5px 2px rgba(0, 0, 0, 0.26); }
+.switch[aria-checked="true"] { background: var(--blue); justify-content: flex-end; }
+.native-seg { padding: 2px; background: rgba(115, 120, 129, 0.15); box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.07); border-radius: 6px; gap: 2px; flex: 0 0 auto; }
+.native-seg button { flex: 1 1 0%; height: 19px; font-size: 11px; padding: 0 8px; min-width: fit-content; border-radius: 4.5px; color: #40444d; }
+.native-seg [aria-pressed="true"] { background: #fff; color: var(--ink); font-weight: 550; box-shadow: 0 0 0.5px 0.5px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.12); }
+.scroll-inner { overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(106, 113, 124, 0.33) transparent; }
+.scroll-inner::-webkit-scrollbar { width: 6px; }
+.scroll-inner::-webkit-scrollbar-thumb { border-radius: 8px; background: rgba(40, 47, 62, 0.2); }
+.prefs { width: 720px; background: linear-gradient(125deg, rgba(226, 233, 241, 0.97), rgba(244, 245, 247, 0.96) 57%, rgba(235, 238, 245, 0.98)); backdrop-filter: blur(30px); color: var(--ink); }
+.prefs .sides { display: flex; align-items: stretch; height: 560px; }
+.prefs nav { width: 192px; flex: 0 0 auto; border-right: 1px solid rgba(65, 73, 92, 0.14); padding: 12px 8px; background: rgba(193, 208, 229, 0.28); display: flex; flex-direction: column; }
+.prefs nav button { width: 100%; justify-content: flex-start; height: 31px; border-radius: 6px; margin-bottom: 2px; padding: 6px 10px; gap: 9px; font-size: 13px; font-weight: 450; color: #4a5260; }
+.prefs nav button svg { width: 16px; height: 16px; color: #5a6373; }
+.prefs nav .current { background: rgba(255, 255, 255, 0.72); color: #161a20; font-weight: 600; box-shadow: inset 0 0.5px 0 #fff, 0 0.5px 2px rgba(0, 0, 0, 0.10); }
+.prefs nav .current svg { color: var(--blue); }
+.nav-dot { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--amber-dot); box-shadow: 0 0 0 1.5px rgba(255, 148, 0, 0.22); }
+.prefs article { min-width: 0; flex: 1 1 0%; padding: 16px 24px 18px; display: flex; align-items: stretch; flex-direction: column; gap: 11px; }
+.prefs article > * { flex: 0 0 auto; }
+.prefs h1 { font-size: 19px; line-height: 23px; letter-spacing: -0.35px; font-weight: 700; }
+.pre-group h2 { font-weight: 600; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.75px; color: #6e7480; margin: 0 0 5px 2px; }
+.pre-card { border-radius: 8px; box-shadow: inset 0 0.5px 0 #fff, 0 0 0 0.5px rgba(41, 45, 58, 0.10), 0 1px 3px rgba(66, 83, 109, 0.05); background: rgba(255, 255, 255, 0.56); overflow: hidden; }
+.pre-row { padding: 7.5px 13px; min-height: 36px; display: flex; align-items: center; gap: 8px; }
+.pre-row + .pre-row { border-top: 0.5px solid rgba(77, 76, 96, 0.11); }
+.pre-copy { flex: 1 1 0%; min-width: 0; font-size: 12.5px; line-height: 15px; }
+.pre-copy small { display: block; color: var(--muted); font-size: 10.5px; margin-top: 1.5px; line-height: 1.24; }
+.pre-ctl { display: flex; align-items: center; gap: 7px; flex: 0 0 auto; }
+.folder-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #363c46; }
+.r2-chip { width: 24px; height: 24px; border-radius: 6px; background: linear-gradient(135deg, #f6821f, #e55f00); color: #fff; font-size: 10px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; letter-spacing: -0.3px; }
+.conn-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 99px; background: rgba(48, 209, 88, 0.13); border: 0.5px solid rgba(48, 209, 88, 0.34); color: #126b2d; font-size: 11px; font-weight: 600; }
+.conn-pill i { width: 6px; height: 6px; border-radius: 50%; background: #22b552; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true"><defs>
+  <path id="i-gear" d="M13 2h-2L9 5 6 4 4 6l1 3-3 2v2l3 2-1 3 2 2 3-1 2 3h2l2-3 3 1 2-2-1-3 3-2v-2l-3-2 1-3-2-2-3 1zM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/>
+  <path id="i-shield" d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 11h6v5H9zm1 0V9a2 2 0 0 1 4 0v2"/>
+  <path id="i-cam" d="M3 6h4l2-3h6l2 3h4q1 0 1 1v12q0 1-1 1H3q-1 0-1-1V7q0-1 1-1ZM16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/>
+  <path id="i-rec" d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"/>
+  <path id="i-cloud" d="M6 18a4 4 0 0 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8Z"/>
+  <path id="i-ocr" d="M3 8V6q0-3 3-3h2m8 0h2q3 0 3 3v2M3 16v2q0 3 3 3h2m8 0h2q3 0 3-3v-2M7 9h10M7 12h10M7 15h7"/>
+  <path id="i-kbd" d="M2 5h20v14H2ZM5 9h.5m3 0h.5m3 0h.5m3 0h.5M5 12h.5m3 0h.5m3 0h.5m3 0h.5m-8 3h8"/>
+  <path id="i-folder" d="M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2ZM2 10h20"/>
+</defs></svg>
+<main class="stage" aria-label="Capso settings delivery and cloud">
+  <div class="wallpaper"></div>
+  <div class="desktop-menu">
+    <b>Capso</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span><span class="flex"></span>
+    <span class="center"><img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC"></span>
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
+    <span>Sat Jul 18 &nbsp; 9:00 AM</span>
+  </div>
+  <div class="float-center" style="transform:translate(-50%,-50%) scale(1.36)">
+    <div class="prefs native-win">
+      <div class="window-title"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><b>Capso Settings</b></div>
+      <div class="sides">
+        <nav aria-label="Settings sections">
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-gear"/></svg>General</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-shield"/></svg>Permissions<span class="nav-dot" aria-hidden="true"></span></button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-cam"/></svg>Screenshots</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-rec"/></svg>Recording</button>
+          <button class="current" aria-current="page" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-cloud"/></svg>Delivery &amp; Cloud</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-ocr"/></svg>Text &amp; Translation</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-kbd"/></svg>Shortcuts</button>
+        </nav>
+        <article class="scroll-inner">
+          <h1 class="row">Delivery &amp; Cloud<span class="flex"></span></h1>
+          <div class="pre-group">
+            <h2>Quick Access</h2>
+            <div class="pre-card">
+              <div class="pre-row">
+                <div class="pre-copy">Preview Position</div>
+                <div class="pre-ctl"><div class="native-seg row" role="group"><button aria-pressed="false" type="button">↙ Bottom Left</button><button aria-pressed="false" type="button">◎ Center</button><button aria-pressed="true" type="button">↘ Bottom Right</button></div></div>
+              </div>
+              <div class="pre-row">
+                <div class="pre-copy">Card Size</div>
+                <div class="pre-ctl"><div class="native-seg row" role="group"><button aria-pressed="false" type="button">Small</button><button aria-pressed="true" type="button">Default</button></div></div>
+              </div>
+              <div class="pre-row">
+                <div class="pre-copy">Follow Pointer Across Displays</div>
+                <div class="pre-ctl"><button class="switch" role="switch" aria-label="Follow Pointer Across Displays" aria-checked="true" type="button"></button></div>
+              </div>
+              <div class="pre-row">
+                <div class="pre-copy">Trackpad Swipe Gestures<small>Swipe toward screen edge to close, or down to tuck away</small></div>
+                <div class="pre-ctl"><button class="switch" role="switch" aria-label="Trackpad Swipe Gestures" aria-checked="true" type="button"></button></div>
+              </div>
+              <div class="pre-row">
+                <div class="pre-copy">Auto-Close Screenshot Previews<small>Unsaved recordings stay open</small></div>
+                <div class="pre-ctl">
+                  <div class="native-seg row" role="group"><button aria-pressed="false" type="button">5s</button><button aria-pressed="true" type="button">10s</button><button aria-pressed="false" type="button">15s</button><button aria-pressed="false" type="button">30s</button></div>
+                  <button class="switch" role="switch" aria-label="Auto-Close Screenshot Previews" aria-checked="true" type="button"></button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="pre-group">
+            <h2>Save Location</h2>
+            <div class="pre-card">
+              <div class="pre-row">
+                <div class="pre-copy">Default Folder</div>
+                <div class="pre-ctl"><span class="folder-pill"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-folder"/></svg>Desktop</span><button class="native-btn" type="button">Choose…</button></div>
+              </div>
+              <div class="pre-row">
+                <div class="pre-copy">Monthly Subfolders<small>Save captures into yyyy-MM subfolders</small></div>
+                <div class="pre-ctl"><button class="switch" role="switch" aria-label="Monthly Subfolders" aria-checked="false" type="button"></button></div>
+              </div>
+            </div>
+          </div>
+          <div class="pre-group">
+            <h2>Cloud Share</h2>
+            <div class="pre-card">
+              <div class="pre-row">
+                <span class="r2-chip" aria-hidden="true">R2</span>
+                <div class="pre-copy">Cloudflare R2<small class="mono">photo-walk · https://cdn.example.com/screenshots</small></div>
+                <div class="pre-ctl"><span class="conn-pill"><i></i>Connected (0.4s)</span></div>
+              </div>
+              <div class="pre-row">
+                <div class="pre-copy">Auto-Upload New Captures<small>Upload new screenshots and recordings, then copy the share link</small></div>
+                <div class="pre-ctl"><button class="switch" role="switch" aria-label="Auto-Upload New Captures" aria-checked="false" type="button"></button></div>
+              </div>
+              <div class="pre-row">
+                <div class="pre-copy">Copy Link When Upload Starts<small>Paste right away — the link works once the upload finishes</small></div>
+                <div class="pre-ctl"><button class="switch" role="switch" aria-label="Copy Link When Upload Starts" aria-checked="true" type="button"></button></div>
+              </div>
+              <div class="pre-row">
+                <div class="pre-copy">Configuration<small>Update provider, verify bucket access inline, or clear credentials</small></div>
+                <div class="pre-ctl">
+                  <button class="native-btn" type="button">Configure…</button>
+                  <button class="native-btn" type="button">Test</button>
+                  <button class="native-btn danger" type="button">Reset</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </div>
+</main>
+</body></html>

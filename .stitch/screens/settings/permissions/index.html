@@ -4,67 +4,152 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>/settings/permissions</title>
 <style>
-:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --red: #ff3b30; --ink: #1f1f1f; --muted: #727272; --rule: #d8d8d8; --glass: rgba(27,31,39,.83); --frost: rgba(248,249,252,.89); --edge: inset 0 0 0 .5px #ffffff40; --shadow: 0 4px 18px #0004; --font: -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; font: 400 13px/1.24 var(--font); color: var(--ink); }
+:root { color-scheme: light; --blue: #007aff; --green: #34c759; --amber: #c76600; --amber-dot: #ff9400; --red: #ff3b30; --ink: #191b20; --muted: #6c707a; --font: -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif; font: 400 13px/1.24 var(--font); color: var(--ink); }
 * { box-sizing: border-box; }
-body, h1, h2, h3, p, figure, ol, ul, li { margin: 0px; padding: 0px; }
-body { background: rgb(228, 231, 237); }
-.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0px auto; background: rgb(214, 225, 232); }
-@media (min-width: 1440px) and (min-height: 901px) {
-  .stage { height: min(100vh, 1024px); }
-}
-@media (max-width: 1439px) {
-  .stage { zoom: calc(100vw / 1440px); }
-}
-button, input, select, kbd { appearance: none; border: 0px; background: none; margin: 0px; padding: 0px; font: inherit; color: inherit; white-space: nowrap; }
+body, h1, h2, h3, p, figure, ol, ul, li { margin: 0; padding: 0; }
+body { background: rgb(228, 231, 237); -webkit-font-smoothing: antialiased; }
+.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0 auto; background: rgb(214, 225, 232); }
+@media (min-width: 1440px) and (min-height: 901px) { .stage { height: min(100vh, 1024px); } }
+@media (max-width: 1439px) { .stage { zoom: calc(100vw / 1440px); } }
+button, input, select, kbd { appearance: none; border: 0; background: none; margin: 0; padding: 0; font: inherit; color: inherit; white-space: nowrap; }
 button { display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
 button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
 svg { display: block; flex: 0 0 auto; }
-.row, .center, .lights, .window-title, .palette, .stack { display: flex; align-items: center; }
+.row, .center, .lights, .window-title, .stack { display: flex; align-items: center; }
 .center { justify-content: center; }
-.flex { flex: 1 1 0%; }
+.flex { flex: 1 1 0%; min-width: 0; }
 .lights { gap: 8px; }
-.lights i { width: 13px; height: 13px; border-radius: 50%; background: rgb(255, 92, 96); box-shadow: rgba(0, 0, 0, 0.133) 0px 0px 0px 0.5px inset; }
-.lights i + i { background: rgb(250, 200, 0); }
-.lights i:last-child { background: rgb(53, 199, 89); }
-.window-title { height: 34px; background: white; border-bottom: 1px solid rgba(0, 0, 0, 0.067); gap: 15px; padding: 0px 12px; }
-.wallpaper { position: absolute; inset: 0px; background: radial-gradient(at 95% 22%, rgb(157, 189, 201) 0px, transparent 57%), radial-gradient(at 36% 105%, rgb(142, 159, 192) 0px, transparent 56%), linear-gradient(127deg, rgb(48, 68, 101), rgb(97, 124, 147) 52%, rgb(71, 88, 105)); }
-.desktop-menu { position: absolute; left: 0px; right: 0px; top: 0px; background: rgba(244, 248, 253, 0.686); color: rgb(23, 27, 34); height: 28px; display: flex; align-items: center; gap: 22px; padding: 0px 21px; font-size: 13px; backdrop-filter: blur(25px); }
-.desktop-menu svg { margin: 0px -4px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; background: #ff5c60; box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.14); }
+.lights i + i { background: #fac800; }
+.lights i:last-child { background: #35c759; }
+.wallpaper { position: absolute; inset: 0; background: radial-gradient(at 95% 22%, rgb(157, 189, 201) 0, transparent 57%), radial-gradient(at 36% 105%, rgb(142, 159, 192) 0, transparent 56%), linear-gradient(127deg, rgb(48, 68, 101), rgb(97, 124, 147) 52%, rgb(71, 88, 105)); }
+.desktop-menu { position: absolute; left: 0; right: 0; top: 0; background: rgba(244, 248, 253, 0.72); color: rgb(23, 27, 34); height: 28px; display: flex; align-items: center; gap: 22px; padding: 0 21px; font-size: 13px; backdrop-filter: blur(25px); box-shadow: inset 0 -0.5px 0 rgba(255, 255, 255, 0.45); }
+.desktop-menu svg { margin: 0 -4px; }
 .float-center { position: absolute; left: 50%; top: 51.6%; width: max-content; height: max-content; }
-.native-win { overflow: hidden; border-radius: 14px; background: rgb(245, 245, 246); box-shadow: rgba(16, 21, 26, 0.333) 0px 0px 0px 0.5px, rgba(255, 255, 255, 0.867) 0px 0.5px 0px inset, rgba(10, 20, 41, 0.29) 0px 16px 48px, rgba(16, 22, 35, 0.25) 0px 1px 6px; }
-.native-win > .window-title { justify-content: center; position: relative; gap: 0px; height: 32px; background: rgba(243, 244, 246, 0.7); }
+.native-win { overflow: hidden; border-radius: 14px; background: rgb(245, 245, 246); box-shadow: rgba(16, 21, 26, 0.34) 0 0 0 0.5px, rgba(255, 255, 255, 0.88) 0 0.5px 0 inset, rgba(10, 20, 41, 0.30) 0 18px 50px, rgba(16, 22, 35, 0.22) 0 2px 8px; }
+.native-win > .window-title { justify-content: center; position: relative; gap: 0; height: 32px; background: rgba(238, 241, 246, 0.78); border-bottom: 0.5px solid rgba(45, 53, 68, 0.12); font-size: 13px; font-weight: 700; color: #1f1f1f; }
 .native-win .window-title .lights { position: absolute; left: 13px; }
-.native-btn, .field { background: rgb(255, 255, 255); color: rgb(38, 38, 39); border-radius: 5px; border: 0.5px solid rgba(0, 0, 0, 0.133); box-shadow: rgba(0, 0, 0, 0.067) 0px 0.5px 1px; min-height: 22px; padding: 2px 9px; font-size: 12px; font-weight: 450; gap: 5px; }
-.native-btn.plain, .native-btn.link { border: 0px; box-shadow: none; background: none; color: inherit; padding: 0px 2px; }
-.native-btn.link { color: rgb(0, 105, 217); }
+.native-btn { background: #fff; color: #262627; border-radius: 5px; border: 0.5px solid rgba(0, 0, 0, 0.14); box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.07); min-height: 23px; padding: 3px 10px; font-size: 12px; font-weight: 500; gap: 5px; }
+.native-btn.blue { background: var(--blue); color: #fff; border-color: rgba(0, 55, 113, 0.18); box-shadow: 0 1px 2px rgba(0, 122, 255, 0.25); }
+.native-btn.link { border: 0; box-shadow: none; background: none; color: #0069d9; padding: 3px 4px; font-weight: 500; }
 .scroll-inner { overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(106, 113, 124, 0.33) transparent; }
 .scroll-inner::-webkit-scrollbar { width: 6px; }
 .scroll-inner::-webkit-scrollbar-thumb { border-radius: 8px; background: rgba(40, 47, 62, 0.2); }
-.prefs { width: 680px; background: linear-gradient(125deg, rgba(226, 233, 241, 0.98), rgba(244, 245, 247, 0.96) 57%, rgba(235, 238, 245, 0.984)); backdrop-filter: blur(30px); color: rgb(25, 27, 32); }
-.prefs .lights i:not(:first-child) { background: rgb(201, 205, 211); }
-.prefs > .window-title { background: rgba(238, 241, 246, 0.72); }
-.prefs .sides { display: flex; align-items: stretch; height: 480px; }
-.prefs nav { width: 180px; flex: 0 0 auto; border-right: 1px solid rgba(65, 73, 92, 0.15); padding: 12px 8px; background: rgba(193, 208, 229, 0.26); }
-.prefs nav button { width: 100%; justify-content: flex-start; height: 30px; border-radius: 6px; margin-bottom: 2px; padding: 7px 10px; gap: 10px; color: rgb(77, 85, 97); }
-.prefs nav button svg { width: 20px; }
-.prefs nav .current { background: rgba(255, 255, 255, 0.65); color: rgb(22, 26, 32); box-shadow: white 0px 0.5px inset, rgba(0, 0, 0, 0.098) 0px 0.5px 2px; }
-.prefs article { min-width: 0px; flex: 1 1 0%; padding: 24px 28px; display: flex; align-items: stretch; flex-direction: column; gap: 20px; }
+.prefs { width: 720px; background: linear-gradient(125deg, rgba(226, 233, 241, 0.97), rgba(244, 245, 247, 0.96) 57%, rgba(235, 238, 245, 0.98)); backdrop-filter: blur(30px); color: var(--ink); }
+.prefs .sides { display: flex; align-items: stretch; height: 560px; }
+.prefs nav { width: 192px; flex: 0 0 auto; border-right: 1px solid rgba(65, 73, 92, 0.14); padding: 12px 8px; background: rgba(193, 208, 229, 0.28); display: flex; flex-direction: column; }
+.prefs nav button { width: 100%; justify-content: flex-start; height: 31px; border-radius: 6px; margin-bottom: 2px; padding: 6px 10px; gap: 9px; font-size: 13px; font-weight: 450; color: #4a5260; }
+.prefs nav button svg { width: 16px; height: 16px; color: #5a6373; }
+.prefs nav .current { background: rgba(255, 255, 255, 0.72); color: #161a20; font-weight: 600; box-shadow: inset 0 0.5px 0 #fff, 0 0.5px 2px rgba(0, 0, 0, 0.10); }
+.prefs nav .current svg { color: var(--blue); }
+.nav-dot { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--amber-dot); box-shadow: 0 0 0 1.5px rgba(255, 148, 0, 0.22); }
+.prefs article { min-width: 0; flex: 1 1 0%; padding: 20px 26px 22px; display: flex; align-items: stretch; flex-direction: column; gap: 18px; }
 .prefs article > * { flex: 0 0 auto; }
-.prefs h1 { font-size: 20px; line-height: 24px; letter-spacing: -0.35px; }
-.pre-group h2 { font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; color: rgb(116, 121, 131); margin: 0px 0px 8px 2px; }
-.pre-card { border-radius: 8px; box-shadow: white 0px 0.5px inset, rgba(41, 45, 58, 0.09) 0px 0px 0px 0.5px, rgba(66, 83, 109, 0.047) 0px 1px 3px; background: rgba(255, 255, 255, 0.48); overflow: hidden; }
-.pre-row { padding: 10px 14px; min-height: 40px; display: flex; align-items: center; gap: 8px; }
+.prefs h1 { font-size: 20px; line-height: 24px; letter-spacing: -0.35px; font-weight: 700; }
+.pre-group h2 { font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.75px; color: #6e7480; margin: 0 0 7px 2px; }
+.pre-card { border-radius: 8px; box-shadow: inset 0 0.5px 0 #fff, 0 0 0 0.5px rgba(41, 45, 58, 0.10), 0 1px 3px rgba(66, 83, 109, 0.05); background: rgba(255, 255, 255, 0.56); overflow: hidden; }
+.pre-row { padding: 11px 14px; min-height: 46px; display: flex; align-items: center; gap: 10px; }
 .pre-row + .pre-row { border-top: 0.5px solid rgba(77, 76, 96, 0.11); }
-.pre-copy { flex: 1 1 0%; min-width: 0px; line-height: 16px; }
-.pre-copy small { display: block; color: rgb(108, 112, 122); font-size: 11px; margin-top: 2px; line-height: 1.24; }
-.pre-ctl { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
-.pre-allow { font-size: 11px; display: flex; align-items: center; gap: 5px; width: 96px; color: rgb(104, 106, 115); font-weight: 500; }
-.pre-allow i { width: 7px; height: 7px; border-radius: 50%; }
+.pre-copy { flex: 1 1 0%; min-width: 0; line-height: 16px; }
+.pre-copy small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; line-height: 1.25; }
+.pre-ctl { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+.pre-allow { font-size: 11.5px; display: flex; align-items: center; gap: 5px; width: 92px; color: #545a66; font-weight: 500; }
+.pre-allow.warn { color: var(--amber); font-weight: 550; }
+.pre-allow i { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; }
+.pre-act { width: 108px; display: flex; justify-content: flex-end; }
+.pre-note { padding: 11px 13px; display: flex; align-items: flex-start; gap: 9px; font-size: 11.5px; line-height: 1.45; background: rgba(92, 142, 196, 0.09); border-radius: 8px; color: #4d5666; }
+.pre-note svg { color: var(--blue); margin-top: 1px; }
 </style>
 </head>
-<body><svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true"><defs><path id="icon-2" d="M13 2h-2L9 5 6 4 4 6l1 3-3 2v2l3 2-1 3 2 2 3-1 2 3h2l2-3 3 1 2-2-1-3 3-2v-2l-3-2 1-3-2-2-3 1zM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"></path><path id="icon-3" d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 11h6v5H9zm1 0V9a2 2 0 0 1 4 0v2"></path><path id="icon-12" d="M14 3h7v7M21 3 11 13m-1-8H5q-2 0-2 2v12q0 2 2 2h12q2 0 2-2v-5"></path></defs></svg>
+<body>
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true"><defs>
+  <path id="i-gear" d="M13 2h-2L9 5 6 4 4 6l1 3-3 2v2l3 2-1 3 2 2 3-1 2 3h2l2-3 3 1 2-2-1-3 3-2v-2l-3-2 1-3-2-2-3 1zM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/>
+  <path id="i-shield" d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 11h6v5H9zm1 0V9a2 2 0 0 1 4 0v2"/>
+  <path id="i-cam" d="M3 6h4l2-3h6l2 3h4q1 0 1 1v12q0 1-1 1H3q-1 0-1-1V7q0-1 1-1ZM16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/>
+  <path id="i-rec" d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"/>
+  <path id="i-cloud" d="M6 18a4 4 0 0 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8Z"/>
+  <path id="i-ocr" d="M3 8V6q0-3 3-3h2m8 0h2q3 0 3 3v2M3 16v2q0 3 3 3h2m8 0h2q3 0 3-3v-2M7 9h10M7 12h10M7 15h7"/>
+  <path id="i-kbd" d="M2 5h20v14H2ZM5 9h.5m3 0h.5m3 0h.5m3 0h.5M5 12h.5m3 0h.5m3 0h.5m3 0h.5m-8 3h8"/>
+  <path id="i-ext" d="M14 3h7v7M21 3 11 13m-1-8H5q-2 0-2 2v12q0 2 2 2h12q2 0 2-2v-5"/>
+</defs></svg>
 <main class="stage" aria-label="Capso settings permissions">
-<div class="wallpaper"></div><div class="desktop-menu"><b>Capso</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span><span class="flex"></span><span class="center "><img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC"></span><svg class="glyph" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"></path></svg><svg class="glyph" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"></path></svg><span>Sat Jul 18 &nbsp; 9:00 AM</span></div><div class="float-center " style="transform:translate(-50%,-50%) scale(1.54)"><div class="prefs native-win"><div class="window-title"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><b>Capso Settings</b></div><div class="sides"><nav><button type="button"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-2"></use></svg>General</button><button class="current" aria-current="page" type="button"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-3"></use></svg>Permissions</button><button type="button"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h4l2-3h6l2 3h4q1 0 1 1v12q0 1-1 1H3q-1 0-1-1V7q0-1 1-1ZM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z"></path></svg>Screenshots</button><button type="button"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"></path></svg>Recording</button><button type="button"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2 4 14h7l-1 8 10-12h-7z"></path></svg>Quick Access</button><button type="button"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18a4 4 0 0 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8Z"></path></svg>Cloud Share</button><button type="button"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2ZM2 10h20"></path></svg>Export</button><button type="button"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8V6q0-3 3-3h2m8 0h2q3 0 3 3v2M3 16v2q0 3 3 3h2m8 0h2q3 0 3-3v-2M7 9h10M7 12h10M7 15h7"></path></svg>Text &amp; Translation</button><button type="button"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5h20v14H2ZM5 9h.5m3 0h.5m3 0h.5m3 0h.5M5 12h.5m3 0h.5m3 0h.5m3 0h.5m-8 3h8"></path></svg>Shortcuts</button></nav><article class="scroll-inner "><h1 class="row">Permissions<span class="flex"></span><button class="native-btn " type="button"><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11v-8m0 8h8m-8 0a9 9 0 1 1 1 6"></path></svg>Refresh</button></h1><div class="pre-group"><h2>Privacy &amp; Security</h2><div class="pre-card"><div class="pre-row "><div class="pre-copy">Screen Recording<small>Required for screenshots and recording</small></div><div class="pre-ctl"><span class="pre-allow"><i style="background:#34c759"></i>Allowed</span><button class="native-btn " type="button"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-2"></use></svg>Open</button><button aria-label="Open System Settings" class="native-btn link" type="button"><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-12"></use></svg></button></div></div><div class="pre-row "><div class="pre-copy">Accessibility<small>Required for selected text translation</small></div><div class="pre-ctl"><span class="pre-allow"><i style="background:#34c759"></i>Allowed</span><button class="native-btn " type="button"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-2"></use></svg>Open</button><button aria-label="Open System Settings" class="native-btn link" type="button"><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-12"></use></svg></button></div></div><div class="pre-row "><div class="pre-copy">Input Monitoring<small>Required to show key presses while recording</small></div><div class="pre-ctl"><span class="pre-allow"><i style="background:#ff9500"></i>Needs Access</span><button class="native-btn " type="button"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-2"></use></svg>Open</button><button aria-label="Open System Settings" class="native-btn link" type="button"><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-12"></use></svg></button></div></div><div class="pre-row "><div class="pre-copy">Camera<small>Required for camera overlay</small></div><div class="pre-ctl"><span class="pre-allow"><i style="background:#34c759"></i>Allowed</span><button class="native-btn " type="button"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-2"></use></svg>Open</button><button aria-label="Open System Settings" class="native-btn link" type="button"><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-12"></use></svg></button></div></div><div class="pre-row "><div class="pre-copy">Microphone<small>Required for microphone recording</small></div><div class="pre-ctl"><span class="pre-allow"><i style="background:#34c759"></i>Allowed</span><button class="native-btn " type="button"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-2"></use></svg>Open</button><button aria-label="Open System Settings" class="native-btn link" type="button"><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-12"></use></svg></button></div></div><div class="pre-row "><div class="pre-copy">Speech Recognition<small>Required for on-device subtitle transcription</small></div><div class="pre-ctl"><span class="pre-allow"><i style="background:#ff9500"></i>Needs Access</span><button class="native-btn " type="button"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-3"></use></svg>Request</button><button aria-label="Open System Settings" class="native-btn link" type="button"><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-12"></use></svg></button></div></div></div></div></article></div></div></div>
+  <div class="wallpaper"></div>
+  <div class="desktop-menu">
+    <b>Capso</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span><span class="flex"></span>
+    <span class="center"><img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC"></span>
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
+    <span>Sat Jul 18 &nbsp; 9:00 AM</span>
+  </div>
+  <div class="float-center" style="transform:translate(-50%,-50%) scale(1.36)">
+    <div class="prefs native-win">
+      <div class="window-title"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><b>Capso Settings</b></div>
+      <div class="sides">
+        <nav aria-label="Settings sections">
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-gear"/></svg>General</button>
+          <button class="current" aria-current="page" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-shield"/></svg>Permissions<span class="nav-dot" aria-hidden="true"></span></button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-cam"/></svg>Screenshots</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-rec"/></svg>Recording</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-cloud"/></svg>Delivery &amp; Cloud</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-ocr"/></svg>Text &amp; Translation</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-kbd"/></svg>Shortcuts</button>
+        </nav>
+        <article class="scroll-inner">
+          <h1 class="row">Permissions<span class="flex"></span><button class="native-btn" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11v-8m0 8h8m-8 0a9 9 0 1 1 1 6"/></svg>Refresh</button></h1>
+          <div class="pre-group">
+            <h2>Privacy &amp; Security</h2>
+            <div class="pre-card">
+              <div class="pre-row">
+                <div class="pre-copy">Screen Recording<small>Required for screenshots and recording</small></div>
+                <div class="pre-ctl">
+                  <span class="pre-allow"><i style="background:#34c759"></i>Granted</span>
+                  <span class="pre-act"><button class="native-btn link" type="button">Open Settings<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-ext"/></svg></button></span>
+                </div>
+              </div>
+              <div class="pre-row">
+                <div class="pre-copy">Accessibility<small>Required for selected text translation</small></div>
+                <div class="pre-ctl">
+                  <span class="pre-allow"><i style="background:#34c759"></i>Granted</span>
+                  <span class="pre-act"><button class="native-btn link" type="button">Open Settings<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-ext"/></svg></button></span>
+                </div>
+              </div>
+              <div class="pre-row">
+                <div class="pre-copy">Input Monitoring<small>Required to show key presses while recording</small></div>
+                <div class="pre-ctl">
+                  <span class="pre-allow warn"><i style="background:#ff9400"></i>Needs Access</span>
+                  <span class="pre-act"><button class="native-btn" type="button">Open Settings</button></span>
+                </div>
+              </div>
+              <div class="pre-row">
+                <div class="pre-copy">Camera<small>Required for camera overlay</small></div>
+                <div class="pre-ctl">
+                  <span class="pre-allow"><i style="background:#34c759"></i>Granted</span>
+                  <span class="pre-act"><button class="native-btn link" type="button">Open Settings<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-ext"/></svg></button></span>
+                </div>
+              </div>
+              <div class="pre-row">
+                <div class="pre-copy">Microphone<small>Required for microphone recording</small></div>
+                <div class="pre-ctl">
+                  <span class="pre-allow"><i style="background:#34c759"></i>Granted</span>
+                  <span class="pre-act"><button class="native-btn link" type="button">Open Settings<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-ext"/></svg></button></span>
+                </div>
+              </div>
+              <div class="pre-row">
+                <div class="pre-copy">Speech Recognition<small>Required for on-device subtitle transcription</small></div>
+                <div class="pre-ctl">
+                  <span class="pre-allow warn"><i style="background:#ff9400"></i>Needs Access</span>
+                  <span class="pre-act"><button class="native-btn blue" type="button">Request</button></span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="pre-note">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 11v6m0-10v.15"/></svg>
+            <span>Permissions are managed by macOS in System Settings. Status updates automatically when you return to Capso.</span>
+          </div>
+        </article>
+      </div>
+    </div>
+  </div>
 </main>
-
 </body></html>

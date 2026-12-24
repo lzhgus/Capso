@@ -187,11 +187,14 @@ spacing:
 
 ## 1. Visual Theme & Atmosphere
 
-Capso keeps the image visible from selection to export. A dark floating toolbar follows the capture. The active tool opens a second row of controls attached by a small pointer. A person reviewing a screenshot can inspect each mark against the original, then copy, save, pin or upload the result.
+Capso is organized around **four cohesive spatial containers** across a flat, single-level 11-item menu bar (zero submenus):
 
-The annotation editor gives the capture a charcoal surround. Quick Access uses small translucent cards. The OCR Window pairs a capture with a single raised writing surface for the editable transcript. The typed translation window uses the same paper, text spacing and focus treatment. A soft shadow separates the paper from its cool gray surround. The illustrated workshop, desktop, presenter, water and sunset are sample content. Their lettering and colors belong to the examples.
+1. **One Smart Screenshot Box · Five Modes (`Still | Scroll | Subtitles | OCR | Translate`)**: A single capture box handles static annotation, scrolling capture, live screen subtitles, OCR, and screenshot translation. Switching modes morphs the dark-glass bottom bar in place and slides out a unified `296–320 px` dark-glass right-hand dock (`rgba(24,28,36,0.90)`, `15 px` corners, `min-height: 380 px`, auto-flipping left when near the right screen edge). Both OCR and Translation docks include a `Pin` button to detach as standalone floating panels, and `Translate Text…` reuses the exact same panel component in `.compose` mode without a capture box.
+2. **Smart Recording Cockpit & Minimal PiP**: Setup, active/paused controls, inline yellow marker badges, fused amber mic warnings, and the docked teleprompter live in one top-center Dynamic Island cockpit directly under the webcam, paired with a minimal hover-pill camera PiP.
+3. **Unified Studio Workspaces (Image Studio & Video Editor)**: Single-row zero-scroll toolbars paired with persistent `286–310 px` right-hand inspectors (`Annotate | Crop | Beautify` for images; single-source `Frame | Effects | Audio | Subtitles | Motion` + timeline-header `Smart Cut…` + transport-exclusive export for video; local video subtitle stitching shares the same dark Studio chrome).
+4. **Settings (7-Tab) + Adaptive Cloud Share (3-Step) + 3-Tier Feedback**: Vertically resizable `720 × 560` translucent Settings with seven sidebar destinations, a native light/dark adaptive three-step Cloud Share sheet, and a strict Toast / Inline Recovery / Window-Attached Sheet feedback contract.
 
-Settings uses a pale translucent sidebar and grouped controls. Cloud Share guides the user through a focused dark sheet. During recording the controls stay outside the image whenever space allows. The video editor combines a large preview, a timeline and a persistent inspector. Its dark appearance is the reference for these boards.
+Redundant intermediate shells (the standalone inline editor, live fallback toolbar, bare preview window, pre-flight guide modals, and separate typed-translation dialog) are retired. The illustrated workshop, desktop, presenter, water, and sunset are sample content.
 
 ## 2. Color Palette & Roles
 
@@ -289,13 +292,13 @@ Keep Re-test the same size after success and failure. Use 12 px type with a 6 px
 
 ### Screenshot selection and magnifier
 
-Smart Screenshot supports window selection, dragging an area and full-screen capture. The standard bottom hint describes those choices. In quick-copy mode the hint explains how to hold Command to show tools. Keep the selected content clear, dim the outside, and put the dimension badge outside the selection whenever space permits. Label selection size in points and output size in pixels.
+Smart Screenshot unifies area dragging, single-window snap, `⇧`-click multi-window selection, `F` fullscreen capture, and in-place mode switching (`Still | Scroll | Subtitles | OCR | Translate | Record`) behind a single 38% exterior dim overlay. Keep the selected content clear, dim the outside, and place the dimension badge beside an inline active preset chip (`16:9 ▾`) that opens the shared grouped preset menu (`ASPECT RATIOS`, `FIXED SIZES`, `Manage Presets…`). Label selection size in points and output size in pixels. The menu bar is strictly **one level flat** (11 items, zero submenus) across four balanced groups: `Capture` (`Smart Screenshot ⇧⌘4`, `Translate Text…`), `Record` (`Smart Recording ⇧⌘5`, `Toggle Camera Overlay`), `Open & Edit` (`Edit Clipboard Image`, `Open Image…`, `Open Video / Project…`, `Stitch Video Subtitles…`), and `Workspace` (`Hide Desktop Icons`, `Settings… ⌘,`, `Quit Capso ⌘Q`).
 
 The magnifier uses 13 × 13 samples in 10 px cells with a black and white outline around the center. The panel has 7 px side insets, a coordinate row, a color swatch and the value. The third row shows the copy and format shortcuts while aiming. Omit that hint during a drag. Position the panel clear of the selection and dimension badge.
 
-### Capture toolbar
+### Capture toolbar & unified right-hand dock
 
-Use a dark thin material surface with 13 px corners, a 0.5 px white edge at 16% opacity and a black shadow at 26% opacity, 9 px radius and 4 px downward offset. Place the 44 px toolbar beside the selection. Give the frozen row 8 px horizontal and 6 px vertical padding. Each markup slot is 30 × 30 px with 7.5 px corners and a 2 px gap. A 5 px corner triangle marks grouped tools.
+Use a dark thin material surface (`rgba(24,28,36,0.88)`, `13 px` corners, `0.5 px` white edge at 22% opacity, soft drop shadow). Place the fixed 44 px toolbar directly below the selection. In default `Still` mode, show the eight grouped markup slots (30 × 30 px targets, 5 px corner triangle for grouped tools), Undo/Redo, explicit mode switches (`Scroll`, `Subtitles`, `OCR`, `Translate`, `Record`, `Studio`), and output actions (`Pin`, `Upload ⌘U`, `Save`, `Cancel`, blue `Copy`).
 
 | Slot | Initial tool | Other tool |
 | --- | --- | --- |
@@ -308,9 +311,7 @@ Use a dark thin material surface with 13 px corners, a 0.5 px white edge at 16% 
 | 7 | Counter | |
 | 8 | Text | |
 
-After these eight slots, group Undo and Redo, then Long Capture, Capture Text, Beautify and More. End with Pin, Upload to Cloud, Save, Cancel and the blue Copy button. The last group uses 32 px targets. Long Capture opens Scrolling Capture and Subtitle Capture. More retains translation, Share to Cloud, the timer, recording and selection changes.
-
-For a live selection, start with Annotate, Long Capture, Capture Text and More. Include the dimensions and preset, then Pin, Save, Cancel and Copy Live Selection. Omit the frozen drawing tools in this state.
+Switching to `Scroll`, `Subtitles`, `OCR`, or `Translate` keeps the exact same selection box coordinates, morphs the bottom bar in place to `[Cancel] | [Still | Scroll | Subtitles | OCR | Translate] | [mode actions]`, and slides open a unified `296–320 px` dark-glass right-hand dock (`rgba(24,28,36,0.90)`, `15 px` corners, `min-height: 380 px` so short selections remain readable, flipping left when space is tight on the right). If unsaved annotations exist before switching to an unfrozen mode (`Scroll`/`Subtitles`), show a single-line inline confirmation; otherwise switch immediately. Both the HUD and full Studio share the exact same eight-slot order, `UnifiedColorControl` (with editable `#HEX` input), `UnifiedSizeControl`, and `Fill / Outline / Trace` text effect labels.
 
 ### Upload to Cloud
 
@@ -329,35 +330,28 @@ Leave a 4 px gap between the main row and its 48 px options row. Use an 11 px co
 
 ### Timer, scrolling and subtitle capture
 
-The self-timer floats in a 112 × 116 px panel with 18 px corners and a 74 px progress ring. Hover replaces the countdown with the cancellation affordance.
+The self-timer floats in a 112 × 116 px panel with 18 px corners and a 74 px progress ring. Hover reveals the top-right `×` cancellation affordance (aligned with the recording countdown).
 
-Enclose long captures in a 2.5 px blue stroke at 80% opacity with a 6 px dash and 4 px gap. Keep the preview beside the capture and the action bar outside it. A single row has 8 px padding around 32 px controls. Cancel and the preview toggle lead. Start Capture is green and Done is blue. The scrolling preview reports stitched height and frame count.
+Scrolling Capture and Subtitle Capture share a unified Long Capture shell with an in-place top `[Scroll | Subtitles]` mode switcher (eliminating cancel-and-reselect friction) and a unified right-hand `286–296 px` Stitched Preview Inspector exposing direct `Copy`, `Save PNG`, and blue `Done` actions.
 
-In subtitle mode show the first frame above appended strips. Mark the selected strip with blue, with reorder and delete controls below. Support manual append and automatic scanning. For a local video use a 940 × 570 px content area with a 760 × 440 px minimum, a player on the left and a 264–340 px preview on the right. Keep Copy, Save PNG and Done together in the footer.
+- **Scroll mode** keeps a minimal zero-setup bottom bar (`Cancel`, `Pause / Resume`, `Done`) with an inline discard guard once stitched frames exist.
+- **Subtitles mode** adds a `[Live Screen | Local Video]` source switcher, keeps the cyan `#00D6FF` subtitle band directly draggable inline (eliminating the modal `adjusting` replacement subbar), and reuses the pixel-identical right-hand 296 px Stitched Strip Inspector (`Retake / Set 1st`, strip reorder/delete, and direct export) across both live screen capture and local video files.
 
-### Quick Access, pinned screenshots and translation
+### Quick Access, floating screenshots and translation
 
-Quick Access uses a 288 × 200 px translucent card with 14 px corners. Fit the image inside 268 × 142 px with black letterboxing and 7 px corners. The 34 px footer swaps the captured status and metadata for controls on hover or focus. Use 29 × 28 px targets with 6 px corners. Keep the 24 px close button in the upper right and the stack index in the upper left.
+Quick Access uses a 288 × 200 px translucent card with 14 px corners and a 268 × 142 px draggable thumbnail (subtle drag grip on hover, retiring the redundant Drag icon button). The hover footer exposes six clean slots: `Annotate`, `Copy`, `Save` (primary blue), `Pin`, `Upload to Cloud`, and `⋯`. Both `⋯` and the right-click context menu are generated from one shared action model (`Save As… ⇧⌘S`, `Extract Text ⇧⌘O`, `Translate to <Lang> ⇧⌘T`, `Upload to Cloud`, `Show in Finder`). Compact mode (`180 × 101 px`) fits all six actions on a single bottom row clear of `Close`. Save and upload failures share one unified `DeliveryFailureBar` that pauses auto-dismiss while uploading or showing recovery actions.
 
-Order the actions as Annotate, Copy, Save, Drag and Pin. Add Upload to Cloud when sharing is available. More contains Save As, Extract Text and Translate. Save is the primary action here. Compact mode uses a 180 × 101 px card and places two rows of controls over its 160 × 85 px preview. Keep at least 4 px between the compact grid and Close. A failed save uses the shared recovery footer.
+Double-clicking a Quick Access thumbnail opens the unified `FloatingScreenshotWindow` (retiring the bare `Preview` window) in an **unpinned** inspection state with hover controls (unfilled `Pin`, zoom badge, `FloatingCloseButton`) and a bottom quick-action pill (`Annotate`, `OCR`, `Translate`, `Copy`, `Save`). Clicking `Pin` promotes the same window to a floating desktop pin with dark-mode-adaptive Lock and Close controls, checked `Opacity` levels (`100% / 75% / 50% / 25%`) preserved across lock/unlock cycles, and 8% hover click-through when locked.
 
-Drag a screenshot preview into another app or double-click to enlarge it. With Swipe Gestures enabled, a swipe toward the screen edge closes a preview. An incomplete swipe springs back. Swiping down tucks the stack against the bottom edge, leaving a 22 px strip with a centered 36 × 4 px handle. Click the handle or swipe up to restore the stack.
+The unified 420 px `TranslationPanel` retires both `CaptureGuideWindow` and `TypedTranslationInputWindow`, handling `.compose`, `.streaming`, `.done`, and `.failed` / OCR-empty states in place without window teardown. The header language-pair selector is available in `.compose` before submitting, opens a SwiftUI `.popover` anchored directly beneath the language button (with a clickable `Open Settings…` footer), and preserves Pin and window position when switching languages. Primary copy binds `⇧⌘C` so native `⌘C` stays free for partial text selection, and header `Copy` disables during `.loading` and `.failed`.
 
-Pinning leaves the image in an 8 px rounded frame. Inset the 32 px circular Lock and Close controls 12 px from the upper left and upper right respectively. Center a temporary 68 × 28 px zoom badge between them. Place an 8 px resize handle near the lower right corner.
+### Annotation Studio, crop and beautify
 
-The translation result is a 420 px wide translucent card with 14 px corners. Center the language pair in a 37 px header. Put Pin at left and Copy followed by the circular Close at right. Reserve a 30 px footer. Use a scrolling middle section for the translation and collapsible original, then a provider and shortcut footer. Size the result between 240 and 520 px high according to source length. The expanded sample uses 264 px to keep both the original and the footer readable. In the Original heading, center the 12 px Copy icon in a 24 × 20 px target. Keep that target separate from the disclosure control.
-
-### Annotation editor, crop and beautify
-
-Place a 16 px rounded, dark toolbar above the charcoal image canvas. By default show Select, Arrow, Line, Rectangle, Ellipse, Text, Freehand, Pixelate, Counter, Highlighter, Spotlight and Loupe. Use 29 × 38 px tool targets. Leave 1 px between adjacent tools and between swatches, with 4 px between groups. Follow the palette with a fixed 314 px style group containing a 76 px size slider. Keep presets, Crop, Beautify, Undo and Redo in the scrollable section. Keep Close, Drag, Extract Text, Copy, Pin, Upload to Cloud and Save fixed on the right. Highlight Save in blue.
-
-Crop places ratio and pixel fields, rotate and flip at the top. Keep Cancel and Apply at the trailing edge. Dim the exterior by 45% and draw white thirds guides at 35% opacity. Use 18 px corner brackets with 3 px strokes and a small pixel-size badge. Keep edge snapping, output resize and Revert to Original below the image.
-
-Beautify opens under the toolbar. Use 80 px setting labels and 8 px row gaps. Show background style, color or gradient, ratio, Auto Balance, padding, corners and shadow. The Dusk example blends slate purple #5A5C86 into lavender gray #B5A9BC. Its native settings use 40 px padding, 12 px corners and a 20 px shadow radius.
+The full Annotation Studio uses a zero-scroll single-row dark toolbar sharing the exact eight-slot grouped order from the capture HUD, paired with a centered `Annotate | Crop | Beautify` mode switcher and pinned output actions (`Copy`, `Pin`, `Upload`, `Save`) on the right. Tool parameters, editable `#HEX` color input, style presets, `Crop` (aspect ratios, pixel dimensions, rotate/flip, edge snapping, output resize, revert), and `Beautify` (background style, Dusk gradient, ratio, Auto Balance, padding, corners, shadow) all live cleanly in a persistent `286 px` right-hand inspector (collapsible on narrow windows `<960 px`), maximizing vertical canvas height and matching the Recording Editor layout. Unsaved-change dismissal uses a non-modal window-attached confirmation sheet rather than an app-blocking modal alert.
 
 ### OCR Window buttons
 
-The blue Copy button is about 80 × 26 px with a two-page icon. Retry is a 24 px tall text button. Both use 6 px corners and white labels. Use native focus and pressed feedback. Disable Copy when the editor is empty. The native app owns keyboard handling and clipboard operations.
+The blue Copy button (`⌘↩`) sits beside a secondary `Translate` (`⌘T`) handoff button that sends the (possibly edited) transcript straight into `TranslationPanel` without clipboard round-trips. Retry is a 24 px tall blue button in the failed state. Disable Copy and Translate when the editor is empty. Keep the source image visible across `ready`, `recognizing`, `empty`, and `failed` states.
 
 ### OCR source image and Recognized Regions
 
@@ -387,71 +381,45 @@ Keep one selectable, editable plain-text area. Text starts 18 px from each side 
 
 Center a 32 px spinner and one short label while reading. With zero results, center a viewfinder above the empty message. On failure, group the amber warning, message and blue Retry with 16 px gaps and 24 px margins. Let long error details scroll. Keep the left pane visible through all four states.
 
-### Window selection, presets and inline editing
-
-Use 30% black over the desktop and 30% system blue over each chosen window. Preserve 10 px rounded cutouts. The multi-window hint counts the selected windows and explains when to release Shift. The preset menu groups Freeform and four aspect ratios above three fixed sizes, then lists Manage Presets. Mark the current choice. Keep the ratio badge above the selection and the dimensions beside it.
-
-For an inline edit keep the image in its original screen position. Darken the surround by 38%. The 14 px rounded toolbar sits next to the image and grows from 58 to 102 px high for text. Keep Select through Highlighter together, allow this group to scroll and keep Close, Copy, Pin and Save visible. The additional 44 px band exposes Fill, Outline and Trace. The separate Annotate window uses its own 12-tool layout described above. Right-clicking a tool changes visibility. Hidden tools sit in a dark chevron popover. Presets combine a color swatch, tool name and size. Use a 260 px sheet for adding a crop ratio.
-
-### Result windows and delivery
-
-Quick Access has both a small overflow menu and a full context menu. Include Show in Finder only for an existing file. Use a standard resizable window with a black image well for the larger Preview. Fit the image proportionally. Reserve the Upload slot for progress and success. Upload failure places a capsule with a warning, the reason, Retry and Dismiss over the thumbnail. Dismiss clears the message. Close in the top corner dismisses the preview.
-
-Locking a pin disables resizing and passes mouse events through the content. Set image opacity to 72% and reduce it to 8% when the pointer passes over it. Keep the lock control reachable. Unlocked images have a separate opacity menu with 100%, 75%, 50% and 25% options.
-
-While adjusting a subtitle strip, separate Reset and Apply from the capture actions. During automatic capture replace Append Subtitle with Pause or Resume. Keep the last stitched frame visible when the user chooses between Keep Editing and Discard. Retake First Frame, Copy and Save PNG live in the More menu.
-
 ### Settings navigation, cards and forms
 
-Capso Settings uses a fixed 680 × 480 content area on a translucent sidebar material. Reserve 180 px for the sidebar. Give it 8 px horizontal and 12 px vertical padding with 2 px between destinations. Use a 20 px icon column, a 10 px gap, and a 6 px rounded selection. Preserve the nine destinations in order from General to Shortcuts. Only the detail pane scrolls.
+Capso Settings uses a vertically resizable `720 × 560` default window (`min 680 × 480`) on a translucent `#EEF1F6` sidebar material. Reserve `180 px` for the sidebar and preserve the **seven** cohesive destinations in exact order: `General`, `Permissions`, `Screenshots`, `Recording`, `Delivery & Cloud`, `Text & Translation`, and `Shortcuts`. Only the detail pane scrolls.
 
-Inset the detail column 28 px horizontally and 24 px vertically. Separate groups by 20 px. Keep the section heading 8 px from its card. Use an 8 px corner radius, a fine translucent outline and a divider between rows. Each row has a minimum height of 40 px, with 14 px horizontal and 10 px vertical padding. Align each control at the trailing edge, across from a label and optional two-line description. Favor short switches, segmented controls and compact menu pickers. Keep permission state legible with a dot, text and an action. The shortcut recorder pairs keycaps with action names.
+- **`Permissions`** displays all six macOS privacy rows with **one** trailing action per row (`Open Settings` or `Request`), eliminating duplicate buttons.
+- **`Screenshots`** absorbs Screenshot Format (`PNG | JPEG | HEIC`), Quality, Filename Template (with clickable `{date}` `{time}` `{app}` chips and live preview), and Opened Images behavior, and moves `Annotate Window Toolbar` behind a `Customize…` sheet matching `Menu Bar Items`.
+- **`Recording`** absorbs Recording Export Quality and Video Codec (`H.264 | HEVC`).
+- **`Delivery & Cloud`** combines Quick Access (Position, Card Size, Follow Pointer, Trackpad Swipe Gestures, Auto-Close), Save Location (Folder + Monthly Subfolders), and Cloud Share (inline connection test status replacing modal alerts + `Configure…`).
 
-In General, place Customize… beside Menu Bar Items. Use a 520 px wide sheet with 20 px padding and a 400 px scrolling list. Organize the 14 commands into All-in-One, Screenshots, Recording and More tools. Allow dragging, moving up or down and changing visibility within a group. Each group has Reset. Keep Reset All and Done outside the scrolling region.
-
-In Quick Access, place Trackpad after the position and card controls and before Screenshot Previews. Show Swipe Gestures enabled by default, with a short hint for swiping toward the edge or down.
-
-The Automation URLs sheet is 520 px wide, with a 360 px maximum list height. Keep Copy All and Done outside its scrolling region. Add Custom Preset is a 360 px sheet for aspect ratios and fixed sizes. The 300 px filename token popover pairs a monospace token with a sample value. A custom translation endpoint can expose API key, endpoint, model and connection rows. Render sample values and masks only.
+Secondary forms (`Menu Bar Items`, `Annotate Toolbar Customize…`, `Automation URLs`, `Add Custom Preset`, clickable `Filename Tokens`) live in focused sheets or popovers sized cleanly within the `560 px` window height.
 
 ### Cloud Share
 
-The setup sheet always uses a dark appearance. Fit six steps inside 640 × 560 px. Place the setup title and circular Close control in the header. Inset each step by 24 px. The footer combines six progress dots, a numerical count and the relevant actions. Enlarge the current dot to 8 px from 6 px. Transition between steps over 180 ms when motion is enabled.
+The Cloud Share setup attaches a **native light/dark adaptive 3-step sheet** (`600 × 520 px`) directly to `Delivery & Cloud` (`1. Provider → 2. Credentials & Test → 3. Done`). Step 2 combines provider-scoped Credentials, a collapsible `Need keys? Open Dashboard` helper, Public URL prefix with live link preview, and inline `Test Connection / Re-test` on one screen so fixing an error requires zero back-and-forth navigation. Re-opening setup prefills existing non-secret values from Keychain.
 
-The introduction uses a 64 px cloud badge. Present the four providers as 10 px rounded rows with a 44 px badge and selection indicator. The reference follows Cloudflare R2 from preparation through masked credentials, the public URL and a connection test. Keep the sample share link visible during the test. Put a recovery action alongside validation errors. Show Save after a successful test and Done on completion. The unconfigured and offline states share the settings layout. Preserve the distinction between these two messages.
+### Smart Recording cockpit and camera
 
-### Smart Recording and camera
+Smart Recording consolidates setup, active/paused controls, inline yellow marker badges (`M2 · 00:16`), fused amber mic-muted warnings, and the docked teleprompter (edit & auto-scroll) into a single **top-center Dynamic Island cockpit** directly under the webcam, clearing the bottom desktop completely.
 
-Place the 630 × 48 mode selector at the top center, 24 px below the visible desktop edge. Area, Window, Full Screen, Last Area and Camera use A, W, F, R and C. On narrow displays let the title disappear before its icon and key. The area selection uses white corners and edge handles. The recording border is a 3 px red stroke with a 2 px gap outside the capture.
-
-Use a 506 px wide toolbar with 15 px side insets, 12 px vertical insets, 11 px between rows and 8 px between controls. The first row pairs output dimensions with audio sources, camera, teleprompter and cancel. The second row has format, resolution, rate and codec. GIF omits codec and marks audio unavailable. Camera Only removes the format and system audio controls. The last row pairs After Recording with the red 32 px high Start Recording button and its 9 px white dot.
-
-Recording uses the same 112 × 116 countdown as the self-timer with a red ring. The active strip starts with Stop and a status column, followed by Pause or Resume, marker, restart and delete. Keep the 13 px monospaced clock stable between states. A small flag panel acknowledges a new marker. Float a 340 px wide microphone warning 8 px from the controls. Center the key overlay on a 78% black surface with 12 px corners. Use 28 px semibold type with 14 px side and 10 px vertical padding.
-
-A floating camera supports circle, square, landscape and portrait framing. Its context menu controls the device, shape, size, mirroring, hover fade and click-through. The sample portrait is an illustration. Unsaved video previews share the 288 × 200 card and 268 × 142 image well. Overlay a 34 px play control, then reveal Edit, Copy and Save on hover. Keep the discard decision within the card.
-
-### Teleprompter
-
-Use a 540 × 220 panel near the top-center camera, resizable down to 380 × 150. Give the black background an initial opacity of 78% and 13 px corners. The toolbar has play or pause, reset, Edit or Done, three sliders, snap and close. At compact widths move the sliders to a settings popover. Support 14–48 pt script type, 10–150 pt per second and 30–95% opacity. Use a thin blue reading guide during playback.
+- **Pre-recording setup** pairs the mode/dimension chip, four source toggles, a compact `MP4 · 30fps · Preview ▾` output summary, and the cranberry `#C92633` Record button, with an inline docked teleprompter editor.
+- **Active recording** fuses Stop, pulsing coral `REC`, monospaced clock, Pause/Resume, inline marker pill, fused amber audio warning strip, and auto-scrolling teleprompter with blue reading guide into one cohesive top unit.
+- **Floating camera PiP** stays minimal in circle, square, landscape, or portrait framing with a hover-reveal quick pill (4 shapes + Mirror + `···`) and full context menu including camera device switching.
+- **Recording preview card** aligns with Quick Access (`288 × 200` and compact parity, Play, Edit, Copy, Save, Upload to Cloud, inline Discard).
 
 ### Recording Editor
 
-Open at 1080 × 720 with an 880 × 600 minimum. The reference uses a larger window with the same fixed controls. A 310 px wide inspector runs the full height. The preview fits the composite frame in 16 px of padding. Keep playback controls and the timeline in a 294 px high region underneath. Reserve the right side of the transport for estimated size, MP4, GIF or M4A, codec when available, quality, Copy and Save. Collapse export options to a menu before reducing the output controls to icons.
+Open as a standard `NSWindow` at `1080 × 720` (`min 880 × 600`) with a `310 px` right-hand inspector, a `294 px` 5-lane timeline (`Cut / Speed / Freeze`, `Zoom & 3D`, `Blur & Spotlight`, `Subtitles`, `Motion & Stickers`), and `Save Project (⌘S)` in the window titlebar.
 
-The timeline header summarizes edits, markers, waveform visibility and effective duration. Use a 16 px marker ruler above a 44 px filmstrip with a cyan waveform and orange trim ends. Keep five aligned 24 px lanes separated by 4 px. Their order is Cut / Speed / Freeze, Zoom & 3D, Blur & Spotlight, Subtitles, Motion & Stickers. Pair colored segments with short text or icons and show handles on the active one. Align the yellow playhead across tracks. Keep times monospaced to tenths of a second.
+- **`Smart Cut…`** is promoted to the timeline header beside `Marker` and `Waveform`, replacing legacy one-click `Cut Silences`.
+- **Single-source inspector tabs**: `Frame` keeps one `Aspect Ratio` (zero duplicate Export section); `Effects` keeps one `Cursor Size` slider (transport bar owns the canonical `Add` menu); `Audio` renders only `Track Mix` (`0–200%`), `Voice Ducking`, and `Loudness`; `Subtitles` renders only the canonical transcription/bilingual/SRT/style/cues panel; `Motion` lists built-in and custom HTML templates.
+- **Transport-exclusive export**: The transport bar exclusively owns `Estimated Size`, `MP4 / GIF / M4A`, `Codec`, `Quality`, and standardized `[Copy] [Save]`. During export, only the 24%-dimmed preview shows progress (`Exporting MP4 · 64%` + `Cancel`) while the transport bar stays cleanly disabled without a second progress bar; completion appears as a non-blocking top-right banner (`Reveal in Finder` + `Dismiss`).
 
-The inspector uses five equal tabs with icons above 9.5 px labels and a 6 px rounded accent selection. Inset the scrolling column 14 px and allow 18 px between groups. Frame holds scene presets, background, device frame, cropping, camera and export. Effects holds segments, pointer and keystrokes. Audio includes track mix, voice ducking, loudness and audio tools. Subtitles includes transcription, Smart Cut, translation, SRT, caption styles and cue editing. Motion uses two columns with 8 px gaps for six built-in templates, then custom import and the selected overlay.
+### Notifications and 3-tier recovery
 
-The 560 × 480 Smart Cut sheet lets the user select and audition detected pauses, fillers and repeated takes. Keep the selection count and time saved beside Cancel and Apply. During export dim just the preview by 24% and center a 220 px progress indicator, status and Cancel. After completion, use an inset 10 px rounded banner with Reveal in Finder and Dismiss. Preserve access to the timeline.
+Capso enforces a strict 3-tier feedback contract:
 
-### Translation and guidance
-
-First-use guides are 480 px wide with 24 px padding. Group three steps around blue 20 px symbols in a 32 × 34 px column. Show the shortcut or menu route when relevant. The area and existing-image paths have distinct first steps. Translation of selected text explains the Accessibility permission. Distinguish on-device, online and custom providers in the second step.
-
-The 460 × 300 typed translation panel has 20 px outer insets. Use the shared raised paper for Original with 18 px horizontal and 17 px vertical text insets, SF Pro 14 px on 24 px lines, and a blue focus edge. Keep Cancel and Translate outside the scrolling field. The language popover is 260 px wide with a 320 px maximum list height. Each row pairs the language and code, with a check on the selected language. Preserve the result shell during initial progress, streaming, pinning, copying and recoverable failure. A partial translation keeps a small progress label beneath the text. Failure offers a blue Retry button and a neutral Open Settings button.
-
-### Notifications and decisions
-
-A transient toast has 16 px horizontal and 10 px vertical padding, a 16 px icon and up to four lines of 13 px medium type. Position it 50 px above the visible bottom edge. The default dismissal delay is 1.5 seconds. Keep actions in persistent panels when a person must decide. Permission, save and discard examples use the app icon, a concise question, consequences and specific action labels. The native system owns these dialogs and their keyboard defaults.
+1. **Tier 1 — Passive Toast (`ToastPresenter.shared`)**: Single app-wide presenter (`50 px` above bottom edge, `1.5 s` default, Reduce Motion & VoiceOver aware) using adaptive `#C76600` amber on light glass and `#FF9400` on dark glass (never low-contrast system yellow).
+2. **Tier 2 — Inline Recovery (`InlineRecoveryView` / `DeliveryFailureBar`)**: Persistent in-context amber warning, scrollable error reason, primary blue `#007AFF` `Retry`, and neutral secondary actions (`Open Settings`, `Open in OCR`, `Save As…`).
+3. **Tier 3 — Confirmation Sheets & System Alerts**: Document-scoped confirmations (`Discard Edits`, `Save Opened Image`, `Save Recording`) attach via `beginSheetModal(for:)` to their owning window; standalone `NSAlert` is reserved for windowless system prompts (Automation URL consent, Input Monitoring / Camera permissions).
 
 ## 5. Layout Principles
 
@@ -502,34 +470,17 @@ Compare the ready, recognizing, empty and failed states at the same dimensions. 
 
 Verify keyboard focus, ongoing work, errors and completed operations in the same shell. Compare camera-only, GIF and MP4 toolbars. Check the long settings panes at the native size. Keep the available primary action legible in a narrowed inspector.
 
-### Canvas index
+### Canvas index (grouped by flat Menu Bar entry)
 
-| Group | Screens |
+| Menu Bar Entry | Screens (42 total, in chronological flow order) |
 | --- | --- |
-| OCR Window | `/ocr/ready`, `/ocr/recognizing`, `/ocr/empty`, `/ocr/failed` |
-| Selection and controls | `/capture/controls`, `/capture/menu`, `/capture/selection`, `/capture/toolbar`, `/capture/redact`, `/capture/timer`, `/capture/upload` |
-| Long capture | `/capture/scrolling`, `/capture/subtitles`, `/capture/subtitle-editor` |
-| Results | `/results/quick-access`, `/results/gestures`, `/results/pin`, `/results/translation` |
-| Image editor | `/editor/annotate`, `/editor/crop`, `/editor/beautify` |
-| Settings | `/settings/general`, `/settings/permissions`, `/settings/screenshots`, `/settings/recording`, `/settings/quick-access`, `/settings/cloud-share`, `/settings/export`, `/settings/text-translation`, `/settings/shortcuts` |
-| Cloud Share setup | `/cloud/welcome`, `/cloud/provider`, `/cloud/prepare`, `/cloud/credentials`, `/cloud/connection`, `/cloud/done` |
-| Recording setup | `/recording/mode`, `/recording/toolbar`, `/recording/options` |
-| Recording controls | `/recording/countdown`, `/recording/active`, `/recording/paused`, `/recording/audio-warning` |
-| Video results and camera | `/recording/preview`, `/recording/camera` |
-| Teleprompter | `/recording/prompter-edit`, `/recording/prompter-play`, `/recording/prompter-settings` |
-| Video inspector | `/video/frame`, `/video/effects`, `/video/audio`, `/video/subtitles`, `/video/motion` |
-| Timeline and export | `/video/timeline`, `/video/smart-cut`, `/video/progress`, `/video/done` |
-| Window selection and presets | `/capture/window`, `/capture/multi-window`, `/capture/presets` |
-| Inline editing and options | `/editor/inline`, `/editor/options` |
-| Preview and sharing | `/results/preview`, `/results/sharing`, `/results/pin-options` |
-| Guidance and typed translation | `/ocr/guide`, `/translation/guide`, `/translation/input` |
-| Translation results | `/translation/language`, `/translation/progress`, `/translation/failed` |
-| Subtitle controls | `/capture/subtitle-options` |
-| Settings sheets | `/settings/panels`, `/settings/menu-bar-items` |
-| Feedback and dialogs | `/feedback/status`, `/feedback/dialogs` |
+| **Menu Bar Entry (Flat 1-Level · 11 Items)** (1) | `/capture/menu` |
+| **Capture → Smart Screenshot (One Box · Five Modes)** (10) | `/capture/selection`, `/capture/presets`, `/capture/timer`, `/capture/toolbar`, `/capture/scrolling`, `/capture/subtitles`, `/ocr/ready`, `/ocr/states`, `/translation/panel`, `/translation/states` |
+| **Capture Delivery → Quick Access & Floating Screenshots** (3) | `/results/quick-access`, `/results/gestures`, `/results/pin` |
+| **Record → Smart Recording & Camera Overlay** (5) | `/recording/setup`, `/recording/countdown`, `/recording/active`, `/recording/preview`, `/recording/camera` |
+| **Open & Edit → Image Studio** *(Clipboard / Open Image…)* (3) | `/editor/annotate`, `/editor/crop`, `/editor/beautify` |
+| **Open & Edit → Video Editor & Video Subtitles** *(Open Video / Project… · Stitch Video Subtitles…)* (8) | `/video/frame`, `/video/effects`, `/video/audio`, `/video/subtitles`, `/video/motion`, `/video/smart-cut`, `/video/export`, `/capture/subtitle-editor` |
+| **Workspace → Settings… (7-Tab + 3-Step Adaptive Cloud)** (10) | `/settings/general`, `/settings/permissions`, `/settings/screenshots`, `/settings/recording`, `/settings/delivery-cloud`, `/settings/text-translation`, `/settings/shortcuts`, `/settings/panels`, `/cloud/setup`, `/cloud/done` |
+| **Cross-Cutting → 3-Tier Feedback** (2) | `/feedback/status`, `/feedback/dialogs` |
 
-The private Capso canvas contains 76 desktop boards and one design system. In the left group the four OCR states sit above capture, results and image editing. Below them are window selection, inline editing, delivery, guidance and translation. The last row of the left group shows Menu Bar Items, Quick Access gestures and Upload to Cloud, from left to right. The right group starts with Settings, Cloud Share, supporting panels and feedback. Recording, camera, teleprompter and video editing follow beneath.
-
-The four original OCR boards target 1800 × 1100 Retina frames at twice the 900 × 550 logical size. The split view also fits a 1024 px tall Stitch frame by adjusting the scrollable center, keeping the footer visible. The three full image editor boards and nine video editor boards use a 1560 × 975 desktop. The other boards target 1440 × 900. At the 1024 px desktop height, extend the backdrop to the edges and preserve the scale of controls. Some compact windows are enlarged for inspection. Listed component dimensions are native layout points. A page showing several samples together is a component reference. It represents separate app states.
-
-All screens are static HTML references. The ready OCR transcript and typed translation example accept local edits. Scrolling areas and the advanced shortcuts disclosure remain accessible. The examples do not record, run recognition, access accounts, execute automation URLs or send text. They contain illustrated media, demonstration values and masked fields. Font metrics, system symbols, alerts, glass and shadows can vary by renderer.
+The unified Capso Stitch canvas contains **42 desktop boards** (consolidated from 76), arranged in 8 horizontal rows matching the exact flat Menu Bar structure from top (`y = 0`) to bottom (`y = 8820`). All 42 boards target self-contained desktop stages (`1440 × 900`, or `1560 × 975` for high-density video boards) with pure inline CSS + SVG and zero external dependencies.
