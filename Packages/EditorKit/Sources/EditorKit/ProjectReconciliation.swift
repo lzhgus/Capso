@@ -371,7 +371,7 @@ extension RecordingProject {
         return setUnifiedAudioChannelMuted(role: role, trackID: trackID, isMuted: nextMuted)
     }
 
-    /// Effective volume (`0...1.0`) for an isolated per-track channel, incorporating any shared-role
+    /// Effective volume (`0...2.0`) for an isolated per-track channel, incorporating any shared-role
     /// volume still stored in `audioMix`.
     public static func effectiveIsolatedAudioTrackVolume(
         id: Int,
@@ -381,7 +381,10 @@ extension RecordingProject {
         guard let index = audioTracks.firstIndex(where: { $0.id == id }) else { return 1.0 }
         let role = pipelineAudioRole(forTrackAt: index, label: audioTracks[index].label)
         let roleVolume = role == .system ? audioMix.systemVolume : audioMix.microphoneVolume
-        return min(1.0, max(0.0, roleVolume * audioTracks[index].volume))
+        return min(
+            audioChannelVolumeRange.upperBound,
+            max(audioChannelVolumeRange.lowerBound, roleVolume * audioTracks[index].volume)
+        )
     }
 
     public func effectiveIsolatedAudioTrackVolume(id: Int) -> Double {
@@ -405,51 +408,85 @@ extension RecordingProject {
         Self.effectiveIsolatedAudioTrackMuted(id: id, audioMix: audioMix, audioTracks: audioTracks)
     }
 
-    private mutating func materializeSharedRoleMixIntoTracks(for role: AudioMixChannelRole) {
+    /// Pushes a shared-role `audioMix` mute flag down onto every track in `role` without altering
+    /// `roleVolume`, preserving boosted (`> 1.0`) sibling gains.
+    private mutating func materializeSharedRoleMuteIntoTracks(for role: AudioMixChannelRole) {
         let roleMuted = role == .system ? audioMix.systemMuted : audioMix.microphoneMuted
-        let roleVolume = role == .system ? audioMix.systemVolume : audioMix.microphoneVolume
-        guard roleMuted || abs(roleVolume - 1.0) > 1e-4 else { return }
+        guard roleMuted else { return }
 
         for index in audioTracks.indices
         where Self.pipelineAudioRole(forTrackAt: index, label: audioTracks[index].label) == role {
-            if roleMuted {
-                audioTracks[index].isMuted = true
-            }
-            audioTracks[index].volume = min(1.0, max(0.0, audioTracks[index].volume * roleVolume))
+            audioTracks[index].isMuted = true
         }
         switch role {
-        case .system:
-            audioMix.systemMuted = false
-            audioMix.systemVolume = 1.0
-        case .microphone:
-            audioMix.microphoneMuted = false
-            audioMix.microphoneVolume = 1.0
+        case .system: audioMix.systemMuted = false
+        case .microphone: audioMix.microphoneMuted = false
         }
     }
 
-    /// Sets volume for an isolated per-track channel without affecting sibling tracks sharing its role.
+    /// Sets effective volume (`0...2.0`) for an isolated per-track channel while preserving every
+    /// sibling track's exact effective gain (including boosted gains above `1.0`).
+    ///
+    /// Factorizes all desired effective gains in the shared role as `newRoleVolume * track.volume`
+    /// with `newRoleVolume = max(1.0, maxDesiredGain)` so every per-track multiplier stays in `0...1`.
     @discardableResult
     public mutating func setIsolatedAudioTrackVolume(id: Int, volume: Double) -> Bool {
-        guard let index = audioTracks.firstIndex(where: { $0.id == id }) else { return false }
-        let clamped = min(1.0, max(0.0, volume))
-        let role = Self.pipelineAudioRole(forTrackAt: index, label: audioTracks[index].label)
-        let roleHasOverride = (role == .system ? audioMix.systemMuted : audioMix.microphoneMuted)
-            || abs((role == .system ? audioMix.systemVolume : audioMix.microphoneVolume) - 1.0) > 1e-4
-        guard audioTracks[index].volume != clamped || roleHasOverride else { return false }
-        materializeSharedRoleMixIntoTracks(for: role)
-        audioTracks[index].volume = clamped
+        guard let targetIndex = audioTracks.firstIndex(where: { $0.id == id }) else { return false }
+        let clamped = min(
+            Self.audioChannelVolumeRange.upperBound,
+            max(Self.audioChannelVolumeRange.lowerBound, volume)
+        )
+        let role = Self.pipelineAudioRole(forTrackAt: targetIndex, label: audioTracks[targetIndex].label)
+        let currentRoleVolume = role == .system ? audioMix.systemVolume : audioMix.microphoneVolume
+        let currentEffective = min(
+            Self.audioChannelVolumeRange.upperBound,
+            max(Self.audioChannelVolumeRange.lowerBound, currentRoleVolume * audioTracks[targetIndex].volume)
+        )
+        guard abs(currentEffective - clamped) > 1e-6 else { return false }
+
+        let roleIndices = audioTracks.indices.filter {
+            Self.pipelineAudioRole(forTrackAt: $0, label: audioTracks[$0].label) == role
+        }
+        var desiredEffective: [Int: Double] = [:]
+        desiredEffective.reserveCapacity(roleIndices.count)
+        var maxDesired = 1.0
+        for index in roleIndices {
+            let desired: Double
+            if index == targetIndex {
+                desired = clamped
+            } else {
+                desired = min(
+                    Self.audioChannelVolumeRange.upperBound,
+                    max(Self.audioChannelVolumeRange.lowerBound, currentRoleVolume * audioTracks[index].volume)
+                )
+            }
+            desiredEffective[index] = desired
+            if desired > maxDesired {
+                maxDesired = desired
+            }
+        }
+
+        let newRoleVolume = min(Self.audioChannelVolumeRange.upperBound, max(1.0, maxDesired))
+        switch role {
+        case .system: audioMix.systemVolume = newRoleVolume
+        case .microphone: audioMix.microphoneVolume = newRoleVolume
+        }
+        for index in roleIndices {
+            let desired = desiredEffective[index] ?? 1.0
+            audioTracks[index].volume = min(1.0, max(0.0, desired / newRoleVolume))
+        }
         return true
     }
 
-    /// Sets mute state for an isolated per-track channel without affecting sibling tracks sharing its role.
+    /// Sets mute state for an isolated per-track channel without affecting sibling tracks sharing
+    /// its role or reducing any shared boosted role gain (`> 1.0`).
     @discardableResult
     public mutating func setIsolatedAudioTrackMuted(id: Int, isMuted: Bool) -> Bool {
         guard let index = audioTracks.firstIndex(where: { $0.id == id }) else { return false }
         let role = Self.pipelineAudioRole(forTrackAt: index, label: audioTracks[index].label)
-        let roleHasOverride = (role == .system ? audioMix.systemMuted : audioMix.microphoneMuted)
-            || abs((role == .system ? audioMix.systemVolume : audioMix.microphoneVolume) - 1.0) > 1e-4
-        guard audioTracks[index].isMuted != isMuted || roleHasOverride else { return false }
-        materializeSharedRoleMixIntoTracks(for: role)
+        let roleMuted = role == .system ? audioMix.systemMuted : audioMix.microphoneMuted
+        guard audioTracks[index].isMuted != isMuted || roleMuted else { return false }
+        materializeSharedRoleMuteIntoTracks(for: role)
         audioTracks[index].isMuted = isMuted
         return true
     }

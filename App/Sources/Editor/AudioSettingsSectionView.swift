@@ -76,7 +76,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
             audioMixChannelRow(
                 labelText: trackLabelText(for: track.label),
                 volume: volume,
-                range: 0...1.0,
+                range: RecordingProject.audioChannelVolumeRange,
                 isMuted: isMuted,
                 activeIcon: "waveform",
                 mutedIcon: "waveform.slash",

@@ -324,24 +324,43 @@ struct ProjectReconciliationTests {
         #expect(project.effectiveIsolatedAudioTrackMuted(id: 1) == true)
         #expect(project.effectiveIsolatedAudioTrackMuted(id: 2) == false)
 
-        // If a legacy project has shared microphoneMuted = true and microphoneVolume = 0.5,
-        // both shared-role tracks reflect it and unmuting Track C pushes the shared state down
-        // onto Track B while unmuting only Track C.
+        // If a legacy project has shared microphoneMuted = true and boosted microphoneVolume = 2.0,
+        // both shared-role tracks reflect it; unmuting Track C pushes only mute down onto Track B
+        // and preserves the boosted 200% gain on both tracks.
         project.audioMix.microphoneMuted = true
-        project.audioMix.microphoneVolume = 0.5
+        project.audioMix.microphoneVolume = 2.0
         project.audioTracks[1].isMuted = false
         project.audioTracks[2].isMuted = false
         #expect(project.effectiveIsolatedAudioTrackMuted(id: 1) == true)
         #expect(project.effectiveIsolatedAudioTrackMuted(id: 2) == true)
-        #expect(abs(project.effectiveIsolatedAudioTrackVolume(id: 2) - 0.5) < 1e-6)
+        #expect(abs(project.effectiveIsolatedAudioTrackVolume(id: 1) - 2.0) < 1e-6)
+        #expect(abs(project.effectiveIsolatedAudioTrackVolume(id: 2) - 2.0) < 1e-6)
 
         let unmutedTrackC = project.setIsolatedAudioTrackMuted(id: 2, isMuted: false)
         #expect(unmutedTrackC)
         #expect(project.audioMix.microphoneMuted == false)
-        #expect(project.audioMix.microphoneVolume == 1.0)
+        #expect(abs(project.audioMix.microphoneVolume - 2.0) < 1e-6)
         #expect(project.effectiveIsolatedAudioTrackMuted(id: 1) == true)
         #expect(project.effectiveIsolatedAudioTrackMuted(id: 2) == false)
-        #expect(abs(project.effectiveIsolatedAudioTrackVolume(id: 1) - 0.5) < 1e-6)
-        #expect(abs(project.effectiveIsolatedAudioTrackVolume(id: 2) - 0.5) < 1e-6)
+        #expect(abs(project.effectiveIsolatedAudioTrackVolume(id: 1) - 2.0) < 1e-6)
+        #expect(abs(project.effectiveIsolatedAudioTrackVolume(id: 2) - 2.0) < 1e-6)
+
+        // Adjusting Track B volume to 0.6 keeps Track C at 200% (factorized via microphoneVolume = 2.0).
+        let loweredTrackB = project.setIsolatedAudioTrackVolume(id: 1, volume: 0.6)
+        #expect(loweredTrackB)
+        #expect(abs(project.audioMix.microphoneVolume - 2.0) < 1e-6)
+        #expect(abs(project.audioTracks[1].volume - 0.3) < 1e-6)
+        #expect(abs(project.audioTracks[2].volume - 1.0) < 1e-6)
+        #expect(abs(project.effectiveIsolatedAudioTrackVolume(id: 1) - 0.6) < 1e-6)
+        #expect(abs(project.effectiveIsolatedAudioTrackVolume(id: 2) - 2.0) < 1e-6)
+
+        // Lowering Track C to 0.8 drops shared microphoneVolume back to 1.0 while preserving Track B at 0.6.
+        let loweredTrackC = project.setIsolatedAudioTrackVolume(id: 2, volume: 0.8)
+        #expect(loweredTrackC)
+        #expect(abs(project.audioMix.microphoneVolume - 1.0) < 1e-6)
+        #expect(abs(project.audioTracks[1].volume - 0.6) < 1e-6)
+        #expect(abs(project.audioTracks[2].volume - 0.8) < 1e-6)
+        #expect(abs(project.effectiveIsolatedAudioTrackVolume(id: 1) - 0.6) < 1e-6)
+        #expect(abs(project.effectiveIsolatedAudioTrackVolume(id: 2) - 0.8) < 1e-6)
     }
 }

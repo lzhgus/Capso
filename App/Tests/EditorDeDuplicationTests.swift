@@ -181,6 +181,23 @@ final class EditorDeDuplicationTests: XCTestCase {
         XCTAssertFalse(threeTrackCoordinator.project.audioMix.microphoneMuted)
         XCTAssertTrue(threeTrackCoordinator.effectiveIsolatedAudioTrackMuted(id: 1))
         XCTAssertFalse(threeTrackCoordinator.effectiveIsolatedAudioTrackMuted(id: 2))
+
+        // Boosted shared role gain (200%) is preserved on Track 3 when muting or scaling Track 2.
+        let boostedCoordinator = makeCoordinator(
+            source: source,
+            audioTracks: [
+                AudioTrackMix(id: 0, label: "Audio Track 1", volume: 1.0, isMuted: false),
+                AudioTrackMix(id: 1, label: "Audio Track 2", volume: 1.0, isMuted: false),
+                AudioTrackMix(id: 2, label: "Audio Track 3", volume: 1.0, isMuted: false),
+            ],
+            audioMix: AudioMixSettings(systemVolume: 1.0, systemMuted: false, microphoneVolume: 2.0, microphoneMuted: false)
+        )
+        defer { boostedCoordinator.closeEditor() }
+
+        boostedCoordinator.setAudioTrackMuted(id: 1, isMuted: true)
+        XCTAssertEqual(boostedCoordinator.project.audioMix.microphoneVolume, 2.0, accuracy: 1e-6)
+        XCTAssertEqual(boostedCoordinator.effectiveIsolatedAudioTrackVolume(id: 2), 2.0, accuracy: 1e-6)
+        XCTAssertFalse(boostedCoordinator.effectiveIsolatedAudioTrackMuted(id: 2))
     }
 
     func testOpeningLegacyCapsoProjectMigratesCaptionsIntoSubtitleCuesAndPreventsGhostBurn() throws {
