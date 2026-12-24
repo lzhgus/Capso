@@ -17,6 +17,7 @@ final class OCRPrewarmer {
     private let sleep: @MainActor (Duration) async throws -> Void
     private var phase = Phase.idle
     private var launchScheduled = false
+    private var helperFailures = 0
     private var waiters: [UUID: AsyncStream<Void>.Continuation] = [:]
     private var lastSuccess: ContinuousClock.Instant?
 
@@ -45,15 +46,15 @@ final class OCRPrewarmer {
         phase = .helper
         return Task(priority: .utility) {
             defer { launchScheduled = false }
-            for attempt in 1...3 {
+            while true {
                 if await runHelper() { return }
-                guard attempt < 3 else { return }
+                guard canRunHelper else { return }
                 do {
                     try await sleep(.seconds(60))
                 } catch {
                     return
                 }
-                guard phase == .idle, settings.ocrPrewarmSystemBuild != systemBuild else { return }
+                guard phase == .idle, canRunHelper, settings.ocrPrewarmSystemBuild != systemBuild else { return }
                 phase = .helper
             }
         }
@@ -64,7 +65,9 @@ final class OCRPrewarmer {
         guard phase == .idle else { return nil }
         if let lastSuccess, now() - lastSuccess < .seconds(60) { return nil }
 
-        phase = settings.ocrPrewarmSystemBuild == systemBuild ? .local : .helper
+        let isCold = settings.ocrPrewarmSystemBuild != systemBuild
+        guard !isCold || canRunHelper else { return nil }
+        phase = isCold ? .helper : .local
         return Task(priority: .utility) {
             if phase == .helper {
                 guard await runHelper() else { return }
@@ -85,10 +88,13 @@ final class OCRPrewarmer {
         try Task.checkCancellation()
     }
 
+    /// Every accurate request waits for a running helper, so stop starting one that keeps failing.
+    private var canRunHelper: Bool { helperFailures < 3 }
+
     private func runHelper() async -> Bool {
         // A cold Vision failure can poison accurate recognition for the process lifetime.
         let success = await helper()
-        if success { settings.ocrPrewarmSystemBuild = systemBuild }
+        if success { settings.ocrPrewarmSystemBuild = systemBuild } else { helperFailures += 1 }
         phase = .idle
         for waiter in waiters.values { waiter.finish() }
         waiters.removeAll()

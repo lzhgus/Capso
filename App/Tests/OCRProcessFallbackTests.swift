@@ -85,7 +85,7 @@ final class OCRProcessFallbackTests: XCTestCase {
         let success = await OCRProcessFallback.prewarmInFreshProcess(
             executableURL: URL(fileURLWithPath: "/bin/sh"),
             arguments: ["-c", "trap 'exit 0' TERM; while :; do /bin/sleep 0.05; done"],
-            timeout: 0.3
+            timeout: 1
         )
         XCTAssertFalse(success)
     }
@@ -97,12 +97,12 @@ final class OCRProcessFallbackTests: XCTestCase {
         let success = await OCRProcessFallback.prewarmInFreshProcess(
             executableURL: URL(fileURLWithPath: "/bin/sh"),
             arguments: ["-c", #"trap '' TERM; echo $$ > "$1"; exec /bin/sleep 30"#, "helper", pidFile.path],
-            timeout: 0.3
+            timeout: 1
         )
         let elapsed = ContinuousClock.now - start
         XCTAssertFalse(success)
-        XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(800))
-        XCTAssertLessThan(elapsed, .seconds(3))
+        XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(1500))
+        XCTAssertLessThan(elapsed, .seconds(5))
         let contents = try String(contentsOf: pidFile, encoding: .utf8)
         let pid = try XCTUnwrap(pid_t(contents.trimmingCharacters(in: .whitespacesAndNewlines)))
         let result = kill(pid, 0)

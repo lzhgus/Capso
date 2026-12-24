@@ -56,7 +56,7 @@ final class OCRPrewarmerTests: XCTestCase {
         XCTAssertEqual(calls, ["helper", "local", "local"])
     }
 
-    func testFailedInteractionDoesNotRetryOrLoadLocally() async {
+    func testFailedInteractionNeverLoadsLocallyAndStopsAfterThreeFailures() async throws {
         let settings = makeSettings()
         settings.ocrPrewarmSystemBuild = "previous"
         var attempts = 0
@@ -69,6 +69,11 @@ final class OCRPrewarmerTests: XCTestCase {
         XCTAssertEqual(attempts, 1)
         await warmer.prewarmForInteraction()?.value
         XCTAssertEqual(attempts, 2)
+        await warmer.prewarmForInteraction()?.value
+        XCTAssertEqual(attempts, 3)
+        XCTAssertNil(warmer.prewarmForInteraction())
+        try await warmer.waitForHelper()
+        XCTAssertEqual(attempts, 3)
     }
 
     func testLaunchStopsAfterThreeFailures() async throws {
@@ -88,6 +93,7 @@ final class OCRPrewarmerTests: XCTestCase {
         XCTAssertNil(settings.ocrPrewarmSystemBuild)
         XCTAssertEqual(attempts, 3)
         XCTAssertEqual(delays, [.seconds(60), .seconds(60)])
+        XCTAssertNil(warmer.prewarmForInteraction())
     }
 
     func testAccurateWaitsForFailedHelperWhileFastAndCancellationProceed() async throws {
