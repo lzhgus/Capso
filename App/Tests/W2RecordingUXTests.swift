@@ -295,19 +295,28 @@ final class W2RecordingUXTests: XCTestCase {
 
     // MARK: - 3. Recording Markers (⌃⌥M)
 
-    func testRapidMarkersKeepTheSameWindowAndContentSize() async throws {
+    func testRapidMarkersKeepTheSameWindowAndStripAnchor() async throws {
         let screen = try XCTUnwrap(NSScreen.main)
-        let hud = RecordingMarkerHUDWindow(markerIndex: 1, timestamp: 0, anchorFrame: nil, screen: screen)
-        defer { hud.close() }
-        let host = try XCTUnwrap(hud.contentView)
-        let frame = hud.frame
+        let recorder = ScreenRecorder()
+        let controls = RecordingControlsWindow(
+            recordingFrame: CGRect(x: 200, y: 200, width: 400, height: 300),
+            screen: screen,
+            recorder: recorder,
+            onStop: {},
+            onRestart: {},
+            onDelete: {}
+        )
+        defer { controls.close() }
+        let host = try XCTUnwrap(controls.contentView)
+        let initialMinY = controls.frame.minY
         for index in [2, 12, 123, 1234] {
-            hud.update(markerIndex: index, timestamp: Double(index) * 5)
-            hud.flash()
+            controls.flashMarker(index: index, timestamp: Double(index) * 5)
             await Task.yield()
-            hud.layoutIfNeeded()
-            XCTAssertTrue(host === hud.contentView)
-            XCTAssertEqual(hud.frame, frame)
+            controls.layoutIfNeeded()
+            XCTAssertTrue(host === controls.contentView)
+            XCTAssertEqual(controls.state.activeMarker?.index, index)
+            XCTAssertEqual(controls.frame.minY, initialMinY, accuracy: 1.0)
+            XCTAssertGreaterThan(controls.frame.height, RecordingControlsWindow.stripHeight)
         }
     }
 
@@ -324,7 +333,6 @@ final class W2RecordingUXTests: XCTestCase {
         coordinator.stopRecording()
         await Task { @MainActor in }.value
         XCTAssertEqual(coordinator.recordedMarkers, [marker])
-        XCTAssertNotNil(coordinator.markerHUDWindowForTesting)
     }
 
     func testRecordingMarkerShortcutDefaultAndMarkerCaptureFlow() async throws {
@@ -349,10 +357,6 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertEqual(coordinator.recordedMarkers.count, 2)
         XCTAssertEqual(m1.time, 1.25, accuracy: 0.001)
         XCTAssertEqual(m2.time, 4.5, accuracy: 0.001)
-
-        let hud = try XCTUnwrap(coordinator.markerHUDWindowForTesting)
-        XCTAssertEqual(hud.sharingType, .none)
-        XCTAssertTrue(hud.ignoresMouseEvents)
 
         let result = RecordingResult(fileURL: source, duration: 5.0, format: .video, size: CGSize(width: 160, height: 120))
         _ = await coordinator.finishRecording(
@@ -1349,7 +1353,6 @@ final class W2RecordingUXTests: XCTestCase {
             || window is SelectionBorderWindow
             || window is TeleprompterWindow
             || window is RecordingControlsWindow
-            || window is RecordingMarkerHUDWindow
             || window is RecordingPreviewWindow
             || window is RecordingEditorWindow {
             window.close()

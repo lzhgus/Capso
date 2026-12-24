@@ -55,8 +55,6 @@ final class RecordingCoordinator {
     private var selectionBorderWindow: SelectionBorderWindow?
     private var controlsWindow: RecordingControlsWindow?
     private var teleprompterWindow: TeleprompterWindow?
-    private var markerHUDWindow: RecordingMarkerHUDWindow?
-    private var audioWarningPanel: RecordingWarningPanel?
     private var borderWindow: RecordingBorderWindow?
     private struct EditorSession {
         let window: RecordingEditorWindow
@@ -175,7 +173,6 @@ final class RecordingCoordinator {
     var escapeMonitorForTesting: RecordingEscapeMonitor { escapeMonitor }
     var recordingStartupTaskForTesting: Task<Void, Never>? { recordingStartupTask }
     var teleprompterWindowForTesting: TeleprompterWindow? { teleprompterWindow }
-    var markerHUDWindowForTesting: RecordingMarkerHUDWindow? { markerHUDWindow }
     var selectionBorderWindowForTesting: SelectionBorderWindow? { selectionBorderWindow }
     var toolbarWindowForTesting: RecordingToolbarWindow? { toolbarWindow }
     var controlsWindowForTesting: RecordingControlsWindow? { controlsWindow }
@@ -953,7 +950,9 @@ final class RecordingCoordinator {
 
         if settings.showCountdown, let screen = selectedScreen {
             installEscapeMonitors()
-            let cd = CountdownWindow(selectionRect: selectedRect, screen: screen)
+            let cd = CountdownWindow(selectionRect: selectedRect, screen: screen) { [weak self] in
+                self?.cancelPendingRecordingFlow()
+            }
             countdownWindow = cd
             cd.runCountdown { [weak self] in
                 guard let self else { return }
@@ -1028,7 +1027,6 @@ final class RecordingCoordinator {
                 var excludedWindows: [NSWindow?] = [
                     self.borderWindow,
                     self.teleprompterWindow,
-                    self.markerHUDWindow,
                 ]
                 if keystrokePolicy.excludeHUDFromCapture {
                     excludedWindows.append(self.keyPressOverlayWindow)
@@ -1123,20 +1121,7 @@ final class RecordingCoordinator {
     }
 
     private func flashMarkerHUD(index: Int, timestamp: TimeInterval) {
-        guard let screen = selectedScreen ?? NSScreen.main ?? NSScreen.screens.first else { return }
-        if let hud = markerHUDWindow {
-            hud.update(markerIndex: index, timestamp: timestamp)
-            hud.flash()
-        } else {
-            let hud = RecordingMarkerHUDWindow(
-                markerIndex: index,
-                timestamp: timestamp,
-                anchorFrame: controlsWindow?.frame,
-                screen: screen
-            )
-            markerHUDWindow = hud
-            hud.flash()
-        }
+        controlsWindow?.flashMarker(index: index, timestamp: timestamp)
     }
 
     func startRecordingForTesting(_ request: RecordingRequest) {
@@ -1329,9 +1314,9 @@ final class RecordingCoordinator {
     }
 
     private func showAudioWarning(for issue: AudioIssue) {
-        guard let screen = selectedScreen, let anchor = controlsWindow?.frame else { return }
+        guard let controlsWindow else { return }
         let message: String
-        var actions: [RecordingWarningPanel.Action] = [
+        var actions: [RecordingControlsWarningAction] = [
             .init(title: String(localized: "Stop Recording"), isProminent: true) { [weak self] in
                 self?.dismissAudioWarning()
                 self?.stopRecording()
@@ -1354,14 +1339,11 @@ final class RecordingCoordinator {
             message = String(localized: "System audio stopped being captured. The rest of the recording may have no sound.")
         }
 
-        dismissAudioWarning()
-        audioWarningPanel = RecordingWarningPanel(message: message, actions: actions, above: anchor, screen: screen)
-        audioWarningPanel?.show()
+        controlsWindow.showWarning(message: message, actions: actions)
     }
 
     private func dismissAudioWarning() {
-        audioWarningPanel?.close()
-        audioWarningPanel = nil
+        controlsWindow?.dismissWarning()
     }
 
     private func handleDiskSpaceLow() {
@@ -1403,35 +1385,33 @@ final class RecordingCoordinator {
 
     enum DiscardAction { case restart, delete }
 
-    static func discardAlert(for action: DiscardAction) -> NSAlert {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = action == .restart
-            ? String(localized: "Discard and restart recording?")
-            : String(localized: "Delete this recording?")
-        alert.informativeText = action == .restart
-            ? String(localized: "This recording will be discarded when the new recording starts.")
-            : String(localized: "The current recording will be permanently discarded.")
-        alert.addButton(withTitle: String(localized: "Cancel"))
-        let title = action == .restart ? String(localized: "Discard and Restart") : String(localized: "Delete")
-        alert.addButton(withTitle: title).hasDestructiveAction = true
-        return alert
+    static func discardPrompt(for action: DiscardAction) -> RecordingControlsState.DiscardPrompt {
+        RecordingControlsState.DiscardPrompt.make(for: action)
     }
 
     private func confirmDiscard(_ action: DiscardAction) {
         guard let request = currentRequest, recorder.state.isActive, !isConfirmingDiscard else { return }
+        guard let controlsWindow else { return }
         isConfirmingDiscard = true
         let wasRecording = recorder.state == .recording
         if wasRecording { pauseRecording() }
-        let response = Self.discardAlert(for: action).runModal()
-        isConfirmingDiscard = false
-        guard recorder.state.isActive else { return }
-        guard response == .alertSecondButtonReturn else {
-            if wasRecording { resumeRecording() }
-            return
-        }
-
-        executeConfirmedDiscard(action, request: request)
+        controlsWindow.showDiscardConfirmation(
+            for: action,
+            onConfirm: { [weak self] in
+                guard let self else { return }
+                self.controlsWindow?.dismissDiscardConfirmation()
+                self.isConfirmingDiscard = false
+                guard self.recorder.state.isActive else { return }
+                self.executeConfirmedDiscard(action, request: request)
+            },
+            onCancel: { [weak self] in
+                guard let self else { return }
+                self.controlsWindow?.dismissDiscardConfirmation()
+                self.isConfirmingDiscard = false
+                guard self.recorder.state.isActive else { return }
+                if wasRecording { self.resumeRecording() }
+            }
+        )
     }
 
     func executeConfirmedDiscard(_ action: DiscardAction, request: RecordingRequest) {
@@ -1987,10 +1967,48 @@ final class RecordingCoordinator {
             fileSize: VideoThumbnail.formattedFileSize(VideoThumbnail.fileSize(at: tempURL)),
             state: state,
             settings: settings,
-            screen: previewStack.targetScreen(for: displayID)
+            screen: previewStack.targetScreen(for: displayID),
+            supportsUpload: shareCoordinator != nil
         )
 
         var didClose = false
+
+        window.onUpload = { [weak self] in
+            guard let self, !didClose, !state.isSaving, !state.isUploading, !state.isConfirmingDiscard,
+                  let shareCoordinator = self.shareCoordinator else { return }
+            state.uploadState = .uploading
+            let fileExtension = format == .gif ? "gif" : "mp4"
+            let contentType = format == .gif ? "image/gif" : "video/mp4"
+            let leaseDirectory = self.uploadLeaseDirectory
+            let session = self.deliverySession(for: tempURL)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let uploadLeaseURL = leaseDirectory
+                    .appendingPathComponent("capso_preview_upload_\(UUID().uuidString)")
+                    .appendingPathExtension(fileExtension)
+                defer { try? FileManager.default.removeItem(at: uploadLeaseURL) }
+                do {
+                    try FileManager.default.createDirectory(at: leaseDirectory, withIntermediateDirectories: true)
+                    try await session.materializeSharedArtifact(
+                        format: format,
+                        quality: .maximum,
+                        codec: codec,
+                        to: uploadLeaseURL,
+                        progress: nil
+                    )
+                    _ = try await self.uploadRecordingFile(shareCoordinator, uploadLeaseURL, contentType)
+                    state.uploadState = .succeeded
+                    try? await Task.sleep(for: .seconds(3))
+                    if state.uploadState == .succeeded {
+                        state.uploadState = .idle
+                    }
+                } catch let err as ShareError {
+                    state.uploadState = .failed(err)
+                } catch {
+                    state.uploadState = .failed(.unknown(error.localizedDescription))
+                }
+            }
+        }
 
         window.onEdit = { [weak self, weak window] in
             guard let self, !didClose, !state.isSaving, !state.isConfirmingDiscard else { return }
@@ -2468,13 +2486,33 @@ final class RecordingCoordinator {
         cameraPiPWindow?.close()
         cameraPiPWindow = nil
 
-        cameraPiPWindow = CameraPiPWindow(
+        let pipWindow = CameraPiPWindow(
             cameraManager: cameraManager,
             settings: settings,
             recordingFrame: appKitRecordingFrame(),
             restorationState: restorationState
         )
-        cameraPiPWindow?.show()
+        pipWindow.onCameraSelected = { [weak self] deviceID in
+            self?.handlePiPCameraSelected(deviceID)
+        }
+        cameraPiPWindow = pipWindow
+        pipWindow.show()
+    }
+
+    private func handlePiPCameraSelected(_ deviceID: String?) {
+        if let toolbarWindow {
+            toolbarWindow.setCameraSelection(enabled: deviceID != nil, deviceID: deviceID)
+            return
+        }
+        if let deviceID {
+            cameraManager.selectedDeviceID = deviceID
+            try? cameraManager.start()
+        } else {
+            cameraPiPWindow?.orderOut(nil)
+            cameraPiPWindow?.close()
+            cameraPiPWindow = nil
+            cameraManager.stop()
+        }
     }
 
     private func showCameraPermissionDeniedAlert() {
@@ -2502,8 +2540,7 @@ final class RecordingCoordinator {
 
     private func hideRecordingUI(keepTeleprompter: Bool = false) {
         removeMarkerShortcut()
-        markerHUDWindow?.close()
-        markerHUDWindow = nil
+        isConfirmingDiscard = false
         recordedMarkers = []
         if !keepTeleprompter {
             closeTeleprompter()

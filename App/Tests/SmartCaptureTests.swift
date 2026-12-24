@@ -1132,9 +1132,11 @@ final class SmartCaptureTests: XCTestCase {
 
     func testDiscardPromptsDefaultToKeepingTheRecording() {
         for action in [RecordingCoordinator.DiscardAction.restart, .delete] {
-            let alert = RecordingCoordinator.discardAlert(for: action)
-            XCTAssertFalse(alert.buttons[0].hasDestructiveAction)
-            XCTAssertTrue(alert.buttons[1].hasDestructiveAction)
+            let prompt = RecordingCoordinator.discardPrompt(for: action)
+            XCTAssertEqual(prompt.action, action)
+            XCTAssertEqual(prompt.cancelTitle, String(localized: "Cancel"))
+            XCTAssertFalse(prompt.title.isEmpty)
+            XCTAssertFalse(prompt.confirmTitle.isEmpty)
         }
     }
 

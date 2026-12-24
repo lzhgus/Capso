@@ -103,7 +103,7 @@ struct RecordingSettingsView: View {
                 }
             }
 
-            SettingGroup(title: "Format") {
+            SettingGroup(title: "Format & Quality") {
                 SettingCard {
                     SettingRow(label: "Default Recording Format", sublabel: "The toolbar remembers your last choice for each format.") {
                         Picker("", selection: $viewModel.recordingFormat) {
@@ -112,6 +112,40 @@ struct RecordingSettingsView: View {
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
+                        .frame(width: 140)
+                    }
+                    Divider()
+                        .background(Color.white.opacity(0.06))
+                    VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Export Quality")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.primary)
+                            Text("Sets the initial recording size. The recording toolbar remembers later choices.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Picker("", selection: $viewModel.exportQuality) {
+                            Text("Maximum").tag(ExportQuality.maximum)
+                            Text("Social").tag(ExportQuality.social)
+                            Text("Web").tag(ExportQuality.web)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    SettingRow(
+                        label: "Video Codec",
+                        sublabel: "HEVC creates smaller files; H.264 is most compatible",
+                        showDivider: true
+                    ) {
+                        Picker("", selection: $viewModel.videoExportCodec) {
+                            ForEach(VideoCodec.allCases, id: \.self) { codec in
+                                Text(verbatim: codec.displayName).tag(codec)
+                            }
+                        }
+                        .pickerStyle(.menu)
                         .frame(width: 140)
                     }
                 }

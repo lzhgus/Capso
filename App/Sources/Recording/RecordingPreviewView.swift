@@ -1,13 +1,24 @@
 import AppKit
 import AVFoundation
 import Observation
+import ShareKit
+import SharedKit
 import SwiftUI
 
 @MainActor
 @Observable
 final class RecordingPreviewState {
+    enum UploadState: Equatable {
+        case idle
+        case uploading
+        case succeeded
+        case failed(ShareError)
+    }
+
     let delivery = CaptureDelivery()
+    var uploadState: UploadState = .idle
     var isSaving: Bool { delivery.isBusy }
+    var isUploading: Bool { uploadState == .uploading }
     var isConfirmingDiscard = false
     var isPlaying: Bool = false
     private(set) var player: AVPlayer?
@@ -66,6 +77,7 @@ final class RecordingPreviewState {
 }
 
 struct RecordingPreviewView: View {
+    var cardSize: QuickAccessCardSize = .default
     let thumbnail: NSImage?
     var videoURL: URL? = nil
     let duration: String
@@ -74,6 +86,7 @@ struct RecordingPreviewView: View {
     let onCopy: () -> Void
     let onSave: () -> Void
     var onEdit: (() -> Void)? = nil
+    var onUpload: (() -> Void)? = nil
     let onClose: () -> Void
 
     var onDiscard: () -> Void = {}
@@ -85,9 +98,11 @@ struct RecordingPreviewView: View {
 
     var body: some View {
         CaptureResultCard(
+            cardSize: cardSize,
             delivery: state.delivery,
             page: page,
             confirmingDiscard: state.isConfirmingDiscard,
+            uploadFailure: uploadFailure,
             onSaveAs: onSaveAs,
             onCopy: onCopy,
             onSave: onSave,
@@ -110,13 +125,68 @@ struct RecordingPreviewView: View {
         } caption: {
             CaptureResultCaption(saved: false, metadata: "\(duration) · \(fileSize)")
         } actions: {
-            HStack(spacing: 2) {
-                if let onEdit {
-                    actionButton("Edit", icon: "pencil.tip.crop.circle", key: "e", action: onEdit)
-                }
-                actionButton("Copy", icon: "doc.on.doc", key: "c", action: onCopy)
-                actionButton("Save", icon: "square.and.arrow.down", key: "s", primary: true, action: onSave)
+            if cardSize == .small {
+                compactActionRow
+            } else {
+                actionRow
             }
+        }
+    }
+
+    private var uploadFailure: UploadFailureToast? {
+        guard case .failed(let error) = state.uploadState,
+              !state.isSaving,
+              state.delivery.failed == nil else { return nil }
+        return UploadFailureToast(message: error.localizedSummary) {
+            onUpload?()
+        } onDismiss: {
+            state.uploadState = .idle
+        }
+    }
+
+    private var actionRow: some View {
+        HStack(spacing: 2) {
+            if let onEdit {
+                actionButton("Edit", icon: "pencil.tip.crop.circle", key: "e", action: onEdit)
+            }
+            if let onUpload {
+                uploadActionButton(onUpload)
+            }
+            actionButton("Copy", icon: "doc.on.doc", key: "c", action: onCopy)
+            actionButton("Save", icon: "square.and.arrow.down", key: "s", primary: true, action: onSave)
+        }
+    }
+
+    private var compactActionRow: some View {
+        actionRow
+            .padding(2)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func uploadActionButton(_ action: @escaping () -> Void) -> some View {
+        switch state.uploadState {
+        case .uploading:
+            ProgressView()
+                .controlSize(.small)
+                .scaleEffect(0.75)
+                .frame(width: 29, height: 28)
+                .help(String(localized: "Uploading…"))
+                .accessibilityLabel(String(localized: "Uploading…"))
+        case .succeeded:
+            Button(action: action) {
+                CaptureResultTool(
+                    icon: "checkmark.circle.fill",
+                    succeeded: true,
+                    hovered: hoveredIcon == "checkmark.circle.fill"
+                )
+            }
+            .buttonStyle(.plain)
+            .onHover { hoveredIcon = $0 ? "checkmark.circle.fill" : nil }
+            .help(Text("Link Copied!"))
+            .accessibilityLabel(Text("Link Copied!"))
+        case .idle, .failed:
+            actionButton("Upload to Cloud", icon: "icloud.and.arrow.up", key: "u", action: action)
         }
     }
 

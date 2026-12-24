@@ -18,7 +18,6 @@ final class PanelFocusPolicyTests: XCTestCase {
         let panels: [(String, NSPanel)] = [
             ("RecordingControlsWindow", makeRecordingControlsWindow(context)),
             ("RecordingBorderWindow", RecordingBorderWindow(frame: context.sampleRect, screen: context.screen)),
-            ("RecordingWarningPanel", RecordingWarningPanel(message: "Warning", actions: [], above: context.sampleRect, screen: context.screen)),
             ("CountdownWindow", CountdownWindow(selectionRect: context.sampleRect, screen: context.screen)),
             ("SelectionBorderWindow", SelectionBorderWindow(selectionRect: context.sampleRect, screen: context.screen)),
             ("CameraPiPWindow", makeCameraPiPWindow(context)),

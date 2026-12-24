@@ -14,8 +14,8 @@ final class QuickAccessSettingsLayoutTests: XCTestCase {
             settings: settings,
             permissionManager: PermissionManager()
         )
-        let hostingView = NSHostingView(rootView: QuickAccessSettingsView(viewModel: viewModel))
-        hostingView.frame = NSRect(x: 0, y: 0, width: 443, height: 260)
+        let hostingView = NSHostingView(rootView: DeliveryAndCloudSettingsView(viewModel: viewModel))
+        hostingView.frame = NSRect(x: 0, y: 0, width: 443, height: 600)
         hostingView.layoutSubtreeIfNeeded()
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
 

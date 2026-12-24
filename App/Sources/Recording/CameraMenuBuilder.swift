@@ -17,6 +17,10 @@ final class CameraMenuBuilder: NSObject, NSMenuDelegate {
 
     /// The currently selected camera unique ID (nil = None).
     var selectedCameraID: String?
+    /// Whether to include the "None" option when camera selection is enabled.
+    var allowsNone: Bool = true
+    /// Optional explicit camera list (e.g., already fetched by the recording toolbar).
+    var camerasOverride: [CaptureDeviceDescriptor]? = nil
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -27,24 +31,28 @@ final class CameraMenuBuilder: NSObject, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
 
-        // CAMERA section (skip device enumeration when the caller doesn't handle selection,
-        // e.g. CameraPiPWindow right-click menu).
+        // CAMERA section (skip device enumeration when the caller doesn't handle selection).
         if onCameraSelected != nil {
             addSectionHeader(menu, title: String(localized: "Camera"))
-            let noneItem = makeItem(
-                title: String(localized: "None"),
-                isSelected: selectedCameraID == nil,
-                action: #selector(selectNone)
-            )
-            menu.addItem(noneItem)
+            if allowsNone {
+                let noneItem = makeItem(
+                    title: String(localized: "None"),
+                    isSelected: selectedCameraID == nil,
+                    action: #selector(selectNone)
+                )
+                menu.addItem(noneItem)
+            }
 
             let cameras: [CaptureDeviceDescriptor]
-            if let cached = CaptureDeviceCatalog.shared.cachedSnapshot() {
+            if let camerasOverride {
+                cameras = camerasOverride
+            } else if let cached = CaptureDeviceCatalog.shared.cachedSnapshot() {
                 cameras = cached.cameras
+                CaptureDeviceCatalog.shared.prewarm()
             } else {
                 cameras = []
+                CaptureDeviceCatalog.shared.prewarm()
             }
-            CaptureDeviceCatalog.shared.prewarm()
             for device in cameras {
                 let item = makeItem(
                     title: device.name,

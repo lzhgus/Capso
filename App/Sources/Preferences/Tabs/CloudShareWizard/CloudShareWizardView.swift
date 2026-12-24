@@ -11,51 +11,41 @@ struct CloudShareWizardView: View {
     @Bindable var viewModel: PreferencesViewModel
     let onComplete: () -> Void
 
-    @State private var model = CloudShareWizardModel()
+    @State private var model: CloudShareWizardModel
+
+    init(viewModel: PreferencesViewModel, onComplete: @escaping () -> Void) {
+        self.viewModel = viewModel
+        self.onComplete = onComplete
+        self._model = State(initialValue: CloudShareWizardModel(prefilling: viewModel))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider().background(Color.white.opacity(0.08))
+            Divider()
 
             ZStack {
-                // Cross-fade between steps
                 stepContent
                     .id(model.step)
                     .transition(.opacity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            Divider().background(Color.white.opacity(0.08))
+            Divider()
             footer
         }
-        .frame(width: 640, height: 560)
-        .background(
-            ZStack {
-                // Subtle gradient overlay on top of the sheet's vibrancy
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.10, green: 0.10, blue: 0.12),
-                        Color(red: 0.06, green: 0.06, blue: 0.08)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .opacity(0.92)
-            }
-        )
-        .preferredColorScheme(.dark)
-        .environment(\.colorScheme, .dark)
+        .frame(width: 620, height: 580)
+        .background(Color(nsColor: .windowBackgroundColor))
         .animation(.easeInOut(duration: 0.18), value: model.step)
     }
 
-    // MARK: Header (title bar surrogate)
+    // MARK: Header
 
     private var header: some View {
         HStack(spacing: 10) {
             Text(String(localized: "Cloud Share Setup"))
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary.opacity(0.85))
+                .foregroundStyle(.primary)
             Spacer()
             FloatingCloseButton(action: onComplete)
                 .keyboardShortcut(.cancelAction)
@@ -68,15 +58,15 @@ struct CloudShareWizardView: View {
 
     @ViewBuilder
     private var stepContent: some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 0) {
                 switch model.step {
-                case .welcome:    WelcomeStep()
-                case .provider:   ProviderStep(model: model)
-                case .getKeys:    GetKeysStep(model: model)
-                case .credentials: CredentialsStep(model: model)
-                case .urlPrefix:  URLPrefixStep(model: model)
-                case .done:       DoneStep(onComplete: onComplete)
+                case .provider:
+                    ProviderStep(model: model)
+                case .credentials:
+                    CredentialsAndTestStep(model: model)
+                case .done:
+                    DoneStep(model: model, onComplete: onComplete)
                 }
             }
             .padding(24)
@@ -84,28 +74,23 @@ struct CloudShareWizardView: View {
         }
     }
 
-    // MARK: Footer (progress + actions)
+    // MARK: Footer
 
     private var footer: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             ProgressDots(current: model.step.rawValue, total: CloudShareWizardModel.WizardStep.allCases.count)
             Text("\(model.step.rawValue + 1) of \(CloudShareWizardModel.WizardStep.allCases.count)")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(.secondary)
                 .monospacedDigit()
             Spacer()
 
-            if model.step != .welcome && model.step != .done {
+            if model.step == .credentials {
                 Button(String(localized: "Back")) {
                     model.goBack()
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.white.opacity(0.7))
-                .font(.system(size: 13, weight: .medium))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .controlSize(.regular)
                 // No .cancelAction here — the close (X) button owns Escape.
-                // Two cancelAction shortcuts in the same scene have undefined behavior.
             }
 
             primaryActionButton
@@ -117,70 +102,67 @@ struct CloudShareWizardView: View {
     @ViewBuilder
     private var primaryActionButton: some View {
         switch model.step {
-        case .welcome, .provider, .getKeys, .credentials:
-            WizardPrimaryButton(
-                title: String(localized: "Next"),
-                isEnabled: model.canAdvance
-            ) {
+        case .provider:
+            Button(String(localized: "Next")) {
                 model.goNext()
             }
-        case .urlPrefix:
-            if case .success = model.testState {
-                WizardPrimaryButton(
-                    title: String(localized: "Save"),
-                    symbol: "square.and.arrow.down",
-                    isEnabled: true
-                ) {
-                    Task { await save() }
-                }
-            } else {
-                WizardPrimaryButton(
-                    title: String(localized: "Next"),
-                    isEnabled: false  // disabled until test succeeds
-                ) {}
-                .opacity(0.5)
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+            .keyboardShortcut(.defaultAction)
+
+        case .credentials:
+            Button {
+                Task { await save() }
+            } label: {
+                Label(String(localized: "Save & Finish"), systemImage: "checkmark")
             }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+            .disabled(!model.canSave)
+            .keyboardShortcut(.defaultAction)
+
         case .done:
-            WizardPrimaryButton(
-                title: String(localized: "Done"),
-                symbol: "checkmark",
-                isEnabled: true
-            ) {
+            Button {
                 onComplete()
+            } label: {
+                Label(String(localized: "Done"), systemImage: "checkmark")
             }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+            .keyboardShortcut(.defaultAction)
         }
     }
 
     private func save() async {
-        // Step 1: Keychain first — if this fails, abort (no AppSettings writes,
-        // so the UI never shows a half-saved "configured" state).
+        guard model.canSave else { return }
+
+        // Step 1: Keychain first — if this fails, abort so the UI never shows
+        // a half-saved "configured" state.
         let keychain = KeychainHelper(service: "com.awesomemacapps.capso.share.\(model.provider.rawValue)")
         do {
             try keychain.set(model.accessKey, account: "accessKey")
             try keychain.set(model.secretKey, account: "secretKey")
         } catch {
-            // Surface the failure on the URL-prefix step's test panel — the user
-            // sees the error and stays on screen 5 with their data intact.
             model.testState = .failure(.unknown(String(format: String(localized: "Could not save credentials to Keychain: %@"), error.localizedDescription)))
             return
         }
 
         // Step 2: Persist non-secret values via the viewModel so its
-        // @Observable mutations fire (this is what drives the
-        // notConfiguredView → configuredView transition in CloudShareSettingsView).
+        // @Observable mutations fire cleanly.
         viewModel.cloudShareProvider = model.provider.rawValue
         viewModel.cloudShareURLPrefix = ShareConfig.normalizePrefix(model.urlPrefix)
-        viewModel.cloudShareAccountID = model.provider == .r2 ? model.accountID : nil
-        viewModel.cloudShareRegion = model.provider == .r2 ? nil : model.region
-        viewModel.cloudShareEndpoint = model.endpoint.isEmpty ? nil : model.endpoint
-        viewModel.cloudSharePathPrefix = model.pathPrefix.isEmpty ? nil : model.pathPrefix
-        viewModel.cloudShareBucket = model.bucket
+        viewModel.cloudShareAccountID = model.provider == .r2 ? model.accountID.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        viewModel.cloudShareRegion = model.provider == .r2 ? nil : model.region.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEndpoint = model.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        viewModel.cloudShareEndpoint = (model.provider == .s3 && !trimmedEndpoint.isEmpty) ? trimmedEndpoint : nil
+        let trimmedPath = model.pathPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        viewModel.cloudSharePathPrefix = trimmedPath.isEmpty ? nil : trimmedPath
+        viewModel.cloudShareBucket = model.bucket.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // Step 3: Rebuild the live ShareCoordinator with the new credentials.
-        // Use AppDelegate.shared (NSApp.delegate cast fails under SwiftUI adaptor).
         AppDelegate.shared?.refreshShareCoordinator()
 
-        // Step 4: Advance to the success screen.
+        // Step 4: Advance to the completion step.
         model.advanceTo(.done)
     }
 }
@@ -190,10 +172,19 @@ struct CloudShareWizardView: View {
 @MainActor
 @Observable
 final class CloudShareWizardModel {
-    var step: WizardStep = .welcome
+    var step: WizardStep = .provider
 
     // Form state
-    var provider: ShareProvider = .r2
+    var provider: ShareProvider = .r2 {
+        didSet {
+            guard oldValue != provider else { return }
+            blurredAccountID = false
+            blurredAccessKey = false
+            if testState != .idle {
+                testState = .idle
+            }
+        }
+    }
     var accountID: String = ""
     var region: String = ""
     var endpoint: String = ""
@@ -203,8 +194,7 @@ final class CloudShareWizardModel {
     var secretKey: String = ""
     var urlPrefix: String = ""
 
-    // Field-blur tracking for inline validation (only show errors after the user
-    // has interacted with — and left — a field).
+    // Field-blur tracking for inline validation
     var blurredAccountID: Bool = false
     var blurredBucket: Bool = false
     var blurredAccessKey: Bool = false
@@ -216,12 +206,9 @@ final class CloudShareWizardModel {
     var testState: TestState = .idle
 
     enum WizardStep: Int, CaseIterable {
-        case welcome = 0
-        case provider
-        case getKeys
-        case credentials
-        case urlPrefix
-        case done
+        case provider = 0
+        case credentials = 1
+        case done = 2
     }
 
     enum TestState: Equatable {
@@ -231,19 +218,42 @@ final class CloudShareWizardModel {
         case failure(ShareError)
     }
 
-    // MARK: Navigation
+    init() {}
+
+    init(prefilling viewModel: PreferencesViewModel) {
+        prefill(from: viewModel)
+    }
+
+    /// Prefill existing non-secret values when re-opening `Configure…`.
+    func prefill(from viewModel: PreferencesViewModel) {
+        if let raw = viewModel.cloudShareProvider, let existing = ShareProvider(rawValue: raw) {
+            self.provider = existing
+        }
+        self.accountID = viewModel.cloudShareAccountID ?? ""
+        self.region = viewModel.cloudShareRegion ?? ""
+        self.endpoint = viewModel.cloudShareEndpoint ?? ""
+        self.bucket = viewModel.cloudShareBucket ?? ""
+        self.urlPrefix = viewModel.cloudShareURLPrefix ?? ""
+        self.pathPrefix = viewModel.cloudSharePathPrefix ?? ""
+    }
+
+    // MARK: Navigation & validation
 
     var canAdvance: Bool {
         switch step {
-        case .welcome:     return true
-        case .provider:    return true
-        case .getKeys:     return true
-        case .credentials: return credentialsValid
-        case .urlPrefix:
-            if case .success = testState { return true }
-            return false
-        case .done:        return true
+        case .provider:
+            return true
+        case .credentials:
+            return canSave
+        case .done:
+            return true
         }
+    }
+
+    var canSave: Bool {
+        guard credentialsValid, !urlPrefix.isEmpty, prefixError == nil else { return false }
+        if case .success = testState { return true }
+        return false
     }
 
     var credentialsValid: Bool {
@@ -251,8 +261,8 @@ final class CloudShareWizardModel {
             && accountIDError == nil
             && bucketError == nil
             && accessKeyError == nil
-            && !bucket.isEmpty
-            && !accessKey.isEmpty
+            && !bucket.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !accessKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !secretKey.isEmpty
     }
 
@@ -273,9 +283,7 @@ final class CloudShareWizardModel {
         switch provider {
         case .r2:
             return String(localized: "Account ID")
-        case .s3:
-            return String(localized: "Region")
-        case .tencentCOS:
+        case .s3, .tencentCOS:
             return String(localized: "Region")
         case .aliyunOSS:
             return String(localized: "Endpoint / Region")
@@ -306,6 +314,19 @@ final class CloudShareWizardModel {
         }
     }
 
+    var accessKeyPlaceholder: String {
+        switch provider {
+        case .r2:
+            return String(localized: "32+ characters")
+        case .s3:
+            return "AKIA..."
+        case .tencentCOS:
+            return "AKID..."
+        case .aliyunOSS:
+            return "LTAI..."
+        }
+    }
+
     var secretKeyLabel: String {
         switch provider {
         case .aliyunOSS:
@@ -328,21 +349,49 @@ final class CloudShareWizardModel {
         provider == .s3
     }
 
+    var providerDashboardURL: URL {
+        switch provider {
+        case .r2:
+            return URL(string: "https://dash.cloudflare.com/?to=/:account/r2/overview")!
+        case .s3:
+            return URL(string: "https://s3.console.aws.amazon.com/s3/home")!
+        case .tencentCOS:
+            return URL(string: "https://console.cloud.tencent.com/cos")!
+        case .aliyunOSS:
+            return URL(string: "https://oss.console.aliyun.com/")!
+        }
+    }
+
     var configFields: [String: String] {
         var fields: [String: String] = [:]
-        if !accountID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            fields["accountID"] = accountID
+        if provider == .r2 {
+            let trimmed = accountID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                fields["accountID"] = trimmed
+            }
+        } else {
+            let trimmed = region.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                fields["region"] = trimmed
+            }
         }
-        if !region.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            fields["region"] = region
+        if shouldShowEndpoint {
+            let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                fields["endpoint"] = trimmed
+            }
         }
-        if !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            fields["endpoint"] = endpoint
-        }
-        if !pathPrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            fields["pathPrefix"] = pathPrefix
+        let trimmedPath = pathPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedPath.isEmpty {
+            fields["pathPrefix"] = trimmedPath
         }
         return fields
+    }
+
+    var previewLink: String {
+        let prefix = urlPrefix.isEmpty ? "https://<your-prefix>" : ShareConfig.normalizePrefix(urlPrefix)
+        let key = ShareConfig.normalizePathPrefix(pathPrefix) + "2026-04-25-screenshot.png"
+        return "\(prefix)/\(key)"
     }
 
     func goNext() {
@@ -352,8 +401,7 @@ final class CloudShareWizardModel {
 
     func goBack() {
         guard let prev = WizardStep(rawValue: step.rawValue - 1) else { return }
-        // Clear test state when leaving the URL-prefix step backwards
-        if step == .urlPrefix { testState = .idle }
+        if step == .credentials { testState = .idle }
         step = prev
     }
 
@@ -361,11 +409,11 @@ final class CloudShareWizardModel {
         step = s
     }
 
-    // MARK: Inline validation
+    // MARK: Inline validation (provider-scoped)
 
-    /// Returns nil if the value passes the heuristic, or a localized error message.
+    /// Scoped strictly to Cloudflare R2 so non-R2 providers never suffer false errors.
     var accountIDError: String? {
-        guard blurredAccountID, !accountID.isEmpty else { return nil }
+        guard provider == .r2, blurredAccountID, !accountID.isEmpty else { return nil }
         let trimmed = accountID.trimmingCharacters(in: .whitespaces)
         let hex = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
         let isAllHex = trimmed.unicodeScalars.allSatisfy { hex.contains($0) }
@@ -385,8 +433,9 @@ final class CloudShareWizardModel {
         return nil
     }
 
+    /// R2-specific API-token heuristic is scoped strictly to Cloudflare R2.
     var accessKeyError: String? {
-        guard blurredAccessKey, !accessKey.isEmpty else { return nil }
+        guard provider == .r2, blurredAccessKey, !accessKey.isEmpty else { return nil }
         let trimmed = accessKey.trimmingCharacters(in: .whitespaces)
         if trimmed.count < 16 {
             return String(localized: "Cloudflare R2 Access Key IDs are typically 32+ chars. This looks like an API token instead — verify you created an R2 token, not a regular API token.")
@@ -408,7 +457,7 @@ final class CloudShareWizardModel {
     }
 
     var canTest: Bool {
-        guard !urlPrefix.isEmpty, prefixError == nil else { return false }
+        guard credentialsValid, !urlPrefix.isEmpty, prefixError == nil else { return false }
         if case .validating = testState { return false }
         return true
     }
@@ -418,9 +467,6 @@ final class CloudShareWizardModel {
     func runConnectionTest() async {
         testState = .validating(phase: String(localized: "Uploading test file…"))
 
-        // Phase narrator — runs concurrently to give the user confidence the test
-        // isn't stuck. We cancel it explicitly once the real call returns so a
-        // fast network round-trip isn't padded out to 1.4s by sleep tasks.
         let narrator = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 700_000_000)
             guard !Task.isCancelled else { return }
@@ -437,20 +483,13 @@ final class CloudShareWizardModel {
         let result = await CloudShareTester.runTest(
             provider: provider,
             urlPrefix: urlPrefix,
-            bucket: bucket,
+            bucket: bucket.trimmingCharacters(in: .whitespacesAndNewlines),
             fields: configFields,
-            accessKey: accessKey,
+            accessKey: accessKey.trimmingCharacters(in: .whitespacesAndNewlines),
             secretKey: secretKey
         )
 
-        // Cancel the narrator BEFORE writing the final state. Any in-flight phase
-        // update will see the still-`.validating` state when it checks, but its
-        // own `Task.isCancelled` guard will keep it from writing.
         narrator.cancel()
-
-        // If the outer test Task was cancelled (e.g. user edited the URL prefix
-        // mid-flight), don't write a stale `.success`/`.failure` — `onChange`
-        // already reset `testState` to `.idle`.
         guard !Task.isCancelled else { return }
 
         switch result {
@@ -460,70 +499,17 @@ final class CloudShareWizardModel {
     }
 }
 
-// MARK: - Step 1: Welcome
-
-private struct WelcomeStep: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            HStack(alignment: .center, spacing: 14) {
-                IconBadge(systemName: "icloud.and.arrow.up.fill",
-                          gradient: [Color(red: 0.45, green: 0.30, blue: 0.95), Color(red: 0.30, green: 0.20, blue: 0.85)])
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(String(localized: "Set up Cloud Share"))
-                        .font(.system(size: 24, weight: .bold))
-                    Text(String(localized: "Step 1 — Introduction"))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.45))
-                        .textCase(.uppercase)
-                        .tracking(0.8)
-                }
-                Spacer()
-            }
-
-            Text(.init(String(localized: "Capso uploads to **your own cloud storage** — never our servers. You bring the bucket, you own the files, you keep the bill. We just hand you the share link.")))
-                .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.78))
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-
-            VStack(alignment: .leading, spacing: 14) {
-                CheckBullet(
-                    title: String(localized: "Yours forever."),
-                    detail: String(localized: "Files live in your account. Cancel Capso, keep your screenshots.")
-                )
-                CheckBullet(
-                    title: String(localized: "Free tier friendly."),
-                    detail: String(localized: "Cloudflare R2 includes 10 GB and zero egress fees.")
-                )
-                CheckBullet(
-                    title: String(localized: "Five minutes to set up."),
-                    detail: String(localized: "Paste four keys, test, done.")
-                )
-            }
-            .padding(.top, 4)
-
-            Spacer(minLength: 8)
-
-            InfoCard(
-                tint: Color(red: 0.30, green: 0.55, blue: 0.95),
-                icon: "info.circle.fill",
-                text: String(localized: "Already have credentials? You'll be done in under a minute.")
-            )
-        }
-    }
-}
-
-// MARK: - Step 2: Provider
+// MARK: - Step 1: Provider
 
 private struct ProviderStep: View {
     @Bindable var model: CloudShareWizardModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 20) {
             StepHeader(
-                stepLabel: String(localized: "Step 2 — Provider"),
+                stepLabel: String(localized: "Step 1 — Provider"),
                 title: String(localized: "Choose a storage provider"),
-                subtitle: String(localized: "Choose where Capso uploads screenshots. Files stay in your own storage account and Capso copies the public share link.")
+                subtitle: String(localized: "Capso uploads directly to your own bucket and copies the public share link. Files stay in your account — never on our servers.")
             )
 
             VStack(spacing: 10) {
@@ -533,7 +519,7 @@ private struct ProviderStep: View {
                     name: String(localized: "Cloudflare R2"),
                     sub: String(localized: "10 GB free · $0 egress · S3-compatible"),
                     pillText: String(localized: "RECOMMENDED"),
-                    pillColor: Color(red: 0.20, green: 0.78, blue: 0.40),
+                    pillColor: .green,
                     selected: model.provider == .r2
                 ) {
                     model.provider = .r2
@@ -544,368 +530,242 @@ private struct ProviderStep: View {
                     name: String(localized: "Amazon S3"),
                     sub: String(localized: "AWS buckets and S3-compatible endpoints"),
                     pillText: nil,
-                    pillColor: Color.white.opacity(0.20),
+                    pillColor: .secondary,
                     selected: model.provider == .s3
                 ) {
                     model.provider = .s3
                 }
                 ProviderCard(
                     badge: "COS",
-                    badgeColor: Color(red: 0.25, green: 0.55, blue: 0.95),
+                    badgeColor: Color(red: 0.20, green: 0.50, blue: 0.92),
                     name: String(localized: "Tencent COS"),
                     sub: String(localized: "Tencent Cloud object storage"),
                     pillText: nil,
-                    pillColor: Color.white.opacity(0.20),
+                    pillColor: .secondary,
                     selected: model.provider == .tencentCOS
                 ) {
                     model.provider = .tencentCOS
                 }
                 ProviderCard(
                     badge: "OSS",
-                    badgeColor: Color(red: 0.95, green: 0.36, blue: 0.18),
+                    badgeColor: Color(red: 0.92, green: 0.34, blue: 0.16),
                     name: String(localized: "Aliyun OSS"),
                     sub: String(localized: "Alibaba Cloud object storage"),
                     pillText: nil,
-                    pillColor: Color.white.opacity(0.20),
+                    pillColor: .secondary,
                     selected: model.provider == .aliyunOSS
                 ) {
                     model.provider = .aliyunOSS
                 }
             }
 
-            Spacer(minLength: 8)
+            HStack(spacing: 8) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.green)
+                Text(String(localized: "Credentials are stored encrypted in macOS Keychain and never leave this Mac."))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.top, 4)
         }
     }
 }
 
-// MARK: - Step 3: Get keys
+// MARK: - Step 2: Credentials & Test
 
-private struct GetKeysStep: View {
+private struct CredentialsAndTestStep: View {
     @Bindable var model: CloudShareWizardModel
 
-    private var steps: [(title: String, detail: AttributedString)] {
+    @FocusState private var focused: Field?
+    @State private var showKeyGuide = false
+    @State private var currentTestTask: Task<Void, Never>?
+
+    enum Field: Hashable {
+        case accountID, region, endpoint, pathPrefix, bucket, accessKey, secretKey, urlPrefix
+    }
+
+    private var formFingerprint: [String] {
         [
-            (String(localized: "Create or choose a bucket"),
-             Self.attributed(String(format: String(localized: "Use a bucket in **%@** that Capso can write objects into."), model.providerDisplayName))),
-            (String(localized: "Make uploaded files publicly readable"),
-             Self.attributed(String(localized: "Use a public bucket URL or connect a custom domain/CDN. Capso needs a public HTTPS prefix so it can copy a share link."))),
-            (String(localized: "Create access credentials"),
-             Self.attributed(String(localized: "Create a key with object read/write permission scoped to this bucket when your provider supports scoped keys."))),
-            (String(localized: "Copy the required values"),
-             Self.attributed(String(localized: "Keep the bucket, region/endpoint, access key, and secret ready. The secret will be stored in macOS Keychain.")))
+            model.provider.rawValue,
+            model.accountID,
+            model.region,
+            model.endpoint,
+            model.bucket,
+            model.accessKey,
+            model.secretKey,
+            model.pathPrefix,
+            model.urlPrefix,
         ]
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 16) {
             StepHeader(
-                stepLabel: String(localized: "Step 3 — Provider"),
-                title: String(format: String(localized: "Prepare %@ credentials"), model.providerDisplayName),
-                subtitle: String(localized: "Open your provider dashboard and keep this window nearby. You'll paste the values on the next screen.")
+                stepLabel: String(localized: "Step 2 — Credentials & Test"),
+                title: String(format: String(localized: "Connect %@"), model.providerDisplayName),
+                subtitle: String(localized: "Enter your bucket credentials and public HTTPS prefix, then run a quick connection test before saving.")
             )
 
-            VStack(spacing: 0) {
-                ForEach(Array(steps.enumerated()), id: \.offset) { idx, item in
-                    if idx > 0 {
-                        Divider().background(Color.white.opacity(0.08))
+            // Collapsible preparation helper + dashboard shortcut
+            DisclosureGroup(isExpanded: $showKeyGuide) {
+                VStack(alignment: .leading, spacing: 8) {
+                    guideBullet(1, String(format: String(localized: "Create or choose a bucket in %@ with public read access or a connected custom domain/CDN."), model.providerDisplayName))
+                    guideBullet(2, String(localized: "Create an access key pair with object read/write permission scoped to this bucket."))
+                    guideBullet(3, String(localized: "Paste the bucket, credentials, and public HTTPS URL prefix below."))
+
+                    HStack {
+                        Spacer()
+                        Button {
+                            NSWorkspace.shared.open(model.providerDashboardURL)
+                        } label: {
+                            Label(String(localized: "Open Provider Dashboard"), systemImage: "safari")
+                        }
+                        .controlSize(.small)
                     }
-                    NumberedStepRow(number: idx + 1, title: item.title, detail: item.detail)
+                    .padding(.top, 2)
+                }
+                .padding(.top, 8)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "key.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.accentColor)
+                    Text(String(localized: "Need keys? Open Dashboard"))
+                        .font(.system(size: 12, weight: .medium))
                 }
             }
-            .background(Color.white.opacity(0.04))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
             )
 
-            HStack {
-                Spacer()
-                Button {
-                    NSWorkspace.shared.open(providerURL)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "safari")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(String(localized: "Open Provider Dashboard"))
-                            .font(.system(size: 13, weight: .semibold))
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 10, weight: .bold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(
-                        LinearGradient(
-                            colors: [Color(red: 0.30, green: 0.55, blue: 0.98), Color(red: 0.20, green: 0.45, blue: 0.92)],
-                            startPoint: .top, endPoint: .bottom
-                        )
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7)
-                            .stroke(Color.white.opacity(0.18), lineWidth: 0.5)
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    private var providerURL: URL {
-        switch model.provider {
-        case .r2:
-            return URL(string: "https://dash.cloudflare.com/?to=/:account/r2/overview")!
-        case .s3:
-            return URL(string: "https://s3.console.aws.amazon.com/s3/home")!
-        case .tencentCOS:
-            return URL(string: "https://console.cloud.tencent.com/cos")!
-        case .aliyunOSS:
-            return URL(string: "https://oss.console.aliyun.com/")!
-        }
-    }
-
-    /// Render `text` with backtick-delimited spans as monospace pills.
-    /// Markdown-style **bold** is also recognized.
-    private static func attributed(_ raw: String) -> AttributedString {
-        // Use SwiftUI's Markdown to handle **bold** and `code`.
-        if let parsed = try? AttributedString(
-            markdown: raw,
-            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            var result = parsed
-            // Visually upgrade the inline code spans
-            for run in result.runs where run.inlinePresentationIntent?.contains(.code) == true {
-                let range = run.range
-                result[range].font = .system(size: 12.5, weight: .medium, design: .monospaced)
-                result[range].foregroundColor = Color(red: 0.85, green: 0.92, blue: 1.0)
-                result[range].backgroundColor = Color.white.opacity(0.10)
-            }
-            return result
-        }
-        return AttributedString(raw)
-    }
-}
-
-// MARK: - Step 4: Credentials
-
-private struct CredentialsStep: View {
-    @Bindable var model: CloudShareWizardModel
-
-    @FocusState private var focused: Field?
-
-    enum Field: Hashable {
-        case accountID, region, endpoint, pathPrefix, bucket, accessKey, secretKey
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            StepHeader(
-                stepLabel: String(localized: "Step 4 — Credentials"),
-                title: String(localized: "Paste your credentials"),
-                subtitle: String(localized: "These are stored in macOS Keychain on this Mac and never sent anywhere except your bucket.")
-            )
-
-            VStack(alignment: .leading, spacing: 14) {
-                if model.provider == .r2 {
-                    FieldGroup(
-                        label: model.regionLabel,
-                        icon: nil,
-                        error: model.accountIDError
-                    ) {
-                        MonoTextField(
-                            text: $model.accountID,
-                            placeholder: model.regionPlaceholder
-                        )
-                        .focused($focused, equals: .accountID)
-                        .onChange(of: focused) { _, newValue in
-                            if newValue != .accountID && !model.accountID.isEmpty {
-                                model.blurredAccountID = true
-                            }
+            // Provider-scoped credentials
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
+                    if model.provider == .r2 {
+                        FieldGroup(label: model.regionLabel, error: model.accountIDError) {
+                            MonoTextField(text: $model.accountID, placeholder: model.regionPlaceholder)
+                                .focused($focused, equals: .accountID)
+                                .onChange(of: focused) { _, newValue in
+                                    if newValue != .accountID && !model.accountID.isEmpty {
+                                        model.blurredAccountID = true
+                                    }
+                                }
+                        }
+                    } else {
+                        FieldGroup(label: model.regionLabel, error: nil) {
+                            MonoTextField(text: $model.region, placeholder: model.regionPlaceholder)
+                                .focused($focused, equals: .region)
                         }
                     }
-                } else {
-                    FieldGroup(
-                        label: model.regionLabel,
-                        icon: nil,
-                        error: nil
-                    ) {
-                        MonoTextField(
-                            text: $model.region,
-                            placeholder: model.regionPlaceholder
-                        )
-                        .focused($focused, equals: .region)
+
+                    FieldGroup(label: String(localized: "Bucket name"), error: model.bucketError) {
+                        MonoTextField(text: $model.bucket, placeholder: String(localized: "lowercase, hyphens OK"))
+                            .focused($focused, equals: .bucket)
+                            .onChange(of: focused) { _, newValue in
+                                if newValue != .bucket && !model.bucket.isEmpty {
+                                    model.blurredBucket = true
+                                }
+                            }
                     }
                 }
 
                 if model.shouldShowEndpoint {
-                    FieldGroup(
-                        label: String(localized: "Endpoint"),
-                        icon: nil,
-                        error: nil
-                    ) {
-                        MonoTextField(
-                            text: $model.endpoint,
-                            placeholder: model.endpointPlaceholder
-                        )
-                        .focused($focused, equals: .endpoint)
-                    }
-                }
-
-                FieldGroup(
-                    label: String(localized: "Bucket name"),
-                    icon: nil,
-                    error: model.bucketError
-                ) {
-                    MonoTextField(
-                        text: $model.bucket,
-                        placeholder: String(localized: "lowercase, hyphens OK")
-                    )
-                    .focused($focused, equals: .bucket)
-                    .onChange(of: focused) { _, newValue in
-                        if newValue != .bucket && !model.bucket.isEmpty {
-                            model.blurredBucket = true
-                        }
+                    FieldGroup(label: String(localized: "Endpoint"), error: nil) {
+                        MonoTextField(text: $model.endpoint, placeholder: model.endpointPlaceholder)
+                            .focused($focused, equals: .endpoint)
                     }
                 }
 
                 HStack(alignment: .top, spacing: 12) {
-                    FieldGroup(
-                        label: model.accessKeyLabel,
-                        icon: nil,
-                        error: model.accessKeyError
-                    ) {
-                        MonoTextField(
-                            text: $model.accessKey,
-                            placeholder: String(localized: "32+ characters")
-                        )
-                        .focused($focused, equals: .accessKey)
-                        .onChange(of: focused) { _, newValue in
-                            if newValue != .accessKey && !model.accessKey.isEmpty {
-                                model.blurredAccessKey = true
+                    FieldGroup(label: model.accessKeyLabel, error: model.accessKeyError) {
+                        MonoTextField(text: $model.accessKey, placeholder: model.accessKeyPlaceholder)
+                            .focused($focused, equals: .accessKey)
+                            .onChange(of: focused) { _, newValue in
+                                if newValue != .accessKey && !model.accessKey.isEmpty {
+                                    model.blurredAccessKey = true
+                                }
                             }
-                        }
                     }
-                    FieldGroup(
-                        label: model.secretKeyLabel,
-                        icon: "lock.fill",
-                        error: nil
-                    ) {
+                    FieldGroup(label: model.secretKeyLabel, icon: "lock.fill", error: nil) {
                         SecretField(
                             text: $model.secretKey,
                             isRevealed: $model.showSecret,
-                            placeholder: String(localized: "Won't be shown again")
+                            placeholder: String(localized: "Stored in Keychain")
                         )
                         .focused($focused, equals: .secretKey)
                     }
                 }
 
-                FieldGroup(
-                    label: String(localized: "Path prefix"),
-                    icon: nil,
-                    error: nil
-                ) {
-                    MonoTextField(
-                        text: $model.pathPrefix,
-                        placeholder: String(localized: "Optional, e.g. screenshots")
-                    )
-                    .focused($focused, equals: .pathPrefix)
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            // Trust footer
-            HStack(spacing: 8) {
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color(red: 0.40, green: 0.85, blue: 0.55))
-                Text(String(localized: "Stored in Keychain · Encrypted at rest · Never leaves this device"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.55))
-            }
-        }
-    }
-}
-
-// MARK: - Step 5: URL prefix + test
-
-private struct URLPrefixStep: View {
-    @Bindable var model: CloudShareWizardModel
-
-    // Tracks the in-flight test so a prefix edit can cancel it. Without this,
-    // a slow test can write a stale `.success(...)` for the previous prefix.
-    @State private var currentTestTask: Task<Void, Never>?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            StepHeader(
-                stepLabel: String(localized: "Step 5 — Public URL"),
-                title: String(localized: "Public URL & test"),
-                subtitle: String(localized: "Capso uses this HTTPS prefix to build the share link after upload. Use your public bucket URL, custom domain, or CDN URL.")
-            )
-
-            FieldGroup(
-                label: String(localized: "Public URL prefix"),
-                icon: "link",
-                error: model.prefixError
-            ) {
-                MonoTextField(
-                    text: $model.urlPrefix,
-                    placeholder: "https://cdn.example.com"
-                )
-                .onChange(of: model.urlPrefix) { _, _ in
-                    // Any prefix change invalidates the previous test result —
-                    // including in-flight ones. Cancel the running task so the
-                    // narrator and `runConnectionTest`'s `Task.isCancelled` guard
-                    // both bail without writing a stale state.
-                    if model.testState != .idle {
-                        model.testState = .idle
+                HStack(alignment: .top, spacing: 12) {
+                    FieldGroup(label: String(localized: "Public URL prefix"), icon: "link", error: model.prefixError) {
+                        MonoTextField(text: $model.urlPrefix, placeholder: "https://cdn.example.com")
+                            .focused($focused, equals: .urlPrefix)
                     }
-                    currentTestTask?.cancel()
-                    currentTestTask = nil
+                    FieldGroup(label: String(localized: "Path prefix"), error: nil) {
+                        MonoTextField(text: $model.pathPrefix, placeholder: String(localized: "Optional, e.g. captures"))
+                            .focused($focused, equals: .pathPrefix)
+                    }
+                    .frame(width: 190)
                 }
             }
 
-            // Live preview
-            VStack(alignment: .leading, spacing: 6) {
-                Text(String(localized: "Final share link will look like"))
+            // Live sample share link
+            VStack(alignment: .leading, spacing: 4) {
+                Text(String(localized: "Sample share link"))
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(.secondary)
                     .textCase(.uppercase)
-                    .tracking(0.6)
-                Text(previewLink)
-                    .font(.system(size: 12, weight: .regular, design: .monospaced))
-                    .foregroundStyle(.white.opacity(model.urlPrefix.isEmpty ? 0.35 : 0.85))
-                    .lineLimit(2)
+                    .tracking(0.5)
+                Text(model.previewLink)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(model.urlPrefix.isEmpty ? .tertiary : .primary)
+                    .lineLimit(1)
                     .truncationMode(.middle)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.white.opacity(0.04))
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
             }
 
-            // Test result panel
+            // Inline connection test panel
             testResultPanel
                 .frame(maxWidth: .infinity)
-
-            Spacer(minLength: 4)
+        }
+        .onChange(of: formFingerprint) { _, _ in
+            if model.testState != .idle {
+                model.testState = .idle
+            }
+            currentTestTask?.cancel()
+            currentTestTask = nil
+        }
+        .onDisappear {
+            currentTestTask?.cancel()
+            currentTestTask = nil
         }
     }
 
-    private var previewLink: String {
-        let prefix = model.urlPrefix.isEmpty ? "https://<your-prefix>" : ShareConfig.normalizePrefix(model.urlPrefix)
-        let key = ShareConfig.normalizePathPrefix(model.pathPrefix) + "2026-04-25-screenshot.png"
-        return "\(prefix)/\(key)"
+    private func guideBullet(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text("\(number).")
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 14, alignment: .trailing)
+            Text(text)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
-    /// Cancel any in-flight test before launching a new one, and store the new
-    /// task handle so a subsequent prefix edit can cancel it.
     private func runTest() {
         currentTestTask?.cancel()
         currentTestTask = Task { await model.runConnectionTest() }
@@ -916,195 +776,185 @@ private struct URLPrefixStep: View {
         switch model.testState {
         case .idle:
             HStack {
-                Spacer()
-                TestButton(
-                    label: String(localized: "Test Connection"),
-                    icon: "bolt.fill",
-                    enabled: model.canTest,
-                    style: .primary
-                ) {
-                    runTest()
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.green)
+                    Text(String(localized: "Test uploads and deletes a tiny verification object."))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
+                Spacer()
+                Button {
+                    runTest()
+                } label: {
+                    Label(String(localized: "Test Connection"), systemImage: "bolt.fill")
+                }
+                .controlSize(.regular)
+                .disabled(!model.canTest)
             }
 
         case .validating(let phase):
             HStack(spacing: 10) {
                 ProgressView()
                     .controlSize(.small)
-                    .tint(.white)
                 Text(phase)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(.primary)
                     .id(phase)
                     .transition(.opacity)
                 Spacer()
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background(Color.white.opacity(0.05))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
             )
             .animation(.easeInOut(duration: 0.2), value: phase)
 
         case .success(let dt):
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 20))
-                        .foregroundStyle(Color(red: 0.30, green: 0.85, blue: 0.50))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(String(localized: "Connection works."))
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.95))
-                        Text(String(format: String(localized: "Round-trip in %.1fs · Test file written and removed cleanly."), dt))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.6))
-                    }
-                    Spacer()
-                    TestButton(
-                        label: String(localized: "Re-test"),
-                        icon: "arrow.clockwise",
-                        enabled: true,
-                        style: .secondary
-                    ) {
-                        runTest()
-                    }
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(localized: "Connection works."))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(String(format: String(localized: "Round-trip in %.1fs · Test file written and removed cleanly."), dt))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
+                Spacer()
+                Button {
+                    runTest()
+                } label: {
+                    Label(String(localized: "Re-test"), systemImage: "arrow.clockwise")
+                }
+                .controlSize(.small)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background(Color(red: 0.12, green: 0.30, blue: 0.18).opacity(0.45))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color(red: 0.30, green: 0.85, blue: 0.50).opacity(0.40), lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.green.opacity(0.32), lineWidth: 0.5)
             )
 
         case .failure(let err):
             let feedback = err.localizedWizardFeedback
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 18))
-                        .foregroundStyle(Color(nsColor: .recoveryWarning))
-                    VStack(alignment: .leading, spacing: 4) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(feedback.headline)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.95))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary)
                         Text(feedback.detail)
                             .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.65))
+                            .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
                 }
                 HStack {
                     Spacer()
-                    TestButton(
-                        label: String(localized: "Re-test"),
-                        icon: "arrow.clockwise",
-                        enabled: true,
-                        style: .primary
-                    ) {
+                    Button {
                         runTest()
+                    } label: {
+                        Label(String(localized: "Re-test"), systemImage: "arrow.clockwise")
                     }
+                    .controlSize(.small)
+                    .disabled(!model.canTest)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background(Color(red: 0.30, green: 0.15, blue: 0.10).opacity(0.50))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color(nsColor: .recoveryWarning).opacity(0.40), lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.5)
             )
         }
     }
 }
 
-// MARK: - Step 6: Done
+// MARK: - Step 3: Done
 
 private struct DoneStep: View {
+    let model: CloudShareWizardModel
     let onComplete: () -> Void
 
     var body: some View {
-        VStack(spacing: 20) {
-            Spacer()
-            ZStack {
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                Color(red: 0.30, green: 0.85, blue: 0.50).opacity(0.30),
-                                Color.clear
-                            ],
-                            center: .center,
-                            startRadius: 4,
-                            endRadius: 80
-                        )
-                    )
-                    .frame(width: 160, height: 160)
-                Image(systemName: "checkmark.seal.fill")
-                    .font(.system(size: 80, weight: .regular))
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.45, green: 0.95, blue: 0.60),
-                                Color(red: 0.20, green: 0.78, blue: 0.42)
-                            ],
-                            startPoint: .top, endPoint: .bottom
-                        )
-                    )
-            }
+        VStack(spacing: 18) {
+            Spacer(minLength: 16)
+
+            Image(systemName: "checkmark.seal.fill")
+                .font(.system(size: 64, weight: .regular))
+                .foregroundStyle(.green)
 
             Text(String(localized: "Cloud Share is ready"))
-                .font(.system(size: 22, weight: .bold))
+                .font(.system(size: 21, weight: .bold))
+                .foregroundStyle(.primary)
 
-            Text(String(localized: "Next time you capture a screenshot, click the cloud icon in Quick Access — your share link will be on your clipboard, ready to paste in Slack or Discord."))
+            Text(String(localized: "Click the cloud icon in Quick Access or recording preview to upload and copy a share link immediately."))
                 .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.70))
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .lineSpacing(3)
-                .padding(.horizontal, 24)
+                .padding(.horizontal, 28)
                 .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 6) {
+                summaryRow(String(localized: "Provider"), model.providerDisplayName)
+                Divider()
+                summaryRow(String(localized: "Bucket"), model.bucket)
+                Divider()
+                summaryRow(String(localized: "Public URL Prefix"), ShareConfig.normalizePrefix(model.urlPrefix))
+            }
+            .padding(12)
+            .frame(maxWidth: 420)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
+            )
 
             Button {
                 onComplete()
-                // Slight delay so the sheet closes first, then capture is invoked.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
                     AppDelegate.shared?.captureCoordinator?.captureArea()
                 }
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "camera.viewfinder")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text(String(localized: "Take a test capture"))
-                        .font(.system(size: 12, weight: .medium))
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 10, weight: .bold))
-                }
-                .foregroundStyle(.white.opacity(0.75))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(Color.white.opacity(0.06))
-                .clipShape(RoundedRectangle(cornerRadius: 7))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7)
-                        .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
-                )
+                Label(String(localized: "Take a Test Capture"), systemImage: "camera.viewfinder")
             }
-            .buttonStyle(.plain)
+            .controlSize(.regular)
 
-            Spacer()
+            Spacer(minLength: 16)
         }
         .frame(maxWidth: .infinity)
     }
+
+    private func summaryRow(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+    }
 }
 
-// MARK: - Shared helpers / components
+// MARK: - Shared native adaptive components
 
 private struct StepHeader: View {
     let stepLabel: String
@@ -1112,99 +962,21 @@ private struct StepHeader: View {
     let subtitle: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(stepLabel)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(.secondary)
                 .textCase(.uppercase)
                 .tracking(0.8)
             Text(title)
-                .font(.system(size: 22, weight: .bold))
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(.primary)
             Text(subtitle)
-                .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.70))
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
         }
-    }
-}
-
-private struct IconBadge: View {
-    let systemName: String
-    let gradient: [Color]
-
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: gradient,
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .frame(width: 64, height: 64)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(Color.white.opacity(0.15), lineWidth: 0.5)
-                )
-                .shadow(color: gradient.first?.opacity(0.35) ?? .clear, radius: 12, y: 5)
-            Image(systemName: systemName)
-                .font(.system(size: 28, weight: .semibold))
-                .foregroundStyle(.white)
-        }
-    }
-}
-
-private struct CheckBullet: View {
-    let title: String
-    let detail: String
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 11) {
-            ZStack {
-                Circle()
-                    .fill(Color(red: 0.20, green: 0.78, blue: 0.42).opacity(0.20))
-                    .frame(width: 22, height: 22)
-                Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(Color(red: 0.40, green: 0.95, blue: 0.55))
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.92))
-                Text(detail)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.65))
-            }
-        }
-    }
-}
-
-private struct InfoCard: View {
-    let tint: Color
-    let icon: String
-    let text: String
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 13))
-                .foregroundStyle(tint.opacity(0.95))
-            Text(text)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white.opacity(0.80))
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(tint.opacity(0.10))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(tint.opacity(0.30), lineWidth: 0.5)
-        )
     }
 }
 
@@ -1223,53 +995,50 @@ private struct ProviderCard: View {
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: 14) {
-                // Square badge
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(badgeColor)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 42, height: 42)
                     Text(badge)
-                        .font(.system(size: 14, weight: .heavy, design: .rounded))
+                        .font(.system(size: 13.5, weight: .heavy, design: .rounded))
                         .foregroundStyle(.white)
                 }
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Color.white.opacity(0.15), lineWidth: 0.5)
-                )
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
                         Text(name)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.95))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.primary)
                         if let pillText {
                             StatusPill(text: pillText, color: pillColor)
                         }
                     }
                     Text(sub)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
 
                 if selected {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 16))
-                        .foregroundStyle(Color(red: 0.30, green: 0.55, blue: 0.98))
+                        .foregroundStyle(Color.accentColor)
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.vertical, 11)
             .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(selected ? Color.white.opacity(0.06) : (hovered ? Color.white.opacity(0.05) : Color.white.opacity(0.03)))
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(
+                        selected
+                            ? Color.accentColor.opacity(0.10)
+                            : (hovered ? Color.primary.opacity(0.05) : Color(nsColor: .controlBackgroundColor))
+                    )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(
-                        selected
-                            ? Color(red: 0.30, green: 0.55, blue: 0.98).opacity(0.85)
-                            : Color.white.opacity(0.10),
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        selected ? Color.accentColor : Color(nsColor: .separatorColor),
                         lineWidth: selected ? 1.5 : 0.5
                     )
             )
@@ -1286,91 +1055,44 @@ private struct StatusPill: View {
     var body: some View {
         Text(text)
             .font(.system(size: 9, weight: .heavy, design: .rounded))
-            .foregroundStyle(.white.opacity(0.95))
+            .foregroundStyle(.white)
             .tracking(0.6)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(
-                Capsule().fill(color.opacity(0.85))
-            )
-    }
-}
-
-private struct NumberedStepRow: View {
-    let number: Int
-    let title: String
-    let detail: AttributedString
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            // Number badge
-            ZStack {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(0.14),
-                                Color.white.opacity(0.06)
-                            ],
-                            startPoint: .top, endPoint: .bottom
-                        )
-                    )
-                    .frame(width: 26, height: 26)
-                Text("\(number)")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.85))
-            }
-            .overlay(
-                Circle().stroke(Color.white.opacity(0.12), lineWidth: 0.5)
-            )
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.95))
-                Text(detail)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.70))
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+            .background(Capsule().fill(color))
     }
 }
 
 private struct FieldGroup<Content: View>: View {
     let label: String
-    let icon: String?
+    var icon: String? = nil
     let error: String?
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 5) {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
                 if let icon {
                     Image(systemName: icon)
                         .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(.secondary)
                 }
                 Text(label)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.62))
+                    .foregroundStyle(.secondary)
                     .textCase(.uppercase)
-                    .tracking(0.6)
+                    .tracking(0.5)
             }
             content
             if let error {
                 HStack(alignment: .top, spacing: 5) {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.system(size: 10))
-                        .foregroundStyle(Color(red: 0.95, green: 0.50, blue: 0.45))
+                        .foregroundStyle(.red)
                         .padding(.top, 1)
                     Text(error)
                         .font(.system(size: 11))
-                        .foregroundStyle(Color(red: 0.95, green: 0.65, blue: 0.60))
+                        .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -1384,17 +1106,8 @@ private struct MonoTextField: View {
 
     var body: some View {
         TextField(placeholder, text: $text)
-        .textFieldStyle(.plain)
-        .font(.system(size: 13, weight: .regular, design: .monospaced))
-        .foregroundStyle(.white.opacity(0.95))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .background(Color.white.opacity(0.05))
-        .overlay(
-            RoundedRectangle(cornerRadius: 7)
-                .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 7))
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: 12.5, design: .monospaced))
     }
 }
 
@@ -1404,7 +1117,7 @@ private struct SecretField: View {
     let placeholder: String
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 4) {
             Group {
                 if isRevealed {
                     TextField(placeholder, text: $text)
@@ -1412,112 +1125,20 @@ private struct SecretField: View {
                     SecureField(placeholder, text: $text)
                 }
             }
-            .textFieldStyle(.plain)
-            .font(.system(size: 13, weight: .regular, design: .monospaced))
-            .foregroundStyle(.white.opacity(0.95))
-            .padding(.leading, 10)
-            .padding(.vertical, 9)
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: 12.5, design: .monospaced))
 
             Button {
                 isRevealed.toggle()
             } label: {
-                Image(systemName: isRevealed ? "eye.slash.fill" : "eye.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.55))
-                    .frame(width: 28, height: 28)
+                Image(systemName: isRevealed ? "eye.slash" : "eye")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
             .help(isRevealed ? String(localized: "Hide secret") : String(localized: "Reveal secret"))
         }
-        .background(Color.white.opacity(0.05))
-        .overlay(
-            RoundedRectangle(cornerRadius: 7)
-                .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 7))
-    }
-}
-
-private enum TestButtonStyle { case primary, secondary }
-
-private struct TestButton: View {
-    let label: String
-    let icon: String
-    let enabled: Bool
-    let style: TestButtonStyle
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
-                Text(label)
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14)
-            .frame(height: 32)
-            .fixedSize()
-            .background(background)
-            .clipShape(RoundedRectangle(cornerRadius: 7))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .stroke(Color.white.opacity(0.15), lineWidth: 0.5)
-            )
-        }
-        .buttonStyle(.plain)
-        .opacity(enabled ? 1.0 : 0.4)
-        .disabled(!enabled)
-    }
-
-    @ViewBuilder
-    private var background: some View {
-        switch style {
-        case .primary:
-            Color(red: 0, green: 122/255, blue: 1)
-        case .secondary:
-            Color.white.opacity(0.10)
-        }
-    }
-}
-
-private struct WizardPrimaryButton: View {
-    let title: String
-    var symbol: String?
-    let isEnabled: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
-                Text(title)
-            }
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(minWidth: 86)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.30, green: 0.55, blue: 0.98),
-                        Color(red: 0.20, green: 0.45, blue: 0.92)
-                    ],
-                    startPoint: .top, endPoint: .bottom
-                )
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 7))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .stroke(Color.white.opacity(0.18), lineWidth: 0.5)
-            )
-        }
-        .buttonStyle(.plain)
-        .opacity(isEnabled ? 1.0 : 0.4)
-        .disabled(!isEnabled)
-        .keyboardShortcut(.defaultAction)
     }
 }
 
@@ -1529,18 +1150,15 @@ private struct ProgressDots: View {
         HStack(spacing: 6) {
             ForEach(0..<total, id: \.self) { i in
                 Circle()
-                    .fill(i == current ? Color(red: 0.30, green: 0.55, blue: 0.98) : Color.white.opacity(0.18))
+                    .fill(i == current ? Color.accentColor : Color.primary.opacity(0.20))
                     .frame(width: i == current ? 8 : 6, height: i == current ? 8 : 6)
-                    .overlay(
-                        Circle().stroke(Color.white.opacity(0.10), lineWidth: 0.5)
-                    )
                     .animation(.easeInOut(duration: 0.2), value: current)
             }
         }
     }
 }
 
-// MARK: - Test runner (shared between wizard step 5 and the configured-state Test button)
+// MARK: - Test runner (shared between wizard step 2 and Delivery & Cloud settings)
 
 @MainActor
 enum CloudShareTester {
@@ -1556,8 +1174,6 @@ enum CloudShareTester {
         guard !networkPolicy.isOffline else {
             return .failure(.offline)
         }
-        // Validate the prefix on this side first so the user gets a sharper
-        // error message instead of an opaque network failure.
         do {
             try ShareConfig.validatePrefix(urlPrefix)
         } catch let err as ShareError {

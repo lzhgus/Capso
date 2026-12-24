@@ -77,15 +77,17 @@ struct PermissionSettingsView: View {
         SettingRow(label: title, sublabel: subtitle, showDivider: showDivider) {
             HStack(spacing: 10) {
                 statusBadge(isGranted)
-                Button(action: { request(kind) }) {
+                Button(action: {
+                    if isGranted {
+                        viewModel.openPermissionSettings(kind)
+                    } else {
+                        request(kind)
+                    }
+                }) {
                     Label(actionTitle(for: kind, isGranted: isGranted), systemImage: actionIcon(for: kind, isGranted: isGranted))
                 }
                 .controlSize(.small)
-                Button(action: { viewModel.openPermissionSettings(kind) }) {
-                    Image(systemName: "arrow.up.forward.app")
-                }
-                .buttonStyle(.borderless)
-                .help("Open System Settings")
+                .help(isGranted ? "Open System Settings" : "Request or manage access in System Settings")
             }
         }
     }

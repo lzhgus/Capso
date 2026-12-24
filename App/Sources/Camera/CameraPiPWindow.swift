@@ -9,6 +9,8 @@ final class CameraPiPWindow: NSPanel {
     private let cameraManager: CameraManager
     private let settings: AppSettings
     private var menuBuilder: CameraMenuBuilder?
+    /// Invoked when the user switches cameras or picks "None" from the PiP context menu.
+    var onCameraSelected: ((String?) -> Void)?
 
     private var resizeStartFrame: NSRect?
     private var resizeStartMouse: NSPoint?
@@ -198,19 +200,38 @@ final class CameraPiPWindow: NSPanel {
     }
 
     private func showContextMenu(at point: NSPoint) {
+        let menu = makeContextMenu()
+        menu.popUp(positioning: nil, at: point, in: self.contentView)
+    }
+
+    func makeContextMenu() -> NSMenu {
         let builder = CameraMenuBuilder(settings: settings)
         builder.selectedCameraID = cameraManager.selectedDeviceID
         builder.onShapeSelected = { [weak self] _ in self?.applySettings() }
         builder.onSizeSelected = { [weak self] _ in self?.applySettings() }
         builder.onMirrorToggled = { [weak self] _ in self?.applySettings() }
         builder.onHoverOptionsChanged = { [weak self] in self?.updateHoverInteraction(animated: true) }
-        // PiP context menu doesn't change camera device — toolbar handles enable/disable.
-        builder.onCameraSelected = nil
+        builder.onCameraSelected = { [weak self] deviceID in
+            self?.handleCameraSelection(deviceID)
+        }
         builder.onMenuClosed = { [weak self] in self?.menuBuilder = nil }
         self.menuBuilder = builder
+        return builder.buildMenu()
+    }
 
-        let menu = builder.buildMenu()
-        menu.popUp(positioning: nil, at: point, in: self.contentView)
+    private func handleCameraSelection(_ deviceID: String?) {
+        if let onCameraSelected {
+            onCameraSelected(deviceID)
+            return
+        }
+        if let deviceID {
+            cameraManager.selectedDeviceID = deviceID
+            try? cameraManager.start()
+        } else {
+            cameraManager.stop()
+            orderOut(nil)
+            close()
+        }
     }
 
     override func mouseDown(with event: NSEvent) {

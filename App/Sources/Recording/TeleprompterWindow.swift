@@ -8,6 +8,7 @@ import SwiftUI
 @Observable
 final class TeleprompterState {
     private let settings: AppSettings
+    private let defaults: UserDefaults
     @ObservationIgnored private let scriptPersistenceDebounceInterval: TimeInterval
     @ObservationIgnored nonisolated(unsafe) private var persistScriptWorkItem: DispatchWorkItem?
     @ObservationIgnored private var hasPendingScriptPersistence = false
@@ -30,7 +31,16 @@ final class TeleprompterState {
     var scrollSpeed: Double {
         didSet { settings.teleprompterSpeed = scrollSpeed }
     }
-    var backgroundOpacity: Double = 0.78
+    var backgroundOpacity: Double {
+        didSet {
+            let clamped = min(max(backgroundOpacity, Self.opacityRange.lowerBound), Self.opacityRange.upperBound)
+            if backgroundOpacity != clamped {
+                backgroundOpacity = clamped
+                return
+            }
+            defaults.set(clamped, forKey: Self.opacityDefaultsKey)
+        }
+    }
     var isEditing: Bool = false {
         didSet {
             if oldValue && !isEditing {
@@ -57,13 +67,20 @@ final class TeleprompterState {
     static let fontSizeRange: ClosedRange<Double> = 14...48
     static let speedRange: ClosedRange<Double> = 10...150
     static let opacityRange: ClosedRange<Double> = 0.30...0.95
+    static let defaultOpacity: Double = 0.78
+    static let opacityDefaultsKey = "teleprompterOpacity"
 
     private static func computeHasReadableText(_ text: String) -> Bool {
         text.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
     }
 
-    init(settings: AppSettings, scriptPersistenceDebounceInterval: TimeInterval = 0.3) {
+    init(
+        settings: AppSettings,
+        defaults: UserDefaults = .standard,
+        scriptPersistenceDebounceInterval: TimeInterval = 0.3
+    ) {
         self.settings = settings
+        self.defaults = defaults
         self.scriptPersistenceDebounceInterval = scriptPersistenceDebounceInterval
         let initialText = settings.teleprompterText
         self.scriptText = initialText
@@ -71,6 +88,8 @@ final class TeleprompterState {
         self.hasReadableText = readable
         self.fontSize = min(max(settings.teleprompterFontSize, Self.fontSizeRange.lowerBound), Self.fontSizeRange.upperBound)
         self.scrollSpeed = min(max(settings.teleprompterSpeed, Self.speedRange.lowerBound), Self.speedRange.upperBound)
+        let storedOpacity = (defaults.object(forKey: Self.opacityDefaultsKey) as? Double) ?? Self.defaultOpacity
+        self.backgroundOpacity = min(max(storedOpacity, Self.opacityRange.lowerBound), Self.opacityRange.upperBound)
         if !readable {
             self.isEditing = true
         }
@@ -183,8 +202,8 @@ final class TeleprompterWindow: NSPanel {
     private let displayLinkHolder = DisplayLinkHolder()
     private var lastTickTimestamp: TimeInterval?
 
-    init(screen: NSScreen, settings: AppSettings) {
-        self.state = TeleprompterState(settings: settings)
+    init(screen: NSScreen, settings: AppSettings, defaults: UserDefaults = .standard) {
+        self.state = TeleprompterState(settings: settings, defaults: defaults)
         let frame = Self.topCenterFrame(size: Self.defaultSize, visibleFrame: screen.visibleFrame)
 
         super.init(
