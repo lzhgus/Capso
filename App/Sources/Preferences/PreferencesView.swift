@@ -49,6 +49,8 @@ struct PreferencesView: View {
     @State private var results: [SettingsSearch.Entry] = []
     @State private var selection = 0
     @State private var target: SettingsSearch.Entry?
+    @State private var backHistory: [PreferencesTab] = []
+    @State private var forwardHistory: [PreferencesTab] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let viewModel: PreferencesViewModel
     let updateManager: UpdateManager?
@@ -60,30 +62,81 @@ struct PreferencesView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar
-            Divider()
-                .background(Color.white.opacity(0.06))
-            content
-                .opacity(isSearching ? 0 : 1)
-                .disabled(isSearching)
-                .allowsHitTesting(!isSearching)
-                .accessibilityHidden(isSearching)
-                .overlay {
-                    if isSearching {
-                        SettingsSearchResults(results: results, selection: selection, open: open)
-                    }
+        layout
+            .frame(width: Self.windowWidth, height: 480)
+            .onReceive(NotificationCenter.default.publisher(for: .openScreenshotSettings)) { notification in
+                show(notification.object as? PreferencesTab ?? .screenshots)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .preferencesSwitchTab)) { notification in
+                if let tab = notification.object as? PreferencesTab {
+                    show(tab)
                 }
+            }
+    }
+
+    static var windowWidth: CGFloat {
+        if #available(macOS 26.0, *) {
+            744
+        } else {
+            680
         }
-        .frame(width: 680, height: 480)
-        .onReceive(NotificationCenter.default.publisher(for: .openScreenshotSettings)) { notification in
-            show(notification.object as? PreferencesTab ?? .screenshots)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .preferencesSwitchTab)) { notification in
-            if let tab = notification.object as? PreferencesTab {
-                show(tab)
+    }
+
+    @ViewBuilder
+    private var layout: some View {
+        if #available(macOS 26.0, *) {
+            // A split view gets the system's own glass sidebar. On macOS 26 the
+            // sidebar only runs up behind the traffic lights when the window has
+            // a toolbar with at least one item, so Back and Forward live there.
+            NavigationSplitView(columnVisibility: .constant(.all)) {
+                sidebarList
+                    .toolbar(removing: .sidebarToggle)
+                    .navigationSplitViewColumnWidth(244)
+            } detail: {
+                detail
+                    // Keeps scrolled rows from showing through the window title.
+                    .clipped()
+                    .toolbar {
+                        ToolbarItemGroup(placement: .navigation) {
+                            Button {
+                                goBack()
+                            } label: {
+                                Label("Back", systemImage: "chevron.left")
+                            }
+                            .disabled(backHistory.isEmpty)
+                            .help("Back")
+                            Button {
+                                goForward()
+                            } label: {
+                                Label("Forward", systemImage: "chevron.right")
+                            }
+                            .disabled(forwardHistory.isEmpty)
+                            .help("Forward")
+                        }
+                    }
+            }
+            .navigationTitle(Text("Capso Settings"))
+        } else {
+            HStack(spacing: 0) {
+                sidebarContent
+                Divider()
+                    .background(Color.white.opacity(0.06))
+                detail
             }
         }
+    }
+
+    private var detail: some View {
+        content
+            .opacity(isSearching ? 0 : 1)
+            .disabled(isSearching)
+            .allowsHitTesting(!isSearching)
+            .accessibilityHidden(isSearching)
+            .overlay {
+                if isSearching {
+                    SettingsSearchResults(results: results, selection: selection, open: open)
+                }
+            }
     }
 
     private var isSearching: Bool {
@@ -99,7 +152,24 @@ struct PreferencesView: View {
 
     private func show(_ tab: PreferencesTab) {
         search("")
+        guard tab != selectedTab else { return }
+        backHistory.append(selectedTab)
+        forwardHistory.removeAll()
         selectedTab = tab
+    }
+
+    private func goBack() {
+        guard let previous = backHistory.popLast() else { return }
+        search("")
+        forwardHistory.append(selectedTab)
+        selectedTab = previous
+    }
+
+    private func goForward() {
+        guard let next = forwardHistory.popLast() else { return }
+        search("")
+        backHistory.append(selectedTab)
+        selectedTab = next
     }
 
     private func open(_ entry: SettingsSearch.Entry) {
@@ -139,19 +209,19 @@ struct PreferencesView: View {
         .padding(.bottom, 6)
     }
 
-    @ViewBuilder
-    private var sidebar: some View {
-#if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            GlassEffectContainer(spacing: 8) {
-                sidebarContent
+    private var sidebarList: some View {
+        // No row is selected while searching, so clicking the current tab still leaves the search.
+        List(selection: Binding(get: { isSearching ? nil : selectedTab }, set: { if let tab = $0 { show(tab) } })) {
+            ForEach(PreferencesTab.allCases, id: \.self) { tab in
+                Label(LocalizedStringKey(tab.title), systemImage: tab.icon)
+                    .lineLimit(2)
+                    .typeSelectEquivalent(Text(verbatim: ""))
             }
-        } else {
-            sidebarContent
         }
-#else
-        sidebarContent
-#endif
+        .safeAreaInset(edge: .top, spacing: 0) {
+            searchBar
+                .padding(.horizontal, 10)
+        }
     }
 
     private var sidebarContent: some View {
