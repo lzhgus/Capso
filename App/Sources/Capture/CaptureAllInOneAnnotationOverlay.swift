@@ -268,7 +268,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     /// Solid redaction has no size to adjust.
-    var showsSizeSlider: Bool {
+    var isSizeSliderEnabled: Bool {
         isFontSizeMode || !(currentTool == .pixelate && redactionMode == .solid)
     }
 

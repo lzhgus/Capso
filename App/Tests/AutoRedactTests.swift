@@ -48,7 +48,7 @@ final class AutoRedactTests: XCTestCase {
         }
     }
 
-    /// The default width, and narrower ones where the tools scroll. At 1024 a fixed button lines up just before Auto-Redact.
+    /// Exercise the natural width and widths on either side of the tool group’s scrolling threshold.
     private let editorWidths: [CGFloat?] = [nil, 800, 900, 1000, 1024]
 
     private func show(_ window: AnnotationEditorWindow, width: CGFloat?) {
@@ -111,15 +111,16 @@ final class AutoRedactTests: XCTestCase {
 
                 // On displays too narrow for the toolbar the tools scroll instead.
                 guard visibleWidth >= needed else { continue }
-                let toolbarScroll = try XCTUnwrap(scrollViews(in: content).first {
-                    !anchors(in: $0).isEmpty
-                })
-                let document = try XCTUnwrap(toolbarScroll.documentView)
-                XCTAssertLessThanOrEqual(document.frame.width, toolbarScroll.contentView.bounds.width + 1, label)
-                let visible = toolbarScroll.convert(toolbarScroll.bounds, to: nil).insetBy(dx: -1, dy: 0)
-                for anchor in anchors(in: toolbarScroll) {
-                    let frame = anchor.convert(anchor.bounds, to: nil)
-                    XCTAssertTrue(frame.minX >= visible.minX && frame.maxX <= visible.maxX, "\(label): \(frame)")
+                let rows = scrollViews(in: content).filter { !anchors(in: $0).isEmpty }
+                XCTAssertEqual(rows.count, 2)
+                for toolbarScroll in rows {
+                    let document = try XCTUnwrap(toolbarScroll.documentView)
+                    XCTAssertLessThanOrEqual(document.frame.width, toolbarScroll.contentView.bounds.width + 1, label)
+                    let visible = toolbarScroll.convert(toolbarScroll.bounds, to: nil).insetBy(dx: -1, dy: 0)
+                    for anchor in anchors(in: toolbarScroll) {
+                        let frame = anchor.convert(anchor.bounds, to: nil)
+                        XCTAssertTrue(frame.minX >= visible.minX && frame.maxX <= visible.maxX, "\(label): \(frame)")
+                    }
                 }
             }
         }
@@ -299,7 +300,9 @@ final class AutoRedactTests: XCTestCase {
     private func autoRedactButton(in window: NSWindow) throws -> NSPoint {
         let content = try XCTUnwrap(window.contentView)
         func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
-        let scope = scrollViews(in: content).first { !anchors(in: $0).isEmpty } ?? content
+        let scope = scrollViews(in: content).first { row in
+            anchors(in: row).contains { $0.bounds.width == 48 }
+        } ?? content
         let all = anchors(in: scope)
         let lastMode = try XCTUnwrap(all.filter { $0.bounds.width == 48 }.map(frame).max { $0.minX < $1.minX })
         let button = try XCTUnwrap(all

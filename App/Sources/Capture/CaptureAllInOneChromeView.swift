@@ -87,11 +87,11 @@ private struct AllInOneAnnotationChrome: View {
         VStack(spacing: 0) {
             if state.optionsRowAboveMainBar {
                 optionsRow
-                rowSeparator
+                AnnotationToolbarRowSeparator()
                 mainBar
             } else {
                 mainBar
-                rowSeparator
+                AnnotationToolbarRowSeparator()
                 optionsRow
             }
         }
@@ -102,13 +102,6 @@ private struct AllInOneAnnotationChrome: View {
             ),
             isEnabled: !session.isEditingText
         )
-    }
-
-    private var rowSeparator: some View {
-        Color.white.opacity(0.10)
-            .frame(height: 1)
-            // Takes no layout space, so the rows add up to the panel height.
-            .padding(.bottom, -1)
     }
 
     private var mainBar: some View {
@@ -231,60 +224,29 @@ private struct AllInOneAnnotationChrome: View {
     // MARK: Options row
 
     private var optionsRow: some View {
-        // Scrolls only when the panel is narrower than the row.
-        ViewThatFits(in: .horizontal) {
-            optionsContent
-            ScrollView(.horizontal, showsIndicators: false) { optionsContent }
-        }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity)
-        .frame(height: CaptureChromeLayout.optionsRowHeight)
-    }
-
-    private var optionsContent: some View {
-        HStack(spacing: 8) {
-            AnnotationColorControls(
-                currentColor: persisted(\.currentColor, key: "annotationLastColor", raw: \.rawValue),
-                swatchSize: 17,
-                selectedRingColor: .white,
-                colorPanelLevel: CaptureAllInOneToolbarWindow.colorPanelLevel
-            )
-            AnnotationToolbarDivider()
-            if session.showsSizeSlider {
-                sizeSlider
-            }
-            toolOptions
-        }
-    }
-
-    private var sizeSlider: some View {
-        let isFontSizeMode = session.isFontSizeMode
-        return Slider(
-            value: Binding(
-                get: { session.sliderValue },
-                set: { session.setSliderValue($0) }
-            ),
-            in: AnnotationToolbarChrome.sizeRange(for: session.currentTool, isFontSizeMode: isFontSizeMode),
-            step: AnnotationToolbarChrome.sizeStep(for: session.currentTool, isFontSizeMode: isFontSizeMode)
+        AnnotationToolbarOptionsRow(
+            tool: session.currentTool,
+            isFontSizeMode: session.isFontSizeMode,
+            color: persisted(\.currentColor, key: "annotationLastColor", raw: \.rawValue),
+            size: Binding(get: { session.sliderValue }, set: { session.setSliderValue($0) }),
+            isSizeEnabled: session.isSizeSliderEnabled,
+            colorPanelLevel: CaptureAllInOneToolbarWindow.colorPanelLevel,
+            reservesIdealWidth: false,
+            options: toolOptions
         )
-        .frame(width: 92)
-        .floatingHelp(verbatim: AnnotationToolbarChrome.sizeHelp(
-            for: session.currentTool,
-            isFontSizeMode: isFontSizeMode,
-            value: session.sliderValue
-        ))
+        .padding(.horizontal, 12)
     }
 
     @ViewBuilder
-    private var toolOptions: some View {
-        if session.isFontSizeMode {
+    private func toolOptions(for tool: AnnotationTool, isFontSizeMode: Bool) -> some View {
+        if isFontSizeMode {
             AnnotationToolbarTextEffects(
                 fill: persisted(\.textFillEnabled, key: "annotationTextFillEnabled", raw: \.self),
                 outline: persisted(\.textOutlineEnabled, key: "annotationTextOutlineEnabled", raw: \.self),
                 trace: persisted(\.textStrokeEnabled, key: "annotationTextStrokeEnabled", raw: \.self)
             )
         } else {
-            switch session.currentTool {
+            switch tool {
             case .arrow:
                 strokePatternControl
                 AnnotationToolbarSegmentedControl(
@@ -309,9 +271,11 @@ private struct AllInOneAnnotationChrome: View {
                     isRunning: session.autoRedactor.isRunning,
                     action: { session.autoRedact() }
                 )
+                .accessibilityLabel(Text("Auto-Redact"))
+                .floatingHelp("Find and redact emails, phone numbers, card numbers, and keys")
             default:
                 if AnnotationToolbarChrome.showsLoupeMagnification(
-                    for: session.currentTool, selectedObject: session.document.selectedObject
+                    for: tool, selectedObject: session.document.selectedObject
                 ) {
                     AnnotationToolbarLoupeMagnificationControl(selection: Binding(
                         get: { session.loupeMagnification },

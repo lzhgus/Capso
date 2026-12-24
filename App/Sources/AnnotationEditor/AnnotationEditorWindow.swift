@@ -22,7 +22,8 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     var confirmDiscard: () -> Bool = { false }
 
     private static let style: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
-    private static let chromeHeight: CGFloat = 110
+    /// Measured content outside the canvas: 108 pt toolbar and 24 pt zoom bar.
+    static let chromeHeight: CGFloat = 132
 
     init(
         image: CGImage,
@@ -164,39 +165,19 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
 
         let hostingView = NSHostingView(rootView: view)
         self.contentView = hostingView
-        var redactionToolbar = view
-        redactionToolbar.measuresRedactionToolbar = true
-        resizeAndCenter(
-            preferredContentSize: imageContentSize,
-            minimumToolbarWidth: NSHostingView(rootView: redactionToolbar).fittingSize.width,
-            hostingView: hostingView
-        )
+        resizeAndCenter(preferredContentSize: imageContentSize, hostingView: hostingView)
     }
 
-    /// Grows the window to whatever the SwiftUI tree wants before centering it.
-    ///
-    /// The toolbar is a row of fixed-width controls, so the hosting view has a
-    /// wide fitting size that AppKit applies on a later runloop pass — widening
-    /// the window from its existing origin and dragging it off-center. Sizing
-    /// to it up front means the frame we center is the frame that survives
-    /// (issue #236).
-    ///
-    /// The toolbar's width follows the current tool, and the window doesn't grow when
-    /// the tool changes. `minimumToolbarWidth` leaves room for the Pixelate options.
+    /// Measure both toolbar rows before centering. Otherwise AppKit can widen
+    /// the window from its original origin on a later runloop pass (issue #236).
     private func resizeAndCenter(
         preferredContentSize: CGSize,
-        minimumToolbarWidth: CGFloat,
         hostingView: NSHostingView<AnnotationEditorView>
     ) {
-        // `contentMinSize` is still zero at this point; the hosting view's own
-        // fitting size is what AppKit will eventually derive the window's
-        // preferred width from.
         hostingView.layoutSubtreeIfNeeded()
-        var fittingSize = hostingView.fittingSize
-        fittingSize.width = max(fittingSize.width, minimumToolbarWidth)
         let resolvedContentSize = AnnotationEditorWindowGeometry.resolvedContentSize(
             preferred: preferredContentSize,
-            fitting: fittingSize,
+            fitting: hostingView.fittingSize,
             visibleSize: anchorVisibleFrame.size
         )
         preferredFrame = Self.centeredFrame(contentSize: resolvedContentSize, in: anchorVisibleFrame)

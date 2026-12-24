@@ -1,5 +1,6 @@
 import SwiftUI
 import AnnotationKit
+import CaptureKit
 
 enum AnnotationToolbarChrome {
     static func buttonBackground(
@@ -95,6 +96,186 @@ extension View {
                     .allowsHitTesting(false)
             )
             .environment(\.colorScheme, .dark)
+    }
+}
+
+/// A mouse drag must leave keyboard focus on the canvas or its text editor.
+struct SteppedSlider: View {
+    @Binding var value: CGFloat
+    let range: ClosedRange<CGFloat>
+    let step: CGFloat
+
+    @Environment(\.isEnabled) private var isEnabled
+    private let diameter: CGFloat = 18
+
+    private func snapped(_ proposed: CGFloat) -> CGFloat {
+        let steps = ((proposed - range.lowerBound) / step).rounded()
+        return min(max(range.lowerBound + steps * step, range.lowerBound), range.upperBound)
+    }
+
+    var steppedValue: Binding<CGFloat> {
+        Binding(
+            get: { snapped(value) },
+            set: { proposed in
+                let next = snapped(proposed)
+                // A write can restyle the selection and persist the new size.
+                if next != value { value = next }
+            }
+        )
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let travel = max(geometry.size.width - diameter, 0)
+            let span = range.upperBound - range.lowerBound
+            let offset = travel * (snapped(value) - range.lowerBound) / span
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.14))
+                    .frame(height: 4)
+                Capsule().fill(.white.opacity(0.55))
+                    .frame(width: offset + diameter / 2, height: 4)
+                Circle().fill(.white)
+                    .frame(width: diameter, height: diameter)
+                    .offset(x: offset)
+            }
+            .frame(maxHeight: .infinity)
+            .overlay {
+                MouseInput { x in
+                    guard travel > 0 else { return }
+                    let fraction = (x - diameter / 2) / travel
+                    steppedValue.wrappedValue = range.lowerBound + fraction * span
+                }
+            }
+        }
+        .frame(height: 22)
+        .compositingGroup()
+        .opacity(isEnabled ? 1 : 0.4)
+        .accessibilityRepresentation {
+            Slider(value: steppedValue, in: range, step: step)
+                .accessibilityValue(Text(snapped(value), format: .number))
+        }
+    }
+
+    /// Receive the initial press even in a non-key panel, and keep tracking
+    /// outside the track without making the slider first responder.
+    private struct MouseInput: NSViewRepresentable {
+        let onMove: (CGFloat) -> Void
+
+        func makeNSView(context: Context) -> InputView { InputView() }
+
+        func updateNSView(_ view: InputView, context: Context) {
+            view.onMove = context.environment.isEnabled ? onMove : nil
+        }
+
+        final class InputView: NSView {
+            var onMove: ((CGFloat) -> Void)?
+
+            override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+            override func mouseDown(with event: NSEvent) { updatePosition(event) }
+            override func mouseDragged(with event: NSEvent) { updatePosition(event) }
+
+            private func updatePosition(_ event: NSEvent) {
+                onMove?(convert(event.locationInWindow, from: nil).x)
+            }
+        }
+    }
+}
+
+/// Both panels use the same starting point for every tool. Only the standalone
+/// editor takes its ideal window width from this row; the capture panel is sized
+/// by its main bar.
+struct AnnotationToolbarOptionsRow<Options: View>: View {
+    let tool: AnnotationTool
+    let isFontSizeMode: Bool
+    @Binding var color: AnnotationColor
+    @Binding var size: CGFloat
+    let isSizeEnabled: Bool
+    var colorPanelLevel: NSWindow.Level = .floating
+    var reservesIdealWidth = true
+    @ViewBuilder let options: (AnnotationTool, Bool) -> Options
+
+    private let sliderWidth: CGFloat = 92
+    private let spacing: CGFloat = 8
+
+    var body: some View {
+        OptionsLayout(reservesIdealWidth: reservesIdealWidth, spacing: spacing) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: spacing) {
+                    colors
+                    SteppedSlider(
+                        value: $size,
+                        range: AnnotationToolbarChrome.sizeRange(for: tool, isFontSizeMode: isFontSizeMode),
+                        step: AnnotationToolbarChrome.sizeStep(for: tool, isFontSizeMode: isFontSizeMode)
+                    )
+                    .frame(width: sliderWidth)
+                    .disabled(!isSizeEnabled)
+                    .floatingHelp(verbatim: AnnotationToolbarChrome.sizeHelp(
+                        for: tool, isFontSizeMode: isFontSizeMode, value: size
+                    ))
+                    options(tool, isFontSizeMode)
+                }
+                .frame(height: CaptureChromeLayout.optionsRowHeight)
+            }
+
+            // Measure the common prefix once, then the normal arrow controls
+            // and the two potentially wider states, including localized text.
+            HStack(spacing: spacing) {
+                colors
+                Color.clear.frame(width: sliderWidth)
+            }.hidden()
+            HStack(spacing: spacing) { options(.arrow, false) }.hidden()
+            ZStack {
+                HStack(spacing: spacing) { options(.arrow, true) }
+                HStack(spacing: spacing) { options(.pixelate, false) }
+            }.hidden()
+        }
+    }
+
+    @ViewBuilder
+    private var colors: some View {
+        AnnotationColorControls(
+            currentColor: $color, swatchSize: 17, selectedRingColor: .white, colorPanelLevel: colorPanelLevel
+        )
+        AnnotationToolbarDivider()
+    }
+
+    private struct OptionsLayout: Layout {
+        let reservesIdealWidth: Bool
+        let spacing: CGFloat
+
+        struct Widths {
+            let arrow: CGFloat
+            let widest: CGFloat
+        }
+
+        func makeCache(subviews: Subviews) -> Widths {
+            let prefix = subviews[1].sizeThatFits(.unspecified).width + spacing
+            let arrow = prefix + subviews[2].sizeThatFits(.unspecified).width
+            return Widths(arrow: arrow, widest: max(arrow, prefix + subviews[3].sizeThatFits(.unspecified).width))
+        }
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Widths) -> CGSize {
+            CGSize(width: proposal.width ?? (reservesIdealWidth ? cache.widest : 0),
+                   height: CaptureChromeLayout.optionsRowHeight)
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Widths) {
+            let inset = max(0, min((bounds.width - cache.arrow) / 2, bounds.width - cache.widest))
+            let start = CGPoint(x: bounds.minX + inset, y: bounds.minY)
+            subviews[0].place(at: start, proposal: ProposedViewSize(width: bounds.width - inset, height: bounds.height))
+            for measure in subviews.dropFirst() {
+                measure.place(at: start, proposal: .unspecified)
+            }
+        }
+    }
+}
+
+struct AnnotationToolbarRowSeparator: View {
+    var body: some View {
+        Color.white.opacity(0.10)
+            .frame(height: 1)
+            // Draw the separator without adding to the two row heights.
+            .padding(.bottom, -1)
     }
 }
 
@@ -288,11 +469,7 @@ struct AnnotationToolbarAutoRedactButton: View {
         .buttonStyle(.plain)
         .fixedSize()
         .disabled(isRunning)
-        .accessibilityLabel(Text(showsLabel ? "Auto-Redact" : "Auto-Redact Sensitive Data"))
         .accessibilityIdentifier("auto-redact-button")
-        .floatingHelp(showsLabel
-            ? "Find and redact emails, phone numbers, card numbers, and keys"
-            : "Auto-Redact Sensitive Data")
     }
 
     private var labeledFace: some View {
