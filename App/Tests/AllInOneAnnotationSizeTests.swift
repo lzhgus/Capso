@@ -122,6 +122,70 @@ final class AllInOneAnnotationSizeTests: XCTestCase {
         XCTAssertTrue(session.showsFillToggle)
     }
 
+    func testSpotlightAndNoOpControlsAreHiddenInHUDAndStudio() {
+        let session = makeSession()
+
+        // HUD: Spotlight hides stroke width, color, and fill controls while keeping the grouped switcher subbar.
+        session.switchTool(.spotlight)
+        XCTAssertTrue(session.showsSubbar)
+        XCTAssertFalse(session.showsSizeSlider)
+        XCTAssertFalse(session.showsColorControls)
+        XCTAssertFalse(session.showsFillToggle)
+
+        // HUD: Selecting an existing Spotlight in Select mode collapses the subbar completely.
+        session.switchTool(.select)
+        let spotlight = SpotlightObject(rect: CGRect(x: 0, y: 0, width: 4, height: 4))
+        session.document.addObject(spotlight)
+        session.markChanged()
+        XCTAssertFalse(session.showsSubbar)
+        XCTAssertFalse(session.showsSizeSlider)
+        XCTAssertFalse(session.showsColorControls)
+        XCTAssertFalse(session.showsFillToggle)
+
+        // Studio: Fill Shape only appears for fillable shapes (Rectangle / Ellipse, or Select with one selected).
+        XCTAssertFalse(AnnotationToolbarChrome.showsFillToggle(for: .freehand, isFontSizeMode: false))
+        XCTAssertFalse(AnnotationToolbarChrome.showsFillToggle(for: .spotlight, isFontSizeMode: false))
+        XCTAssertFalse(AnnotationToolbarChrome.showsFillToggle(for: .select, isFontSizeMode: false))
+        XCTAssertTrue(AnnotationToolbarChrome.showsFillToggle(for: .rectangle, isFontSizeMode: false))
+        XCTAssertTrue(AnnotationToolbarChrome.showsFillToggle(for: .ellipse, isFontSizeMode: false))
+        XCTAssertTrue(AnnotationToolbarChrome.showsFillToggle(
+            for: .select,
+            isFontSizeMode: false,
+            selectedObject: RectangleObject(rect: CGRect(x: 0, y: 0, width: 4, height: 4))
+        ))
+        XCTAssertFalse(AnnotationToolbarChrome.showsFillToggle(
+            for: .select,
+            isFontSizeMode: false,
+            selectedObject: spotlight
+        ))
+
+        // Studio: Spotlight hides stroke width and color controls.
+        XCTAssertFalse(AnnotationToolbarChrome.showsSizeControl(
+            for: .spotlight,
+            isFontSizeMode: false,
+            redactionMode: .pixelate
+        ))
+        XCTAssertFalse(AnnotationToolbarChrome.showsColorControl(
+            for: .spotlight,
+            isFontSizeMode: false
+        ))
+        XCTAssertFalse(AnnotationToolbarChrome.showsSizeControl(
+            for: .select,
+            isFontSizeMode: false,
+            redactionMode: .pixelate,
+            selectedObject: spotlight
+        ))
+        XCTAssertFalse(AnnotationToolbarChrome.showsColorControl(
+            for: .select,
+            isFontSizeMode: false,
+            selectedObject: spotlight
+        ))
+        XCTAssertTrue(AnnotationToolbarChrome.showsColorControl(
+            for: .pixelate,
+            isFontSizeMode: false
+        ))
+    }
+
     // MARK: - Beautify
 
     private func makeSettings(autoBeautify: Bool) throws -> AppSettings {

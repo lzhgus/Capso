@@ -302,7 +302,7 @@ final class AutoRedactTests: XCTestCase {
         func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
         let scope = scrollViews(in: content).first { !anchors(in: $0).isEmpty } ?? content
         let all = anchors(in: scope)
-        let lastMode = try XCTUnwrap(all.filter { $0.bounds.width == 48 }.map(frame).max { $0.minX < $1.minX })
+        let lastMode = try XCTUnwrap(all.filter { $0.bounds.width == 44 }.map(frame).max { $0.minX < $1.minX })
         let button = try XCTUnwrap(all
             .filter { frame($0).minX >= lastMode.maxX && abs(frame($0).midY - lastMode.midY) < 4 }
             .min { frame($0).minX < frame($1).minX })

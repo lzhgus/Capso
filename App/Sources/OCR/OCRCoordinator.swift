@@ -1,6 +1,5 @@
 import AppKit
 import CaptureKit
-import KeyboardShortcuts
 import OCRKit
 import SharedKit
 import os.log
@@ -16,11 +15,13 @@ final class OCRCoordinator {
 
     private let settings: AppSettings
     private var overlayWindows: [CaptureOverlayWindow] = []
-    private var onboardingWindow: CaptureGuideWindow?
     private(set) var window: OCRWindow?
     private(set) var toastWindow: ToastWindow?
     private var task: Task<Void, Never>?
     private var generation: UInt64 = 0
+
+    weak var translationCoordinator: TranslationCoordinator?
+    var onTranslateText: ((String, NSScreen?) -> Void)?
 
     var recognize: (CGImage, Bool) async throws -> [TextRegion] = {
         try await OCRContent.recognize(image: $0, detectURLs: $1)
@@ -49,23 +50,18 @@ final class OCRCoordinator {
 
     func startAreaOCR() {
         cancelSession()
-        showGuideIfNeeded(.area) { [weak self] in
-            guard let self else { return }
-            // Let the menu or global hotkey settle before making the selection overlay key.
-            let request = generation
-            DispatchQueue.main.async { [weak self] in
-                guard let self, generation == request else { return }
-                showOverlay(for: request)
-            }
+        // Let the menu or global hotkey settle before making the selection overlay key.
+        let request = generation
+        DispatchQueue.main.async { [weak self] in
+            guard let self, generation == request else { return }
+            showOverlay(for: request)
         }
     }
 
     func startOCR(in rect: CGRect, on screen: NSScreen) {
         cancelSession()
         let showsCursor = settings.screenshotShowsCursor
-        showGuideIfNeeded(.area) { [weak self] in
-            self?.capture(rect: rect, screen: screen, showsCursor: showsCursor)
-        }
+        capture(rect: rect, screen: screen, showsCursor: showsCursor)
     }
 
     func startOCR(image: CGImage, anchorScreen: NSScreen? = nil) {
@@ -80,9 +76,7 @@ final class OCRCoordinator {
         let options = self.options
         return { [weak self] image in
             guard let self, generation == request else { return }
-            showGuideIfNeeded(.image) { [weak self] in
-                self?.present(image, on: anchorScreen, options: options)
-            }
+            present(image, on: anchorScreen, options: options)
         }
     }
 
@@ -90,28 +84,10 @@ final class OCRCoordinator {
         Options(separator: settings.ocrKeepLineBreaks ? "\n" : " ", detectLinks: settings.ocrDetectLinks)
     }
 
-    private func showGuideIfNeeded(_ input: CaptureGuide.RecognitionInput, then action: @escaping () -> Void) {
-        guard !settings.ocrOnboardingShown else {
-            action()
-            return
-        }
-        let shortcut = KeyboardShortcuts.getShortcut(for: .captureText)?.description
-        let request = generation
-        let guide = CaptureGuideWindow(guide: .recognition(input, shortcut: shortcut)) { [weak self] in
-            guard let self, generation == request else { return }
-            settings.ocrOnboardingShown = true
-            action()
-        }
-        guide.onClose = { [weak self] in self?.onboardingWindow = nil }
-        onboardingWindow = guide
-        guide.show()
-    }
-
     private func cancelSession() {
         generation &+= 1
         task?.cancel()
         task = nil
-        onboardingWindow?.close()
         for overlay in overlayWindows { overlay.deactivate() }
         overlayWindows.removeAll()
         window?.onClose = nil
@@ -181,6 +157,17 @@ final class OCRCoordinator {
             window.close()
             showToast(String(localized: "Copied \(text.count) characters"), screen: screen)
         }
+        window.session.onTranslate = { [weak self, weak window] text in
+            guard let self, let window, self.window === window else { return }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let screen = window.screen
+            if let onTranslateText = self.onTranslateText {
+                onTranslateText(text, screen)
+            } else if let translator = self.translationCoordinator ?? AppDelegate.shared?.translationCoordinator {
+                translator.translate(text: text, anchorScreen: screen)
+            }
+        }
         window.onClose = { [weak self] in
             self?.window = nil
             self?.cancelSession()
@@ -208,12 +195,11 @@ final class OCRCoordinator {
     }
 
     private func showToast(_ message: String, error: Bool = false, screen: NSScreen?) {
-        toastWindow?.orderOut(nil)
-        let toast = ToastWindow(
-            message: message, icon: error ? "exclamationmark.triangle" : "checkmark.circle.fill",
-            iconColor: error ? .recoveryWarning : .systemGreen, screen: screen
+        toastWindow = ToastPresenter.shared.show(
+            message: message,
+            icon: error ? "exclamationmark.triangle" : "checkmark.circle.fill",
+            iconColor: error ? .recoveryWarning : .systemGreen,
+            screen: screen
         )
-        toast.show()
-        toastWindow = toast
     }
 }

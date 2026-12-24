@@ -13,7 +13,7 @@ final class PreferencesViewModel {
     @ObservationIgnored private var lastObservedRecordingFormat: RecordingFormat
     @ObservationIgnored private var lastObservedRecordingCompletion: RecordingCompletion
     @ObservationIgnored private var lastObservedRecordingFPS: Int
-    private let networkPolicy: NetworkPolicy
+    let networkPolicy: NetworkPolicy
 
     private(set) var screenRecordingGranted: Bool = false
     private(set) var accessibilityGranted: Bool = false
@@ -21,6 +21,9 @@ final class PreferencesViewModel {
     private(set) var cameraGranted: Bool = false
     private(set) var microphoneGranted: Bool = false
     private(set) var speechRecognitionGranted: Bool = false
+    private(set) var cameraStatus: PermissionAuthorizationStatus = .notDetermined
+    private(set) var microphoneStatus: PermissionAuthorizationStatus = .notDetermined
+    private(set) var speechRecognitionStatus: PermissionAuthorizationStatus = .notDetermined
 
     private static let filenamePreviewDate: Date = {
         var components = DateComponents()
@@ -493,21 +496,38 @@ final class PreferencesViewModel {
         )
     }
 
+    typealias ProviderTranslator = @Sendable (
+        String,
+        String,
+        TranslationProviderKind,
+        TranslationProviderConfiguration,
+        NetworkPolicy
+    ) async throws -> ProviderTranslationResult
+
     func testTranslationProviderConnection(
         provider: TranslationProviderKind,
         config: TranslationProviderConfiguration,
-        targetLanguage: String
+        targetLanguage: String,
+        translator: ProviderTranslator = { text, target, provider, config, policy in
+            try await ProviderTranslationService.translate(
+                text: text,
+                target: target,
+                provider: provider,
+                config: config,
+                networkPolicy: policy
+            )
+        }
     ) async throws {
         guard !networkPolicy.isOffline else {
             throw ProviderTranslationError.offline
         }
         guard provider != .apple else { return }
-        let result = try await ProviderTranslationService.translate(
-            text: "hello",
-            target: targetLanguage,
-            provider: provider,
-            config: config,
-            networkPolicy: networkPolicy
+        let result = try await translator(
+            "hello",
+            targetLanguage,
+            provider,
+            config,
+            networkPolicy
         )
         if result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw ProviderTranslationError.badResponse
@@ -528,28 +548,30 @@ final class PreferencesViewModel {
 
     // MARK: Permissions
 
+    func permissionStatus(for kind: PermissionKind) -> PermissionAuthorizationStatus {
+        switch kind {
+        case .screenRecording:
+            screenRecordingGranted ? .authorized : .denied
+        case .accessibility:
+            accessibilityGranted ? .authorized : .denied
+        case .inputMonitoring:
+            inputMonitoringGranted ? .authorized : .denied
+        case .camera:
+            cameraStatus
+        case .microphone:
+            microphoneStatus
+        case .speechRecognition:
+            speechRecognitionStatus
+        }
+    }
+
     func refreshPermissions() async {
         await permissionManager.refreshAll()
         updatePermissionSnapshot()
     }
 
     func requestPermission(_ kind: PermissionKind) async {
-        switch kind {
-        case .screenRecording:
-            permissionManager.openSettings(for: kind)
-        case .accessibility:
-            permissionManager.requestAccessibilityPermission()
-            permissionManager.openSettings(for: kind)
-        case .inputMonitoring:
-            _ = permissionManager.requestInputMonitoringPermission()
-            permissionManager.openSettings(for: kind)
-        case .camera:
-            await permissionManager.requestCameraPermission()
-        case .microphone:
-            await permissionManager.requestMicrophonePermission()
-        case .speechRecognition:
-            await permissionManager.requestSpeechRecognitionPermission()
-        }
+        await permissionManager.requestOrOpenSettings(for: kind)
         updatePermissionSnapshot()
     }
 
@@ -564,6 +586,9 @@ final class PreferencesViewModel {
         cameraGranted = permissionManager.cameraGranted
         microphoneGranted = permissionManager.microphoneGranted
         speechRecognitionGranted = permissionManager.speechRecognitionGranted
+        cameraStatus = permissionManager.cameraStatus
+        microphoneStatus = permissionManager.microphoneStatus
+        speechRecognitionStatus = permissionManager.speechRecognitionStatus
     }
 
     // MARK: Cloud Share

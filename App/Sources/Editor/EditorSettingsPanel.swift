@@ -19,12 +19,6 @@ struct EditorSettingsPanel: EditorInspectorStyling {
         case url
     }
 
-    /// How many silences the last run cut, shown for a few seconds.
-    @State private var lastSilenceCutCount: Int?
-    @State private var silenceCutRevertTask: Task<Void, Never>?
-    @State private var captionListHeight: CGFloat = 180
-    @FocusState private var focusedCaptionID: UUID?
-
     private enum AutoZoomRunResult: Equatable {
         case idle
         case ranEmpty
@@ -46,7 +40,6 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                         if coordinator.canvasSlice.cameraVideoURL != nil {
                             cameraSection
                         }
-                        exportSection
                     case .effects:
                         timelineEffectsSection
                         cursorSection
@@ -55,17 +48,14 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                         }
                     case .audio:
                         AudioSettingsSectionView(coordinator: coordinator)
-                        if coordinator.outputFormat == .mp4 && !coordinator.audioSlice.audioTracks.isEmpty {
-                            audioSection
-                        }
                     case .subtitles:
                         SubtitlePanelView(coordinator: coordinator)
-                        captionsSection
                     case .motion:
                         MotionTemplatePickerView(coordinator: coordinator)
                     }
                 }
                 .padding(14)
+                .disabled(coordinator.isExporting)
             }
 
             if let notice = coordinator.gifBudgetAdjustmentNotice {
@@ -245,21 +235,6 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
                     cardDivider
 
-                    settingPickerRow(
-                        "Ratio",
-                        selection: discreteBinding(
-                            reading: canvas,
-                            \.backgroundStyle.aspectRatio,
-                            writing: \.backgroundStyle.aspectRatio
-                        )
-                    ) {
-                        ForEach(VideoAspectRatio.allCases) { ratio in
-                            Text(LocalizedStringKey(ratio.displayName)).tag(ratio)
-                        }
-                    }
-
-                    cardDivider
-
                     verticalSliderRow(
                         "Padding",
                         value: coordinator.coalescedUndoBinding(
@@ -434,16 +409,25 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
     private var cropAndAspectSection: some View {
         let canvas = coordinator.canvasSlice
+        let currentRatio = coordinator.unifiedAspectRatio
+        let basePresets: [CanvasAspectRatio] = [
+            .auto,
+            .ratio16x9,
+            .ratio9x16,
+            .ratio1x1,
+            .custom(width: 4, height: 5),
+            .ratio4x3,
+        ]
+        let ratioOptions = basePresets.contains(currentRatio) ? basePresets : basePresets + [currentRatio]
         return inspectorCardSection("Crop & Aspect Ratio") {
             settingPickerRow(
                 "Aspect Ratio",
-                selection: coordinator.undoableBinding(
-                    reading: canvas,
-                    \.aspectRatio,
-                    writing: \.aspectRatio
+                selection: Binding(
+                    get: { coordinator.unifiedAspectRatio },
+                    set: { coordinator.setUnifiedAspectRatio($0) }
                 )
             ) {
-                ForEach(CanvasAspectRatio.presets, id: \.self) { ratio in
+                ForEach(ratioOptions, id: \.self) { ratio in
                     Text(coordinator.recordingText(ratio.displayName)).tag(ratio)
                 }
             }
@@ -690,32 +674,16 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                 }
 
                 verticalSliderRow(
-                    "Cursor Scale",
-                    value: coordinator.coalescedUndoBinding(
-                        reading: cursor,
-                        \.cursorStyle.scale,
-                        writing: \.cursorStyle.scale
+                    "Cursor Size",
+                    value: Binding(
+                        get: { coordinator.unifiedCursorScale },
+                        set: { coordinator.setUnifiedCursorScale($0) }
                     ),
-                    range: CursorStyleConfig.minScale...CursorStyleConfig.maxScale,
+                    range: RecordingProject.cursorScaleRange,
                     unit: "x",
-                    precision: 2,
+                    precision: 1,
                     step: 0.1
                 )
-
-                if cursor.showsCursor {
-                    verticalSliderRow(
-                        "Cursor Size",
-                        value: continuousBinding(
-                            reading: cursor,
-                            \.cursorScale,
-                            writing: \.cursorScale
-                        ),
-                        range: RecordingProject.cursorScaleRange,
-                        unit: "×",
-                        precision: 1,
-                        step: 0.1
-                    )
-                }
 
                 cardDivider
 
@@ -898,440 +866,6 @@ struct EditorSettingsPanel: EditorInspectorStyling {
         }
     }
 
-    // MARK: - Audio Section
-
-    private var audioSection: some View {
-        let audio = coordinator.audioSlice
-        return inspectorCardSection("Audio") {
-            ForEach(audio.audioTracks) { track in
-                if track.id != audio.audioTracks.first?.id {
-                    cardDivider
-                }
-                audioTrackRow(track)
-            }
-            if audio.hasAudio {
-                cardDivider
-                normalizeAudioRow
-                cardDivider
-                cutSilencesRow
-            }
-        }
-        .disabled(coordinator.isExporting)
-    }
-
-    private var normalizeAudioRow: some View {
-        let audio = coordinator.audioSlice
-        let isEnabled = !audio.isAllAudioMuted && !coordinator.isExporting
-        return compactToggleRow(
-            "Normalize Audio",
-            subtext: Text(normalizeAudioSubtext),
-            isOn: Binding(
-                get: { audio.normalizeAudio },
-                set: { coordinator.setNormalizeAudio($0) }
-            )
-        )
-        .disabled(!isEnabled)
-        .opacity(isEnabled ? 1.0 : 0.4)
-    }
-
-    private var normalizeAudioSubtext: String {
-        let audio = coordinator.audioSlice
-        guard audio.normalizeAudio, !audio.isAllAudioMuted else {
-            return String(localized: "Balances volume to -16 dBFS without clipping.")
-        }
-        if audio.isAnalyzingNormalization { return String(localized: "Analyzing audio loudness…") }
-        let plan = audio.normalizationPlan
-        guard !plan.isIdentity else { return String(localized: "Already balanced") }
-        let gain = plan.gainDecibels.formatted(.number.precision(.fractionLength(1)).sign(strategy: .always()))
-        return String(localized: "Balanced (\(gain) dB, peak-limited)")
-    }
-
-    private var cutSilencesRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center) {
-                Text("Cut Silences")
-                    .font(.system(size: 13))
-                Spacer()
-                cutSilencesButton
-            }
-
-            Text(cutSilencesSubtext)
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
-                .animation(.easeInOut(duration: 0.2), value: lastSilenceCutCount)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-    }
-
-    private var cutSilencesSubtext: String {
-        switch lastSilenceCutCount {
-        case nil: String(localized: "Removes silences longer than 1 second.")
-        case 0?: String(localized: "No long silences found")
-        case let count?: String(localized: "Silences cut: \(count)")
-        }
-    }
-
-    private var cutSilencesButton: some View {
-        let audio = coordinator.audioSlice
-        let isEnabled = !audio.isDetectingSilences && !audio.isAllAudioMuted
-        return Button {
-            silenceCutRevertTask?.cancel()
-            silenceCutRevertTask = Task {
-                lastSilenceCutCount = nil
-                let count = await coordinator.cutSilences()
-                guard !Task.isCancelled else { return }
-                lastSilenceCutCount = count
-                try? await Task.sleep(for: .seconds(3))
-                guard !Task.isCancelled else { return }
-                lastSilenceCutCount = nil
-            }
-        } label: {
-            HStack(spacing: 4) {
-                if coordinator.isDetectingSilences {
-                    ProgressView()
-                        .controlSize(.mini)
-                } else {
-                    Image(systemName: "waveform.badge.minus")
-                        .font(.system(size: 10))
-                }
-                Text("Cut")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .foregroundStyle(Color.orange.opacity(0.9))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.orange.opacity(0.12))
-            .clipShape(RoundedRectangle(cornerRadius: 5))
-            .overlay(
-                RoundedRectangle(cornerRadius: 5)
-                    .strokeBorder(Color.orange.opacity(0.25), lineWidth: 0.5)
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text("Cut Silences"))
-        .disabled(!isEnabled)
-        .opacity(isEnabled ? 1.0 : 0.4)
-    }
-
-    private func audioTrackRow(_ track: AudioTrackMix) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: audioTrackIcon(track))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18)
-                    .accessibilityHidden(true)
-                audioTrackName(track)
-                    .font(.system(size: 13))
-                    .lineLimit(1)
-                Spacer()
-                Group {
-                    if track.isMuted {
-                        Text("Muted")
-                    } else {
-                        Text(verbatim: "\(Int((track.volume * 100).rounded()))%")
-                    }
-                }
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(.tertiary)
-
-                Button {
-                    coordinator.setAudioTrackMuted(id: track.id, isMuted: !track.isMuted)
-                } label: {
-                    Image(systemName: track.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .font(.system(size: 11))
-                        .frame(width: 22, height: 20)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(track.isMuted ? Color.red : Color.secondary)
-                .help(track.isMuted ? "Unmute" : "Mute")
-                .accessibilityLabel(track.isMuted ? Text("Unmute") : Text("Mute"))
-            }
-
-            Slider(
-                value: Binding(
-                    get: { coordinator.audioSlice.audioTracks.first { $0.id == track.id }?.volume ?? 1 },
-                    set: { coordinator.setAudioTrackVolume(id: track.id, volume: $0) }
-                ),
-                in: 0...1,
-                step: 0.05,
-                onEditingChanged: sliderEditingChanged
-            )
-            .controlSize(.small)
-            .disabled(track.isMuted)
-            .opacity(track.isMuted ? 0.45 : 1)
-            .accessibilityLabel(audioTrackName(track))
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-    }
-
-    private func audioTrackName(_ track: AudioTrackMix) -> Text {
-        switch track.label {
-        case "System Audio": Text("System Audio")
-        case "Microphone": Text("Microphone")
-        case "Audio": Text("Audio")
-        default: Text(verbatim: track.label)
-        }
-    }
-
-    private func audioTrackIcon(_ track: AudioTrackMix) -> String {
-        switch track.label {
-        case "System Audio": track.isMuted ? "speaker.slash" : "speaker.wave.2"
-        case "Microphone": track.isMuted ? "mic.slash" : "mic"
-        default: track.isMuted ? "waveform.slash" : "waveform"
-        }
-    }
-
-    // MARK: - Captions Section
-
-    private var captionsSection: some View {
-        let captions = coordinator.captionSlice
-        let style = captions.captionStyle
-        let hasCaptions = !captions.captions.isEmpty
-        return VStack(alignment: .leading, spacing: 8) {
-            sectionLabel("Captions")
-
-            settingCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    // Some languages need more room than a single row has.
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { captionSourceButtons }
-                        VStack(alignment: .leading, spacing: 8) { captionSourceButtons }
-                    }
-                    if hasCaptions {
-                        Button("Export SRT…") { coordinator.presentExportSubtitlesPanel() }
-                    }
-                    if let message = captions.captionStatusMessage {
-                        Text(verbatim: message)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .controlSize(.small)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-
-                if hasCaptions {
-                    cardDivider
-
-                    compactToggleRow("Show Captions", isOn: Binding(
-                        get: { captions.captionStyle.enabled },
-                        set: { coordinator.setCaptionsEnabled($0) }
-                    ))
-
-                    if style.enabled {
-                        cardDivider
-                        captionStyleRows
-                    }
-
-                    cardDivider
-                    captionList
-                }
-            }
-            .animation(.easeInOut(duration: 0.2), value: style.enabled)
-            .disabled(coordinator.isExporting)
-        }
-        .onChange(of: focusedCaptionID) { _, id in
-            // Typing in one caption is a single undo step.
-            if id == nil { coordinator.endEditTransaction() }
-        }
-    }
-
-    @ViewBuilder
-    private var captionSourceButtons: some View {
-        Button {
-            Task { await coordinator.generateCaptions() }
-        } label: {
-            HStack(spacing: 4) {
-                if coordinator.isGeneratingCaptions {
-                    ProgressView()
-                        .controlSize(.mini)
-                } else {
-                    Image(systemName: "captions.bubble")
-                }
-                Text("Auto-Generate")
-            }
-            .fixedSize()
-        }
-        .disabled(!coordinator.canGenerateCaptions)
-
-        Button { coordinator.presentImportSubtitlesPanel() } label: {
-            Text("Import…").fixedSize()
-        }
-        .disabled(coordinator.isGeneratingCaptions)
-    }
-
-    @ViewBuilder
-    private var captionStyleRows: some View {
-        let captions = coordinator.captionSlice
-        settingPickerRow("Position", selection: Binding(
-            get: { captions.captionStyle.position },
-            set: { coordinator.setCaptionPosition($0) }
-        ), width: 146) {
-            Text("Bottom").tag(CaptionPosition.bottom)
-            Text("Top").tag(CaptionPosition.top)
-        }
-
-        cardDivider
-
-        settingPickerRow("Size", selection: Binding(
-            get: { captions.captionStyle.size },
-            set: { coordinator.setCaptionSize($0) }
-        ), width: 146) {
-            Text("Small").tag(CaptionSize.small)
-            Text("Medium").tag(CaptionSize.medium)
-            Text("Large").tag(CaptionSize.large)
-        }
-
-        cardDivider
-
-        settingPickerRow("Style", selection: Binding(
-            get: { captions.captionStyle.appearance },
-            set: { coordinator.setCaptionAppearance($0) }
-        ), width: 146) {
-            Text("Pill").tag(CaptionAppearance.pill)
-            Text("Outline").tag(CaptionAppearance.outline)
-            Text("Light").tag(CaptionAppearance.light)
-        }
-    }
-
-    private var captionList: some View {
-        let captions = coordinator.captionSlice
-        let speedMap = coordinator.timelineSlice.cachedSpeedMap
-        return VStack(spacing: 6) {
-            HStack {
-                Text("\(captions.captions.count) cues")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                Spacer()
-                Button("Clear") { coordinator.clearCaptions() }
-                    .controlSize(.small)
-            }
-
-            ScrollView {
-                LazyVStack(spacing: 6) {
-                    ForEach(captions.captions) { cue in
-                        captionRow(cue, time: speedMap.effectiveTime(forSourceTime: cue.startTime))
-                    }
-                }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { captionListHeight = $0 }
-            }
-            .frame(height: min(180, captionListHeight))
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-    }
-
-    /// - Parameter time: When the caption starts in the edited recording, as the playhead shows it.
-    private func captionRow(_ cue: CaptionCue, time: TimeInterval) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Button {
-                focusedCaptionID = nil
-                // Just past the start, as seeking rounds down to 1/600 s.
-                coordinator.seek(to: cue.startTime + 0.002)
-            } label: {
-                Text(verbatim: coordinator.formatTime(time))
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .help("Go to Caption")
-            .accessibilityHint(Text("Go to Caption"))
-
-            TextField("Caption", text: Binding(
-                get: { cue.text },
-                set: { text in
-                    guard text != cue.text else { return }
-                    coordinator.beginEditTransaction(for: .captionText(cue.id))
-                    coordinator.updateCaptionText(id: cue.id, text: text)
-                }
-            ), axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .lineLimit(1...5)
-                .focused($focusedCaptionID, equals: cue.id)
-                .onSubmit { focusedCaptionID = nil }
-                .onExitCommand { focusedCaptionID = nil }
-
-            Button {
-                focusedCaptionID = nil
-                coordinator.deleteCaption(id: cue.id)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Delete Caption")
-            .accessibilityLabel(Text("Delete Caption"))
-        }
-    }
-
-    // MARK: - Export Section
-
-    private var exportSection: some View {
-        inspectorCardSection("Export") {
-            settingPickerRow("Quality", selection: $coordinator.exportQuality, width: 130) {
-                Text("Maximum").tag(ExportQuality.maximum)
-                Text("Social").tag(ExportQuality.social)
-                Text("Web").tag(ExportQuality.web)
-            }
-
-            if coordinator.outputFormat == .mp4 {
-                cardDivider
-
-                settingPickerRow("Codec", selection: $coordinator.videoCodec, width: 130) {
-                    ForEach(VideoCodec.allCases, id: \.self) { codec in
-                        Text(verbatim: codec.displayName).tag(codec)
-                    }
-                }
-            }
-
-            cardDivider
-
-            HStack {
-                Text("Estimated Size")
-                    .font(.system(size: 13))
-                Spacer()
-                Text(verbatim: coordinator.estimatedExportSizeText)
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-
-            cardDivider
-
-            HStack {
-                if let status = coordinator.projectSaveStatusText {
-                    Text(verbatim: status)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button(action: { coordinator.presentSaveProjectPanel() }) {
-                    Label("Save Project…", systemImage: "square.and.arrow.down")
-                }
-                .controlSize(.small)
-                .fixedSize()
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-        }
-        .disabled(coordinator.isExporting)
-    }
-
     // MARK: - Undoable Bindings
 
     /// Every change is its own undo step, reading from a granular `@Observable` slice.
@@ -1356,14 +890,6 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             get: { slice[keyPath: sliceKeyPath] },
             set: { value in coordinator.updateProject { $0[keyPath: projectKeyPath] = value } }
         )
-    }
-
-    private func sliderEditingChanged(_ isEditing: Bool) {
-        if isEditing {
-            coordinator.beginEditTransaction()
-        } else {
-            coordinator.endEditTransaction()
-        }
     }
 
     // MARK: - Smoothing Preset
@@ -1394,17 +920,6 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                 Text("Medium").tag(MotionBlurLevel.medium)
                 Text("High").tag(MotionBlurLevel.high)
             }
-
-            cardDivider
-
-            HStack {
-                Text(coordinator.recordingText("Add Segment"))
-                    .font(.system(size: 12.5))
-                Spacer()
-                addEffectMenu
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
 
             cardDivider
 
@@ -1465,48 +980,6 @@ struct EditorSettingsPanel: EditorInspectorStyling {
         .foregroundStyle(.red)
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-    }
-
-    private var addEffectMenu: some View {
-        Menu {
-            Button { coordinator.addCut(at: coordinator.currentTime) } label: {
-                Label("Cut", systemImage: "scissors")
-            }
-            Button { coordinator.addSpeedSegment(at: coordinator.currentTime, rate: 2.0) } label: {
-                Label(coordinator.recordingText("Speed (2x)"), systemImage: "gauge.with.needle")
-            }
-            Button { coordinator.addFreezeFrame(at: coordinator.currentTime) } label: {
-                Label(coordinator.recordingText("Freeze Frame"), systemImage: "snowflake")
-            }
-            Divider()
-            Button { coordinator.addZoomSegment(at: coordinator.currentTime) } label: {
-                Label("Zoom", systemImage: "magnifyingglass")
-            }
-            Button { coordinator.addMotion3DEffect(at: coordinator.currentTime) } label: {
-                Label(coordinator.recordingText("3D Motion"), systemImage: "cube")
-            }
-            Button { coordinator.addBlurEffect(at: coordinator.currentTime) } label: {
-                Label("Blur", systemImage: "drop.fill")
-            }
-            Button { coordinator.addSpotlightEffect(at: coordinator.currentTime) } label: {
-                Label("Spotlight", systemImage: "light.max")
-            }
-            Button { coordinator.addStickerEffect(at: coordinator.currentTime) } label: {
-                Label(coordinator.recordingText("Sticker"), systemImage: "face.smiling")
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "plus")
-                    .font(.system(size: 10, weight: .medium))
-                Text("Add")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-        }
-        .menuStyle(.button)
-        .buttonStyle(.bordered)
-        .controlSize(.small)
     }
 
     private func selectedCutControls(_ cut: TrimRegion) -> some View {
@@ -1768,7 +1241,10 @@ struct EditorSettingsPanel: EditorInspectorStyling {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg, .svg, .heic]
         panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
+        panel.canChooseDirectories = false
+        SavePanelPresentation.presentOpenPanel(panel) { urls in
+            defer { coordinator.onRestoreFocus?() }
+            guard let url = urls.first else { return }
             coordinator.updateSticker(id: segmentID, customImagePath: .some(url.path))
         }
     }

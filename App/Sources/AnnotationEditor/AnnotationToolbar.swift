@@ -47,11 +47,48 @@ struct AnnotationToolbar: View {
     var onApplyPreset: (AnnotationStylePreset) -> Void = { _ in }
     var onSavePreset: () -> Void = {}
     var onRemovePreset: (AnnotationStylePreset) -> Void = { _ in }
+    var selectedObject: (any AnnotationObject)? = nil
+    var areActionShortcutsEnabled: Bool = true
 
     /// The size slider serves multiple tools: in text / editing mode it means
     /// font size; for other tools it retains its existing role.
     private var isFontSizeMode: Bool {
         currentTool == .text || isEditingText
+    }
+
+    private var showsColorControl: Bool {
+        AnnotationToolbarChrome.showsColorControl(
+            for: currentTool,
+            isFontSizeMode: isFontSizeMode,
+            selectedObject: selectedObject
+        )
+    }
+
+    private var showsSizeControl: Bool {
+        AnnotationToolbarChrome.showsSizeControl(
+            for: currentTool,
+            isFontSizeMode: isFontSizeMode,
+            redactionMode: redactionMode,
+            selectedObject: selectedObject
+        )
+    }
+
+    private var showsFillToggle: Bool {
+        AnnotationToolbarChrome.showsFillToggle(
+            for: currentTool,
+            isFontSizeMode: isFontSizeMode,
+            selectedObject: selectedObject
+        )
+    }
+
+    private var showsStrokeGroup: Bool {
+        showsSizeControl
+            || (currentTool == .pixelate && !isFontSizeMode)
+            || currentTool == .arrow
+            || currentTool == .line
+            || isFontSizeMode
+            || showsLoupeMagnification
+            || showsFillToggle
     }
 
     var body: some View {
@@ -63,14 +100,24 @@ struct AnnotationToolbar: View {
                 HStack(spacing: 4) {
                     toolGroup
                     AnnotationToolbarDivider()
+                        .opacity(showsColorControl ? 1 : 0)
                     AnnotationColorControls(
                         currentColor: $currentColor,
                         swatchSize: 17,
                         spacing: 1,
                         selectedRingColor: .white
                     )
+                    .opacity(showsColorControl ? 1 : 0)
+                    .disabled(!showsColorControl)
+                    .allowsHitTesting(showsColorControl)
+                    .accessibilityHidden(!showsColorControl)
                     AnnotationToolbarDivider()
+                        .opacity(showsStrokeGroup ? 1 : 0)
                     strokeGroup
+                        .opacity(showsStrokeGroup ? 1 : 0)
+                        .disabled(!showsStrokeGroup)
+                        .allowsHitTesting(showsStrokeGroup)
+                        .accessibilityHidden(!showsStrokeGroup)
                     AnnotationToolbarDivider()
                     editGroup
                     AnnotationToolbarDivider()
@@ -104,7 +151,7 @@ struct AnnotationToolbar: View {
 
     private var strokeGroup: some View {
         HStack(spacing: 6) {
-            if isFontSizeMode || !(currentTool == .pixelate && redactionMode == .solid) {
+            if showsSizeControl {
                 Slider(
                     value: $lineWidth,
                     in: AnnotationToolbarChrome.sizeRange(for: currentTool, isFontSizeMode: isFontSizeMode),
@@ -129,19 +176,40 @@ struct AnnotationToolbar: View {
             }
 
             if currentTool == .arrow || currentTool == .line {
-                AnnotationToolbarStrokePatternControl(selection: $strokePattern)
+                AnnotationToolbarStrokePatternControl(selection: $strokePattern, itemWidth: 26)
             }
 
             if currentTool == .arrow {
-                AnnotationToolbarSegmentedControl(
-                    options: ArrowHeadStyle.allCases,
-                    selection: $arrowHead,
-                    itemWidth: 30,
-                    help: "Arrow Style",
-                    itemHelp: { $0.localizedName }
-                ) { style in
-                    ArrowHeadGlyph(style: style)
+                Menu {
+                    ForEach(ArrowHeadStyle.allCases, id: \.self) { style in
+                        Button {
+                            arrowHead = style
+                        } label: {
+                            HStack {
+                                Text(style.localizedName)
+                                if arrowHead == style {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        ArrowHeadGlyph(style: arrowHead)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 28)
+                    .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("Arrow Style")
+                .floatingHelp("Arrow Style")
             }
 
             if isFontSizeMode {
@@ -154,7 +222,7 @@ struct AnnotationToolbar: View {
 
             if showsLoupeMagnification {
                 AnnotationToolbarLoupeMagnificationControl(selection: $loupeMagnification)
-            } else if AnnotationToolbarChrome.showsFillToggle(for: currentTool, isFontSizeMode: isFontSizeMode) {
+            } else if showsFillToggle {
                 AnnotationToolbarIconButton(
                     systemName: filled ? "square.fill" : "square",
                     help: "Fill Shape",
@@ -234,8 +302,6 @@ struct AnnotationToolbar: View {
                     .accessibilityLabel("Extract Text")
             }
 
-            copyActionButton
-
             AnnotationToolbarIconButton(systemName: "pin", help: "Pin", action: onPin)
                 .keyboardShortcut("p", modifiers: .command)
 
@@ -253,10 +319,11 @@ struct AnnotationToolbar: View {
             AnnotationToolbarIconButton(
                 systemName: "square.and.arrow.down",
                 help: "Save",
-                isPrimary: true,
                 action: onSave
             )
             .keyboardShortcut("s", modifiers: .command)
+
+            copyActionButton
         }
     }
 
@@ -285,6 +352,8 @@ struct AnnotationToolbar: View {
     private var copyActionButton: some View {
         AnnotationToolbarCopyActionButton(
             isEditingText: isEditingText,
+            isPrimary: true,
+            areShortcutsEnabled: areActionShortcutsEnabled,
             action: onCopy
         )
     }

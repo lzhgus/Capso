@@ -37,15 +37,15 @@ final class PreferencesWindow {
         }
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 680, height: 480),
-            styleMask: [.titled, .closable],
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
+            styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.identifier = DockPresenceController.windowIdentifier
         window.title = String(localized: "Capso Settings")
         window.minSize = NSSize(width: 680, height: 480)
-        window.maxSize = NSSize(width: 680, height: 480)
+        window.maxSize = NSSize(width: 780, height: 860)
         window.isReleasedWhenClosed = false
         window.center()
 

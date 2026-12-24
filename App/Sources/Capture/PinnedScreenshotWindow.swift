@@ -3,7 +3,7 @@ import AppKit
 import CaptureKit
 
 @MainActor
-final class PinnedScreenshotWindow: NSPanel {
+final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
     struct InitialLayout: Equatable {
         let frame: CGRect
         let minWidth: CGFloat
@@ -14,12 +14,15 @@ final class PinnedScreenshotWindow: NSPanel {
     static let maxInitialLongSide: CGFloat = 800
     static let defaultMinWidth: CGFloat = 100
     static let maxDisplayWidth: CGFloat = 1400
+    static let opacityPresets: [Double] = [1.0, 0.75, 0.5, 0.25]
 
     let windowID = UUID()
     private let image: CGImage
     private let onCopy: () -> Void
     private let onSave: () -> Void
+    private let onAnnotate: ((CGImage, NSScreen?) -> Void)?
     private let onOCR: ((CGImage, NSScreen?) -> Void)?
+    private let onTranslate: ((CGImage, NSScreen?) -> Void)?
     let activatesAppWhenShown: Bool
     var onDidClose: (UUID) -> Void
     private var screenshotView: PinnedScreenshotContentView!
@@ -30,15 +33,21 @@ final class PinnedScreenshotWindow: NSPanel {
     private var currentScale: CGFloat = 1.0
     private var pendingAnimatedFrame: NSRect?
     private var animationGeneration: UInt64 = 0
+    private(set) var userOpacity: CGFloat = 1.0
+    private(set) var isPinned: Bool
     var onFrameChanged: ((CGRect) -> Void)?
     var onAnimateFrame: ((CGRect) -> Void)?
     var onScaleChanged: ((Int) -> Void)?
     var onFocusControls: ((_ backwards: Bool) -> Void)?
+    var onOpacityChanged: ((CGFloat) -> Void)?
+    var onPinToggled: (() -> Void)?
     private var dragStartWindowOrigin: NSPoint?
     private var dragStartMouse: NSPoint?
     private var resizeStartFrame: NSRect?
     private var resizeStartMouse: NSPoint?
     private var isResizing = false
+    private weak var pinMenuItem: NSMenuItem?
+    private var opacityMenuItems: [NSMenuItem] = []
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -106,7 +115,10 @@ final class PinnedScreenshotWindow: NSPanel {
         return min(max(proposed, lowerBound), upperBound - length)
     }
 
-    private static func targetScreen(for anchorRect: CGRect?) -> NSScreen? {
+    private static func targetScreen(for anchorRect: CGRect?, preferredScreen: NSScreen?) -> NSScreen? {
+        if let preferredScreen {
+            return preferredScreen
+        }
         if let anchor = anchorRect {
             if let visibleMatch = NSScreen.screens.first(where: { $0.visibleFrame.intersects(anchor) }) {
                 return visibleMatch
@@ -121,20 +133,27 @@ final class PinnedScreenshotWindow: NSPanel {
     init(
         image: CGImage,
         anchorRect: CGRect?,
+        anchorScreen: NSScreen? = nil,
+        initiallyPinned: Bool = true,
         activatesApp: Bool = true,
         onCopy: @escaping () -> Void,
         onSave: @escaping () -> Void,
+        onAnnotate: ((CGImage, NSScreen?) -> Void)? = nil,
         onOCR: ((CGImage, NSScreen?) -> Void)? = nil,
+        onTranslate: ((CGImage, NSScreen?) -> Void)? = nil,
         onDidClose: @escaping (UUID) -> Void
     ) {
         self.image = image
+        self.isPinned = initiallyPinned
         self.onCopy = onCopy
         self.onSave = onSave
+        self.onAnnotate = onAnnotate
         self.onOCR = onOCR
+        self.onTranslate = onTranslate
         activatesAppWhenShown = activatesApp
         self.onDidClose = onDidClose
 
-        let screen = Self.targetScreen(for: anchorRect)
+        let screen = Self.targetScreen(for: anchorRect, preferredScreen: anchorScreen)
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let backingScale = screen?.backingScaleFactor ?? 1.0
         let layout = Self.computeInitialLayout(
@@ -155,7 +174,7 @@ final class PinnedScreenshotWindow: NSPanel {
             defer: false
         )
 
-        level = .floating
+        level = initiallyPinned ? .floating : .normal
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
@@ -176,6 +195,21 @@ final class PinnedScreenshotWindow: NSPanel {
         screenshotView.autoresizingMask = [.width, .height]
         contentView = screenshotView
         contentView?.menu = makeContextMenu()
+        refreshMenuStates()
+    }
+
+    func setPinned(_ pinned: Bool) {
+        isPinned = pinned
+        level = pinned ? .floating : .normal
+        refreshMenuStates()
+    }
+
+    func setUserOpacity(_ value: CGFloat) {
+        let clamped = min(1.0, max(0.1, value))
+        userOpacity = clamped
+        alphaValue = clamped
+        refreshMenuStates()
+        onOpacityChanged?(clamped)
     }
 
     func show() {
@@ -194,17 +228,26 @@ final class PinnedScreenshotWindow: NSPanel {
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 48, event.modifierFlags.isDisjoint(with: [.command, .option, .control]),
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.keyCode == 48, flags.isDisjoint(with: [.command, .option, .control]),
            let onFocusControls {
             onFocusControls(event.modifierFlags.contains(.shift))
         } else if event.keyCode == 53 {
             close()
-        } else if event.keyCode == 13 && event.modifierFlags.contains(.command) {
+        } else if flags == .command, event.keyCode == 13 {
             close()
-        } else if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "=" {
+        } else if flags == .command, event.charactersIgnoringModifiers == "c" {
+            onCopy()
+        } else if flags == .command, event.charactersIgnoringModifiers == "s" {
+            onSave()
+        } else if flags == .command, event.charactersIgnoringModifiers == "p" {
+            onPinToggled?()
+        } else if flags.contains(.command), event.charactersIgnoringModifiers == "=" || event.charactersIgnoringModifiers == "+" {
             adjustScale(by: 1.1)
-        } else if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "-" {
+        } else if flags.contains(.command), event.charactersIgnoringModifiers == "-" {
             adjustScale(by: 1 / 1.1)
+        } else if flags == .command, event.charactersIgnoringModifiers == "0" {
+            resetScale()
         } else {
             super.keyDown(with: event)
         }
@@ -217,10 +260,30 @@ final class PinnedScreenshotWindow: NSPanel {
 
     private func makeContextMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.delegate = self
 
-        let copyItem = NSMenuItem(title: "Copy", action: #selector(copyImage), keyEquivalent: "")
+        let pinItem = NSMenuItem(
+            title: isPinned ? String(localized: "Unpin") : String(localized: "Pin to Screen"),
+            action: #selector(togglePinFromMenu),
+            keyEquivalent: "p"
+        )
+        pinItem.keyEquivalentModifierMask = [.command]
+        pinItem.target = self
+        menu.addItem(pinItem)
+        pinMenuItem = pinItem
+
+        menu.addItem(.separator())
+
+        let copyItem = NSMenuItem(title: String(localized: "Copy"), action: #selector(copyImage), keyEquivalent: "c")
+        copyItem.keyEquivalentModifierMask = [.command]
         copyItem.target = self
         menu.addItem(copyItem)
+
+        if onAnnotate != nil {
+            let annotateItem = NSMenuItem(title: String(localized: "Annotate"), action: #selector(annotateImage), keyEquivalent: "")
+            annotateItem.target = self
+            menu.addItem(annotateItem)
+        }
 
         if onOCR != nil {
             let extract = NSMenuItem(title: String(localized: "Extract Text"), action: #selector(extractText), keyEquivalent: "")
@@ -228,39 +291,70 @@ final class PinnedScreenshotWindow: NSPanel {
             menu.addItem(extract)
         }
 
-        let saveItem = NSMenuItem(title: "Save", action: #selector(saveImage), keyEquivalent: "")
+        if onTranslate != nil {
+            let translateItem = NSMenuItem(title: String(localized: "Translate"), action: #selector(translateImage), keyEquivalent: "")
+            translateItem.target = self
+            menu.addItem(translateItem)
+        }
+
+        let saveItem = NSMenuItem(title: String(localized: "Save"), action: #selector(saveImage), keyEquivalent: "s")
+        saveItem.keyEquivalentModifierMask = [.command]
         saveItem.target = self
         menu.addItem(saveItem)
-
-        let closeItem = NSMenuItem(title: "Close", action: #selector(closeWindow), keyEquivalent: "")
-        closeItem.target = self
-        menu.addItem(closeItem)
 
         menu.addItem(.separator())
 
         let opacityMenu = NSMenu()
-        [1.0, 0.75, 0.5, 0.25].forEach { value in
+        opacityMenu.delegate = self
+        opacityMenuItems = Self.opacityPresets.map { value in
             let title = "\(Int(value * 100))%"
             let item = NSMenuItem(title: title, action: #selector(setOpacity(_:)), keyEquivalent: "")
             item.representedObject = value
             item.target = self
             opacityMenu.addItem(item)
+            return item
         }
 
-        let opacityItem = NSMenuItem(title: "Opacity", action: nil, keyEquivalent: "")
+        let opacityItem = NSMenuItem(title: String(localized: "Opacity"), action: nil, keyEquivalent: "")
         menu.addItem(opacityItem)
         menu.setSubmenu(opacityMenu, for: opacityItem)
+
+        menu.addItem(.separator())
+
+        let closeItem = NSMenuItem(title: String(localized: "Close"), action: #selector(closeWindow), keyEquivalent: "")
+        closeItem.target = self
+        menu.addItem(closeItem)
         return menu
     }
 
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        refreshMenuStates()
+    }
+
+    private func refreshMenuStates() {
+        pinMenuItem?.title = isPinned ? String(localized: "Unpin") : String(localized: "Pin to Screen")
+        for item in opacityMenuItems {
+            guard let preset = item.representedObject as? Double else { continue }
+            item.state = abs(Double(userOpacity) - preset) < 0.01 ? .on : .off
+        }
+    }
+
+    @objc private func togglePinFromMenu() { onPinToggled?() }
     @objc private func copyImage() { onCopy() }
+    @objc private func annotateImage() { onAnnotate?(image, screen) }
     @objc private func extractText() { onOCR?(image, screen) }
+    @objc private func translateImage() { onTranslate?(image, screen) }
     @objc private func saveImage() { onSave() }
     @objc private func closeWindow() { close() }
 
     @objc private func setOpacity(_ sender: NSMenuItem) {
         guard let value = sender.representedObject as? Double else { return }
-        alphaValue = value
+        setUserOpacity(CGFloat(value))
+    }
+
+    func resetScale(animate: Bool = true) {
+        guard frame.width > 0 else { return }
+        adjustScale(by: baseDisplayWidth / frame.width, animate: animate)
     }
 
     func adjustScale(by factor: CGFloat, animate: Bool = true) {
@@ -281,7 +375,7 @@ final class PinnedScreenshotWindow: NSPanel {
         if animate {
             pendingAnimatedFrame = targetFrame
             NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.14
+                context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.14
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 self.animator().setFrame(targetFrame, display: true)
                 if let onAnimateFrame = self.onAnimateFrame {

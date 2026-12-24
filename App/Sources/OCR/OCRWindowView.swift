@@ -16,14 +16,25 @@ final class OCRSession {
     private(set) var links: [OCRContent.Link] = []
     var text = ""
     @ObservationIgnored var onCopy: ((String) -> Void)?
+    @ObservationIgnored var onTranslate: ((String) -> Void)?
     @ObservationIgnored var onRetry: (() -> Void)?
     @ObservationIgnored var onOpen: ((URL) -> Void)?
 
     var canCopy: Bool { state == .ready && !text.isEmpty }
+    var canTranslate: Bool {
+        state == .ready
+            && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && onTranslate != nil
+    }
 
     func copy() {
         guard canCopy else { return }
         onCopy?(text)
+    }
+
+    func translate() {
+        guard canTranslate else { return }
+        onTranslate?(text)
     }
 
     func retry() {
@@ -143,16 +154,29 @@ private struct OCRTranscript: View {
                 linkActions
             }
             HStack(spacing: 10) {
+                if session.onTranslate != nil {
+                    Button(action: session.translate) {
+                        Label("Translate", systemImage: "character.bubble")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!session.canTranslate)
+                    .help(String(localized: "Translate") + " (⌘T)")
+                    Text(verbatim: "⌘T")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
                 Spacer()
                 Text(verbatim: "⌘↩")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 Button(action: session.copy) {
-                    Label("Copy", systemImage: "doc.on.doc")
+                    Label("Copy & Close", systemImage: "doc.on.doc")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!session.canCopy)
+                .help(String(localized: "Copy & Close") + " (⌘↩)")
             }
             .padding(12)
         }

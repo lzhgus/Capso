@@ -43,7 +43,6 @@ final class CaptureCoordinator {
     private let maxQuickAccessStackSize = 5
     private var quickAccessPreviewWindow: QuickAccessPreviewWindow?
     private(set) var annotationWindow: AnnotationEditorWindow?
-    private var inlineAnnotationWindow: InlineAnnotationEditorWindow?
     private var allInOneToolbarWindow: CaptureAllInOneToolbarWindow?
     private var pinnedControllers: [PinnedScreenshotController] = []
     /// Opaque freeze-screen windows (one per display) that replace the live desktop
@@ -51,7 +50,14 @@ final class CaptureCoordinator {
     /// Passive 0.38-alpha dimming overlays kept on non-active displays while All-in-One is active.
     private var secondaryDimWindows: [NSWindow] = []
     @ObservationIgnored private var needsOverlayDismissCommitWait = false
+    private enum ScrollOutputAction {
+        case done
+        case copy
+        case savePNG
+    }
+
     private var scrollCaptureController: ScrollCaptureController?
+    private var pendingScrollOutputAction: ScrollOutputAction = .done
     private(set) var longCaptureOverlay: LongCaptureOverlay?
     @ObservationIgnored var makeScrollCaptureController: (ScrollCaptureConfig) -> ScrollCaptureController = {
         ScrollCaptureController(config: $0)
@@ -60,6 +66,7 @@ final class CaptureCoordinator {
     @ObservationIgnored var scheduleScrollUpdate: @Sendable (@escaping @MainActor @Sendable () -> Void) -> Void = { update in
         Task { @MainActor in update() }
     }
+    private(set) var subtitleController: SubtitleCaptureController?
     private(set) var subtitleWindow: SubtitleCaptureWindow?
     private var isOpeningSubtitles = false
     private var isAllInOneActionInFlight = false
@@ -117,7 +124,6 @@ final class CaptureCoordinator {
         case `default`    // Copy to clipboard + optional Show Preview / Auto Save / Cloud Share
         case clipboard    // Copy to clipboard only, no preview
         case annotate     // Open the full annotation editor directly
-        case inlineAnnotate // Open the All-in-One inline annotation editor
         case ocr          // Open the OCR window directly
         case translate
         case pin          // Pin selected capture to screen
@@ -126,7 +132,7 @@ final class CaptureCoordinator {
 
         var playsShutterSound: Bool {
             switch self {
-            case .annotate, .inlineAnnotate:
+            case .annotate:
                 false
             case .default, .clipboard, .ocr, .translate, .pin, .save, .share:
                 true
@@ -300,7 +306,7 @@ final class CaptureCoordinator {
     func resolvedBeautifyStyle(for action: PostCaptureAction) -> BeautifySettings? {
         // Editors start from the plain capture so Beautify stays adjustable there.
         guard settings.autoBeautifyScreenshots,
-              ![.pin, .ocr, .translate, .annotate, .inlineAnnotate].contains(action) else { return nil }
+              ![.pin, .ocr, .translate, .annotate].contains(action) else { return nil }
         var style = BeautifySettings.saved(settings: settings)
         style.isEnabled = true
         return style.resolvedForBackgroundRendering()
@@ -731,7 +737,7 @@ final class CaptureCoordinator {
             subtitleWindow.show(on: screen)
             return false
         }
-        return true
+        return subtitleController == nil
     }
 
     func captureSubtitles() {
@@ -780,6 +786,7 @@ final class CaptureCoordinator {
             subtitleWindow.show(on: screen)
             return
         }
+        guard subtitleController == nil else { return }
         isOpeningSubtitles = true
         Task {
             defer { isOpeningSubtitles = false }
@@ -819,15 +826,16 @@ final class CaptureCoordinator {
                     captureRect = .zero
                     sourceApp = nil
                 }
-                let window = SubtitleCaptureWindow(session: session)
-                window.onClose = { [weak self, weak window] in
-                    guard let self, let window, self.subtitleWindow === window else { return }
-                    if self.longCaptureOverlay?.model.subtitles === window {
+                let controller = SubtitleCaptureController(session: session)
+                controller.onClose = { [weak self, weak controller] in
+                    guard let self, let controller, self.subtitleController === controller else { return }
+                    if self.longCaptureOverlay?.model.subtitles === controller {
                         self.closeLongCaptureOverlay()
                     }
                     self.subtitleWindow = nil
+                    self.subtitleController = nil
                 }
-                window.onOutput = { [weak self] image, output in
+                controller.onOutput = { [weak self] image, output in
                     guard let self else { return }
                     let id = session.stack.revisionID
                     let result = CaptureResult(
@@ -849,16 +857,33 @@ final class CaptureCoordinator {
                         self.recordLastCaptureMetadata(for: result)
                     }
                 }
-                subtitleWindow = window
+                subtitleController = controller
                 switch input {
-                case .screen:
-                    let overlay = LongCaptureOverlay(subtitles: window)
-                    longCaptureOverlay = overlay
+                case .screen(_, _, let app):
+                    let overlay = LongCaptureOverlay(subtitles: controller)
                     let selection = CaptureDisplayGeometry.screenLocalRect(
                         fromTopLeftCaptureRect: captureRect, screenHeight: screen.frame.height
                     )
+                    let switchMetadata = CaptureMetadataSnapshot(
+                        action: .default, sourceApplication: app, automatedCaptureDeadline: nil
+                    )
+                    overlay.model.onSwitchMode = { [weak self, weak controller] targetMode in
+                        guard let self, let controller, self.subtitleController === controller else { return }
+                        controller.cancel()
+                        switch targetMode {
+                        case .scroll:
+                            self.startScrollingCapture(rect: selection, screen: screen, metadataSnapshot: switchMetadata)
+                        case .still:
+                            self.performAreaCapture(rect: selection, screen: screen, metadataSnapshot: switchMetadata)
+                        case .subtitles:
+                            break
+                        }
+                    }
+                    longCaptureOverlay = overlay
                     overlay.show(selectionRect: selection, screen: screen)
                 case .video:
+                    let window = SubtitleCaptureWindow(controller: controller)
+                    subtitleWindow = window
                     window.show(on: screen)
                 }
             } catch {
@@ -1428,6 +1453,17 @@ final class CaptureCoordinator {
             return
         }
 
+        // Live-selection fallback toolbar is retired: if screen freeze failed,
+        // fall back cleanly to standard area capture instead of mounting a
+        // degraded second toolbar.
+        guard let frozenImage else {
+            dismissSelectionOverlays()
+            dismissFreezeWindows()
+            CATransaction.flush()
+            performAreaCapture(rect: rect, screen: screen, metadataSnapshot: takeAllInOneMetadata(for: .default))
+            return
+        }
+
         // Swap All-in-One windows + secondary display dimmers in and outgoing
         // selection overlays out inside ONE disabled-actions CATransaction
         // before a single flush so neither a bright gap nor a 0.38+0.38
@@ -1506,7 +1542,7 @@ final class CaptureCoordinator {
                 self.dismissAllInOneSession(flush: false)
             }
         }
-        if subtitleWindow == nil, !isOpeningSubtitles {
+        if subtitleController == nil, !isOpeningSubtitles {
             toolbar.onSubtitles = { [weak self] rect in
                 guard let self, !self.isAllInOneActionInFlight else { return }
                 self.dismissAllInOneSession()
@@ -1562,7 +1598,22 @@ final class CaptureCoordinator {
                 recordingCoordinator.startRecordingFlow(withSelectedArea: rect, screen: screen)
             }
         }
-        toolbar.onAnnotate = areaAction(.inlineAnnotate)
+        toolbar.onAnnotate = areaAction(.annotate)
+        toolbar.onOpenStudio = { [weak self, weak toolbar] image, document, rect in
+            guard let self, let toolbar, self.allInOneToolbarWindow === toolbar,
+                  !self.isAllInOneActionInFlight else { return }
+            self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+            let result = self.renderedAllInOneResult(
+                image: image,
+                rect: rect,
+                screen: screen,
+                sourceApp: metadata.sourceApplication
+            )
+            self.withAtomicWindowSwap {
+                self.openAnnotationEditor(result, anchorScreen: screen, initialDocument: document)
+                self.dismissAllInOneSession(flush: false)
+            }
+        }
         toolbar.onCopy = areaAction(.clipboard)
         toolbar.onCopyRendered = { [weak self] image, rect in
             guard let self, !self.isAllInOneActionInFlight else { return }
@@ -1608,7 +1659,7 @@ final class CaptureCoordinator {
             return await self.uploadEditedImage(
                 image,
                 from: result,
-                editor: toolbar.toolbarWindow ?? toolbar.selectionOverlayWindow
+                editor: toolbar.annotationOverlay?.toolbarWindow ?? toolbar.selectionOverlayWindow
             )
         }
         let dismiss = { [weak self, weak toolbar] in
@@ -2375,6 +2426,7 @@ final class CaptureCoordinator {
         )
         let overlay = LongCaptureOverlay()
         longCaptureOverlay = overlay
+        pendingScrollOutputAction = .done
         overlay.model.onStart = { [weak self] in
             self?.beginScrollingCaptureLoop(config: config, metadata: metadata)
         }
@@ -2388,11 +2440,38 @@ final class CaptureCoordinator {
                 frameCount: overlay.model.frameCount
             )
         }
-        overlay.model.onDone = { [weak self] in self?.scrollCaptureController?.stop() }
+        overlay.model.onCopy = { [weak self] in
+            self?.pendingScrollOutputAction = .copy
+            self?.scrollCaptureController?.stop()
+        }
+        overlay.model.onSavePNG = { [weak self] in
+            self?.pendingScrollOutputAction = .savePNG
+            self?.scrollCaptureController?.stop()
+        }
+        overlay.model.onDone = { [weak self] in
+            self?.pendingScrollOutputAction = .done
+            self?.scrollCaptureController?.stop()
+        }
         overlay.model.onCancel = { [weak self] in
+            self?.pendingScrollOutputAction = .done
             self?.scrollCaptureController?.cancel()
             self?.scrollCaptureController = nil
             self?.closeLongCaptureOverlay()
+        }
+        overlay.model.onSwitchMode = { [weak self] targetMode in
+            guard let self else { return }
+            self.pendingScrollOutputAction = .done
+            self.scrollCaptureController?.cancel()
+            self.scrollCaptureController = nil
+            self.closeLongCaptureOverlay()
+            switch targetMode {
+            case .subtitles:
+                self.openSubtitles(.screen(selection, nil, metadata.sourceApplication), on: screen)
+            case .still:
+                self.performAreaCapture(rect: selection, screen: screen, metadataSnapshot: metadata)
+            case .scroll:
+                break
+            }
         }
         overlay.show(selectionRect: selection, screen: screen)
     }
@@ -2422,6 +2501,8 @@ final class CaptureCoordinator {
                 schedule { [weak self] in
                     // A cancelled worker can have a callback queued when another capture starts.
                     guard let self, self.scrollCaptureController === controller else { return }
+                    let outputAction = self.pendingScrollOutputAction
+                    self.pendingScrollOutputAction = .done
                     self.scrollCaptureController = nil
                     self.closeLongCaptureOverlay()
                     guard let image else {
@@ -2436,7 +2517,60 @@ final class CaptureCoordinator {
                         image: image, mode: .scrolling,
                         captureRect: config.captureRect, displayID: config.displayID
                     )
-                    self.handleCaptureResult(result, metadataSnapshot: metadata)
+                    switch outputAction {
+                    case .done:
+                        self.handleCaptureResult(result, metadataSnapshot: metadata)
+                    case .copy:
+                        self.recordLastCaptureMetadata(for: result)
+                        self.copyRenderedImageAsync(
+                            image,
+                            pixelScale: ImagePixelScale.ofDisplay(config.displayID)
+                        )
+                    case .savePNG:
+                        self.recordLastCaptureMetadata(for: result)
+                        let saveDisplayScreen = NSScreen.screens.first { $0.displayID == config.displayID }
+                            ?? NSScreen.main
+                            ?? NSScreen.screens.first
+                        ScreenshotSavePanel.save(
+                            image,
+                            output: ScreenshotOutputOptions(format: .png, quality: 1),
+                            pixelScale: ImagePixelScale.ofDisplay(config.displayID),
+                            date: result.timestamp,
+                            sourceAppName: metadata.sourceApplication?.name,
+                            sourceWindowTitle: result.windowName,
+                            template: self.settings.screenshotFilenameTemplate,
+                            presentation: self.previewSavePresentation,
+                            onFailure: { [weak self] error, destination in
+                                guard let self else { return }
+                                let window = self.showQuickAccess(
+                                    for: result,
+                                    captureID: UUID(),
+                                    autoUpload: false
+                                )
+                                _ = window.delivery.begin(.save)
+                                window.delivery.fail(error.localizedDescription, destination: destination)
+                                window.suspendAutoDismiss()
+                            },
+                            completion: { [weak self] savedURL in
+                                guard let self else { return }
+                                if savedURL != nil {
+                                    self.showToast(
+                                        String(localized: "Saved"),
+                                        icon: "checkmark.circle.fill",
+                                        screen: saveDisplayScreen
+                                    )
+                                } else {
+                                    // Preserve the completed scrolling capture in Quick Access when the
+                                    // user cancels the save panel so it is never lost.
+                                    _ = self.showQuickAccess(
+                                        for: result,
+                                        captureID: UUID(),
+                                        autoUpload: false
+                                    )
+                                }
+                            }
+                        )
+                    }
                 }
             }
         )
@@ -2693,7 +2827,7 @@ final class CaptureCoordinator {
     ) -> Bool {
         _ = showPreview
         switch action {
-        case .annotate, .inlineAnnotate, .pin, .ocr, .translate:
+        case .annotate, .pin, .ocr, .translate:
             return true
         case .default, .clipboard, .save, .share:
             return false
@@ -2800,12 +2934,6 @@ final class CaptureCoordinator {
                 CATransaction.flush()
                 onDestinationPresented?()
                 return Task {}
-            case .inlineAnnotate:
-                withAtomicWindowSwap {
-                    openInlineAnnotationEditor(result, anchorScreen: screenFor(result: result), flush: false)
-                    onDestinationPresented?()
-                }
-                return Task {}
             case .translate:
                 translationCoordinator?.translate(image: result.image, anchorScreen: screenFor(result: result))
                 CATransaction.flush()
@@ -2879,11 +3007,6 @@ final class CaptureCoordinator {
                 self.openAnnotationEditor(outputResult, anchorScreen: self.screenFor(result: result))
                 CATransaction.flush()
                 dismissOutgoingOnce()
-            case .inlineAnnotate:
-                self.withAtomicWindowSwap {
-                    self.openInlineAnnotationEditor(outputResult, anchorScreen: self.screenFor(result: result), flush: false)
-                    dismissOutgoingOnce()
-                }
             case .translate:
                 self.translationCoordinator?.translate(image: preparedResult.image, anchorScreen: self.screenFor(result: result))
                 CATransaction.flush()
@@ -3036,12 +3159,6 @@ final class CaptureCoordinator {
         case .annotate:
             // Open the editor on the same screen the capture came from.
             openAnnotationEditor(outputResult, anchorScreen: screenFor(result: result))
-        case .inlineAnnotate:
-            withAtomicWindowSwap {
-                openInlineAnnotationEditor(outputResult, anchorScreen: screenFor(result: result), flush: false)
-                didDismissOutgoing = true
-                onDestinationPresented?()
-            }
         case .translate:
             translationCoordinator?.translate(image: result.image, anchorScreen: screenFor(result: result))
         case .ocr:
@@ -3151,7 +3268,7 @@ final class CaptureCoordinator {
         // All callbacks capture the specific `window` weakly so the right
         // stack slot gets dismissed — not whichever one happens to be newest.
         window.onCopy = { [weak self, weak window] in
-            guard let self, let window, !window.isClosing, window.delivery.begin(.copy) != nil else { return }
+            guard let self, let window, !window.isClosing, !window.isUploading, window.delivery.begin(.copy) != nil else { return }
             window.suspendAutoDismiss()
             let preferred = window.preferredFileURL ?? preferredFileURL
             let clipboardRequest = self.beginClipboardWriteRequest(for: pasteboard)
@@ -3183,7 +3300,7 @@ final class CaptureCoordinator {
             }
         }
         window.onSave = { [weak self, weak window] in
-            guard let self, let window, !window.isClosing, window.delivery.begin(.save) != nil else { return }
+            guard let self, let window, !window.isClosing, !window.isUploading, window.delivery.begin(.save) != nil else { return }
             window.suspendAutoDismiss()
             let config = self.currentDeliveryConfiguration()
             let clipboardRequest = (config.clipboardContent == .filePath)
@@ -3218,7 +3335,7 @@ final class CaptureCoordinator {
             }
         }
         window.onSaveAs = { [weak self, weak window] in
-            guard let self, let window, !window.isClosing, !SavePanelPresentation.isPresenting else { return }
+            guard let self, let window, !window.isClosing, !window.isUploading, !SavePanelPresentation.isPresenting else { return }
             let previousFailure = window.delivery.failure
             guard window.delivery.begin(.save) != nil else { return }
             // The card's auto-dismiss timer does not fire during the modal
@@ -3259,7 +3376,7 @@ final class CaptureCoordinator {
             }
         }
         window.onAnnotate = { [weak self, weak window] in
-            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isUploading, !window.isClosing else { return }
             let anchor = window.targetScreen
             self.dismissQuickAccessWindow(window)
             self.openAnnotationEditor(result, anchorScreen: anchor)
@@ -3269,19 +3386,19 @@ final class CaptureCoordinator {
             self.openQuickAccessPreview(result, anchorScreen: window.targetScreen)
         }
         window.onPin = { [weak self, weak window] in
-            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isUploading, !window.isClosing else { return }
             let anchor = window.frame
             self.dismissQuickAccessWindow(window)
             self.pinToScreen(result, anchor: anchor)
         }
         window.onOCR = { [weak self, weak window] in
-            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isUploading, !window.isClosing else { return }
             let anchor = self.screenFor(result: result) ?? window.targetScreen
             self.dismissQuickAccessWindow(window)
             self.ocrCoordinator?.startOCR(image: result.image, anchorScreen: anchor)
         }
         window.onTranslate = { [weak self, weak window] in
-            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isUploading, !window.isClosing else { return }
             let anchor = window.targetScreen
             self.dismissQuickAccessWindow(window)
             self.translationCoordinator?.translate(image: result.image, anchorScreen: anchor)
@@ -3292,6 +3409,7 @@ final class CaptureCoordinator {
         }
         window.onShowInFinder = { [weak self, weak window] in
             guard let self, let window,
+                  !window.delivery.isBusy, !window.isUploading, !window.isClosing,
                   let savedFileURL = window.preferredFileURL ?? preferredFileURL,
                   FileManager.default.isReadableFile(atPath: savedFileURL.path) else { return }
             self.revealInFinder(savedFileURL)
@@ -3312,7 +3430,7 @@ final class CaptureCoordinator {
             }
         }
         window.onClose = { [weak self, weak window] in
-            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isUploading, !window.isClosing else { return }
             window.onDismissedUnused?()
             self.dismissQuickAccessWindow(window)
         }
@@ -3330,7 +3448,7 @@ final class CaptureCoordinator {
     }
 
     func closeAllQuickAccess() {
-        for window in quickAccessWindows where !window.delivery.isBusy {
+        for window in quickAccessWindows where !window.delivery.isBusy && !window.isUploading {
             dismissQuickAccessWindow(window)
         }
     }
@@ -3341,12 +3459,45 @@ final class CaptureCoordinator {
         reopen?()
     }
 
+    internal var quickAccessPreviewWindowForTesting: QuickAccessPreviewWindow? {
+        quickAccessPreviewWindow
+    }
+
     private func openQuickAccessPreview(_ result: CaptureResult, anchorScreen: NSScreen?) {
         quickAccessPreviewWindow?.close()
-        let previewWindow = QuickAccessPreviewWindow(image: result.image, anchorScreen: anchorScreen)
+        let previewWindow = QuickAccessPreviewWindow(
+            image: result.image,
+            anchorScreen: anchorScreen,
+            onCopy: { [weak self] in
+                self?.copyRenderedImageAsync(result.image, pixelScale: result.pixelScale)
+            },
+            onSave: { [weak self] in
+                self?.saveRenderedImageAsync(
+                    result.image,
+                    sourceAppName: result.appName,
+                    sourceWindowTitle: result.windowName,
+                    date: result.timestamp,
+                    pixelScale: result.pixelScale
+                )
+            },
+            onAnnotate: { [weak self] _, screen in
+                self?.openAnnotationEditor(result, anchorScreen: screen ?? anchorScreen)
+            },
+            onOCR: ocrCoordinator?.startOCR(image:anchorScreen:),
+            onTranslate: translationCoordinator?.translate(image:anchorScreen:)
+        )
         previewWindow.onClose = { [weak self, weak previewWindow] in
             guard let self, self.quickAccessPreviewWindow === previewWindow else { return }
             self.quickAccessPreviewWindow = nil
+        }
+        previewWindow.onPromoteToPin = { [weak self, weak previewWindow] controller in
+            guard let self, self.quickAccessPreviewWindow === previewWindow else { return }
+            self.quickAccessPreviewWindow = nil
+            controller.onPinChanged = nil
+            controller.onDidClose = { [weak self] controllerID in
+                self?.pinnedControllers.removeAll { $0.id == controllerID }
+            }
+            self.pinnedControllers.append(controller)
         }
         quickAccessPreviewWindow = previewWindow
         previewWindow.show()
@@ -3362,15 +3513,15 @@ final class CaptureCoordinator {
     private func openAnnotationEditor(
         _ result: CaptureResult,
         anchorScreen: NSScreen? = nil,
-        openedFileURL: URL? = nil
+        openedFileURL: URL? = nil,
+        initialDocument: AnnotationDocument? = nil
     ) {
         let screen = anchorScreen ?? screenFor(result: result)
 
-        inlineAnnotationWindow?.close()
-        inlineAnnotationWindow = nil
         let overwriteState = OverwriteOperationState()
         let editorWindow = AnnotationEditorWindow(
             image: result.image,
+            initialDocument: initialDocument,
             anchorScreen: screen,
             sourceAppName: result.appName,
             sourceWindowTitle: result.windowName,
@@ -3440,78 +3591,6 @@ final class CaptureCoordinator {
         overwriteState.editorWindow = editorWindow
         annotationWindow = editorWindow
         editorWindow.show()
-    }
-
-    private func openInlineAnnotationEditor(
-        _ result: CaptureResult,
-        anchorScreen: NSScreen? = nil,
-        flush: Bool = true
-    ) {
-        let screen = anchorScreen ?? screenFor(result: result)
-        guard result.mode == .area,
-              let screen,
-              openInlineAnnotationEditor(result, screen: screen, flush: flush) else {
-            openAnnotationEditor(result, anchorScreen: screen)
-            return
-        }
-    }
-
-    private func openInlineAnnotationEditor(
-        _ result: CaptureResult,
-        screen: NSScreen,
-        flush: Bool = true
-    ) -> Bool {
-        let screenLocalRect = CaptureDisplayGeometry.screenLocalRect(
-            fromTopLeftCaptureRect: result.captureRect,
-            screenHeight: screen.frame.height
-        )
-        guard screenLocalRect.width > 0,
-              screenLocalRect.height > 0,
-              CaptureDisplayGeometry.displayScale(
-                imageSize: CGSize(width: result.image.width, height: result.image.height),
-                screenRect: screenLocalRect
-              ) != nil else {
-            return false
-        }
-
-        annotationWindow?.close()
-        annotationWindow = nil
-        inlineAnnotationWindow?.close()
-        inlineAnnotationWindow = InlineAnnotationEditorWindow(
-            image: result.image,
-            screen: screen,
-            screenLocalRect: screenLocalRect,
-            onSave: { [weak self] rendered in
-                self?.saveRenderedImageAsync(
-                    rendered,
-                    sourceAppName: result.appName,
-                    sourceWindowTitle: result.windowName,
-                    date: result.timestamp,
-                    pixelScale: result.pixelScale
-                )
-                self?.inlineAnnotationWindow = nil
-            },
-            onCopy: { [weak self] rendered in
-                self?.copyRenderedImageAsync(rendered, pixelScale: result.pixelScale)
-                self?.inlineAnnotationWindow = nil
-            },
-            onPin: { [weak self] rendered, anchor in
-                self?.pinRenderedImage(
-                    rendered,
-                    anchor: anchor,
-                    sourceAppName: result.appName,
-                    sourceWindowTitle: result.windowName,
-                    date: result.timestamp,
-                    pixelScale: result.pixelScale
-                )
-                self?.inlineAnnotationWindow = nil
-            },
-            onClose: { [weak self] in
-                self?.inlineAnnotationWindow = nil
-            }
-        )
-        inlineAnnotationWindow?.show(flush: flush)
-        return true
     }
 
     /// Look up the NSScreen whose displayID matches the capture. Returns nil
@@ -3628,7 +3707,22 @@ final class CaptureCoordinator {
                     pixelScale: pixelScale
                 )
             },
+            onAnnotate: { [weak self] pinnedImage, screen in
+                guard let self else { return }
+                let editorResult = CaptureResult(
+                    image: pinnedImage,
+                    mode: .area,
+                    captureRect: CGRect(x: 0, y: 0, width: pinnedImage.width, height: pinnedImage.height),
+                    windowName: sourceWindowTitle,
+                    appName: sourceAppName,
+                    timestamp: date,
+                    displayID: screen?.displayID ?? CGMainDisplayID(),
+                    pixelScale: pixelScale
+                )
+                self.openAnnotationEditor(editorResult, anchorScreen: screen)
+            },
             onOCR: ocrCoordinator?.startOCR(image:anchorScreen:),
+            onTranslate: translationCoordinator?.translate(image:anchorScreen:),
             onDidClose: { [weak self] controllerID in
                 self?.pinnedControllers.removeAll { $0.id == controllerID }
             }
@@ -3998,9 +4092,12 @@ final class CaptureCoordinator {
         iconColor: NSColor = .systemGreen,
         screen: NSScreen? = nil
     ) {
-        toastWindow?.close()
-        toastWindow = ToastWindow(message: message, icon: icon, iconColor: iconColor, screen: screen)
-        toastWindow?.show()
+        toastWindow = ToastPresenter.shared.show(
+            message: message,
+            icon: icon,
+            iconColor: iconColor,
+            screen: screen
+        )
     }
 
     // MARK: - Cloud Share Upload

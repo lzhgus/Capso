@@ -1,8 +1,36 @@
 // App/Sources/AnnotationEditor/AnnotationEditorWindow.swift
 import AppKit
+import Observation
 import SwiftUI
 import AnnotationKit
 import SharedKit
+
+extension NSWindow {
+    /// Shared shortcut routing for annotation editor windows.
+    /// Returns `true` when the event was handled.
+    func handleAnnotationKeyEquivalent(_ event: NSEvent) -> Bool {
+        if event.isInjectedCopyShortcut {
+            return true
+        }
+        return routeAnnotationClipboardShortcutToCanvas(event) || routeUndoShortcutToTextEditing(event)
+    }
+
+    /// Shared `sendEvent` pre-filter for annotation editor windows. Returns `true`
+    /// when the event was consumed and should not be forwarded to `super.sendEvent`.
+    func handleAnnotationSendEvent(_ event: NSEvent) -> Bool {
+        if event.isInjectedCopyShortcut {
+            return true
+        }
+        return event.type == .keyDown && routeAnnotationClipboardShortcutToCanvas(event)
+    }
+}
+
+/// Non-modal in-window close confirmation state for `AnnotationEditorWindow`.
+@MainActor
+@Observable
+final class AnnotationEditorClosePromptState {
+    var isShowingDiscardConfirmation = false
+}
 
 @MainActor
 final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
@@ -18,8 +46,8 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     private var hasAppliedPreferredFrame = false
     private var alphaValueBeforeDrag: CGFloat?
     private let onCloseCallback: () -> Void
-    /// Injectable so tests never present a real modal alert.
-    var confirmDiscard: () -> Bool = { false }
+    /// Non-modal in-window discard confirmation banner state.
+    let closePromptState = AnnotationEditorClosePromptState()
 
     private static let style: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
     private static let chromeHeight: CGFloat = 110
@@ -47,6 +75,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
 
     init(
         image: CGImage,
+        initialDocument: AnnotationDocument? = nil,
         anchorScreen: NSScreen? = nil,
         sourceAppName: String? = nil,
         sourceWindowTitle: String? = nil,
@@ -63,7 +92,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     ) {
         let imgW = CGFloat(image.width)
         let imgH = CGFloat(image.height)
-        self.document = AnnotationDocument(imageSize: CGSize(width: imgW, height: imgH))
+        self.document = initialDocument ?? AnnotationDocument(imageSize: CGSize(width: imgW, height: imgH))
         self.onCloseCallback = onClose
 
         // Prefer the screen where the capture originated (the one the user was
@@ -111,9 +140,6 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         // compute is the one that sticks.
         self.isRestorable = false
 
-        self.confirmDiscard = { [weak self] in
-            AnnotationEditorCloseGuard.presentDiscardAlert(above: self)
-        }
         self.delegate = self
 
         let initialBeautify = BeautifySettings.saved()
@@ -140,6 +166,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             screenshotOutput: screenshotOutput,
             screenshotFilenameTemplate: screenshotFilenameTemplate,
             exportController: exportController,
+            closePromptState: closePromptState,
             initialZoomScale: initialZoomScale,
             onSave: { [weak self] rendered in
                 // `onSave` may cancel (e.g. the user dismisses an "overwrite
@@ -198,10 +225,17 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             },
             onCancel: { [weak self] in
                 self?.requestClose()
+            },
+            onConfirmDiscard: { [weak self] in
+                self?.discardAndClose()
             }
         )
 
         let hostingView = NSHostingView(rootView: view)
+        // AppKit owns this panel's frame and minSize; disabling hostingView
+        // sizingOptions prevents SwiftUI from overriding window bounds or
+        // dragging the panel off-center on a subsequent layout pass.
+        hostingView.sizingOptions = []
         self.contentView = hostingView
         let defaults = UserDefaults.standard
         let widthCacheKey = ToolbarWidthCacheKey(
@@ -253,6 +287,10 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             fitting: fittingSize,
             visibleSize: anchorVisibleFrame.size
         )
+        contentMinSize = NSSize(
+            width: min(480, resolvedContentSize.width),
+            height: min(320, resolvedContentSize.height)
+        )
         preferredFrame = Self.centeredFrame(contentSize: resolvedContentSize, in: anchorVisibleFrame)
         setFrame(preferredFrame, display: false)
         hostingView.layoutSubtreeIfNeeded()
@@ -269,26 +307,35 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         return AnnotationEditorWindowGeometry.centeredFrame(size: frameSize, in: visibleFrame)
     }
 
-    /// Closes if there's nothing to lose, otherwise confirms with the user
-    /// first. Used by the toolbar's Close button and the red titlebar button
-    /// — never by Save/Copy/Pin, which call `close()` directly and should
-    /// never prompt. Esc never reaches this; see `AnnotationEscapePolicy`.
+    /// Closes if there's nothing to lose, otherwise shows the non-modal
+    /// in-window discard confirmation banner. Used by the toolbar's Close
+    /// button and the red titlebar button — never by Save/Copy/Pin, which call
+    /// `close()` directly and should never prompt.
     func requestClose() {
-        guard AnnotationEditorCloseGuard.shouldClose(
-            hasUnsavedChanges: document.hasUnsavedChanges,
-            confirmDiscard: confirmDiscard
-        ) else { return }
+        guard canCloseOrPromptDiscard() else { return }
         close()
     }
 
+    func discardAndClose() {
+        closePromptState.isShowingDiscardConfirmation = false
+        close()
+    }
+
+    private func canCloseOrPromptDiscard() -> Bool {
+        guard document.hasUnsavedChanges else {
+            closePromptState.isShowingDiscardConfirmation = false
+            return true
+        }
+        closePromptState.isShowingDiscardConfirmation = true
+        return false
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        AnnotationEditorCloseGuard.shouldClose(
-            hasUnsavedChanges: document.hasUnsavedChanges,
-            confirmDiscard: confirmDiscard
-        )
+        canCloseOrPromptDiscard()
     }
 
     func windowWillClose(_ notification: Notification) {
+        closePromptState.isShowingDiscardConfirmation = false
         autoRedactor.cancel()
         onCloseCallback()
     }
@@ -320,11 +367,16 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        handleAnnotationKeyEquivalent(event) || super.performKeyEquivalent(with: event)
+        if closePromptState.isShowingDiscardConfirmation {
+            return super.performKeyEquivalent(with: event)
+        }
+        return handleAnnotationKeyEquivalent(event) || super.performKeyEquivalent(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {
-        guard !handleAnnotationSendEvent(event) else { return }
+        if !closePromptState.isShowingDiscardConfirmation, handleAnnotationSendEvent(event) {
+            return
+        }
         super.sendEvent(event)
     }
 }

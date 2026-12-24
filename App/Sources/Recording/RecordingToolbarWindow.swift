@@ -281,6 +281,11 @@ final class RecordingToolbarWindow: NSPanel {
         toolbarState.teleprompterEnabled = enabled
     }
 
+    func setCameraSelection(enabled: Bool, deviceID: String?) {
+        toolbarState.cameraEnabled = enabled
+        toolbarState.selectedCameraID = deviceID
+    }
+
     func show() {
         orderFrontRegardless()
         makeKey()

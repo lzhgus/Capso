@@ -81,6 +81,18 @@ public enum VideoAspectRatio: String, Codable, CaseIterable, Sendable, Identifia
         case .classic4x3: "4:3"
         }
     }
+
+    /// Maps this legacy background aspect ratio onto the canonical `CanvasAspectRatio`.
+    public var asCanvasAspectRatio: CanvasAspectRatio {
+        switch self {
+        case .auto: .auto
+        case .widescreen16x9: .ratio16x9
+        case .vertical9x16: .ratio9x16
+        case .square1x1: .ratio1x1
+        case .portrait4x5: .custom(width: 4, height: 5)
+        case .classic4x3: .ratio4x3
+        }
+    }
 }
 
 /// Muted two-color diagonal backgrounds, in the same colors as the screenshot editor's.

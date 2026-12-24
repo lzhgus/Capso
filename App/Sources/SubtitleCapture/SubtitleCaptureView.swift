@@ -3,7 +3,7 @@ import CaptureKit
 import SwiftUI
 
 struct SubtitleCaptureView: View {
-    @Bindable var controller: SubtitleCaptureWindow
+    @Bindable var controller: SubtitleCaptureController
     private var session: SubtitleSession { controller.session }
     private var idle: Bool { controller.activity == .idle }
     private var scanning: Bool { controller.activity == .scanning }
@@ -15,13 +15,35 @@ struct SubtitleCaptureView: View {
                 sourcePane
                     .frame(maxWidth: .infinity)
                 Divider()
-                SubtitlePreview(session: session, editable: idle)
+                SubtitlePreview(session: session, editable: idle && !controller.isConfirmingDiscard)
                     .frame(minWidth: 264, idealWidth: 320, maxWidth: 340)
                     .background(.quaternary.opacity(0.35))
             }
             Divider()
-            footer
+            if controller.isConfirmingDiscard {
+                discardConfirmationBar
+            } else {
+                footer
+            }
         }
+    }
+
+    private var discardConfirmationBar: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text("Discard this subtitle capture?")
+                .font(.callout.weight(.medium))
+            Spacer()
+            Button("Keep Editing", action: controller.keepEditing)
+                .keyboardShortcut(.cancelAction)
+            Button("Discard", role: .destructive, action: controller.confirmDiscard)
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .background(.bar)
     }
 
     private var sourcePane: some View {
@@ -33,7 +55,7 @@ struct SubtitleCaptureView: View {
                 Button(action: controller.replaceFirstFrame) {
                     Label("Set First Frame", systemImage: "photo.badge.plus")
                 }
-                .disabled(!idle || !stack.strips.isEmpty)
+                .disabled(!idle || !stack.strips.isEmpty || controller.isConfirmingDiscard)
                 .help("Set the first frame before adding any subtitles.")
             }
 
@@ -53,14 +75,14 @@ struct SubtitleCaptureView: View {
                         }
                     }
                     .overlay {
-                        SubtitleBandOverlayHost(session: session, editable: idle)
+                        SubtitleBandOverlayHost(session: session, editable: idle && !controller.isConfirmingDiscard)
                     }
             }
             .clipShape(RoundedRectangle(cornerRadius: 8))
 
             if let duration = session.source.duration {
                 SubtitlePlaybackControls(controller: controller, duration: duration)
-                    .disabled(!idle)
+                    .disabled(!idle || controller.isConfirmingDiscard)
             }
             HStack {
                 Text("Drag to select the subtitle strip. Drag its edges to resize.")
@@ -68,20 +90,20 @@ struct SubtitleCaptureView: View {
                 Spacer()
                 Button("Reset") { session.band = SubtitleBand(frameHeight: session.currentFrame.height) }
                     .buttonStyle(.link)
-                    .disabled(!idle)
+                    .disabled(!idle || controller.isConfirmingDiscard)
             }
             .font(.callout)
 
             Divider()
             HStack(spacing: 12) {
                 Picker("Capture Mode", selection: $controller.mode) {
-                    Text("Manual").tag(SubtitleCaptureWindow.Mode.manual)
-                    Text("Automatic").tag(SubtitleCaptureWindow.Mode.automatic)
+                    Text("Manual").tag(SubtitleCaptureController.Mode.manual)
+                    Text("Automatic").tag(SubtitleCaptureController.Mode.automatic)
                 }
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 210, alignment: .leading)
                 .labelsHidden()
-                .disabled(!idle && !scanning)
+                .disabled((!idle && !scanning) || controller.isConfirmingDiscard)
                 Spacer()
                 captureButton
             }
@@ -127,7 +149,7 @@ struct SubtitleCaptureView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            Button("Cancel", action: controller.cancel)
+            Button("Cancel", action: controller.requestCancel)
                 .keyboardShortcut(.cancelAction)
                 .disabled(controller.activity == .exporting || controller.activity == .choosingFile)
             Text(verbatim: "\(stack.firstFrame.width) × \(stack.height) px")
@@ -197,14 +219,49 @@ struct SubtitleBandOverlay: View {
     }
 }
 
+/// Two-step inline delete guard so an accidental tap on the subtitle strip
+/// trash button never permanently discards a captured frame.
+struct SubtitleStripDeleteConfirmation: Equatable {
+    private(set) var pendingStripID: UUID?
+
+    func isConfirming(_ stripID: UUID?) -> Bool {
+        guard let stripID else { return false }
+        return pendingStripID == stripID
+    }
+
+    mutating func requestDelete(id: UUID?) {
+        pendingStripID = id
+    }
+
+    mutating func cancel() {
+        pendingStripID = nil
+    }
+
+    /// Consumes and returns the strip ID only when confirmation matches `id`.
+    mutating func confirmDelete(id: UUID?) -> UUID? {
+        guard let id, pendingStripID == id else { return nil }
+        pendingStripID = nil
+        return id
+    }
+
+    mutating func sync(selection: UUID?, editable: Bool) {
+        guard editable, let selection, pendingStripID == selection else {
+            pendingStripID = nil
+            return
+        }
+    }
+}
+
 struct SubtitlePreview: View {
     let session: SubtitleSession
     let editable: Bool
     var compact = false
     @State private var selection: UUID?
+    @State private var deleteConfirmation = SubtitleStripDeleteConfirmation()
 
     private var strips: [SubtitleStack.Strip] { session.stack.strips }
     private var index: Int? { strips.firstIndex { $0.id == selection } }
+    private var isConfirmingDelete: Bool { editable && deleteConfirmation.isConfirming(selection) }
 
     var body: some View {
         VStack(spacing: compact ? 6 : 14) {
@@ -245,9 +302,14 @@ struct SubtitlePreview: View {
                 }
                 .onChange(of: strips.count) { previous, current in
                     if current > previous || index == nil { selection = strips.last?.id }
+                    deleteConfirmation.sync(selection: selection, editable: editable)
                 }
                 .onChange(of: selection) { _, id in
+                    deleteConfirmation.sync(selection: id, editable: editable)
                     if let id { proxy.scrollTo(id) }
+                }
+                .onChange(of: editable) { _, isEditable in
+                    deleteConfirmation.sync(selection: selection, editable: isEditable)
                 }
                 .onChange(of: index) { _, _ in
                     if let selection { proxy.scrollTo(selection) }
@@ -260,20 +322,52 @@ struct SubtitlePreview: View {
                     .foregroundStyle(.secondary)
             } else {
                 HStack(spacing: compact ? 6 : 14) {
-                    Button { move(-1) } label: { Image(systemName: "arrow.up") }
-                        .disabled(index == nil || index == 0).help("Move Up")
-                    Button { move(1) } label: { Image(systemName: "arrow.down") }
-                        .disabled(index == nil || index == strips.count - 1).help("Move Down")
-                    Spacer()
-                    Button(role: .destructive) {
-                        if let selection { session.stack.remove(id: selection) }
-                    } label: {
-                        if compact { Image(systemName: "trash").accessibilityLabel("Delete") }
-                        else { Label("Delete", systemImage: "trash") }
+                    if isConfirmingDelete {
+                        Button {
+                            deleteConfirmation.cancel()
+                        } label: {
+                            if compact {
+                                Image(systemName: "xmark")
+                                    .accessibilityLabel("Cancel")
+                            } else {
+                                Text("Cancel")
+                            }
+                        }
+                        .help("Cancel")
+                        Spacer()
+                        Button(role: .destructive) {
+                            if let id = deleteConfirmation.confirmDelete(id: selection) {
+                                session.stack.remove(id: id)
+                            }
+                        } label: {
+                            if compact {
+                                Label("Delete", systemImage: "trash")
+                                    .font(.caption.weight(.semibold))
+                            } else {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .help("Delete")
+                    } else {
+                        Button { move(-1) } label: { Image(systemName: "arrow.up") }
+                            .disabled(index == nil || index == 0).help("Move Up")
+                        Button { move(1) } label: { Image(systemName: "arrow.down") }
+                            .disabled(index == nil || index == strips.count - 1).help("Move Down")
+                        Spacer()
+                        Button(role: .destructive) {
+                            deleteConfirmation.requestDelete(id: selection)
+                        } label: {
+                            if compact { Image(systemName: "trash").accessibilityLabel("Delete") }
+                            else { Label("Delete", systemImage: "trash") }
+                        }
+                        .help("Delete")
+                        .disabled(selection == nil)
                     }
-                    .help("Delete")
-                    .disabled(selection == nil)
                 }
+                .padding(.top, compact ? 2 : 0)
+                .padding(.bottom, compact ? 4 : 0)
                 .disabled(!editable)
             }
         }
@@ -287,7 +381,7 @@ struct SubtitlePreview: View {
 }
 
 private struct SubtitlePlaybackControls: View {
-    let controller: SubtitleCaptureWindow
+    let controller: SubtitleCaptureController
     let duration: TimeInterval
     @State private var scrub: TimeInterval?
 

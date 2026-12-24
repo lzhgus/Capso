@@ -84,6 +84,13 @@ struct ShortcutSettingsView: View {
     @Bindable var viewModel: PreferencesViewModel
     @State private var confirmReset = false
     @State private var showAdvanced = false
+    @State private var canSwapSmartScreenshotWithCaptureArea = Self.canSwapSmartScreenshotWithCaptureArea()
+
+    static func canSwapSmartScreenshotWithCaptureArea(
+        get: (KeyboardShortcuts.Name) -> KeyboardShortcuts.Shortcut? = { KeyboardShortcuts.getShortcut(for: $0) }
+    ) -> Bool {
+        get(.captureArea) != nil
+    }
 
     static func swapShortcuts(_ first: KeyboardShortcuts.Name, _ second: KeyboardShortcuts.Name) {
         let firstShortcut = KeyboardShortcuts.getShortcut(for: first)
@@ -204,6 +211,12 @@ struct ShortcutSettingsView: View {
                 }
             }
         }
+        .onAppear {
+            canSwapSmartScreenshotWithCaptureArea = Self.canSwapSmartScreenshotWithCaptureArea()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            canSwapSmartScreenshotWithCaptureArea = Self.canSwapSmartScreenshotWithCaptureArea()
+        }
     }
 
     private var centerLockRow: some View {
@@ -233,13 +246,23 @@ struct ShortcutSettingsView: View {
         let row = SettingRow(label: label, showDivider: showDivider) {
             if name == .captureAllInOne {
                 Button {
+                    guard Self.canSwapSmartScreenshotWithCaptureArea() else {
+                        canSwapSmartScreenshotWithCaptureArea = false
+                        return
+                    }
                     Self.swapShortcuts(.captureAllInOne, .captureArea)
+                    canSwapSmartScreenshotWithCaptureArea = Self.canSwapSmartScreenshotWithCaptureArea()
                 } label: {
-                    Label("Swap All-in-One and Capture Area shortcuts", systemImage: "arrow.up.arrow.down")
+                    Label("Swap Smart Screenshot and Capture Area shortcuts", systemImage: "arrow.up.arrow.down")
                         .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.borderless)
-                .help("Swap All-in-One and Capture Area shortcuts")
+                .disabled(!canSwapSmartScreenshotWithCaptureArea)
+                .help(
+                    canSwapSmartScreenshotWithCaptureArea
+                        ? LocalizedStringKey("Swap Smart Screenshot with Capture Area (under Advanced Shortcuts)")
+                        : LocalizedStringKey("Assign a Capture Area shortcut under Advanced Shortcuts before swapping")
+                )
             }
             KeyboardShortcuts.Recorder(for: name)
                 .controlSize(.small)
@@ -260,6 +283,29 @@ struct ShortcutSettingsView: View {
                 }
             }
         }
+    }
+}
+
+enum CenterLockKeyRecorderPolicy {
+    enum KeyAction: Equatable {
+        case record(SquareCenterLockShortcut)
+        case cancelAndConsume
+        case cancelAndPassThrough
+        case ignoreAndConsume
+    }
+
+    static func action(for event: NSEvent) -> KeyAction {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if modifiers.contains(.command) {
+            return .cancelAndPassThrough
+        }
+        if event.keyCode == 53 {
+            return .cancelAndConsume
+        }
+        if let recorded = SquareCenterLockShortcut(event: event) {
+            return .record(recorded)
+        }
+        return .ignoreAndConsume
     }
 }
 
@@ -294,36 +340,55 @@ private struct SquareCenterLockKeyRecorder: View {
         .help("Click to record a different extra key")
         .background {
             if isRecording {
-                CenterLockKeyCapture { event in
-                    if event.keyCode == 53 {
+                CenterLockKeyCapture(
+                    onKeyDown: { event in
+                        switch CenterLockKeyRecorderPolicy.action(for: event) {
+                        case .record(let recorded):
+                            shortcut = recorded
+                            isRecording = false
+                            return nil
+                        case .cancelAndConsume:
+                            isRecording = false
+                            return nil
+                        case .cancelAndPassThrough:
+                            isRecording = false
+                            return event
+                        case .ignoreAndConsume:
+                            return nil
+                        }
+                    },
+                    onCancel: {
                         isRecording = false
-                        return
                     }
-                    if let recorded = SquareCenterLockShortcut(event: event) {
-                        shortcut = recorded
-                        isRecording = false
-                    }
-                }
+                )
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            isRecording = false
         }
     }
 }
 
-/// Local key-down monitor used only while the extra-key recorder is listening.
+/// Local key-down and outside-click monitor used only while the extra-key recorder is listening.
 private struct CenterLockKeyCapture: NSViewRepresentable {
-    var onKeyDown: (NSEvent) -> Void
+    var onKeyDown: (NSEvent) -> NSEvent?
+    var onCancel: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onKeyDown: onKeyDown)
+        Coordinator(onKeyDown: onKeyDown, onCancel: onCancel)
     }
 
     func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        context.coordinator.hostView = view
         context.coordinator.install()
-        return NSView(frame: .zero)
+        return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.hostView = nsView
         context.coordinator.onKeyDown = onKeyDown
+        context.coordinator.onCancel = onCancel
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
@@ -332,25 +397,92 @@ private struct CenterLockKeyCapture: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
-        var onKeyDown: (NSEvent) -> Void
-        private var monitor: Any?
+        var onKeyDown: (NSEvent) -> NSEvent?
+        var onCancel: () -> Void
+        weak var hostView: NSView?
+        private nonisolated(unsafe) var keyMonitor: Any?
+        private nonisolated(unsafe) var mouseMonitor: Any?
+        private nonisolated(unsafe) var windowResignObserver: Any?
 
-        init(onKeyDown: @escaping (NSEvent) -> Void) {
+        init(onKeyDown: @escaping (NSEvent) -> NSEvent?, onCancel: @escaping () -> Void) {
             self.onKeyDown = onKeyDown
+            self.onCancel = onCancel
+        }
+
+        deinit {
+            nonisolated(unsafe) let keyMonitor = self.keyMonitor
+            nonisolated(unsafe) let mouseMonitor = self.mouseMonitor
+            nonisolated(unsafe) let windowResignObserver = self.windowResignObserver
+            guard keyMonitor != nil || mouseMonitor != nil || windowResignObserver != nil else { return }
+            if Thread.isMainThread {
+                if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+                if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+                if let windowResignObserver { NotificationCenter.default.removeObserver(windowResignObserver) }
+            } else {
+                DispatchQueue.main.async {
+                    if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+                    if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+                    if let windowResignObserver { NotificationCenter.default.removeObserver(windowResignObserver) }
+                }
+            }
         }
 
         func install() {
-            guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                self?.onKeyDown(event)
-                return nil
+            if keyMonitor == nil {
+                keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    guard let self else { return event }
+                    return self.onKeyDown(event)
+                }
+            }
+            if mouseMonitor == nil {
+                mouseMonitor = NSEvent.addLocalMonitorForEvents(
+                    matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+                ) { [weak self] event in
+                    guard let self else { return event }
+                    let isInsideRecorder: Bool = {
+                        guard let view = self.hostView,
+                              let window = view.window,
+                              event.window === window else {
+                            return false
+                        }
+                        let localPoint = view.convert(event.locationInWindow, from: nil)
+                        return view.bounds.contains(localPoint)
+                    }()
+                    if !isInsideRecorder {
+                        self.onCancel()
+                    }
+                    return event
+                }
+            }
+            if windowResignObserver == nil {
+                windowResignObserver = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didResignKeyNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] notification in
+                    let resignedObjectID = (notification.object as AnyObject?).map(ObjectIdentifier.init)
+                    MainActor.assumeIsolated {
+                        guard let self, let window = self.hostView?.window else { return }
+                        if resignedObjectID == ObjectIdentifier(window) {
+                            self.onCancel()
+                        }
+                    }
+                }
             }
         }
 
         func uninstall() {
-            if let monitor {
-                NSEvent.removeMonitor(monitor)
-                self.monitor = nil
+            if let keyMonitor {
+                NSEvent.removeMonitor(keyMonitor)
+                self.keyMonitor = nil
+            }
+            if let mouseMonitor {
+                NSEvent.removeMonitor(mouseMonitor)
+                self.mouseMonitor = nil
+            }
+            if let windowResignObserver {
+                NotificationCenter.default.removeObserver(windowResignObserver)
+                self.windowResignObserver = nil
             }
         }
     }

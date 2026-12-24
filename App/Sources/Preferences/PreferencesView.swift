@@ -2,16 +2,52 @@
 import Combine
 import SwiftUI
 
-enum PreferencesTab: String, CaseIterable, Sendable {
+enum PreferencesTab: CaseIterable, Hashable, Sendable, RawRepresentable {
     case general
     case permissions
     case screenshots
     case recording
-    case quickAccess
-    case cloudShare
-    case export
+    case deliveryAndCloud
     case ocr
     case shortcuts
+
+    // Backward-compatible static aliases for callers that still reference pre-consolidation tabs.
+    static let quickAccess: PreferencesTab = .deliveryAndCloud
+    static let cloudShare: PreferencesTab = .deliveryAndCloud
+    static let export: PreferencesTab = .screenshots
+
+    var rawValue: String {
+        switch self {
+        case .general: "general"
+        case .permissions: "permissions"
+        case .screenshots: "screenshots"
+        case .recording: "recording"
+        case .deliveryAndCloud: "deliveryAndCloud"
+        case .ocr: "ocr"
+        case .shortcuts: "shortcuts"
+        }
+    }
+
+    init?(rawValue: String) {
+        switch rawValue {
+        case "general":
+            self = .general
+        case "permissions":
+            self = .permissions
+        case "screenshots", "export":
+            self = .screenshots
+        case "recording":
+            self = .recording
+        case "deliveryAndCloud", "quickAccess", "cloudShare":
+            self = .deliveryAndCloud
+        case "ocr":
+            self = .ocr
+        case "shortcuts":
+            self = .shortcuts
+        default:
+            return nil
+        }
+    }
 
     var title: LocalizedStringKey {
         switch self {
@@ -19,9 +55,7 @@ enum PreferencesTab: String, CaseIterable, Sendable {
         case .permissions: "Permissions"
         case .screenshots: "Screenshots"
         case .recording: "Recording"
-        case .quickAccess: "Quick Access"
-        case .cloudShare: "Cloud Share"
-        case .export: "Export"
+        case .deliveryAndCloud: "Delivery & Cloud"
         case .ocr: "Text & Translation"
         case .shortcuts: "Shortcuts"
         }
@@ -33,9 +67,7 @@ enum PreferencesTab: String, CaseIterable, Sendable {
         case .permissions: "lock.shield"
         case .screenshots: "camera"
         case .recording: "record.circle"
-        case .quickAccess: "bolt"
-        case .cloudShare: "icloud"
-        case .export: "folder"
+        case .deliveryAndCloud: "icloud"
         case .ocr: "text.viewfinder"
         case .shortcuts: "keyboard"
         }
@@ -60,19 +92,29 @@ struct PreferencesView: View {
                 .background(Color.white.opacity(0.06))
             content
         }
-        .frame(width: 680, height: 480)
+        .frame(minWidth: 680, maxWidth: 780, minHeight: 480, maxHeight: 860)
         .onReceive(NotificationCenter.default.publisher(for: .openScreenshotSettings)) { notification in
-            if let tab = notification.object as? PreferencesTab {
+            if let tab = Self.resolveTab(from: notification.object) {
                 selectedTab = tab
             } else {
                 selectedTab = .screenshots
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .preferencesSwitchTab)) { notification in
-            if let tab = notification.object as? PreferencesTab {
+            if let tab = Self.resolveTab(from: notification.object) {
                 selectedTab = tab
             }
         }
+    }
+
+    private static func resolveTab(from object: Any?) -> PreferencesTab? {
+        if let tab = object as? PreferencesTab {
+            return tab
+        }
+        if let rawValue = object as? String {
+            return PreferencesTab(rawValue: rawValue)
+        }
+        return nil
     }
 
     @ViewBuilder
@@ -132,12 +174,8 @@ struct PreferencesView: View {
                     ScreenshotSettingsView(viewModel: viewModel)
                 case .recording:
                     RecordingSettingsView(viewModel: viewModel)
-                case .quickAccess:
-                    QuickAccessSettingsView(viewModel: viewModel)
-                case .cloudShare:
-                    CloudShareSettingsView(viewModel: viewModel)
-                case .export:
-                    ExportSettingsView(viewModel: viewModel)
+                case .deliveryAndCloud:
+                    DeliveryAndCloudSettingsView(viewModel: viewModel)
                 case .ocr:
                     TextAndTranslationSettingsView(viewModel: viewModel)
                 case .shortcuts:

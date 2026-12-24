@@ -11,7 +11,9 @@ import ShareKit
 final class QuickAccessPreferredFileState {
     var url: URL?
     var isAutoSavePending: Bool
+    var canShowInFinder: Bool = false
     var dragPreparationRequestCount: UInt64 = 0
+    var uploadRequestCount: UInt64 = 0
 
     init(url: URL?, isAutoSavePending: Bool) {
         self.url = url
@@ -27,22 +29,58 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
     var onTranslate: (() -> Void)?
     var onPin: (() -> Void)?
     var onPreview: (() -> Void)?
-    var canShowInFinder: () -> Bool = { true }
+    var canShowInFinder: () -> Bool = { true } {
+        didSet { syncShowInFinderAvailability() }
+    }
     var onShowInFinder: (() -> Void)? {
-        didSet { updateShowInFinderMenuVisibility() }
+        didSet { syncShowInFinderAvailability() }
     }
     var onDismissedUnused: (() -> Void)?
 
     let delivery = CaptureDelivery()
+    private(set) var isUploading = false {
+        didSet {
+            guard isUploading != oldValue else { return }
+            rebuildContextMenu()
+        }
+    }
     private let preferredFileState: QuickAccessPreferredFileState
-    private var showInFinderMenuItem: NSMenuItem?
-    private var showInFinderSeparator: NSMenuItem?
-    private var closeMenuItem: NSMenuItem?
-    private var isShowingFinderMenuItem = false
+    private let sharingAvailable: Bool
+    private let targetLanguageDisplay: String?
+
+    override var canDismissBySwipe: Bool {
+        !delivery.isBusy && !isUploading
+    }
+
+    func setUploading(_ uploading: Bool) {
+        isUploading = uploading
+    }
+
+    func requestClose() {
+        guard !isClosing, !delivery.isBusy, !isUploading else { return }
+        onClose?()
+    }
+
+    func requestAnnotate() {
+        guard !isClosing, !delivery.isBusy, !isUploading else { return }
+        onAnnotate?()
+    }
+
+    override func performClose(_ sender: Any?) {
+        requestClose()
+    }
 
     var preferredFileURL: URL? {
         get { preferredFileState.url }
-        set { preferredFileState.url = newValue }
+        set {
+            preferredFileState.url = newValue
+            syncShowInFinderAvailability()
+        }
+    }
+
+    func triggerUpload() {
+        guard sharingAvailable else { return }
+        preferredFileState.uploadRequestCount &+= 1
     }
 
     func finishAutoSave(url: URL?, failureReason: String?) {
@@ -107,15 +145,13 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         dragFileStore: QuickAccessDragFileStore = .shared
     ) {
         let resolvedCardSize = stackCardSize ?? settings.quickAccessCardSize
+        self.sharingAvailable = shareCoordinator != nil
+        self.targetLanguageDisplay = Self.targetLanguageDisplay(settings: settings)
         self.preferredFileState = QuickAccessPreferredFileState(
             url: preferredFileURL,
             isAutoSavePending: isAutoSavePending
         )
         super.init(settings: settings, screen: screen, allowsAutoDismiss: true, cardSize: resolvedCardSize)
-        // Prefer a background-generated thumbnail so init never blocks the main
-        // thread with full-resolution `.high` downsampling. When callers omit a
-        // precomputed thumbnail (e.g. direct construction in tests), fall back
-        // to lightweight low-interpolation downsampling.
         let displayScale = max(2, targetScreen.backingScaleFactor)
         let thumbnail = precomputedThumbnail ?? Self.makeThumbnail(
             from: result.image,
@@ -129,7 +165,6 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         ))
 
         let dimensions = "\(result.image.width) × \(result.image.height) px"
-        let targetDisplay = Self.targetLanguageDisplay(settings: settings)
 
         let view = QuickAccessView(
             cardSize: resolvedCardSize,
@@ -142,21 +177,28 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
             sourceWindowTitle: result.windowName,
             screenshotOutput: settings.screenshotOutputOptions,
             screenshotFilenameTemplate: settings.screenshotFilenameTemplate,
-            targetLanguageDisplay: targetDisplay,
+            targetLanguageDisplay: targetLanguageDisplay,
             shareCoordinator: shareCoordinator,
             autoUpload: autoUpload,
-            onCopy:      { [weak self] in self?.onCopy?() },
-            onSave:      { [weak self] in self?.onSave?() },
-            onSaveAs:    { [weak self] in self?.onSaveAs?() },
-            onAnnotate:  { [weak self] in self?.onAnnotate?() },
-            onOCR:       { [weak self] in self?.onOCR?() },
-            onTranslate: { [weak self] in self?.onTranslate?() },
-            onPin:       { [weak self] in self?.onPin?() },
+            onCopy:      { [weak self] in guard let self, !self.isUploading else { return }; self.onCopy?() },
+            onSave:      { [weak self] in guard let self, !self.isUploading else { return }; self.onSave?() },
+            onSaveAs:    { [weak self] in guard let self, !self.isUploading else { return }; self.onSaveAs?() },
+            onAnnotate:  { [weak self] in self?.requestAnnotate() },
+            onOCR:       { [weak self] in guard let self, !self.isUploading else { return }; self.onOCR?() },
+            onTranslate: { [weak self] in guard let self, !self.isUploading else { return }; self.onTranslate?() },
+            onPin:       { [weak self] in guard let self, !self.isUploading else { return }; self.onPin?() },
             onPreview:   { [weak self] in self?.onPreview?() },
+            onShowInFinder: { [weak self] in guard let self, !self.isUploading else { return }; self.onShowInFinder?() },
             onDragStarted: { [weak self] in self?.hideDuringExternalDrag() },
             onDragEnded:   { [weak self] dropped in self?.finishExternalDrag(dropped: dropped) },
             onHoverChanged: { [weak self] hovering in self?.hoverChanged(hovering) },
-            onClose:     { [weak self] in self?.onClose?() },
+            onUploadAutoDismissHoldChanged: { [weak self] held in
+                self?.setUploadAutoDismissHeld(held)
+            },
+            onUploadingChanged: { [weak self] uploading in
+                self?.setUploading(uploading)
+            },
+            onClose:     { [weak self] in self?.requestClose() },
             dragFileStore: dragFileStore,
             preferredFileState: preferredFileState,
             preferredFileURLProvider: { [preferredFileState] in preferredFileState.url },
@@ -172,75 +214,98 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         }
         host(view)
         let menu = NSMenu()
+        menu.autoenablesItems = false
         menu.delegate = self
         contentView?.menu = menu
         rebuildContextMenu()
     }
 
+    private func syncShowInFinderAvailability() {
+        preferredFileState.canShowInFinder = onShowInFinder != nil && canShowInFinder()
+        rebuildContextMenu()
+    }
+
     private func rebuildContextMenu() {
         guard let menu = contentView?.menu else { return }
-        if closeMenuItem != nil {
-            updateShowInFinderMenuVisibility()
-            return
-        }
+        let canReveal = onShowInFinder != nil && canShowInFinder()
+        preferredFileState.canShowInFinder = canReveal
+        let sections = QuickAccessMenuAction.contextMenuSections(
+            sharingAvailable: sharingAvailable,
+            canShowInFinder: canReveal
+        )
+
         menu.removeAllItems()
-        func add(_ title: String, _ action: Selector) -> NSMenuItem {
-            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
-            item.target = self
-            return item
+        for (sectionIndex, section) in sections.enumerated() {
+            if sectionIndex > 0 {
+                menu.addItem(.separator())
+            }
+            for action in section {
+                let item = NSMenuItem(
+                    title: action.title(targetLanguageDisplay: targetLanguageDisplay, includeTargetLanguage: false),
+                    action: selector(for: action),
+                    keyEquivalent: action.keyEquivalent
+                )
+                item.keyEquivalentModifierMask = action.nsModifiers
+                item.image = NSImage(systemSymbolName: action.symbol, accessibilityDescription: nil)
+                item.target = self
+                item.isEnabled = !isUploading
+                menu.addItem(item)
+            }
         }
-
-        _ = add(String(localized: "Copy"), #selector(menuCopy))
-        _ = add(String(localized: "Save"), #selector(menuSave))
-        _ = add(String(localized: "Save As…"), #selector(menuSaveAs))
-        menu.addItem(.separator())
-        _ = add(String(localized: "Annotate"), #selector(menuAnnotate))
-        _ = add(String(localized: "Extract Text"), #selector(menuOCR))
-        _ = add(String(localized: "Translate"), #selector(menuTranslate))
-        _ = add(String(localized: "Pin to Screen"), #selector(menuPin))
-        menu.addItem(.separator())
-
-        let finderItem = NSMenuItem(title: String(localized: "Show in Finder"), action: #selector(menuShowInFinder), keyEquivalent: "")
-        finderItem.target = self
-        self.showInFinderMenuItem = finderItem
-        self.showInFinderSeparator = NSMenuItem.separator()
-        self.isShowingFinderMenuItem = false
-
-        self.closeMenuItem = add(String(localized: "Close"), #selector(menuClose))
-        updateShowInFinderMenuVisibility()
     }
 
-    private func updateShowInFinderMenuVisibility() {
-        guard let menu = contentView?.menu,
-              let finderItem = showInFinderMenuItem,
-              let finderSep = showInFinderSeparator,
-              let closeItem = closeMenuItem else { return }
-        let shouldShow = onShowInFinder != nil && canShowInFinder()
-        guard shouldShow != isShowingFinderMenuItem else { return }
-        if shouldShow {
-            let closeIndex = menu.index(of: closeItem)
-            guard closeIndex >= 0 else { return }
-            menu.insertItem(finderItem, at: closeIndex)
-            menu.insertItem(finderSep, at: closeIndex + 1)
-        } else {
-            if finderItem.menu === menu { menu.removeItem(finderItem) }
-            if finderSep.menu === menu { menu.removeItem(finderSep) }
+    private func selector(for action: QuickAccessMenuAction) -> Selector {
+        switch action {
+        case .copy: #selector(menuCopy)
+        case .save: #selector(menuSave)
+        case .saveAs: #selector(menuSaveAs)
+        case .upload: #selector(menuUpload)
+        case .annotate: #selector(menuAnnotate)
+        case .ocr: #selector(menuOCR)
+        case .translate: #selector(menuTranslate)
+        case .pin: #selector(menuPin)
+        case .showInFinder: #selector(menuShowInFinder)
+        case .close: #selector(menuClose)
         }
-        isShowingFinderMenuItem = shouldShow
     }
 
-    @objc private func menuCopy() { onCopy?() }
-    @objc private func menuSave() { onSave?() }
-    @objc private func menuSaveAs() { onSaveAs?() }
-    @objc private func menuAnnotate() { onAnnotate?() }
-    @objc private func menuOCR() { onOCR?() }
-    @objc private func menuTranslate() { onTranslate?() }
-    @objc private func menuPin() { onPin?() }
-    @objc private func menuShowInFinder() { onShowInFinder?() }
-    @objc private func menuClose() { onClose?() }
+    @objc private func menuCopy() {
+        guard !isUploading else { return }
+        onCopy?()
+    }
+    @objc private func menuSave() {
+        guard !isUploading else { return }
+        onSave?()
+    }
+    @objc private func menuSaveAs() {
+        guard !isUploading else { return }
+        onSaveAs?()
+    }
+    @objc private func menuUpload() {
+        guard !isUploading else { return }
+        triggerUpload()
+    }
+    @objc private func menuAnnotate() { requestAnnotate() }
+    @objc private func menuOCR() {
+        guard !isUploading else { return }
+        onOCR?()
+    }
+    @objc private func menuTranslate() {
+        guard !isUploading else { return }
+        onTranslate?()
+    }
+    @objc private func menuPin() {
+        guard !isUploading else { return }
+        onPin?()
+    }
+    @objc private func menuShowInFinder() {
+        guard !isUploading else { return }
+        onShowInFinder?()
+    }
+    @objc private func menuClose() { requestClose() }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        updateShowInFinderMenuVisibility()
+        rebuildContextMenu()
     }
 
     func menuWillOpen(_ menu: NSMenu) {

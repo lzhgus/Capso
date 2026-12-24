@@ -42,7 +42,7 @@ final class LongCaptureOverlay {
     var bandIsInteractive: Bool { bandWindow?.isVisible == true }
 
     init(
-        subtitles: SubtitleCaptureWindow? = nil,
+        subtitles: SubtitleCaptureController? = nil,
         appendShortcutEvents: @escaping () -> AsyncStream<KeyboardShortcuts.EventType> = {
             KeyboardShortcuts.events(for: .appendSubtitle)
         }
@@ -158,7 +158,7 @@ final class LongCaptureOverlay {
             return
         }
         if previewWindow == nil {
-            let panel = makePanel(frame: frame, interactive: model.subtitles != nil)
+            let panel = makePanel(frame: frame, interactive: true)
             panel.level = controlsWindow.level
             let host = CaptureHostingView(rootView: LongCapturePreview(model: model))
             host.sizingOptions = []

@@ -10,8 +10,17 @@ struct AcousticTrimSheetView: View {
         coordinator.acousticCandidates.filter(\.isSelected)
     }
 
+    private var canApply: Bool {
+        !coordinator.isAnalyzingAcoustics && !selectedCandidates.isEmpty
+    }
+
     private var totalSavedDuration: TimeInterval {
         selectedCandidates.reduce(0) { $0 + $1.duration }
+    }
+
+    private func cancelAndDismiss() {
+        coordinator.cancelAcousticAnalysis()
+        dismiss()
     }
 
     var body: some View {
@@ -25,6 +34,9 @@ struct AcousticTrimSheetView: View {
             footer
         }
         .frame(width: 560, height: 480)
+        .onDisappear {
+            coordinator.cancelAcousticAnalysis()
+        }
     }
 
     private var header: some View {
@@ -37,7 +49,7 @@ struct AcousticTrimSheetView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            FloatingCloseButton { dismiss() }
+            FloatingCloseButton { cancelAndDismiss() }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
@@ -133,6 +145,7 @@ struct AcousticTrimSheetView: View {
         .buttonStyle(.plain)
         .font(.system(size: 11, weight: .medium))
         .foregroundStyle(Color.accentColor)
+        .disabled(coordinator.isAnalyzingAcoustics || coordinator.acousticCandidates.isEmpty)
 
         Button(coordinator.recordingText("Pauses Only")) {
             for idx in coordinator.acousticCandidates.indices {
@@ -143,6 +156,7 @@ struct AcousticTrimSheetView: View {
         .buttonStyle(.plain)
         .font(.system(size: 11, weight: .medium))
         .foregroundStyle(.secondary)
+        .disabled(coordinator.isAnalyzingAcoustics || coordinator.acousticCandidates.isEmpty)
 
         Button("None") {
             for idx in coordinator.acousticCandidates.indices {
@@ -152,6 +166,7 @@ struct AcousticTrimSheetView: View {
         .buttonStyle(.plain)
         .font(.system(size: 11, weight: .medium))
         .foregroundStyle(.secondary)
+        .disabled(coordinator.isAnalyzingAcoustics || coordinator.acousticCandidates.isEmpty)
     }
 
     private var candidateList: some View {
@@ -250,17 +265,20 @@ struct AcousticTrimSheetView: View {
             Spacer()
 
             Button("Cancel") {
-                dismiss()
+                cancelAndDismiss()
             }
             .buttonStyle(.bordered)
             .controlSize(.regular)
+            .keyboardShortcut(.cancelAction)
 
             Button(coordinator.recordingText("Apply %lld Cuts", selectedCandidates.count)) {
+                guard canApply else { return }
                 coordinator.applySelectedAcousticCuts()
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.regular)
-            .disabled(selectedCandidates.isEmpty)
+            .disabled(!canApply)
+            .keyboardShortcut(canApply ? .defaultAction : nil)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)

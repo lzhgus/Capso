@@ -901,6 +901,101 @@ final class EditorCoordinator {
         }
     }
 
+    // MARK: - Unified Inspector Controls (Legacy .capso Reconciliation)
+
+    /// Single canonical aspect ratio reconciling `project.aspectRatio` (`CanvasAspectRatio`)
+    /// with legacy `project.backgroundStyle.aspectRatio` (`VideoAspectRatio`).
+    var unifiedAspectRatio: CanvasAspectRatio {
+        RecordingProject.unifiedAspectRatio(
+            aspectRatio: canvasSlice.aspectRatio,
+            legacyBackgroundAspectRatio: canvasSlice.backgroundStyle.aspectRatio
+        )
+    }
+
+    func setUnifiedAspectRatio(_ ratio: CanvasAspectRatio) {
+        mutateProject { $0.setUnifiedAspectRatio(ratio) }
+    }
+
+    /// Single canonical cursor size multiplier reconciling `project.cursorScale` and legacy `project.cursorStyle.scale`.
+    var unifiedCursorScale: Double {
+        RecordingProject.unifiedCursorScale(
+            cursorScale: cursorSlice.cursorScale,
+            styleScale: cursorSlice.cursorStyle.scale
+        )
+    }
+
+    func setUnifiedCursorScale(_ scale: Double) {
+        var updated = project
+        guard updated.setUnifiedCursorScale(scale) else { return }
+        if !undoStack.isCoalescing || isImplicitOwnedUndoGroup {
+            recordUndoSnapshot()
+        }
+        project = updated
+    }
+
+    /// Effective volume (`0...2.0`) for a role-bound audio channel, incorporating any legacy
+    /// per-track volume override from an older `.capso` project.
+    func effectiveAudioChannelVolume(role: AudioMixChannelRole, trackID: Int?) -> Double {
+        RecordingProject.effectiveAudioChannelVolume(
+            role: role,
+            trackID: trackID,
+            audioMix: audioSlice.audioMix,
+            audioTracks: audioSlice.audioTracks
+        )
+    }
+
+    /// Effective mute state for a role-bound audio channel, incorporating any legacy per-track mute.
+    func effectiveAudioChannelMuted(role: AudioMixChannelRole, trackID: Int?) -> Bool {
+        RecordingProject.effectiveAudioChannelMuted(
+            role: role,
+            trackID: trackID,
+            audioMix: audioSlice.audioMix,
+            audioTracks: audioSlice.audioTracks
+        )
+    }
+
+    func setUnifiedAudioChannelVolume(role: AudioMixChannelRole, trackID: Int?, volume: Double) {
+        var updated = project
+        guard updated.setUnifiedAudioChannelVolume(role: role, trackID: trackID, volume: volume) else { return }
+        if !undoStack.isCoalescing || isImplicitOwnedUndoGroup {
+            recordUndoSnapshot()
+        }
+        project = updated
+    }
+
+    func toggleUnifiedAudioChannelMute(role: AudioMixChannelRole, trackID: Int?) {
+        mutateProject { $0.toggleUnifiedAudioChannelMute(role: role, trackID: trackID) }
+    }
+
+    func effectiveIsolatedAudioTrackVolume(id: Int) -> Double {
+        RecordingProject.effectiveIsolatedAudioTrackVolume(
+            id: id,
+            audioMix: audioSlice.audioMix,
+            audioTracks: audioSlice.audioTracks
+        )
+    }
+
+    func effectiveIsolatedAudioTrackMuted(id: Int) -> Bool {
+        RecordingProject.effectiveIsolatedAudioTrackMuted(
+            id: id,
+            audioMix: audioSlice.audioMix,
+            audioTracks: audioSlice.audioTracks
+        )
+    }
+
+    /// Single canonical loudness normalization toggle reconciling `audioMix.normalizeLoudness`
+    /// with legacy `project.normalizeAudio`.
+    var unifiedNormalizeLoudness: Bool {
+        RecordingProject.unifiedNormalizeLoudness(
+            audioMix: audioSlice.audioMix,
+            legacyNormalizeAudio: audioSlice.normalizeAudio
+        )
+    }
+
+    func setUnifiedNormalizeLoudness(_ enabled: Bool) {
+        mutateProject { $0.setUnifiedNormalizeLoudness(enabled) }
+    }
+
     func undo() {
         performUndoRedo(isUndo: true)
     }
@@ -1425,6 +1520,7 @@ final class EditorCoordinator {
         initialQuality: ExportQuality = .maximum,
         initialCodec: VideoCodec? = nil,
         persistenceTarget: ProjectPersistenceTarget? = nil,
+        migrateLegacyCaptions: Bool? = nil,
         videoPreferredTransform: CGAffineTransform? = nil,
         telemetryLoader: TelemetryLoader? = nil,
         autoZoomDetector: @escaping AutoZoomDetectorHandler = {
@@ -1432,25 +1528,29 @@ final class EditorCoordinator {
         },
         services: EditorServiceContainer? = nil
     ) {
-        let initialTimelineMap = TimelineMap(project: project)
-        self.project = project
-        self.ownsSourceFile = project.ownsSourceFile
-        self.canvasSlice = EditorCanvasSlice(project: project)
-        self.timelineSlice = EditorTimelineSlice(project: project, timelineMap: initialTimelineMap)
-        self.audioSlice = EditorAudioSlice(project: project)
-        self.captionSlice = EditorCaptionSlice(project: project)
-        self.playbackSlice = EditorPlaybackSlice(duration: project.videoDuration)
-        self.cursorSlice = EditorCursorSlice(project: project)
+        var initialProject = project
+        if migrateLegacyCaptions ?? (persistenceTarget != nil) {
+            initialProject.migrateLegacyCaptionsToSubtitles()
+        }
+        let initialTimelineMap = TimelineMap(project: initialProject)
+        self.project = initialProject
+        self.ownsSourceFile = initialProject.ownsSourceFile
+        self.canvasSlice = EditorCanvasSlice(project: initialProject)
+        self.timelineSlice = EditorTimelineSlice(project: initialProject, timelineMap: initialTimelineMap)
+        self.audioSlice = EditorAudioSlice(project: initialProject)
+        self.captionSlice = EditorCaptionSlice(project: initialProject)
+        self.playbackSlice = EditorPlaybackSlice(duration: initialProject.videoDuration)
+        self.cursorSlice = EditorCursorSlice(project: initialProject)
         self.timelineMap = initialTimelineMap
         self.timelineMapBuildCount = 1
         self.outputFormat = outputFormat
         self.exportCodec = exportCodec ?? initialCodec ?? AppSettings().recordingVideoCodec
         self.exportQuality = initialQuality
         self.persistenceTarget = persistenceTarget
-        self.originalMedia = (project.sourceVideoURL, project.cursorTelemetryURL, project.cameraVideoURL)
+        self.originalMedia = (initialProject.sourceVideoURL, initialProject.cursorTelemetryURL, initialProject.cameraVideoURL)
         if case .projectBundle = persistenceTarget {
-            self.bundleMedia = (project.sourceVideoURL, project.cursorTelemetryURL, project.cameraVideoURL)
-            self.bundledStickerPaths = Self.extractStickerPaths(from: project)
+            self.bundleMedia = (initialProject.sourceVideoURL, initialProject.cursorTelemetryURL, initialProject.cameraVideoURL)
+            self.bundledStickerPaths = Self.extractStickerPaths(from: initialProject)
         }
         self.videoPreferredTransform = videoPreferredTransform ?? .identity
         self.shouldResolveVideoPreferredTransform = (videoPreferredTransform == nil)
@@ -1461,18 +1561,18 @@ final class EditorCoordinator {
         self.services = resolvedServices
         self.htmlFrameRasterizer = resolvedServices.htmlFrameRasterizer
 
-        let asset = AVURLAsset(url: project.sourceVideoURL)
+        let asset = AVURLAsset(url: initialProject.sourceVideoURL)
         self.playerItem = AVPlayerItem(asset: asset)
         playerItem.audioTimePitchAlgorithm = .spectral
         self.player = AVPlayer(playerItem: playerItem)
-        self.cameraPlayer = project.cameraVideoURL.map { url in
+        self.cameraPlayer = initialProject.cameraVideoURL.map { url in
             let player = AVPlayer(url: url)
             player.isMuted = true
             return player
         }
 
         var preloadedTelemetry: CursorTelemetryData?
-        if let url = project.cursorTelemetryURL, let data = try? CursorTelemetry.load(from: url) {
+        if let url = initialProject.cursorTelemetryURL, let data = try? CursorTelemetry.load(from: url) {
             self.keystrokeTimeline = KeystrokeTimeline(events: data.keystrokes ?? [])
             self.keystrokeTimelineRevision = 1
             if usesDefaultTelemetryLoader {
@@ -2163,15 +2263,13 @@ final class EditorCoordinator {
 
     func setAudioTrackMuted(id: Int, isMuted: Bool) {
         mutateProject { project in
-            guard let index = project.audioTracks.firstIndex(where: { $0.id == id }) else { return }
-            project.audioTracks[index].isMuted = isMuted
+            project.setIsolatedAudioTrackMuted(id: id, isMuted: isMuted)
         }
     }
 
     func setAudioTrackVolume(id: Int, volume: Double) {
         updateProject { project in
-            guard let index = project.audioTracks.firstIndex(where: { $0.id == id }) else { return }
-            project.audioTracks[index].volume = max(0, min(1, volume))
+            project.setIsolatedAudioTrackVolume(id: id, volume: volume)
         }
     }
 
@@ -4084,10 +4182,32 @@ final class EditorCoordinator {
 
     func startAcousticAnalysis() {
         guard !isShutDown, !isAnalyzingAcoustics else { return }
+        stopAcousticCandidatePreview()
+        acousticCandidates = []
+        acousticAnalysisError = nil
         acousticAnalysisTask?.cancel()
         acousticAnalysisTask = Task { @MainActor [weak self] in
             await self?.analyzeAcousticCuts()
         }
+    }
+
+    func stopAcousticCandidatePreview() {
+        let hadPreviewTask = candidatePreviewTask != nil
+        candidatePreviewTask?.cancel()
+        candidatePreviewTask = nil
+        if hadPreviewTask || isPlaying {
+            pause()
+        }
+    }
+
+    func cancelAcousticAnalysis() {
+        acousticAnalysisGeneration &+= 1
+        acousticAnalysisTask?.cancel()
+        acousticAnalysisTask = nil
+        cancelActiveAcousticAnalysis?()
+        cancelActiveAcousticAnalysis = nil
+        isAnalyzingAcoustics = false
+        stopAcousticCandidatePreview()
     }
 
     private func runManagedOperation<T: Sendable>(
@@ -4246,8 +4366,10 @@ final class EditorCoordinator {
 
     func analyzeAcousticCuts() async {
         guard !isShutDown, !isAnalyzingAcoustics else { return }
+        stopAcousticCandidatePreview()
         acousticAnalysisGeneration &+= 1
         let generation = acousticAnalysisGeneration
+        acousticCandidates = []
         isAnalyzingAcoustics = true
         acousticAnalysisError = nil
         defer {
@@ -4286,8 +4408,10 @@ final class EditorCoordinator {
     }
 
     func applySelectedAcousticCuts() {
+        guard !isAnalyzingAcoustics else { return }
         let selected = acousticCandidates.filter(\.isSelected)
         guard !selected.isEmpty else { return }
+        stopAcousticCandidatePreview()
         recordUndoSnapshot()
         let conversion = AcousticEditAnalyzer.makeTrimRegions(
             from: selected,

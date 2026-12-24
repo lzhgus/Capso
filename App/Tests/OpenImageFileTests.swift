@@ -332,35 +332,95 @@ final class OpenImageFileTests: XCTestCase {
         )
 
         let menu = controller.buildMenu()
-        let moreItem = try XCTUnwrap(menu.items.first { $0.title == String(localized: "More Capture Tools") })
-        let moreSubmenu = try XCTUnwrap(moreItem.submenu)
-        let titles = moreSubmenu.items.filter { !$0.isSeparatorItem }.map {
-            $0.attributedTitle?.string ?? $0.title
-        }
+        let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
 
-        // Removed redundant base modes (covered by Smart Screenshot / Smart Recording)
+        // Strictly flat 1-level menu: zero submenus and no duplicate titles.
+        XCTAssertTrue(menu.items.allSatisfy { $0.submenu == nil })
+        XCTAssertEqual(Set(titles).count, titles.count)
+
+        // Removed nested submenus and redundant base modes
+        XCTAssertFalse(titles.contains(String(localized: "More Capture Tools")))
         XCTAssertFalse(titles.contains(String(localized: "Capture Area")))
         XCTAssertFalse(titles.contains(String(localized: "Capture Fullscreen")))
         XCTAssertFalse(titles.contains(String(localized: "Capture Window")))
         XCTAssertFalse(titles.contains(String(localized: "Record Full Screen")))
 
-        // Retained specialized and sole-UI entries
-        XCTAssertTrue(titles.contains(String(localized: "Capture Text (OCR)")))
-        XCTAssertTrue(titles.contains(String(localized: "Capture & Translate")))
-        XCTAssertTrue(titles.contains(String(localized: "Translate Selected Text")))
-        XCTAssertTrue(titles.contains(String(localized: "Translate Typed Text")))
-        XCTAssertTrue(titles.contains(String(localized: "Scrolling Capture")))
-        XCTAssertTrue(titles.contains(String(localized: "Subtitle Capture")))
-        XCTAssertTrue(titles.contains { $0.hasPrefix(String(localized: "Self-Timer")) })
-
-        // Verify Subtitle Capture submenu preserves both sources including sole Open Video…
-        let subtitleItem = try XCTUnwrap(moreSubmenu.items.first { $0.title == String(localized: "Subtitle Capture") })
-        let subtitleSubmenu = try XCTUnwrap(subtitleItem.submenu)
-        let subtitleTitles = subtitleSubmenu.items.map(\.title)
-        XCTAssertEqual(subtitleTitles, [
-            String(localized: "Select Video Area…"),
-            String(localized: "Open Video…"),
+        // Retained flat 1-level canonical entries across Capture / Record / Open & Edit / Workspace
+        XCTAssertEqual(titles, [
+            String(localized: "Smart Screenshot"),
+            String(localized: "Translate Text…"),
+            String(localized: "Smart Recording"),
+            String(localized: "Toggle Camera Overlay"),
+            String(localized: "Edit Clipboard Image"),
+            String(localized: "Open Image…"),
+            String(localized: "Open Video / Project…"),
+            String(localized: "Stitch Video Subtitles…"),
+            String(localized: "Hide Desktop Icons"),
+            String(localized: "Settings…"),
+            String(localized: "Quit Capso"),
         ])
+    }
+
+    func testMenuBarToggleCameraOverlayShowsAndHidesPiPWithoutTogglingClickThrough() async throws {
+        let suiteName = "MenuBarToggleCameraOverlayTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.showMenuBarIcon = false
+        settings.cameraPiPClickThrough = false
+        let capture = CaptureCoordinator(settings: settings)
+        let recording = RecordingCoordinator(settings: settings, previewStack: capture.previewStack)
+        recording.requestCameraAccessAndStartForTesting = {}
+        let controller = MenuBarController(
+            settings: settings,
+            captureCoordinator: capture,
+            recordingCoordinator: recording,
+            ocrCoordinator: OCRCoordinator(settings: settings),
+            translationCoordinator: TranslationCoordinator(settings: settings),
+            desktopIconsCover: DesktopIconsCover(),
+            onShowPreferences: {}
+        )
+        defer {
+            if recording.isStandaloneCameraOverlayVisible {
+                recording.toggleStandaloneCameraOverlay()
+            }
+        }
+
+        let initialMenu = controller.buildMenu(defaults: defaults)
+        let toggleItem = try XCTUnwrap(
+            initialMenu.items.first { $0.title == String(localized: "Toggle Camera Overlay") }
+        )
+        XCTAssertEqual(toggleItem.state, .off)
+        XCTAssertFalse(recording.isStandaloneCameraOverlayVisible)
+
+        // Clicking Toggle Camera Overlay opens the standalone CameraPiPWindow and leaves click-through untouched.
+        _ = toggleItem.target?.perform(toggleItem.action, with: toggleItem)
+        let deadline = Date(timeIntervalSinceNow: 2)
+        while !recording.isStandaloneCameraOverlayVisible && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(recording.isStandaloneCameraOverlayVisible)
+        XCTAssertNotNil(recording.cameraPiPWindowForTesting)
+        XCTAssertFalse(settings.cameraPiPClickThrough)
+
+        let activeMenu = controller.buildMenu(defaults: defaults)
+        let activeItem = try XCTUnwrap(
+            activeMenu.items.first { $0.title == String(localized: "Toggle Camera Overlay") }
+        )
+        XCTAssertEqual(activeItem.state, .on)
+
+        // Clicking Toggle Camera Overlay again dismisses the PiP window.
+        _ = activeItem.target?.perform(activeItem.action, with: activeItem)
+        XCTAssertFalse(recording.isStandaloneCameraOverlayVisible)
+        XCTAssertNil(recording.cameraPiPWindowForTesting)
+        XCTAssertFalse(settings.cameraPiPClickThrough)
+
+        let closedMenu = controller.buildMenu(defaults: defaults)
+        let closedItem = try XCTUnwrap(
+            closedMenu.items.first { $0.title == String(localized: "Toggle Camera Overlay") }
+        )
+        XCTAssertEqual(closedItem.state, .off)
     }
 
     // MARK: - openImageFiles

@@ -3,25 +3,127 @@ import SwiftUI
 import Translation
 import NaturalLanguage
 import AppKit
+import Observation
 import OCRKit
 import SharedKit
 import TranslationKit
 
+/// Shared observable state for the unified `TranslationPanel`, allowing in-place
+/// transitions across `.compose`, `.recognizing`, `.ocrEmpty`, `.ocrFailed`,
+/// `.permissionRequired`, and `.translating` without tearing down the panel.
+@MainActor
+@Observable
+final class TranslationPanelState {
+    enum Mode: Equatable {
+        case compose
+        case recognizing
+        case ocrEmpty
+        case ocrFailed(String)
+        case permissionRequired(String)
+        case translating
+    }
+
+    var mode: Mode = .recognizing
+    var composeText: String = ""
+    var target: String
+    var provider: TranslationProviderKind
+    var providerConfig: TranslationProviderConfiguration
+    var autoCopy: Bool
+    var showOriginal: Bool
+    var showExternalProviderNotice: Bool
+    var isPinned: Bool = false
+    var isLanguagePickerPresented: Bool = false {
+        didSet {
+            guard isLanguagePickerPresented != oldValue else { return }
+            onLanguagePickerPresentedChanged?(isLanguagePickerPresented)
+        }
+    }
+    var height: CGFloat = 160
+    var availableLanguageCodes: [String] = LanguagePreference.fallbackLanguageCodes
+
+    private(set) var regions: [TextRegion] = []
+    private(set) var composedSourceText: String = ""
+    private(set) var primaryRegion: TextRegion?
+    private(set) var parsedOriginalBlocks: [TranslationTextBlock] = []
+    private(set) var translationRunID = UUID()
+
+    @ObservationIgnored var onClose: (() -> Void)?
+    @ObservationIgnored var onPinChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onTargetLanguageChanged: ((String) -> Void)?
+    @ObservationIgnored var onSubmitCompose: ((String) -> Void)?
+    @ObservationIgnored var onRetryOCR: (() -> Void)?
+    @ObservationIgnored var onOpenInOCR: (() -> Void)?
+    @ObservationIgnored var onOpenAccessibilitySettings: (() -> Void)?
+    @ObservationIgnored var onRetryPermission: (() -> Void)?
+    @ObservationIgnored var onDismissExternalNotice: (() -> Void)?
+    @ObservationIgnored var onTranslationStarted: (() -> Void)?
+    @ObservationIgnored var onTranslationCompleted: (() -> Void)?
+    @ObservationIgnored var onLanguagePickerPresentedChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onWindowDragged: ((NSPoint) -> Void)?
+
+    init(
+        target: String,
+        provider: TranslationProviderKind,
+        providerConfig: TranslationProviderConfiguration,
+        autoCopy: Bool,
+        showOriginal: Bool,
+        showExternalProviderNotice: Bool = false
+    ) {
+        self.target = target
+        self.provider = provider
+        self.providerConfig = providerConfig
+        self.autoCopy = autoCopy
+        self.showOriginal = showOriginal
+        self.showExternalProviderNotice = showExternalProviderNotice
+    }
+
+    func setTranslation(
+        regions: [TextRegion],
+        options: TranslationRequestOptions,
+        precomposedSourceText: String? = nil,
+        height: CGFloat
+    ) {
+        self.regions = regions
+        self.target = options.target
+        self.provider = options.connection.provider
+        self.providerConfig = options.config
+        self.autoCopy = options.autoCopy
+        let source = precomposedSourceText ?? TranslationTextLayout.compose(regions.map {
+            TranslationTextLine(text: $0.text, frame: $0.boundingBox)
+        })
+        self.composedSourceText = source
+        self.primaryRegion = regions.first {
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        self.parsedOriginalBlocks = showOriginal ? TranslationTextBlockParser.parse(source) : []
+        self.height = height
+        self.mode = .translating
+        self.translationRunID = UUID()
+        onTranslationStarted?()
+    }
+
+    func selectTargetLanguage(_ newCode: String) {
+        guard newCode != target else {
+            isLanguagePickerPresented = false
+            return
+        }
+        target = newCode
+        if mode == .translating {
+            translationRunID = UUID()
+            onTranslationStarted?()
+        }
+        isLanguagePickerPresented = false
+        onTargetLanguageChanged?(newCode)
+    }
+}
+
 struct TranslationResultView: View {
-    let regions: [TextRegion]
-    let target: String
-    let provider: TranslationProviderKind
-    let providerConfig: TranslationProviderConfiguration
-    let autoCopy: Bool
-    let showOriginal: Bool
-    let onClose: () -> Void
-    let onPinChanged: (Bool) -> Void
-    let onChangeLanguage: () -> Void
-    let onTranslationCompleted: () -> Void
-    let height: CGFloat
-    private let composedSourceText: String
-    private let primaryRegion: TextRegion?
-    private let parsedOriginalBlocks: [TranslationTextBlock]
+    @Bindable var state: TranslationPanelState
+
+    /// Read-only accessors kept for source and test compatibility.
+    var provider: TranslationProviderKind { state.provider }
+    var target: String { state.target }
+    var autoCopy: Bool { state.autoCopy }
 
     enum Phase {
         case loading
@@ -30,15 +132,21 @@ struct TranslationResultView: View {
         case failed(String)
     }
 
+    @Environment(\.colorScheme) private var scheme
     @State private var phase: Phase = .loading
     @State private var parsedTranslationBlocks: [TranslationTextBlock] = []
     @State private var runConfig: TranslationSession.Configuration?
     @State private var originalExpanded: Bool = false
-    @State private var isPinned: Bool = false
     @State private var manualCopyShown: Bool = false
     @State private var providerTask: Task<Void, Never>?
     @State private var completionReported: Bool = false
+    @State private var didLoadSupportedLanguages = false
 
+    init(state: TranslationPanelState) {
+        self.state = state
+    }
+
+    /// Convenience initializer for direct view usage/previews.
     init(
         regions: [TextRegion],
         target: String,
@@ -48,58 +156,248 @@ struct TranslationResultView: View {
         showOriginal: Bool,
         onClose: @escaping () -> Void,
         onPinChanged: @escaping (Bool) -> Void,
-        onChangeLanguage: @escaping () -> Void,
         onTranslationCompleted: @escaping () -> Void,
         height: CGFloat,
         precomposedSourceText: String? = nil
     ) {
-        self.regions = regions
-        self.target = target
-        self.provider = provider
-        self.providerConfig = providerConfig
-        self.autoCopy = autoCopy
-        self.showOriginal = showOriginal
-        self.onClose = onClose
-        self.onPinChanged = onPinChanged
-        self.onChangeLanguage = onChangeLanguage
-        self.onTranslationCompleted = onTranslationCompleted
-        self.height = height
-        let source = precomposedSourceText ?? TranslationTextLayout.compose(regions.map {
-            TranslationTextLine(text: $0.text, frame: $0.boundingBox)
-        })
-        self.composedSourceText = source
-        self.primaryRegion = regions.first {
-            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        self.parsedOriginalBlocks = showOriginal ? TranslationTextBlockParser.parse(source) : []
+        let model = TranslationPanelState(
+            target: target,
+            provider: provider,
+            providerConfig: providerConfig,
+            autoCopy: autoCopy,
+            showOriginal: showOriginal
+        )
+        let options = TranslationRequestOptions(
+            connection: TranslationConnection(provider, endpoint: providerConfig.endpoint),
+            config: providerConfig,
+            autoCopy: autoCopy,
+            target: target
+        )
+        model.setTranslation(
+            regions: regions,
+            options: options,
+            precomposedSourceText: precomposedSourceText,
+            height: height
+        )
+        model.onClose = onClose
+        model.onPinChanged = onPinChanged
+        model.onTranslationCompleted = onTranslationCompleted
+        self.state = model
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header(detectedCode: currentDetectedCode)
 
+            if state.showExternalProviderNotice && state.provider != .apple {
+                externalProviderNoticeBanner
+            }
+
             middleContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             footer(copiedMessage: shouldShowCopied ? "Copied" : nil)
         }
-        .frame(width: 420, height: height)
-        .background(hiddenEscape)
+        .frame(width: 420, height: state.height)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(
             RoundedRectangle(cornerRadius: 14)
                 .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
         )
-        .onAppear { startTranslation() }
-        .onDisappear { providerTask?.cancel() }
+        .onAppear {
+            if state.mode == .translating {
+                startTranslation()
+            }
+        }
+        .onChange(of: state.mode) { _, newMode in
+            if newMode == .translating {
+                startTranslation()
+            } else {
+                cancelActiveTranslation()
+            }
+        }
+        .onChange(of: state.translationRunID) { _, _ in
+            if state.mode == .translating {
+                startTranslation()
+            }
+        }
+        .onDisappear { cancelActiveTranslation() }
         .translationTask(runConfig) { session in
             await runTranslation(using: session)
         }
     }
 
+    private var externalProviderNoticeBanner: some View {
+        let connection = TranslationConnection(state.provider, endpoint: state.providerConfig.endpoint)
+        return HStack(spacing: 8) {
+            Image(systemName: connection.usesCustomEndpoint ? "network" : "cloud")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text(String(localized: "Text is sent to \(connection.displayName)"))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 4)
+            Button {
+                state.showExternalProviderNotice = false
+                state.onDismissExternalNotice?()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Close"))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.04))
+        .overlay(Divider().padding(.horizontal, 12), alignment: .bottom)
+    }
+
     @ViewBuilder
     private var middleContent: some View {
+        switch state.mode {
+        case .compose:
+            composeSection
+        case .recognizing:
+            HStack(spacing: 12) {
+                ProgressView().controlSize(.small)
+                Text("Recognizing text…")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .ocrEmpty:
+            ocrRecoveryView(
+                symbol: "text.viewfinder",
+                symbolColor: .secondary,
+                message: String(localized: "No text detected")
+            )
+        case .ocrFailed(let message):
+            ocrRecoveryView(
+                symbol: "exclamationmark.triangle",
+                symbolColor: Color(nsColor: .recoveryWarning),
+                message: message
+            )
+        case .permissionRequired(let message):
+            permissionRecoveryView(message: message)
+        case .translating:
+            translationContent
+        }
+    }
+
+    private var composeInput: TypedTranslationInput {
+        TypedTranslationInput(rawText: state.composeText)
+    }
+
+    private var composeSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Original")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .tracking(1.0)
+                .padding(.top, 10)
+
+            PaperTextEditor(
+                initialText: state.composeText,
+                label: String(localized: "Original"),
+                compact: true
+            ) {
+                state.composeText = $0
+            }
+            .frame(maxHeight: .infinity)
+
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Cancel") {
+                    state.onClose?()
+                }
+
+                Button {
+                    submitCompose()
+                } label: {
+                    Label("Translate", systemImage: "arrow.right.circle.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!composeInput.canSubmit)
+            }
+            .padding(.bottom, 10)
+        }
+        .padding(.horizontal, 14)
+        .background(PaperTextEditor.background(for: scheme).opacity(0.65))
+    }
+
+    private func submitCompose() {
+        guard composeInput.canSubmit else { return }
+        state.onSubmitCompose?(state.composeText)
+    }
+
+    private func ocrRecoveryView(symbol: String, symbolColor: Color, message: String) -> some View {
+        VStack(spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 18))
+                    .foregroundStyle(symbolColor)
+                    .accessibilityHidden(true)
+                FailureReason(message: message)
+                    .font(.system(size: 13))
+                    .lineSpacing(2)
+                    .frame(maxWidth: 315, alignment: .leading)
+            }
+            HStack(spacing: 8) {
+                if let onOpenInOCR = state.onOpenInOCR {
+                    Button("Open in OCR", action: onOpenInOCR)
+                        .buttonStyle(RecoveryButtonStyle(primary: false))
+                }
+                if let onRetryOCR = state.onRetryOCR {
+                    Button("Retry", action: onRetryOCR)
+                        .buttonStyle(RecoveryButtonStyle())
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func permissionRecoveryView(message: String) -> some View {
+        VStack(spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(Color(nsColor: .recoveryWarning))
+                    .accessibilityHidden(true)
+                FailureReason(message: message)
+                    .font(.system(size: 13))
+                    .lineSpacing(2)
+                    .frame(maxWidth: 315, alignment: .leading)
+            }
+            HStack(spacing: 8) {
+                if let onRetryPermission = state.onRetryPermission {
+                    Button("Retry", action: onRetryPermission)
+                        .buttonStyle(RecoveryButtonStyle(primary: false))
+                }
+                if let onOpenAccessibilitySettings = state.onOpenAccessibilitySettings {
+                    Button("Open Settings", action: onOpenAccessibilitySettings)
+                        .buttonStyle(RecoveryButtonStyle())
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var translationContent: some View {
         switch phase {
         case .loading:
             VStack(spacing: 12) {
@@ -129,7 +427,6 @@ struct TranslationResultView: View {
     private func doneSections(region: TranslatedRegion?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let region {
-                // TRANSLATION first
                 sectionLabel("TRANSLATION")
                 renderedBlocks(
                     parsedTranslationBlocks,
@@ -142,8 +439,7 @@ struct TranslationResultView: View {
 
                 Divider().padding(.horizontal, 12)
 
-                if showOriginal {
-                    // ORIGINAL (collapsible)
+                if state.showOriginal {
                     HStack(spacing: 8) {
                         Button(action: toggleOriginal) {
                             HStack(spacing: 8) {
@@ -177,7 +473,7 @@ struct TranslationResultView: View {
 
                     if originalExpanded {
                         renderedBlocks(
-                            parsedOriginalBlocks,
+                            state.parsedOriginalBlocks,
                             bodyFont: .system(size: 13),
                             bodyColor: .secondary,
                             markerColor: .tertiary
@@ -272,51 +568,106 @@ struct TranslationResultView: View {
         }
     }
 
-    // MARK: - Chrome (pinned)
+    // MARK: - Header & Footer
+
+    var canCopyTranslation: Bool {
+        guard state.mode == .translating else { return false }
+        switch phase {
+        case .streaming(let region):
+            return !region.translation.isEmpty
+        case .done(let regions):
+            return !(regions.first?.translation.isEmpty ?? true)
+        case .loading, .failed:
+            return false
+        }
+    }
 
     private func header(detectedCode: String?) -> some View {
         HStack(spacing: 10) {
             Button(action: togglePin) {
-                Image(systemName: isPinned ? "pin.fill" : "pin")
-                    .foregroundStyle(isPinned ? Color(nsColor: .systemBlue) : Color.primary)
+                Image(systemName: state.isPinned ? "pin.fill" : "pin")
+                    .foregroundStyle(state.isPinned ? Color(nsColor: .systemBlue) : Color.primary)
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(isPinned ? "Unpin" : "Pin to screen")
-            .help(isPinned ? "Unpin" : "Pin to screen")
+            .accessibilityLabel(state.isPinned ? "Unpin" : "Pin to screen")
+            .help(state.isPinned ? "Unpin" : "Pin to screen")
+
             Spacer(minLength: 0)
+
             Button(action: copyCurrent) {
                 Image(systemName: "doc.on.doc")
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(!canCopyTranslation)
+            .opacity(canCopyTranslation ? 1 : 0.35)
             .accessibilityLabel("Copy translation")
-            .help("Copy translation")
-            .keyboardShortcut("c", modifiers: .command)
-            FloatingCloseButton(action: onClose)
+            .help(String(localized: "Copy translation") + " (⇧⌘C)")
+            .keyboardShortcut("c", modifiers: [.command, .shift])
+
+            FloatingCloseButton {
+                state.onClose?()
+            }
         }
         .padding(.horizontal, 12)
         .frame(height: 37)
         .overlay {
-            Button(action: onChangeLanguage) {
-                Text(languagePair(detectedCode: detectedCode))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(height: 26)
+            Button {
+                state.isLanguagePickerPresented.toggle()
+                loadSupportedLanguagesIfNeeded()
+            } label: {
+                HStack(spacing: 4) {
+                    Text(languagePair(detectedCode: detectedCode))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .frame(maxWidth: 250)
+            .popover(isPresented: $state.isLanguagePickerPresented, arrowEdge: .bottom) {
+                TranslationLanguagePickerPopover(
+                    current: state.target,
+                    available: state.availableLanguageCodes,
+                    onPick: { newCode in
+                        state.selectTargetLanguage(newCode)
+                    },
+                    onOpenSettings: {
+                        state.isLanguagePickerPresented = false
+                        openTranslationSettings()
+                    }
+                )
+            }
         }
         .overlay(Divider().padding(.horizontal, 12), alignment: .bottom)
-        .dragsWindow()
+        .background(WindowDragHandle(onDragEnded: { origin in
+            state.onWindowDragged?(origin)
+        }))
+    }
+
+    private func loadSupportedLanguagesIfNeeded() {
+        guard !didLoadSupportedLanguages else { return }
+        didLoadSupportedLanguages = true
+        Task { @MainActor in
+            let codes = await LanguagePreference.loadSupportedLanguageCodes()
+            if !codes.isEmpty {
+                state.availableLanguageCodes = codes
+            }
+        }
     }
 
     private func footer(copiedMessage: String?) -> some View {
         HStack {
-            Text(TranslationConnection(provider, endpoint: providerConfig.endpoint).displayName)
+            Text(TranslationConnection(state.provider, endpoint: state.providerConfig.endpoint).displayName)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .font(.system(size: 10))
@@ -328,7 +679,7 @@ struct TranslationResultView: View {
                     .foregroundStyle(.tertiary)
             }
             Spacer()
-            Text(autoCopy ? "Esc" : "⌘C  Esc")
+            Text(footerShortcutHint)
                 .font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(.tertiary)
         }
@@ -336,6 +687,17 @@ struct TranslationResultView: View {
         .padding(.vertical, 8)
         .background(Color.primary.opacity(0.02))
         .overlay(Divider().padding(.horizontal, 12), alignment: .top)
+    }
+
+    private var footerShortcutHint: String {
+        switch state.mode {
+        case .compose:
+            return "⌘↩  Esc"
+        case .translating:
+            return (state.autoCopy || !canCopyTranslation) ? "Esc" : "⇧⌘C  Esc"
+        case .recognizing, .ocrEmpty, .ocrFailed, .permissionRequired:
+            return "Esc"
+        }
     }
 
     private func sectionLabel(_ text: LocalizedStringKey) -> some View {
@@ -349,8 +711,8 @@ struct TranslationResultView: View {
     }
 
     private func languagePair(detectedCode: String?) -> String {
-        let source = detectedCode?.uppercased() ?? "—"
-        let targetName = Locale.current.localizedString(forIdentifier: target) ?? target
+        let source = detectedCode?.uppercased() ?? "Auto"
+        let targetName = Locale.current.localizedString(forIdentifier: state.target) ?? state.target
         return "\(source) → \(targetName)"
     }
 
@@ -361,13 +723,14 @@ struct TranslationResultView: View {
     }
 
     private func togglePin() {
-        isPinned.toggle()
-        onPinChanged(isPinned)
+        state.isPinned.toggle()
+        state.onPinChanged?(state.isPinned)
     }
 
     // MARK: - Derived state
 
     private var currentDetectedCode: String? {
+        guard state.mode == .translating else { return nil }
         if case .done(let regions) = phase {
             return regions.first?.detectedSource.languageCode?.identifier
         }
@@ -378,16 +741,23 @@ struct TranslationResultView: View {
     }
 
     private var isDone: Bool {
+        guard state.mode == .translating else { return false }
         if case .done = phase { return true }
         return false
     }
 
     private var shouldShowCopied: Bool {
-        if autoCopy && isDone { return true }
+        if state.autoCopy && isDone { return true }
         return manualCopyShown
     }
 
     // MARK: - Logic
+
+    private func cancelActiveTranslation() {
+        providerTask?.cancel()
+        providerTask = nil
+        runConfig = nil
+    }
 
     private func buildConfig() {
         let combined = sourceText
@@ -395,20 +765,15 @@ struct TranslationResultView: View {
         recognizer.processString(combined)
         let detected = recognizer.dominantLanguage?.rawValue
 
-        // Pre-check: if NLLanguageRecognizer confidently detected the source
-        // and it already matches the target, Apple's TranslationSession would
-        // fail with a generic "Unable to Translate" — surface a helpful message
-        // BEFORE calling Apple at all.
-        if let detected, Self.normalizedCode(detected) == Self.normalizedCode(target) {
-            let name = Locale.current.localizedString(forIdentifier: target) ?? target
+        if let detected, Self.normalizedCode(detected) == Self.normalizedCode(state.target) {
+            let name = Locale.current.localizedString(forIdentifier: state.target) ?? state.target
             phase = .failed(String(localized: "This text is already in \(name). Choose another target language."))
-            runConfig = nil   // don't trigger the translationTask
+            runConfig = nil
             return
         }
 
         let sourceLanguage = detected.map { Locale.Language(identifier: $0) }
-        let targetLanguage = Locale.Language(identifier: target)
-// `preferredStrategy:` needs the macOS 26.4 SDK, which first shipped with Swift 6.3.
+        let targetLanguage = Locale.Language(identifier: state.target)
 #if compiler(>=6.3)
         if #available(macOS 26.4, *) {
             runConfig = TranslationSession.Configuration(
@@ -426,31 +791,28 @@ struct TranslationResultView: View {
     }
 
     private func startTranslation() {
+        cancelActiveTranslation()
         originalExpanded = false
-        guard provider == .apple else {
-            runConfig = nil
-            providerTask?.cancel()
+        manualCopyShown = false
+        completionReported = false
+        parsedTranslationBlocks = []
+        phase = .loading
+
+        guard state.provider == .apple else {
             providerTask = Task { await runProviderTranslation() }
             return
         }
-        buildConfig()
+        // Reset runConfig cleanly so re-triggering with the same language pair still fires.
+        Task { @MainActor in
+            await Task.yield()
+            guard state.mode == .translating else { return }
+            buildConfig()
+        }
     }
 
     private func retryTranslation() {
-        providerTask?.cancel()
-        manualCopyShown = false
-        completionReported = false
-        phase = .loading
-
-        if provider == .apple {
-            runConfig = nil
-            Task { @MainActor in
-                await Task.yield()
-                buildConfig()
-            }
-        } else {
-            providerTask = Task { await runProviderTranslation() }
-        }
+        state.onTranslationStarted?()
+        startTranslation()
     }
 
     private func openTranslationSettings() {
@@ -462,12 +824,9 @@ struct TranslationResultView: View {
         phase = .done([result])
         guard !completionReported else { return }
         completionReported = true
-        onTranslationCompleted()
+        state.onTranslationCompleted?()
     }
 
-    /// Normalizes codes for comparison (e.g. NLLanguageRecognizer returns
-    /// "zh-Hans" / "zh-Hant"; our target stores the same form). Makes matching
-    /// robust to minor casing/encoding differences.
     private static func normalizedCode(_ code: String) -> String {
         code.lowercased()
     }
@@ -484,6 +843,7 @@ struct TranslationResultView: View {
 
     private func runTranslation(using session: TranslationSession) async {
         let joinedOriginal = sourceText
+        let activeTarget = state.target
         guard !joinedOriginal.isEmpty else {
             phase = .failed(String(localized: "No text to translate."))
             return
@@ -495,8 +855,8 @@ struct TranslationResultView: View {
             let translation = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
             let detectedSource = response.sourceLanguage.languageCode?.identifier ?? ""
 
-            if !detectedSource.isEmpty && detectedSource == target {
-                let name = Locale.current.localizedString(forIdentifier: target) ?? target
+            if !detectedSource.isEmpty && detectedSource == activeTarget {
+                let name = Locale.current.localizedString(forIdentifier: activeTarget) ?? activeTarget
                 phase = .failed(String(localized: "This text is already in \(name). Choose another target language."))
                 return
             }
@@ -506,7 +866,7 @@ struct TranslationResultView: View {
                 return
             }
 
-            if autoCopy {
+            if state.autoCopy {
                 let pb = NSPasteboard.general
                 pb.clearContents()
                 pb.setString(response.targetText, forType: .string)
@@ -532,6 +892,9 @@ struct TranslationResultView: View {
 
     private func runProviderTranslation() async {
         let joinedOriginal = sourceText
+        let activeTarget = state.target
+        let activeProvider = state.provider
+        let activeConfig = state.providerConfig
         guard !joinedOriginal.isEmpty else {
             phase = .failed(String(localized: "No text to translate."))
             return
@@ -547,9 +910,9 @@ struct TranslationResultView: View {
             let streamUpdateInterval: TimeInterval = 1.0 / 30.0
             for try await update in ProviderTranslationService.translationUpdates(
                 text: joinedOriginal,
-                target: target,
-                provider: provider,
-                config: providerConfig
+                target: activeTarget,
+                provider: activeProvider,
+                config: activeConfig
             ) {
                 try Task.checkCancellation()
                 response = update
@@ -568,7 +931,7 @@ struct TranslationResultView: View {
                 return
             }
 
-            if autoCopy {
+            if state.autoCopy {
                 let pb = NSPasteboard.general
                 pb.clearContents()
                 pb.setString(response.text, forType: .string)
@@ -588,6 +951,7 @@ struct TranslationResultView: View {
     }
 
     private func copyCurrent() {
+        guard canCopyTranslation else { return }
         switch phase {
         case .streaming(let region):
             copyText(region.translation)
@@ -600,11 +964,11 @@ struct TranslationResultView: View {
     }
 
     private var sourceText: String {
-        composedSourceText
+        state.composedSourceText
     }
 
     private var firstMeaningfulRegion: TextRegion? {
-        primaryRegion
+        state.primaryRegion
     }
 
     private func copyText(_ text: String) {
@@ -612,9 +976,6 @@ struct TranslationResultView: View {
         pb.clearContents()
         pb.setString(text, forType: .string)
 
-        // Show a brief "Copied" feedback so manual copy doesn't feel silent.
-        // When `autoCopy` is on, the indicator is already visible; this still
-        // re-asserts it, harmlessly.
         withAnimation(.easeOut(duration: 0.2)) {
             manualCopyShown = true
         }
@@ -624,14 +985,6 @@ struct TranslationResultView: View {
                 manualCopyShown = false
             }
         }
-    }
-
-    private var hiddenEscape: some View {
-        Button(action: onClose) { EmptyView() }
-            .keyboardShortcut(.escape, modifiers: [])
-            .opacity(0)
-            .frame(width: 0, height: 0)
-            .allowsHitTesting(false)
     }
 }
 
@@ -653,10 +1006,10 @@ struct TranslationFailureView: View {
                     .frame(maxWidth: 315, alignment: .leading)
             }
             HStack(spacing: 8) {
-                Button("Retry", action: onRetry)
-                    .buttonStyle(RecoveryButtonStyle())
                 Button("Open Settings", action: onSettings)
                     .buttonStyle(RecoveryButtonStyle(primary: false))
+                Button("Retry", action: onRetry)
+                    .buttonStyle(RecoveryButtonStyle())
             }
             .fixedSize(horizontal: false, vertical: true)
         }

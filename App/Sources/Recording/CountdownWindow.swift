@@ -6,10 +6,15 @@ import SwiftUI
 final class CountdownWindow: NSPanel {
     private let value: ValueHolder
     private var countdownTask: Task<Void, Never>?
+    var onCancel: (() -> Void)?
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
 
     /// Create a countdown window positioned above the given selection rectangle on the given screen.
-    init(selectionRect: CGRect, screen: NSScreen) {
+    init(selectionRect: CGRect, screen: NSScreen, onCancel: (() -> Void)? = nil) {
         self.value = ValueHolder(value: 3)
+        self.onCancel = onCancel
 
         let size = CountdownView.size
         let screenFrame = screen.frame
@@ -36,13 +41,16 @@ final class CountdownWindow: NSPanel {
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false
-        self.ignoresMouseEvents = true
+        self.ignoresMouseEvents = false
+        self.acceptsMouseMovedEvents = true
         self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         self.sharingType = .none
         self.hidesOnDeactivate = false
 
-        let view = CountdownContent(holder: value)
-        self.contentView = NSHostingView(rootView: view)
+        let view = CountdownContent(holder: value) { [weak self] in
+            self?.cancelByUserClick()
+        }
+        installContent(NSHostingView(rootView: view))
     }
 
     /// Run the countdown 3 → 2 → 1 then call `completion`.
@@ -73,6 +81,13 @@ final class CountdownWindow: NSPanel {
         }
     }
 
+    func cancelByUserClick() {
+        let handler = onCancel
+        onCancel = nil
+        cancel()
+        handler?()
+    }
+
     func cancel() {
         countdownTask?.cancel()
         countdownTask = nil
@@ -89,8 +104,54 @@ final class CountdownWindow: NSPanel {
 
 private struct CountdownContent: View {
     @ObservedObject var holder: CountdownWindow.ValueHolder
+    let onCancel: () -> Void
+    @State private var isHovering = false
 
     var body: some View {
-        CountdownView(value: holder.value, startDate: holder.startDate)
+        CountdownView(
+            value: holder.value,
+            startDate: holder.startDate,
+            isRecording: true,
+            showCancel: isHovering
+        )
+        .overlay(CountdownCancelClickOverlay(onTap: onCancel))
+        .onHover { isHovering = $0 }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Click to cancel")
+        .accessibilityAction { onCancel() }
+    }
+}
+
+/// First-mouse click handler so clicking the non-activating countdown HUD cancels immediately
+/// without stealing focus or requiring a second click.
+private struct CountdownCancelClickOverlay: NSViewRepresentable {
+    let onTap: () -> Void
+
+    func makeNSView(context: Context) -> CountdownCancelNSView {
+        let view = CountdownCancelNSView()
+        view.onTap = onTap
+        return view
+    }
+
+    func updateNSView(_ nsView: CountdownCancelNSView, context: Context) {
+        nsView.onTap = onTap
+    }
+}
+
+@MainActor
+private final class CountdownCancelNSView: NSView {
+    var onTap: (() -> Void)?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        // Claim the press so mouseUp arrives even on a non-activating panel.
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if bounds.contains(point) {
+            onTap?()
+        }
     }
 }

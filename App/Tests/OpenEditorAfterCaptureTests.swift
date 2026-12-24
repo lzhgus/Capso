@@ -17,7 +17,7 @@ final class OpenEditorAfterCaptureTests: XCTestCase {
     }
 
     func testExplicitActionsAreKept() {
-        let actions: [Action] = [.clipboard, .annotate, .inlineAnnotate, .ocr, .pin, .save, .share]
+        let actions: [Action] = [.clipboard, .annotate, .ocr, .pin, .save, .share]
         for action in actions {
             XCTAssertEqual(Action.resolved(action, opensEditorAfterCapture: true, isAutomated: false), action)
         }

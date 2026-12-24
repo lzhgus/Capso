@@ -41,29 +41,44 @@ struct CaptureIconButton: View {
     var shortcut: String?
     var tint = Color.white
     var fill = Color.clear
+    var usesFloatingHelp: Bool = true
     let action: () -> Void
 
+    @Environment(\.isEnabled) private var isEnabled
     @State private var hovered = false
 
+    private var helpText: String {
+        shortcut.map { "\(title) (\($0))" } ?? title
+    }
+
     var body: some View {
-        Button(action: action) {
+        let button = Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(tint)
                 .frame(width: 32, height: 32)
-                .background(hovered ? Color.white.opacity(0.17) : fill, in: RoundedRectangle(cornerRadius: 8))
+                .background((isEnabled && hovered) ? Color.white.opacity(0.17) : fill, in: RoundedRectangle(cornerRadius: 8))
                 .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) {
-                    if hovered, let shortcut {
+                    if isEnabled, hovered, let shortcut {
                         CaptureShortcutBadge(text: shortcut).offset(x: 4, y: -5)
                     }
                 }
+                .opacity(isEnabled ? 1 : 0.4)
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
-        .onHover { hovered = $0 }
+        .onHover { hovered = isEnabled && $0 }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled { hovered = false }
+        }
         .accessibilityLabel(Text(title))
-        .help(shortcut.map { "\(title) (\($0))" } ?? title)
+
+        if usesFloatingHelp {
+            button.floatingHelp(verbatim: helpText)
+        } else {
+            button.help(helpText)
+        }
     }
 }
 
@@ -93,6 +108,7 @@ struct SelectionResultActions: View {
     var isUploading: Bool = false
     var onUpload: (() -> Void)? = nil
 
+    @Environment(\.isEnabled) private var isEnabled
     @State private var hoveringCopy = false
 
     var copyTitle: String {
@@ -106,6 +122,13 @@ struct SelectionResultActions: View {
 
     var body: some View {
         HStack(spacing: 2) {
+            CaptureIconButton(symbol: "xmark", title: String(localized: "Cancel"), shortcut: "Esc", action: onCancel)
+
+            Rectangle()
+                .fill(Color.white.opacity(0.15))
+                .frame(width: 1, height: 18)
+                .padding(.horizontal, 3)
+
             CaptureIconButton(symbol: "pin", title: String(localized: "Pin selected area"), shortcut: "⌘P", action: onPin)
             if let onUpload {
                 if isUploading {
@@ -121,7 +144,6 @@ struct SelectionResultActions: View {
             }
             CaptureIconButton(symbol: "square.and.arrow.down", title: String(localized: "Save selected area"),
                               shortcut: "⌘S", action: onSave)
-            CaptureIconButton(symbol: "xmark", title: String(localized: "Cancel"), shortcut: "Esc", action: onCancel)
             Button(action: onCopy) {
                 ViewThatFits(in: .horizontal) {
                     Label(copyTitle, systemImage: "doc.on.doc").fixedSize()
@@ -134,17 +156,25 @@ struct SelectionResultActions: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 11)
                 .frame(height: 32)
-                .background(Color.accentColor.opacity(hoveringCopy ? 0.92 : 1), in: RoundedRectangle(cornerRadius: 8))
+                .background(
+                    Color.accentColor.opacity((isEnabled && hoveringCopy) ? 0.92 : 1),
+                    in: RoundedRectangle(cornerRadius: 8)
+                )
+                .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) {
-                    if hoveringCopy { CaptureShortcutBadge(text: "⌘C").offset(x: 4, y: -5) }
+                    if isEnabled, hoveringCopy { CaptureShortcutBadge(text: "⌘C").offset(x: 4, y: -5) }
                 }
+                .opacity(isEnabled ? 1 : 0.4)
             }
             .padding(.leading, 3)
             .buttonStyle(.plain)
             .focusEffectDisabled()
-            .onHover { hoveringCopy = $0 }
+            .onHover { hoveringCopy = isEnabled && $0 }
+            .onChange(of: isEnabled) { _, enabled in
+                if !enabled { hoveringCopy = false }
+            }
             .accessibilityLabel(copyTitle)
-            .help(copyHelp)
+            .floatingHelp(verbatim: copyHelp)
         }
     }
 }

@@ -429,13 +429,50 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(titles(), groups + [close])
         window.onShowInFinder = { calls.append("finder") }
         XCTAssertEqual(titles(), groups + [String(localized: "Show in Finder"), nil, close])
+        XCTAssertEqual(menu.item(withTitle: String(localized: "Copy"))?.keyEquivalent, "c")
+        XCTAssertEqual(menu.item(withTitle: String(localized: "Save As…"))?.keyEquivalent, "s")
         for (index, item) in menu.items.enumerated() {
-            XCTAssertEqual(item.keyEquivalent, "")
             if !item.isSeparatorItem { menu.performActionForItem(at: index) }
         }
         XCTAssertEqual(calls, ["copy", "save", "saveAs", "annotate", "ocr", "translate", "pin", "finder", "close"])
         window.onShowInFinder = nil
         XCTAssertEqual(titles(), groups + [close])
+
+        // Shared action model excludes the redundant Drag button, omits duplicate Upload from
+        // overflow when Upload is already on the toolbar, and keeps Upload in context menu.
+        XCTAssertFalse(QuickAccessMenuAction.visibleToolbarActions(sharingAvailable: true).contains(.drag))
+        XCTAssertFalse(QuickAccessMenuAction.visibleToolbarActions(sharingAvailable: false).contains(.drag))
+        let overflowDefault = QuickAccessMenuAction.overflowMenuSections(sharingAvailable: true, canShowInFinder: true).flatMap { $0 }
+        let overflowWithUpload = QuickAccessMenuAction.overflowMenuSections(sharingAvailable: true, canShowInFinder: true, includeUpload: true).flatMap { $0 }
+        let contextWithShare = QuickAccessMenuAction.contextMenuSections(sharingAvailable: true, canShowInFinder: true).flatMap { $0 }
+        XCTAssertFalse(overflowDefault.contains(.upload), "Upload must not be duplicated in overflow when already in the toolbar")
+        XCTAssertTrue(overflowWithUpload.contains(.upload))
+        XCTAssertTrue(overflowDefault.contains(.showInFinder))
+        XCTAssertTrue(contextWithShare.contains(.upload))
+        XCTAssertTrue(contextWithShare.contains(.showInFinder))
+    }
+
+    func testUploadHoldPreventsAutoDismissDuringUploadingAndFailureAndResumesOnClear() throws {
+        let (window, defaultsSuiteName) = try makeWindow(autoClose: true, interval: 1)
+        defer {
+            window.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName)
+        }
+        var closeCount = 0
+        window.onClose = { closeCount += 1 }
+        window.pointerLocation = { NSPoint(x: -10_000, y: -10_000) }
+
+        window.show()
+        settleRunLoop(for: 0.4)
+        window.setUploadAutoDismissHeld(true)
+        XCTAssertFalse(window.canFollowPointer)
+        settleRunLoop(for: 1.2)
+        XCTAssertEqual(closeCount, 0, "Auto-dismiss must stay suspended during upload/failure")
+        XCTAssertTrue(window.isVisible)
+
+        window.setUploadAutoDismissHeld(false)
+        settleRunLoop(for: 1.2)
+        XCTAssertEqual(closeCount, 1, "Auto-dismiss must resume cleanly once upload completes or error is dismissed")
     }
 
     func testContextClickAnywhereOnTheCardOpensTheMenu() throws {
@@ -1316,7 +1353,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(actions, ["copy", "save", "edit", "pin"])
         let more = try XCTUnwrap(window.contentView?.firstSubview(of: NSPopUpButton.self))
         XCTAssertTrue(more.isEnabled)
-        let dismiss = NSPoint(x: window.frame.width - 10 - 6 - 12, y: 8 + 6 + 12)
+        let dismiss = NSPoint(x: 10 + 8 + 12, y: 8 + 6 + 12)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
                 with: type, location: dismiss, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -1326,6 +1363,198 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         try await waitUntil { window.frame.size == QuickAccessCardSize.small.panelSize }
         XCTAssertTrue(window.isVisible)
         XCTAssertFalse(actions.contains("close"))
+    }
+
+    func testQuickAccessUploadInProgressGuardsCloseAnnotateAndSwipe() throws {
+        let suite = "QuickAccessUploadGuardTests.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        settings.quickAccessAutoClose = false
+        let share = ShareCoordinator(destination: TestBucketShareDestination(bucket: "live"))
+        let window = QuickAccessWindow(
+            result: CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero),
+            settings: settings,
+            screen: NSScreen.main,
+            shareCoordinator: share,
+            autoUpload: false
+        )
+        defer { window.orderOut(nil) }
+
+        var fired: [String] = []
+        window.onCopy = { fired.append("copy") }
+        window.onSave = { fired.append("save") }
+        window.onSaveAs = { fired.append("saveAs") }
+        window.onAnnotate = { fired.append("annotate") }
+        window.onOCR = { fired.append("ocr") }
+        window.onTranslate = { fired.append("translate") }
+        window.onPin = { fired.append("pin") }
+        window.onShowInFinder = { fired.append("finder") }
+        window.onClose = { fired.append("close") }
+
+        window.setUploading(true)
+        XCTAssertTrue(window.isUploading)
+        XCTAssertFalse(window.canDismissBySwipe)
+
+        window.requestClose()
+        window.performClose(nil)
+        window.requestAnnotate()
+        XCTAssertTrue(fired.isEmpty, "Close and Annotate must be guarded while upload is in progress")
+
+        let menu = try XCTUnwrap(window.contentView?.menu)
+        let guardedTitles = [
+            String(localized: "Copy"),
+            String(localized: "Save"),
+            String(localized: "Save As…"),
+            String(localized: "Upload to Cloud"),
+            String(localized: "Annotate"),
+            String(localized: "Extract Text"),
+            String(localized: "Translate"),
+            String(localized: "Pin to Screen"),
+            String(localized: "Show in Finder"),
+            String(localized: "Close"),
+        ]
+        for title in guardedTitles {
+            let item = try XCTUnwrap(menu.item(withTitle: title), "Missing menu item \(title)")
+            XCTAssertFalse(item.isEnabled, "\(title) must be disabled while upload is in progress")
+        }
+
+        window.setUploading(false)
+        XCTAssertFalse(window.isUploading)
+        XCTAssertTrue(window.canDismissBySwipe)
+        for title in guardedTitles {
+            let item = try XCTUnwrap(menu.item(withTitle: title), "Missing menu item \(title)")
+            XCTAssertTrue(item.isEnabled, "\(title) must re-enable once upload finishes")
+        }
+
+        window.requestAnnotate()
+        window.requestClose()
+        XCTAssertEqual(fired, ["annotate", "close"])
+    }
+
+    func testCaptureCoordinatorGuardsQuickAccessDismissalDuringUpload() throws {
+        let suite = "QuickAccessCoordinatorUploadGuardTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+        let coordinator = CaptureCoordinator(settings: settings)
+        let tempFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([1]).write(to: tempFile)
+        var revealed: [URL] = []
+        coordinator.revealInFinder = { revealed.append($0) }
+
+        let window = coordinator.showQuickAccess(
+            for: CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero),
+            captureID: UUID(),
+            autoUpload: false,
+            preferredFileURL: tempFile
+        )
+        defer {
+            window.setUploading(false)
+            coordinator.closeAllQuickAccess()
+            try? FileManager.default.removeItem(at: tempFile)
+        }
+
+        window.setUploading(true)
+        window.onCopy?()
+        window.onSave?()
+        window.onSaveAs?()
+        window.onAnnotate?()
+        window.onPin?()
+        window.onOCR?()
+        window.onTranslate?()
+        window.onShowInFinder?()
+        window.onClose?()
+        coordinator.closeAllQuickAccess()
+
+        XCTAssertTrue(coordinator.hasQuickAccess, "Uploading Quick Access card must not be dismissed mid-upload")
+        XCTAssertFalse(window.delivery.isBusy)
+        XCTAssertTrue(revealed.isEmpty)
+
+        window.setUploading(false)
+        coordinator.closeAllQuickAccess()
+        XCTAssertFalse(coordinator.hasQuickAccess)
+    }
+
+    func testSmallRecordingPreviewDiscardPromptShowsActionsAndSaveAsIsAvailableNormally() async throws {
+        let suite = "SmallRecordingPreviewTests.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        settings.quickAccessCardSize = .small
+
+        let state = RecordingPreviewState()
+        let window = RecordingPreviewWindow(
+            thumbnail: nil,
+            videoURL: nil,
+            duration: "00:08",
+            fileSize: "2.4 MB",
+            state: state,
+            settings: settings,
+            screen: NSScreen.main,
+            supportsUpload: true
+        )
+        window.shouldReduceMotion = { true }
+        defer { window.close() }
+
+        var saveAsCount = 0
+        var uploadCount = 0
+        window.onSaveAs = { saveAsCount += 1 }
+        window.onUpload = { uploadCount += 1 }
+        window.show()
+
+        // Save As… is exposed normally in the context menu even before any failure.
+        let menu = try XCTUnwrap(window.contentView?.menu)
+        window.menuNeedsUpdate(menu)
+        let saveAsItem = try XCTUnwrap(menu.item(withTitle: String(localized: "Save As…")))
+        XCTAssertTrue(saveAsItem.isEnabled)
+        menu.performActionForItem(at: menu.index(of: saveAsItem))
+        XCTAssertEqual(saveAsCount, 1)
+
+        // While uploading, Save and Save As… are disabled in the context menu (matching RecordingCoordinator).
+        state.uploadState = .uploading
+        window.menuNeedsUpdate(menu)
+        XCTAssertEqual(menu.item(withTitle: String(localized: "Save"))?.isEnabled, false)
+        XCTAssertEqual(menu.item(withTitle: String(localized: "Save As…"))?.isEnabled, false)
+        XCTAssertEqual(menu.item(withTitle: String(localized: "Copy"))?.isEnabled, true)
+
+        // After upload succeeds, Upload to Cloud is disabled and cannot re-trigger upload.
+        state.uploadState = .succeeded
+        window.menuNeedsUpdate(menu)
+        XCTAssertEqual(menu.item(withTitle: String(localized: "Save"))?.isEnabled, true)
+        XCTAssertEqual(menu.item(withTitle: String(localized: "Save As…"))?.isEnabled, true)
+        let uploadItem = try XCTUnwrap(menu.item(withTitle: String(localized: "Upload to Cloud")))
+        XCTAssertFalse(uploadItem.isEnabled)
+        menu.performActionForItem(at: menu.index(of: uploadItem))
+        XCTAssertEqual(uploadCount, 0)
+
+        // Requesting close in .small mode expands the card to render Discard / Keep / Save controls.
+        state.uploadState = .idle
+        let baseHeight = QuickAccessCardSize.small.panelSize.height
+        window.requestClose()
+        XCTAssertTrue(state.isConfirmingDiscard)
+        try await waitUntil { window.frame.height > baseHeight }
+
+        func findAccessibilityButton(_ title: String, in element: AnyObject) -> AnyObject? {
+            if element.accessibilityRole?() == .button,
+               (element.accessibilityTitle?() == title || element.accessibilityLabel?() == title) {
+                return element
+            }
+            for child in element.accessibilityChildren?() ?? [] {
+                if let match = findAccessibilityButton(title, in: child as AnyObject) {
+                    return match
+                }
+            }
+            return nil
+        }
+
+        try await waitUntil { findAccessibilityButton(String(localized: "Discard"), in: window) != nil }
+        XCTAssertNotNil(findAccessibilityButton(String(localized: "Keep"), in: window))
+        XCTAssertNotNil(findAccessibilityButton(String(localized: "Save"), in: window))
+
+        let keepButton = try XCTUnwrap(findAccessibilityButton(String(localized: "Keep"), in: window))
+        _ = keepButton.accessibilityPerformPress?()
+        try await waitUntil { !state.isConfirmingDiscard }
+        try await waitUntil { abs(window.frame.height - baseHeight) <= 1 }
     }
 
     func testCompactFailureResizesStackAndRestoresAfterRecovery() async throws {

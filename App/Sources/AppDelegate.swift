@@ -115,6 +115,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             captureCoordinator!.ocrCoordinator = ocrCoordinator
             captureCoordinator!.translationCoordinator = translationCoordinator
             captureCoordinator!.recordingCoordinator = recordingCoordinator
+            ocrCoordinator!.translationCoordinator = translationCoordinator
+            translationCoordinator!.ocrCoordinator = ocrCoordinator
             recordingCoordinator!.desktopIconsCover = desktopIconsCover
             recordingCoordinator!.recoverInterruptedRecording()
             dockPresenceController = DockPresenceController()

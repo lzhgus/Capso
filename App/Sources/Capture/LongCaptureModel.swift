@@ -2,9 +2,21 @@ import AppKit
 import CaptureKit
 import Observation
 
+enum LongCapturePendingAction: Equatable {
+    case copy
+    case savePNG
+    case done
+}
+
 @MainActor
 @Observable
 final class LongCaptureModel {
+    enum CaptureMode: Equatable, Hashable, CaseIterable {
+        case still
+        case scroll
+        case subtitles
+    }
+
     enum Phase: Equatable {
         case ready
         case capturing
@@ -14,10 +26,14 @@ final class LongCaptureModel {
         case closed
     }
 
-    let subtitles: SubtitleCaptureWindow?
+    let subtitles: SubtitleCaptureController?
     private(set) var phase: Phase = .ready {
-        didSet { onPresentationChange?() }
+        didSet {
+            clearActiveActionIfIdle()
+            onPresentationChange?()
+        }
     }
+    private(set) var activeAction: LongCapturePendingAction?
     var previewVisible = true
     private(set) var previewImage: NSImage?
     private(set) var currentHeight = 0
@@ -25,12 +41,23 @@ final class LongCaptureModel {
 
     @ObservationIgnored var onStart: (() -> Void)?
     @ObservationIgnored var onDone: (() -> Void)?
+    @ObservationIgnored var onCopy: (() -> Void)?
+    @ObservationIgnored var onSavePNG: (() -> Void)?
     @ObservationIgnored var onCancel: (() -> Void)?
+    @ObservationIgnored var onSwitchMode: ((CaptureMode) -> Void)?
     @ObservationIgnored var onPresentationChange: (() -> Void)?
     @ObservationIgnored var onPreviewVisibilityChanged: ((Bool) -> Void)?
 
-    init(subtitles: SubtitleCaptureWindow? = nil) {
+    init(subtitles: SubtitleCaptureController? = nil) {
         self.subtitles = subtitles
+    }
+
+    var captureMode: CaptureMode {
+        subtitles != nil ? .subtitles : .scroll
+    }
+
+    var canSwitchMode: Bool {
+        onSwitchMode != nil && phase == .ready && !isBusy
     }
 
     var editingBand: Bool {
@@ -48,6 +75,17 @@ final class LongCaptureModel {
     var canRetakeFirstFrame: Bool {
         guard let subtitles, phase == .ready || phase == .capturing else { return false }
         return subtitles.activity == .idle && subtitles.session.stack.strips.isEmpty
+    }
+
+    var canExportScroll: Bool {
+        subtitles == nil && phase == .capturing && frameCount > 0 && !isBusy
+    }
+
+    var canExport: Bool {
+        if subtitles != nil {
+            return (phase == .ready || phase == .capturing) && !isBusy
+        }
+        return canExportScroll
     }
 
     var isBusy: Bool {
@@ -82,6 +120,11 @@ final class LongCaptureModel {
         onPresentationChange?()
     }
 
+    func switchMode(_ mode: CaptureMode) {
+        guard canSwitchMode, mode != captureMode else { return }
+        onSwitchMode?(mode)
+    }
+
     func start() {
         guard phase == .ready, !isBusy else { return }
         phase = .capturing
@@ -92,7 +135,7 @@ final class LongCaptureModel {
         }
     }
 
-    func setMode(_ mode: SubtitleCaptureWindow.Mode) {
+    func setMode(_ mode: SubtitleCaptureController.Mode) {
         guard let subtitles, phase == .ready || phase == .capturing, !isBusy, mode != subtitles.mode else { return }
         subtitles.mode = mode
         if phase == .capturing, mode == .automatic { subtitles.capture() }
@@ -124,20 +167,67 @@ final class LongCaptureModel {
         phase = .capturing
     }
 
+    func isExecuting(_ action: LongCapturePendingAction) -> Bool {
+        let isExporting = phase == .finishing || subtitles?.activity == .exporting
+        guard isExporting else { return false }
+        if let activeAction {
+            return activeAction == action
+        }
+        return action == .done
+    }
+
+    func perform(_ action: LongCapturePendingAction) {
+        switch action {
+        case .copy:
+            copy()
+        case .savePNG:
+            savePNG()
+        case .done:
+            finish()
+        }
+    }
+
+    func clearActiveActionIfIdle() {
+        let isInFlight = phase == .finishing
+            || subtitles?.activity == .exporting
+            || subtitles?.activity == .choosingFile
+        if !isInFlight, activeAction != nil {
+            activeAction = nil
+        }
+    }
+
     func copy() {
-        guard phase == .ready || phase == .capturing, !isBusy else { return }
-        subtitles?.stopCapture()
-        subtitles?.finish(.copy)
+        guard canExport else { return }
+        activeAction = .copy
+        if let subtitles {
+            subtitles.stopCapture()
+            subtitles.finish(.copy)
+        } else {
+            phase = .finishing
+            onCopy?()
+        }
+        clearActiveActionIfIdle()
     }
 
     func savePNG() {
-        guard phase == .ready || phase == .capturing, !isBusy else { return }
-        subtitles?.stopCapture()
-        subtitles?.savePNG { [weak self] in self?.onPresentationChange?() }
+        guard canExport else { return }
+        activeAction = .savePNG
+        if let subtitles {
+            subtitles.stopCapture()
+            subtitles.savePNG { [weak self] in
+                self?.clearActiveActionIfIdle()
+                self?.onPresentationChange?()
+            }
+        } else {
+            phase = .finishing
+            onSavePNG?()
+        }
+        clearActiveActionIfIdle()
     }
 
     func finish() {
         guard phase == .capturing, !isBusy else { return }
+        activeAction = .done
         if let subtitles {
             subtitles.stopCapture()
             subtitles.finish(.done)
@@ -145,6 +235,7 @@ final class LongCaptureModel {
             phase = .finishing
             onDone?()
         }
+        clearActiveActionIfIdle()
     }
 
     func cancel() {
@@ -156,30 +247,40 @@ final class LongCaptureModel {
         case .confirmingDiscard:
             phase = .capturing
         default:
-            guard let subtitles else {
-                onCancel?()
-                return
-            }
-            subtitles.stopCapture()
-            if subtitles.session.stack.strips.isEmpty {
-                subtitles.cancel()
-            } else {
+            if let subtitles {
+                subtitles.stopCapture()
+                if subtitles.session.stack.strips.isEmpty {
+                    subtitles.cancel()
+                } else {
+                    phase = .confirmingDiscard
+                }
+            } else if phase == .capturing && frameCount > 0 {
                 phase = .confirmingDiscard
+            } else {
+                onCancel?()
             }
         }
     }
 
     func discard() {
         guard phase == .confirmingDiscard else { return }
-        subtitles?.cancel()
+        if let subtitles {
+            subtitles.cancel()
+        } else {
+            onCancel?()
+        }
     }
 
     func close() {
+        activeAction = nil
         onPresentationChange = nil
         onPreviewVisibilityChanged = nil
         onStart = nil
         onDone = nil
+        onCopy = nil
+        onSavePNG = nil
         onCancel = nil
+        onSwitchMode = nil
         phase = .closed
     }
 }

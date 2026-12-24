@@ -654,13 +654,21 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
     // MARK: - Escape
 
     func testEscapeLadderOrder() {
-        func resolve(editing: Bool = false, colorPanel: Bool = false, external: Bool = false, selected: Bool = false)
-            -> AllInOneEscapeAction {
+        func resolve(
+            editing: Bool = false,
+            colorPanel: Bool = false,
+            external: Bool = false,
+            selected: Bool = false,
+            unsaved: Bool = false,
+            confirmingDiscard: Bool = false
+        ) -> AllInOneEscapeAction {
             .resolve(
                 isEditingText: editing,
                 isColorPanelVisible: colorPanel,
                 isExternalWindowKey: external,
-                hasSelectedObject: selected
+                hasSelectedObject: selected,
+                hasUnsavedChanges: unsaved,
+                isConfirmingDiscard: confirmingDiscard
             )
         }
         XCTAssertEqual(resolve(editing: true, colorPanel: true, external: true, selected: true), .commitText)
@@ -672,6 +680,8 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         XCTAssertEqual(resolve(external: true, selected: true), .passThrough)
         XCTAssertEqual(resolve(external: true), .passThrough)
         XCTAssertEqual(resolve(selected: true), .clearSelection)
+        XCTAssertEqual(resolve(unsaved: true, confirmingDiscard: false), .promptDiscard)
+        XCTAssertEqual(resolve(unsaved: true, confirmingDiscard: true), .dismissDiscardPrompt)
         XCTAssertEqual(resolve(), .cancelCapture)
     }
 
@@ -721,6 +731,18 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         try sendEscape(isRepeat: true)
         XCTAssertEqual(cancelCount, 0, "Holding Esc must not go on to cancel the capture")
 
+        // Dirty capture prompts inline discard confirmation instead of silently dropping annotations.
+        try sendEscape()
+        XCTAssertEqual(cancelCount, 0)
+        XCTAssertTrue(toolbar.annotationOverlay?.isConfirmingDiscard == true)
+
+        // Pressing Esc again dismisses the discard confirmation.
+        try sendEscape()
+        XCTAssertEqual(cancelCount, 0)
+        XCTAssertFalse(toolbar.annotationOverlay?.isConfirmingDiscard == true)
+
+        // Clean capture cancels immediately on Esc.
+        document.undo()
         try sendEscape()
         XCTAssertEqual(cancelCount, 1)
     }
@@ -1093,5 +1115,138 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             isARepeat: false,
             keyCode: keyCode
         ))
+    }
+
+    func testStudioHandoffPassesLiveVectorDocumentIntoAnnotationEditorWindow() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let settings = AppSettings()
+        let coordinator = CaptureCoordinator(settings: settings)
+        defer {
+            coordinator.annotationWindow?.close()
+            coordinator.dismissAllInOneForTesting()
+        }
+
+        let frozenImage = try makeImage(size: screen.frame.size)
+        let toolbar = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
+            selectionRect: CGRect(x: 100, y: 200, width: 320, height: 220),
+            screen: screen,
+            frozenImage: frozenImage
+        ))
+
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let doc = try XCTUnwrap(overlay.annotationDocument)
+        let rectObj = RectangleObject(rect: CGRect(x: 20, y: 20, width: 80, height: 60))
+        doc.addObject(rectObj)
+
+        overlay.openInStudio()
+
+        let studio = try XCTUnwrap(coordinator.annotationWindow)
+        XCTAssertTrue(studio.document === doc)
+        XCTAssertEqual(studio.document.objects.count, 1)
+        XCTAssertTrue(studio.document.canUndo)
+    }
+
+    func testDiscardConfirmationBlocksShortcutsAndArrowNudgingInAllInOneHUD() throws {
+        let (toolbar, canvasWindow) = try showNudgeToolbar(x: 200)
+        defer { toolbar.close() }
+
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let doc = try XCTUnwrap(overlay.annotationDocument)
+        doc.addObject(RectangleObject(rect: CGRect(x: 20, y: 20, width: 60, height: 40)))
+        doc.clearSelection()
+
+        var copyCount = 0
+        var saveCount = 0
+        var pinCount = 0
+        var uploadCount = 0
+        toolbar.onCopyRendered = { _, _ in copyCount += 1 }
+        toolbar.onSaveRendered = { _, _ in saveCount += 1 }
+        toolbar.onPinRendered = { _, _ in pinCount += 1 }
+        toolbar.onUploadRendered = { _, _ in
+            uploadCount += 1
+            return false
+        }
+
+        overlay.promptDiscardConfirmation()
+        XCTAssertTrue(overlay.isConfirmingDiscard)
+        XCTAssertNil(AllInOneArrowNudge.delta(
+            keyCode: 124,
+            modifiers: [],
+            isEditingText: false,
+            hasSelectedObject: false,
+            isColorPanelVisible: false,
+            isExternalWindowKey: false,
+            isConfirmingDiscard: true
+        ))
+
+        let startFrame = canvasWindow.frame
+        try sendArrow(124)
+        NSApp.sendEvent(try commandEvent(character: "\r", keyCode: 36, modifiers: [], windowNumber: canvasWindow.windowNumber))
+        NSApp.sendEvent(try commandEvent(character: "c", keyCode: 8, modifiers: .command, windowNumber: canvasWindow.windowNumber))
+        NSApp.sendEvent(try commandEvent(character: "c", keyCode: 8, modifiers: [.command, .shift], windowNumber: canvasWindow.windowNumber))
+        NSApp.sendEvent(try commandEvent(character: "s", keyCode: 1, modifiers: .command, windowNumber: canvasWindow.windowNumber))
+        NSApp.sendEvent(try commandEvent(character: "p", keyCode: 35, modifiers: .command, windowNumber: canvasWindow.windowNumber))
+        NSApp.sendEvent(try commandEvent(character: "u", keyCode: 32, modifiers: .command, windowNumber: canvasWindow.windowNumber))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+
+        XCTAssertEqual(canvasWindow.frame, startFrame)
+        XCTAssertEqual(copyCount, 0)
+        XCTAssertEqual(saveCount, 0)
+        XCTAssertEqual(pinCount, 0)
+        XCTAssertEqual(uploadCount, 0)
+        XCTAssertTrue(overlay.isConfirmingDiscard)
+
+        try sendEscape()
+        XCTAssertFalse(overlay.isConfirmingDiscard)
+    }
+
+    func testDestructiveModeSwitchesPromptDiscardWhenAnnotationsExist() throws {
+        let toolbar = try makeFrozenToolbar()
+        defer { toolbar.close() }
+
+        var scrollCount = 0
+        var subtitleCount = 0
+        var timerCount = 0
+        var recordingCount = 0
+        var windowCount = 0
+        var areaCount = 0
+        toolbar.onScrolling = { _ in scrollCount += 1 }
+        toolbar.onSubtitles = { _ in subtitleCount += 1 }
+        toolbar.onTimer = { _ in timerCount += 1 }
+        toolbar.onRecording = { _ in recordingCount += 1 }
+        toolbar.onWindow = { windowCount += 1 }
+        toolbar.onArea = { _ in areaCount += 1 }
+        toolbar.show()
+
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let actions = try XCTUnwrap(overlay.session?.actions)
+        let doc = try XCTUnwrap(overlay.annotationDocument)
+        doc.addObject(RectangleObject(rect: CGRect(x: 20, y: 20, width: 80, height: 60)))
+
+        let cases: [(name: String, trigger: () -> Void, count: () -> Int)] = [
+            ("scrolling", { actions.onLongCapture(.scrolling) }, { scrollCount }),
+            ("subtitles", { actions.onLongCapture(.subtitles) }, { subtitleCount }),
+            ("timer", { actions.onTimer() }, { timerCount }),
+            ("recording", { actions.onRecording() }, { recordingCount }),
+            ("window", { actions.onWindow() }, { windowCount }),
+            ("area", { actions.onArea() }, { areaCount }),
+        ]
+
+        for item in cases {
+            let before = item.count()
+            item.trigger()
+            XCTAssertTrue(overlay.isConfirmingDiscard, "\(item.name) should prompt discard")
+            XCTAssertEqual(item.count(), before, "\(item.name) must not run before confirmation")
+
+            overlay.dismissDiscardConfirmation()
+            XCTAssertFalse(overlay.isConfirmingDiscard)
+            XCTAssertEqual(item.count(), before, "Keep Editing must cancel pending \(item.name)")
+
+            item.trigger()
+            XCTAssertTrue(overlay.isConfirmingDiscard)
+            overlay.confirmDiscard()
+            XCTAssertFalse(overlay.isConfirmingDiscard)
+            XCTAssertEqual(item.count(), before + 1, "Confirming discard should execute \(item.name)")
+        }
     }
 }

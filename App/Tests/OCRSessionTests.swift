@@ -10,7 +10,7 @@ import XCTest
 
 @MainActor
 final class OCRSessionTests: XCTestCase {
-    func testOnlyTheLatestGuideCanStartRecognitionAndMarkOnboardingComplete() async throws {
+    func testStartOCRProceedsImmediatelyWithoutBlockingPreFlightGuide() async throws {
         let context = try Context()
         defer { context.cleanUp() }
         context.settings.ocrOnboardingShown = false
@@ -20,28 +20,67 @@ final class OCRSessionTests: XCTestCase {
             recognitions += 1
             return []
         }
-        func currentGuide() throws -> CaptureGuideWindow {
-            try XCTUnwrap(NSApp.windows.compactMap { $0 as? CaptureGuideWindow }.first(where: \.isVisible))
-        }
-        coordinator.startOCR(image: context.image)
-        try currentGuide().close()
-        XCTAssertFalse(context.settings.ocrOnboardingShown)
-        XCTAssertNil(coordinator.window)
 
-        coordinator.startAreaOCR()
-        let replaced = try currentGuide()
         coordinator.startOCR(image: context.image)
-        let guide = try currentGuide()
-        defer { guide.close() }
-        XCTAssertFalse(replaced.isVisible)
-        XCTAssertEqual(recognitions, 0)
-        XCTAssertFalse(context.settings.ocrOnboardingShown)
-        NSApp.sendEvent(try key("\r", code: 36, window: guide))
+
+        let window = try XCTUnwrap(coordinator.window)
+        XCTAssertTrue(window.isVisible)
         try await waitUntil { coordinator.window?.session.state == .empty }
-        XCTAssertFalse(guide.isVisible)
-        XCTAssertTrue(context.settings.ocrOnboardingShown)
         XCTAssertEqual(recognitions, 1)
         XCTAssertTrue(context.copies.isEmpty)
+    }
+
+    func testOCRTranslateButtonAndCommandTPassEditedTextToTranslationCoordinator() async throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        let coordinator = context.coordinator
+        let translator = TranslationCoordinator(settings: context.settings)
+        defer { translator.resultWindow?.close() }
+        coordinator.translationCoordinator = translator
+        coordinator.recognize = { _, _ in
+            [TextRegion(text: "Hello OCR", boundingBox: .zero, confidence: 1)]
+        }
+
+        coordinator.startOCR(image: context.image)
+        let window = try XCTUnwrap(coordinator.window)
+        let editor = try await focusedEditor(in: window)
+        editor.insertText(" edited", replacementRange: editor.selectedRange())
+        XCTAssertEqual(window.session.text, "Hello OCR edited")
+        XCTAssertTrue(window.session.canTranslate)
+
+        NSApp.sendEvent(try key("t", code: 17, modifiers: .command, window: window))
+
+        let translationPanel = try XCTUnwrap(translator.resultWindow)
+        XCTAssertTrue(translationPanel.isVisible)
+        XCTAssertEqual(translationPanel.panelState.mode, .translating)
+        XCTAssertEqual(translationPanel.panelState.composedSourceText, "Hello OCR edited")
+        XCTAssertTrue(window.isVisible, "Translate handoff should keep OCR edits open")
+    }
+
+    func testOCRCommandTMatchesCharacterAcrossNonANSIKeyboardLayouts() async throws {
+        let context = try Context()
+        defer { context.cleanUp() }
+        let coordinator = context.coordinator
+        let translator = TranslationCoordinator(settings: context.settings)
+        defer { translator.resultWindow?.close() }
+        coordinator.translationCoordinator = translator
+        coordinator.recognize = { _, _ in
+            [TextRegion(text: "Layout test", boundingBox: .zero, confidence: 1)]
+        }
+
+        coordinator.startOCR(image: context.image)
+        let window = try XCTUnwrap(coordinator.window)
+        _ = try await focusedEditor(in: window)
+
+        // Physical ANSI keyCode 17 with non-'t' character (e.g. Dvorak 'y') must NOT trigger Translate.
+        NSApp.sendEvent(try key("y", code: 17, modifiers: .command, window: window))
+        XCTAssertNil(translator.resultWindow)
+
+        // Non-ANSI keyCode (e.g. Dvorak 't' at keyCode 40) MUST trigger Translate.
+        NSApp.sendEvent(try key("t", code: 40, modifiers: .command, window: window))
+        let translationPanel = try XCTUnwrap(translator.resultWindow)
+        XCTAssertTrue(translationPanel.isVisible)
+        XCTAssertEqual(translationPanel.panelState.composedSourceText, "Layout test")
     }
 
     func testImageOpensImmediatelyThenFocusesEditableTextWithoutCopying() async throws {
@@ -709,7 +748,7 @@ final class OCRSessionTests: XCTestCase {
         try await waitUntil { opened != nil }
         XCTAssertEqual(opened?.absoluteString, address)
         editor.insertText("!", replacementRange: editor.selectedRange())
-        try await press(String(localized: "Copy"), in: window)
+        try await press(String(localized: "Copy & Close"), in: window)
         try await waitUntil { !window.isVisible }
         XCTAssertEqual(context.copies, [address + "!"])
     }

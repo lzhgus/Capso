@@ -105,7 +105,6 @@ struct RecordingToolbarView: View {
     let onCameraSettingsChanged: () -> Void
     let onToggleTeleprompter: () -> Void
 
-    @State private var cameraMenuRevision = 0
     @State private var cameraToggleTask: Task<Void, Never>?
     @State private var deviceRefreshTask: Task<Void, Never>?
     @State private var pendingRemoveDisconnected = false
@@ -208,7 +207,7 @@ struct RecordingToolbarView: View {
                     .frame(height: 32)
                     .background(Color(red: 0.79, green: 0.15, blue: 0.2), in: RoundedRectangle(cornerRadius: 8))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 8, hoverOpacity: 0.12))
                 .fixedSize()
                 .disabled(!state.canRecord)
                 .help(state.recordingShortcutHelp(cameraAvailable: !availableCameras.isEmpty))
@@ -324,94 +323,32 @@ struct RecordingToolbarView: View {
         settings.recordingMicDeviceID = state.micEnabled ? state.selectedMicID : nil
     }
 
-    // MARK: - Camera Menu
+    // MARK: - Camera Menu (unified via CameraMenuBuilder)
 
     private var cameraMenuButton: some View {
         let input = RecordingInputControl(device: .camera, available: !availableCameras.isEmpty, enabled: state.cameraEnabled)
-        return Menu {
-            cameraDeviceMenuItems
-
-            Divider()
-
-            cameraShapeMenuItems
-
-            Divider()
-
-            cameraSizeMenuItems
-
-            Divider()
-
-            Button {
-                settings.cameraMirror.toggle()
-                cameraMenuRevision += 1
-                onCameraSettingsChanged()
-            } label: {
-                if settings.cameraMirror {
-                    Label("Mirror", systemImage: "checkmark")
+        return CameraMenuToolbarButton(
+            input: input,
+            settings: settings,
+            isCameraOnly: state.isCameraOnly,
+            availableCameras: availableCameras,
+            selectedCameraID: state.cameraEnabled ? state.selectedCameraID : nil,
+            onCameraSelected: { deviceID in
+                if let deviceID {
+                    state.cameraEnabled = true
+                    state.selectedCameraID = deviceID
                 } else {
-                    Text("Mirror")
+                    state.cameraEnabled = false
+                    state.selectedCameraID = nil
                 }
-            }
-
-            Divider()
-
-            Button {
-                settings.cameraPiPFadeOnHover.toggle()
-                cameraMenuRevision += 1
-                onCameraSettingsChanged()
-            } label: {
-                if settings.cameraPiPFadeOnHover {
-                    Label("Fade on Hover", systemImage: "checkmark")
-                } else {
-                    Text("Fade on Hover")
-                }
-            }
-
-            Button {
-                settings.cameraPiPClickThrough.toggle()
-                cameraMenuRevision += 1
-                onCameraSettingsChanged()
-            } label: {
-                if settings.cameraPiPClickThrough {
-                    Label("Click Through PiP", systemImage: "checkmark")
-                } else {
-                    Text("Click Through PiP")
-                }
-            }
-        } label: {
-            Image(systemName: input.symbol).font(.system(size: 14))
-        }
-        .id(cameraMenuRevision)
-        .recordingInputMenu(input)
-    }
-
-    @ViewBuilder
-    private var cameraDeviceMenuItems: some View {
-        if !state.isCameraOnly {
-            Button {
-                state.cameraEnabled = false
-                state.selectedCameraID = nil
-            } label: {
-                if !state.cameraEnabled || state.selectedCameraID == nil {
-                    Label("None", systemImage: "checkmark")
-                } else {
-                    Text("None")
-                }
-            }
-        }
-
-        ForEach(availableCameras) { device in
-            Button {
-                state.cameraEnabled = true
-                state.selectedCameraID = device.id
-            } label: {
-                if state.cameraEnabled && state.selectedCameraID == device.id {
-                    Label(device.name, systemImage: "checkmark")
-                } else {
-                    Text(device.name)
-                }
-            }
-        }
+            },
+            onCameraSettingsChanged: onCameraSettingsChanged
+        )
+        .frame(width: 36, height: 32)
+        .background(input.isOn ? .white.opacity(0.15) : .clear)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .help(input.help)
+        .accessibilityLabel(Text(input.help))
     }
 
     private var teleprompterButton: some View {
@@ -423,48 +360,9 @@ struct RecordingToolbarView: View {
                 .background(state.teleprompterEnabled ? .white.opacity(0.15) : .clear)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 6, hoverOpacity: 0.10))
         .help("Teleprompter")
         .accessibilityLabel("Teleprompter")
-    }
-
-    @ViewBuilder
-    private var cameraShapeMenuItems: some View {
-        Text("SHAPE")
-
-        ForEach(CameraShape.allCases, id: \.rawValue) { shape in
-            Button {
-                settings.cameraShape = shape
-                cameraMenuRevision += 1
-                onCameraSettingsChanged()
-            } label: {
-                if settings.cameraShape == shape {
-                    Label(shape.displayName, systemImage: "checkmark")
-                } else {
-                    Label(shape.displayName, systemImage: shape.iconName)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var cameraSizeMenuItems: some View {
-        Text("SIZE")
-
-        ForEach(SharedKit.CameraSize.allCases, id: \.rawValue) { size in
-            Button {
-                settings.cameraSize = size
-                settings.cameraCustomSizePt = 0
-                cameraMenuRevision += 1
-                onCameraSettingsChanged()
-            } label: {
-                if settings.cameraCustomSizePt <= 0 && settings.cameraSize == size {
-                    Label(size.displayName, systemImage: "checkmark")
-                } else {
-                    Text(size.displayName)
-                }
-            }
-        }
     }
 
     // MARK: - Helpers
@@ -478,10 +376,41 @@ struct RecordingToolbarView: View {
                 .background(isOn.wrappedValue ? .white.opacity(0.15) : .clear)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 6, hoverOpacity: 0.10))
         .help(tooltip)
         .accessibilityLabel(tooltip)
         .accessibilityAddTraits(isOn.wrappedValue ? .isSelected : [])
+    }
+}
+
+private struct RecordingToolbarButtonStyle: ButtonStyle {
+    var cornerRadius: CGFloat = 6
+    var hoverOpacity: Double = 0.10
+
+    func makeBody(configuration: Configuration) -> some View {
+        StyledBody(configuration: configuration, cornerRadius: cornerRadius, hoverOpacity: hoverOpacity)
+    }
+
+    private struct StyledBody: View {
+        let configuration: Configuration
+        let cornerRadius: CGFloat
+        let hoverOpacity: Double
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .fill(Color.white.opacity(isEnabled && isHovered ? hoverOpacity : 0))
+                        .allowsHitTesting(false)
+                )
+                .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1.0) : 0.42)
+                .onHover { isHovered = isEnabled && $0 }
+                .onChange(of: isEnabled) { _, enabled in
+                    if !enabled { isHovered = false }
+                }
+        }
     }
 }
 
@@ -507,7 +436,7 @@ private struct RecordingSourceDimensionsButton: View {
                 }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 6, hoverOpacity: 0.10))
         .font(.system(size: 13, weight: .semibold))
         .lineLimit(1)
         .minimumScaleFactor(0.85)
@@ -517,32 +446,111 @@ private struct RecordingSourceDimensionsButton: View {
     }
 }
 
-private extension CameraShape {
-    var displayName: LocalizedStringKey {
-        switch self {
-        case .circle: "Circle"
-        case .square: "Square"
-        case .landscape: "Landscape (16:9)"
-        case .portrait: "Portrait (9:16)"
-        }
+/// Pops up the recording toolbar's camera `NSMenu` directly below the toolbar camera button.
+private struct CameraMenuToolbarButton: NSViewRepresentable {
+    let input: RecordingInputControl
+    let settings: AppSettings
+    let isCameraOnly: Bool
+    let availableCameras: [CaptureDeviceDescriptor]
+    let selectedCameraID: String?
+    let onCameraSelected: (String?) -> Void
+    let onCameraSettingsChanged: () -> Void
+
+    func makeNSView(context: Context) -> CameraMenuButtonNSView {
+        let view = CameraMenuButtonNSView()
+        updateNSView(view, context: context)
+        return view
     }
 
-    var iconName: String {
-        switch self {
-        case .circle: "circle"
-        case .square: "square"
-        case .landscape: "rectangle"
-        case .portrait: "rectangle.portrait"
-        }
+    func updateNSView(_ nsView: CameraMenuButtonNSView, context: Context) {
+        nsView.configure(
+            symbol: input.symbol,
+            enabled: input.available,
+            settings: settings,
+            isCameraOnly: isCameraOnly,
+            availableCameras: availableCameras,
+            selectedCameraID: selectedCameraID,
+            onCameraSelected: onCameraSelected,
+            onCameraSettingsChanged: onCameraSettingsChanged
+        )
     }
 }
 
-private extension SharedKit.CameraSize {
-    var displayName: LocalizedStringKey {
-        switch self {
-        case .small: "Small"
-        case .medium: "Medium"
-        case .large: "Large"
+@MainActor
+private final class CameraMenuButtonNSView: NSButton {
+    private var settings: AppSettings?
+    private var isCameraOnly = false
+    private var availableCameras: [CaptureDeviceDescriptor] = []
+    private var selectedCameraID: String?
+    private var onCameraSelected: ((String?) -> Void)?
+    private var onCameraSettingsChanged: (() -> Void)?
+    private var activeMenuBuilder: CameraMenuBuilder?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        bezelStyle = .regularSquare
+        imagePosition = .imageOnly
+        contentTintColor = .white
+        target = self
+        action = #selector(openMenu)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(
+        symbol: String,
+        enabled: Bool,
+        settings: AppSettings,
+        isCameraOnly: Bool,
+        availableCameras: [CaptureDeviceDescriptor],
+        selectedCameraID: String?,
+        onCameraSelected: @escaping (String?) -> Void,
+        onCameraSettingsChanged: @escaping () -> Void
+    ) {
+        let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(config)
+        isEnabled = enabled
+        contentTintColor = enabled ? .white : NSColor.white.withAlphaComponent(0.35)
+        self.settings = settings
+        self.isCameraOnly = isCameraOnly
+        self.availableCameras = availableCameras
+        self.selectedCameraID = selectedCameraID
+        self.onCameraSelected = onCameraSelected
+        self.onCameraSettingsChanged = onCameraSettingsChanged
+    }
+
+    @objc private func openMenu() {
+        guard let settings else { return }
+        let builder = CameraMenuBuilder(settings: settings)
+        builder.includesPiPOptions = !isCameraOnly
+        builder.allowsNone = !isCameraOnly
+        builder.camerasOverride = availableCameras
+        builder.selectedCameraID = selectedCameraID
+        builder.onCameraSelected = { [weak self] id in
+            self?.onCameraSelected?(id)
         }
+        builder.onShapeSelected = { [weak self] _ in
+            self?.onCameraSettingsChanged?()
+        }
+        builder.onSizeSelected = { [weak self] _ in
+            self?.onCameraSettingsChanged?()
+        }
+        builder.onMirrorToggled = { [weak self] _ in
+            self?.onCameraSettingsChanged?()
+        }
+        builder.onHoverOptionsChanged = { [weak self] in
+            self?.onCameraSettingsChanged?()
+        }
+        builder.onMenuClosed = { [weak self] in
+            self?.activeMenuBuilder = nil
+        }
+        activeMenuBuilder = builder
+        let menu = builder.buildMenu()
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.height + 4), in: self)
     }
 }

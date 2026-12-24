@@ -21,11 +21,11 @@ final class LongCaptureOverlayTests: XCTestCase {
         return context.makeImage()!
     }
 
-    private func liveWindow() async throws -> SubtitleCaptureWindow {
+    private func liveWindow() async throws -> SubtitleCaptureController {
         let first = frame()
         let next = frame(shade: 0.8)
         let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in next }
-        return try await SubtitleCaptureWindow(session: SubtitleSession(source: source, firstFrame: first))
+        return try await SubtitleCaptureController(session: SubtitleSession(source: source, firstFrame: first))
     }
 
     private func coordinator(openEditorAfterCapture: Bool = false) throws -> CaptureCoordinator {
@@ -229,7 +229,8 @@ final class LongCaptureOverlayTests: XCTestCase {
         try await waitUntil { coordinator.longCaptureOverlay != nil }
         let overlay = try XCTUnwrap(coordinator.longCaptureOverlay)
         defer { overlay.close() }
-        let window = try XCTUnwrap(coordinator.subtitleWindow)
+        let window = try XCTUnwrap(coordinator.subtitleController)
+        XCTAssertNil(coordinator.subtitleWindow, "Live screen subtitles use pure SubtitleCaptureController without headless window")
         XCTAssertTrue(overlay.model.subtitles === window)
         XCTAssertTrue(coordinator.isCaptureSelectionActive)
         XCTAssertTrue(overlay.bandIsInteractive)
@@ -248,6 +249,7 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertFalse(overlay.handlesKey(36))
         overlay.model.finish()
         await window.operation?.value
+        XCTAssertNil(coordinator.subtitleController)
         XCTAssertNil(coordinator.subtitleWindow)
         XCTAssertNil(coordinator.longCaptureOverlay)
         XCTAssertFalse(coordinator.isCaptureSelectionActive)
@@ -365,7 +367,7 @@ final class LongCaptureOverlayTests: XCTestCase {
             await withCheckedContinuation { pending = $0 }
         }
         let session = try await SubtitleSession(source: source, firstFrame: frame())
-        let window = SubtitleCaptureWindow(session: session)
+        let window = SubtitleCaptureController(session: session)
         let model = LongCaptureModel(subtitles: window)
         window.onClose = { model.close() }
         model.start()
@@ -496,7 +498,11 @@ final class LongCaptureOverlayTests: XCTestCase {
         let first = try openScroll(on: coordinator)
         first.pressKey(36)
         try await waitUntil { first.model.frameCount == 1 }
+        // With frameCount > 0, pressing Esc prompts discard confirmation instead of losing frames silently.
         first.pressKey(53)
+        XCTAssertEqual(first.model.phase, .confirmingDiscard)
+        XCTAssertTrue(coordinator.longCaptureOverlay === first)
+        first.model.discard()
         XCTAssertNil(coordinator.longCaptureOverlay)
         let replacement = try openScroll(on: coordinator)
         try await waitUntil { worker == nil }
@@ -562,5 +568,181 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertEqual(overlay.model.phase, .closed)
         XCTAssertNil(coordinator.lastCaptureMetadata)
         XCTAssertFalse(coordinator.isCaptureSelectionActive)
+    }
+
+    func testScrollingDiscardGuardProtectsCapturedFramesAndSupportsKeepEditing() async throws {
+        let coordinator = try coordinator()
+        let image = frame()
+        coordinator.makeScrollCaptureController = { config in
+            ScrollCaptureController(config: config, frameProvider: { image })
+        }
+        defer {
+            coordinator.longCaptureOverlay?.close()
+            coordinator.dismissAllInOneForTesting()
+        }
+
+        let scroll = try openScroll(on: coordinator)
+        scroll.model.start()
+        try await waitUntil { scroll.model.frameCount == 1 }
+
+        // First cancel shows inline discard confirmation instead of discarding immediately.
+        scroll.model.cancel()
+        XCTAssertEqual(scroll.model.phase, .confirmingDiscard)
+        XCTAssertTrue(coordinator.longCaptureOverlay === scroll)
+
+        // Pressing cancel again (Keep Editing) resumes capturing without losing frames.
+        scroll.model.cancel()
+        XCTAssertEqual(scroll.model.phase, .capturing)
+        XCTAssertEqual(scroll.model.frameCount, 1)
+
+        // Explicit discard ends the capture.
+        scroll.model.cancel()
+        scroll.model.discard()
+        XCTAssertNil(coordinator.longCaptureOverlay)
+    }
+
+    func testScrollingSupportsDirectCopyActionAndModeSwitching() async throws {
+        let coordinator = try coordinator()
+        let image = frame()
+        coordinator.makeScrollCaptureController = { config in
+            ScrollCaptureController(config: config, frameProvider: { image })
+        }
+        defer {
+            coordinator.longCaptureOverlay?.close()
+            coordinator.dismissAllInOneForTesting()
+        }
+
+        let scroll = try openScroll(on: coordinator)
+        XCTAssertEqual(scroll.model.captureMode, .scroll)
+        XCTAssertTrue(scroll.model.canSwitchMode)
+        XCTAssertFalse(scroll.model.canExport)
+
+        scroll.model.start()
+        try await waitUntil { scroll.model.frameCount == 1 }
+        XCTAssertTrue(scroll.model.canExport)
+
+        scroll.model.copy()
+        try await waitUntil { coordinator.longCaptureOverlay == nil }
+        XCTAssertEqual(coordinator.lastCaptureMetadata?.mode, .scrolling)
+    }
+
+    func testSubtitleMoreMenuHidesDuplicateExportActionsWhenPreviewIsVisible() async throws {
+        let model = LongCaptureModel(subtitles: try await liveWindow())
+        defer { model.close() }
+
+        XCTAssertTrue(model.previewVisible)
+        XCTAssertFalse(LongCaptureControls.showsSubtitleMoreExportActions(previewVisible: model.previewVisible))
+        let visibleHost = NSHostingView(rootView: LongCaptureControls(model: model, availableWidth: 840, onSizeChange: { _ in }))
+        XCTAssertGreaterThan(visibleHost.fittingSize.width, 0)
+
+        model.togglePreview()
+        XCTAssertFalse(model.previewVisible)
+        XCTAssertTrue(LongCaptureControls.showsSubtitleMoreExportActions(previewVisible: model.previewVisible))
+        let hiddenHost = NSHostingView(rootView: LongCaptureControls(model: model, availableWidth: 840, onSizeChange: { _ in }))
+        XCTAssertGreaterThan(hiddenHost.fittingSize.width, 0)
+    }
+
+    func testLongCaptureModelRoutesBusySpinnerToExecutingActionAndClearsOnClose() {
+        let idleModel = LongCaptureModel()
+        defer { idleModel.close() }
+        idleModel.perform(.copy)
+        XCTAssertNil(idleModel.activeAction)
+        XCTAssertFalse(idleModel.isExecuting(.copy))
+
+        let copyModel = LongCaptureModel()
+        defer { copyModel.close() }
+        copyModel.start()
+        copyModel.updatePreview(image: frame(), height: 240, frameCount: 1)
+        copyModel.perform(.copy)
+        XCTAssertEqual(copyModel.phase, .finishing)
+        XCTAssertEqual(copyModel.activeAction, .copy)
+        XCTAssertTrue(copyModel.isExecuting(.copy))
+        XCTAssertFalse(copyModel.isExecuting(.savePNG))
+        XCTAssertFalse(copyModel.isExecuting(.done))
+        copyModel.close()
+        XCTAssertNil(copyModel.activeAction)
+        XCTAssertFalse(copyModel.isExecuting(.copy))
+
+        let saveModel = LongCaptureModel()
+        defer { saveModel.close() }
+        saveModel.start()
+        saveModel.updatePreview(image: frame(), height: 240, frameCount: 1)
+        saveModel.perform(.savePNG)
+        XCTAssertEqual(saveModel.phase, .finishing)
+        XCTAssertEqual(saveModel.activeAction, .savePNG)
+        XCTAssertFalse(saveModel.isExecuting(.copy))
+        XCTAssertTrue(saveModel.isExecuting(.savePNG))
+        XCTAssertFalse(saveModel.isExecuting(.done))
+
+        let doneModel = LongCaptureModel()
+        defer { doneModel.close() }
+        doneModel.start()
+        doneModel.updatePreview(image: frame(), height: 240, frameCount: 1)
+        doneModel.perform(.done)
+        XCTAssertEqual(doneModel.phase, .finishing)
+        XCTAssertEqual(doneModel.activeAction, .done)
+        XCTAssertFalse(doneModel.isExecuting(.copy))
+        XCTAssertFalse(doneModel.isExecuting(.savePNG))
+        XCTAssertTrue(doneModel.isExecuting(.done))
+    }
+
+    func testScrollingSavePNGRetainsCaptureInQuickAccessWhenCancelledOrWriteFails() async throws {
+        // 1. Cancelled save panel retains the completed scrolling screenshot in Quick Access.
+        let cancelCoordinator = try coordinator()
+        defer {
+            cancelCoordinator.longCaptureOverlay?.close()
+            cancelCoordinator.closeAllQuickAccess()
+        }
+        let sample = frame()
+        cancelCoordinator.makeScrollCaptureController = { config in
+            ScrollCaptureController(config: config, frameProvider: { sample })
+        }
+        cancelCoordinator.previewSavePresentation = SavePanelPresentation(schedule: { $0() }, chooseURL: { _ in nil })
+
+        let cancelScroll = try openScroll(on: cancelCoordinator)
+        cancelScroll.model.start()
+        try await waitUntil { cancelScroll.model.frameCount == 1 }
+        cancelScroll.model.savePNG()
+
+        try await waitUntil {
+            cancelCoordinator.longCaptureOverlay == nil
+                && cancelCoordinator.previewStack.panels.contains(where: { $0 is QuickAccessWindow })
+        }
+        let retainedOnCancel = try XCTUnwrap(
+            cancelCoordinator.previewStack.panels.compactMap { $0 as? QuickAccessWindow }.first
+        )
+        XCTAssertNil(retainedOnCancel.delivery.failure)
+
+        // 2. Write failure retains the completed scrolling screenshot in Quick Access with retryable error state.
+        let failCoordinator = try coordinator()
+        defer {
+            failCoordinator.longCaptureOverlay?.close()
+            failCoordinator.closeAllQuickAccess()
+        }
+        failCoordinator.makeScrollCaptureController = { config in
+            ScrollCaptureController(config: config, frameProvider: { sample })
+        }
+        let unwritableDestination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-nonexistent-\(UUID().uuidString)")
+            .appendingPathComponent("nested")
+            .appendingPathComponent("scroll.png")
+        failCoordinator.previewSavePresentation = SavePanelPresentation(
+            schedule: { $0() },
+            chooseURL: { _ in unwritableDestination }
+        )
+
+        let failScroll = try openScroll(on: failCoordinator)
+        failScroll.model.start()
+        try await waitUntil { failScroll.model.frameCount == 1 }
+        failScroll.model.savePNG()
+
+        try await waitUntil {
+            failCoordinator.longCaptureOverlay == nil
+                && failCoordinator.previewStack.panels.contains(where: { $0 is QuickAccessWindow })
+        }
+        let retainedOnFail = try XCTUnwrap(
+            failCoordinator.previewStack.panels.compactMap { $0 as? QuickAccessWindow }.first
+        )
+        XCTAssertEqual(retainedOnFail.delivery.failure?.destination, unwritableDestination)
     }
 }

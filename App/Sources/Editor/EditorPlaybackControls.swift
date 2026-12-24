@@ -20,7 +20,8 @@ struct EditorPlaybackControls: View {
                 } label: {
                     Image(systemName: "backward.frame.fill")
                         .font(.system(size: 11))
-                        .frame(width: 22, height: 24)
+                        .frame(minWidth: 24, minHeight: 24)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(coordinator.recordingText("Previous Frame (←)"))
@@ -39,7 +40,8 @@ struct EditorPlaybackControls: View {
                 } label: {
                     Image(systemName: "forward.frame.fill")
                         .font(.system(size: 11))
-                        .frame(width: 22, height: 24)
+                        .frame(minWidth: 24, minHeight: 24)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(coordinator.recordingText("Next Frame (→)"))
@@ -69,36 +71,27 @@ struct EditorPlaybackControls: View {
             }
             Spacer(minLength: 8)
 
-            if coordinator.isExporting {
-                exportProgress
-            } else if isRecording {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
-                        exportPickers
-                        copyButton
-                        saveButton
-                    }
-                    .fixedSize()
-                    HStack(spacing: 6) {
-                        exportMenu
-                        copyButton
-                        saveButton
-                    }
-                    .fixedSize()
-                    HStack(spacing: 6) {
-                        exportMenu
-                        copyButton.labelStyle(.iconOnly).help("Copy")
-                        saveButton.labelStyle(.iconOnly).help("Save")
-                    }
-                }
-            } else {
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
                     exportPickers
-                    saveButton
                     copyButton
+                    saveButton
+                }
+                .fixedSize()
+                HStack(spacing: 6) {
+                    exportMenu
+                    copyButton
+                    saveButton
+                }
+                .fixedSize()
+                HStack(spacing: 6) {
+                    exportMenu
+                    copyButton.labelStyle(.iconOnly).help("Copy")
+                    saveButton.labelStyle(.iconOnly).help("Save")
                 }
             }
         }
+        .disabled(coordinator.isExporting)
     }
 
     private var timecode: some View {
@@ -120,7 +113,8 @@ struct EditorPlaybackControls: View {
             } label: {
                 Image(systemName: "arrow.uturn.backward")
                     .font(.system(size: 11, weight: .medium))
-                    .frame(width: 24, height: 24)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!coordinator.canUndo)
@@ -132,7 +126,8 @@ struct EditorPlaybackControls: View {
             } label: {
                 Image(systemName: "arrow.uturn.forward")
                     .font(.system(size: 11, weight: .medium))
-                    .frame(width: 24, height: 24)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!coordinator.canRedo)
@@ -225,26 +220,6 @@ struct EditorPlaybackControls: View {
         .menuStyle(.button)
         .buttonStyle(.bordered)
         .controlSize(.small)
-    }
-
-    private var exportProgress: some View {
-        VStack(alignment: .trailing, spacing: 3) {
-            Text(coordinator.exportMessage)
-                .lineLimit(isRecording ? 1 : nil)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.secondary)
-
-            HStack(spacing: 6) {
-                ProgressView(value: coordinator.exportProgress)
-                    .progressViewStyle(.linear)
-                    .frame(minWidth: isRecording ? 60 : 140, maxWidth: 140)
-                    .controlSize(.small)
-                Text("\(Int(coordinator.exportProgress * 100))%")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 34, alignment: .trailing)
-            }
-        }
     }
 
     @ViewBuilder

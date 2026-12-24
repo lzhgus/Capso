@@ -695,7 +695,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         XCTAssertNil(coordinator.resolvedBeautifyStyle(for: .default))
 
         settings.autoBeautifyScreenshots = true
-        for excluded: CaptureCoordinator.PostCaptureAction in [.pin, .ocr, .translate, .annotate, .inlineAnnotate] {
+        for excluded: CaptureCoordinator.PostCaptureAction in [.pin, .ocr, .translate, .annotate] {
             XCTAssertNil(coordinator.resolvedBeautifyStyle(for: excluded))
         }
 

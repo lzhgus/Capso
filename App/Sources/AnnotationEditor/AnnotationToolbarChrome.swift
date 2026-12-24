@@ -2,13 +2,13 @@ import SwiftUI
 import AnnotationKit
 
 enum AnnotationToolbarChrome {
-    /// Fixed width accommodating the widest tool control row (`.arrow`: 76pt
-    /// slider + 6pt + 98pt stroke pattern + 6pt + 128pt arrow head = 314pt),
-    /// preventing horizontal shifts of `editGroup`/`undoGroup` on tool switch
-    /// and ensuring `AnnotationEditorWindow`'s initial `fittingSize` fits a
-    /// 1440pt display independent of the last-persisted tool.
-    static let strokeGroupWidth: CGFloat = 314
-    static let sliderWidth: CGFloat = 76
+    /// Compact fixed width accommodating every tool control row (`.pixelate`:
+    /// 68pt slider + 6pt + 138pt redaction mode + 6pt + 30pt auto-redact = 248pt;
+    /// `.arrow`: 68pt slider + 6pt + 86pt stroke pattern + 6pt + 38pt compact arrow
+    /// menu = 204pt), shrinking the toolbar so it fits laptop displays without
+    /// horizontal scrolling while preventing layout shifts across tool switches.
+    static let strokeGroupWidth: CGFloat = 248
+    static let sliderWidth: CGFloat = 68
 
     static func buttonBackground(
         isActive: Bool = false,
@@ -54,13 +54,45 @@ enum AnnotationToolbarChrome {
         return "\(title): \(Int(value))"
     }
 
-    static func showsFillToggle(for tool: AnnotationTool, isFontSizeMode: Bool) -> Bool {
+    static func showsFillToggle(
+        for tool: AnnotationTool,
+        isFontSizeMode: Bool,
+        selectedObject: (any AnnotationObject)? = nil
+    ) -> Bool {
+        guard !isFontSizeMode else { return false }
         switch tool {
-        case .counter, .arrow, .line, .highlighter, .pixelate, .loupe:
-            return false
+        case .rectangle, .ellipse:
+            return true
+        case .select:
+            return selectedObject is RectangleObject || selectedObject is EllipseObject
         default:
-            return !isFontSizeMode
+            return false
         }
+    }
+
+    /// Spotlight ignores stroke width; solid redaction has no block size.
+    static func showsSizeControl(
+        for tool: AnnotationTool,
+        isFontSizeMode: Bool,
+        redactionMode: RedactionMode,
+        selectedObject: (any AnnotationObject)? = nil
+    ) -> Bool {
+        if isFontSizeMode { return true }
+        let effectiveTool = (tool == .select ? selectedObject.map(AnnotationStyleState.tool(for:)) : tool) ?? tool
+        if effectiveTool == .spotlight { return false }
+        if effectiveTool == .pixelate && redactionMode == .solid { return false }
+        return true
+    }
+
+    /// Spotlight ignores color completely.
+    static func showsColorControl(
+        for tool: AnnotationTool,
+        isFontSizeMode: Bool,
+        selectedObject: (any AnnotationObject)? = nil
+    ) -> Bool {
+        if isFontSizeMode { return true }
+        let effectiveTool = (tool == .select ? selectedObject.map(AnnotationStyleState.tool(for:)) : tool) ?? tool
+        return effectiveTool != .spotlight
     }
 
     /// Also offered for a loupe picked with the Select tool.
@@ -131,6 +163,7 @@ struct AnnotationToolbarToolButton: View {
     let tool: AnnotationTool
     let isActive: Bool
     let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Button(action: action) {
@@ -139,6 +172,8 @@ struct AnnotationToolbarToolButton: View {
                 .frame(width: 29, height: 38)
                 .background(isActive ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.001))
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(Rectangle())
+                .opacity(isEnabled ? 1 : 0.4)
         }
         .buttonStyle(.plain)
         .floatingHelp(verbatim: tool.localizedShortcutHelpTitle)
@@ -151,6 +186,9 @@ struct AnnotationToolbarIconFace: View {
     var isPrimary = false
     var isEnabled = true
     var isGlyphHidden = false
+    @Environment(\.isEnabled) private var environmentIsEnabled
+
+    private var effectiveEnabled: Bool { isEnabled && environmentIsEnabled }
 
     var body: some View {
         Image(systemName: systemName)
@@ -160,10 +198,11 @@ struct AnnotationToolbarIconFace: View {
             .background(AnnotationToolbarChrome.buttonBackground(
                 isActive: isActive,
                 isPrimary: isPrimary,
-                isEnabled: isEnabled
+                isEnabled: effectiveEnabled
             ))
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .opacity(isEnabled ? 1 : 0.35)
+            .contentShape(Rectangle())
+            .opacity(effectiveEnabled ? 1 : 0.38)
     }
 }
 
@@ -174,6 +213,7 @@ struct AnnotationToolbarIconButton: View {
     var isPrimary = false
     var isEnabled = true
     let action: () -> Void
+    @Environment(\.isEnabled) private var environmentIsEnabled
 
     var body: some View {
         Button(action: action) {
@@ -181,7 +221,7 @@ struct AnnotationToolbarIconButton: View {
                 systemName: systemName,
                 isActive: isActive,
                 isPrimary: isPrimary,
-                isEnabled: isEnabled
+                isEnabled: isEnabled && environmentIsEnabled
             )
         }
         .buttonStyle(.plain)
@@ -207,6 +247,7 @@ struct AnnotationToolbarSegmentedControl<Option: Hashable, Label: View>: View {
     let help: LocalizedStringResource
     let itemHelp: (Option) -> String
     @ViewBuilder let label: (Option) -> Label
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         HStack(spacing: 2) {
@@ -219,6 +260,7 @@ struct AnnotationToolbarSegmentedControl<Option: Hashable, Label: View>: View {
                         .frame(width: itemWidth, height: 26)
                         .background(selection == option ? Color.accentColor.opacity(0.48) : Color.white.opacity(0.001))
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(verbatim: itemHelp(option)))
@@ -228,6 +270,7 @@ struct AnnotationToolbarSegmentedControl<Option: Hashable, Label: View>: View {
         .padding(2)
         .background(Color.white.opacity(0.09))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .opacity(isEnabled ? 1 : 0.4)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(help))
     }
@@ -240,7 +283,7 @@ struct AnnotationToolbarRedactionModeControl: View {
         AnnotationToolbarSegmentedControl(
             options: RedactionMode.allCases,
             selection: $selection,
-            itemWidth: 48,
+            itemWidth: 44,
             help: "Redaction Mode",
             itemHelp: { $0.label }
         ) { mode in
@@ -281,13 +324,16 @@ struct AnnotationToolbarAutoRedactButton: View {
     /// Without the label it is as compact as the other toolbar icon buttons, in every language.
     var showsLabel = true
     let action: () -> Void
+    @Environment(\.isEnabled) private var environmentIsEnabled
+
+    private var effectiveEnabled: Bool { !isRunning && environmentIsEnabled }
 
     var body: some View {
         Button(action: action) {
             if showsLabel {
                 labeledFace
             } else {
-                AnnotationToolbarIconFace(systemName: "wand.and.stars", isEnabled: !isRunning, isGlyphHidden: isRunning)
+                AnnotationToolbarIconFace(systemName: "wand.and.stars", isEnabled: effectiveEnabled, isGlyphHidden: isRunning)
                     .overlay { progress }
             }
         }
@@ -315,8 +361,10 @@ struct AnnotationToolbarAutoRedactButton: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 8)
         .frame(height: 28)
-        .background(AnnotationToolbarChrome.buttonBackground(isEnabled: !isRunning))
+        .background(AnnotationToolbarChrome.buttonBackground(isEnabled: effectiveEnabled))
         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .contentShape(Rectangle())
+        .opacity(effectiveEnabled ? 1 : 0.4)
     }
 
     @ViewBuilder
@@ -374,28 +422,36 @@ struct AnnotationToolbarUndoRedoGroup: View {
 
 struct AnnotationToolbarCopyActionButton: View {
     let isEditingText: Bool
+    var isPrimary = false
+    var areShortcutsEnabled = true
     let action: () -> Void
 
     var body: some View {
-        let button = AnnotationToolbarIconButton(
+        let baseButton = AnnotationToolbarIconButton(
             systemName: "doc.on.doc",
             help: "Copy Image and Close (⌘C · ⏎ · ⌘⇧C)",
+            isPrimary: isPrimary,
             action: action
         )
-        .keyboardShortcut("c", modifiers: [.command, .shift])
 
-        if isEditingText {
+        if !areShortcutsEnabled {
+            // Suppress Return / ⌘C / ⌘⇧C completely while a confirmation banner or export lock is active.
+            baseButton
+        } else if isEditingText {
             // Leave ⌘C and Return to the text field being edited.
-            button
+            baseButton
+                .keyboardShortcut("c", modifiers: [.command, .shift])
         } else {
-            button.background {
-                ZStack {
-                    hiddenShortcut(.return, modifiers: [])
-                    // Plain ⌘C only reaches here when the canvas declined it,
-                    // i.e. no annotation object is selected (issue #236/#237).
-                    hiddenShortcut(KeyEquivalent("c"), modifiers: .command)
+            baseButton
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+                .background {
+                    ZStack {
+                        hiddenShortcut(.return, modifiers: [])
+                        // Plain ⌘C only reaches here when the canvas declined it,
+                        // i.e. no annotation object is selected (issue #236/#237).
+                        hiddenShortcut(KeyEquivalent("c"), modifiers: .command)
+                    }
                 }
-            }
         }
     }
 
@@ -433,36 +489,37 @@ struct AnnotationToolbarTextEffects: View {
     @Binding var trace: Bool
 
     var body: some View {
-        HStack(spacing: 4) {
-            TextEffectButton(help: "Text Fill", isOn: $fill) {
-                Image(systemName: "square.fill")
-                    .font(.system(size: 13, weight: .semibold))
-            }
-            TextEffectButton(help: "Text Box Outline", isOn: $outline) {
-                Image(systemName: "square")
-                    .font(.system(size: 13, weight: .semibold))
-            }
-            TextEffectButton(help: "Text Trace", isOn: $trace) {
-                Text(verbatim: "Aa")
-                    .font(.system(size: 12, weight: .semibold))
-            }
+        HStack(spacing: 2) {
+            TextEffectPill(title: String(localized: "Fill"), help: "Text Fill", isOn: $fill)
+            TextEffectPill(title: String(localized: "Outline"), help: "Text Box Outline", isOn: $outline)
+            TextEffectPill(title: String(localized: "Trace"), help: "Text Trace", isOn: $trace)
         }
+        .padding(2)
+        .background(Color.white.opacity(0.09))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
-    private struct TextEffectButton<Icon: View>: View {
+    private struct TextEffectPill: View {
+        let title: String
         let help: LocalizedStringResource
         @Binding var isOn: Bool
-        @ViewBuilder let icon: () -> Icon
+        @Environment(\.isEnabled) private var isEnabled
 
         var body: some View {
             Button {
                 isOn.toggle()
             } label: {
-                icon()
-                    .foregroundStyle(.white)
-                    .frame(width: 32, height: 38)
-                    .background(AnnotationToolbarChrome.buttonBackground(isActive: isOn))
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isOn ? .white : Color.white.opacity(0.72))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .padding(.horizontal, 7)
+                    .frame(height: 26)
+                    .background(isOn ? Color.accentColor.opacity(0.48) : Color.white.opacity(0.001))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .contentShape(Rectangle())
+                    .opacity(isEnabled ? 1 : 0.4)
             }
             .buttonStyle(.plain)
             .floatingHelp(help)

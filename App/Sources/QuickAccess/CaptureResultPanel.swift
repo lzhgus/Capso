@@ -23,9 +23,10 @@ class CaptureResultPanel: NSPanel {
 
     private var autoDismissTimer: Timer?
     private var isAutoDismissSuspended = false
+    private var isUploadAutoDismissHeld = false
     var isContextMenuOpen = false
     private var isAutoDismissHeld: Bool {
-        isAutoDismissSuspended || isContextMenuOpen || swipeTracker != nil || isCollapsed
+        isAutoDismissSuspended || isUploadAutoDismissHeld || isContextMenuOpen || swipeTracker != nil || isCollapsed
     }
     private var isPointerInside = false
     /// Screen location of the pointer; a test seam for `resumeAutoDismiss`.
@@ -63,6 +64,8 @@ class CaptureResultPanel: NSPanel {
     let cardSize: QuickAccessCardSize
     private let allowsAutoDismiss: Bool
     private(set) var targetScreen: NSScreen
+
+    var canDismissBySwipe: Bool { true }
 
     var canFollowPointer: Bool {
         isVisible && !isClosing && !isAnimatingEntrance && !isTemporarilyHidden
@@ -298,6 +301,10 @@ class CaptureResultPanel: NSPanel {
         guard !isClosing, !isCollapsed else { return }
         switch outcome {
         case .dismiss(let direction):
+            guard canDismissBySwipe else {
+                restoreSwipePosition()
+                return
+            }
             swipeDismissDirection = direction
             // Same path as the close button, so "reopen" behaves alike.
             onClose?()
@@ -467,6 +474,17 @@ class CaptureResultPanel: NSPanel {
     func resumeAutoDismiss() {
         isAutoDismissSuspended = false
         refreshAutoDismissAfterInteraction()
+    }
+
+    /// Holds auto-dismiss across cloud upload activity and failure states without
+    /// clobbering concurrent Save As or auto-save suspension.
+    func setUploadAutoDismissHeld(_ held: Bool) {
+        isUploadAutoDismissHeld = held
+        if held {
+            stopAutoDismissTimer()
+        } else {
+            refreshAutoDismissAfterInteraction()
+        }
     }
 
     func refreshAutoDismissAfterInteraction() {

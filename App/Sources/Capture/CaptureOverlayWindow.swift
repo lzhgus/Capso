@@ -14,6 +14,7 @@ enum CaptureOverlayShortcutAction: Equatable {
     case selectWindow
     case selectFullScreen
     case reuseLastArea
+    case selectCameraOnly
 
     init?(keyCode: UInt16) {
         switch keyCode {
@@ -21,6 +22,7 @@ enum CaptureOverlayShortcutAction: Equatable {
         case 13: self = .selectWindow
         case 3: self = .selectFullScreen
         case 15: self = .reuseLastArea
+        case 8: self = .selectCameraOnly
         default: return nil
         }
     }
@@ -31,7 +33,12 @@ enum CaptureOverlayShortcutAction: Equatable {
               modifiers.intersection([.command, .option, .control]).isEmpty else {
             return nil
         }
-        self.init(keyCode: event.keyCode)
+        guard let action = Self(keyCode: event.keyCode) else { return nil }
+        // Shift+C is reserved for center-lock during area selection; require unmodified C for Camera Only.
+        if action == .selectCameraOnly, modifiers.contains(.shift) {
+            return nil
+        }
+        self = action
     }
 }
 

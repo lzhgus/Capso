@@ -21,17 +21,11 @@ final class MenuBarItemsTests: XCTestCase {
         content.update(menu, defaults: defaults)
         return menu.items.map { item in
             if item.isSeparatorItem { return "|" }
-            if item.title == MenuBarItem.moreCaptureTools.localizedTitle, item.submenu != nil {
-                return "moreCaptureTools"
-            }
-            if item.title == MenuBarItem.cameraPiP.localizedTitle, item.submenu != nil {
-                return "cameraPiP"
-            }
             return item.action.map(NSStringFromSelector) ?? ""
         }
     }
 
-    private let footer = ["openPreferences", "openAbout", "|", "quitApp"]
+    private let footer = ["openPreferences", "quitApp"]
 
     func testGroupKeysAreUniqueAndContainNoDots() {
         let keys = MenuBarGroup.allCases.flatMap { [$0.orderKey, $0.hiddenKey] }
@@ -39,31 +33,50 @@ final class MenuBarItemsTests: XCTestCase {
         XCTAssertEqual(Set(keys).count, keys.count)
     }
 
-    func testDefaultGroupsAndOrder() {
+    func testMenuIsStrictlyOneLevelWithZeroSubmenus() {
+        content.hasPins = true
+        content.hasQuickAccess = true
+        content.canReopen = true
+        content.update(menu, defaults: defaults)
+
+        XCTAssertTrue(menu.items.allSatisfy { $0.submenu == nil })
+        let nonSeparatorTitles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        XCTAssertEqual(Set(nonSeparatorTitles).count, nonSeparatorTitles.count, "No duplicate menu item titles")
+    }
+
+    func testIdleDefaultFlatGroupsAndOrder() {
+        XCTAssertEqual(rows, [
+            "captureAllInOne", "translateText", "|",
+            "recordArea", "toggleCameraOverlay", "|",
+            "editClipboardImage", "openImageFile", "openVideoOrProject", "openSubtitleVideo", "|",
+            "toggleDesktopIcons",
+        ] + footer)
+    }
+
+    func testDefaultGroupsAndOrderWithConditionalItemsActive() {
         content.hasPins = true
         content.hasQuickAccess = true
         content.canReopen = true
         XCTAssertEqual(rows, [
-            "captureAllInOne", "recordArea", "moreCaptureTools", "|",
-            "pinFromClipboard", "togglePins",
+            "captureAllInOne", "translateText", "|",
+            "recordArea", "toggleCameraOverlay", "|",
+            "togglePins",
             "saveAllQuickAccess", "closeAllQuickAccess", "reopenQuickAccess",
-            "editClipboardImage", "openImageFile", "openProject", "openVideoFile", "|",
-            "cameraPiP", "|",
-            "toggleDesktopIcons", "|",
+            "editClipboardImage", "openImageFile", "openVideoOrProject", "openSubtitleVideo", "|",
+            "toggleDesktopIcons",
         ] + footer)
     }
 
     func testChangesApplyOnNextUpdateAndStayInsideGroup() {
         let original = rows
-        defaults.set("openProject", forKey: MenuBarGroup.screenshots.hiddenKey)
-        XCTAssertEqual(rows, original.filter { $0 != "openProject" })
+        defaults.set("stitchVideoSubtitles", forKey: MenuBarGroup.screenshots.hiddenKey)
+        XCTAssertEqual(rows, original.filter { $0 != "openSubtitleVideo" })
 
         // Items from other groups in an order key must be ignored.
-        defaults.set("pinFromClipboard,moreCaptureTools,recordArea,allInOne", forKey: MenuBarGroup.allInOne.orderKey)
-        var expected = original.filter { $0 != "openProject" }
-        expected[0] = "moreCaptureTools"
-        expected[1] = "recordArea"
-        expected[2] = "captureAllInOne"
+        defaults.set("editClipboardImage,translateText,allInOne", forKey: MenuBarGroup.allInOne.orderKey)
+        var expected = original.filter { $0 != "openSubtitleVideo" }
+        expected[0] = "translateText"
+        expected[1] = "captureAllInOne"
         XCTAssertEqual(rows, expected)
 
         MenuBarGroup.resetAll(in: defaults)
@@ -74,7 +87,7 @@ final class MenuBarItemsTests: XCTestCase {
         for group in [MenuBarGroup.allInOne, .screenshots, .other] {
             hideGroup(group)
         }
-        XCTAssertEqual(rows, ["cameraPiP", "|"] + footer)
+        XCTAssertEqual(rows, ["recordArea", "toggleCameraOverlay", "|"] + footer)
         hideGroup(.recording)
         XCTAssertEqual(rows, footer)
     }
@@ -103,26 +116,38 @@ final class MenuBarItemsTests: XCTestCase {
         content.hasPins = true
         content.pinsHidden = true
         content.desktopIconsHidden = true
-        content.settings.selfTimerDurationSeconds = 5
+        // cameraPiPClickThrough must NOT drive the Toggle Camera Overlay menu item state.
         defaults.set(true, forKey: "cameraPiPClickThrough")
-        let actions = rows
-        func item(_ name: String) throws -> NSMenuItem {
+        content.cameraOverlayVisible = false
+        let initialActions = rows
+        func item(in actions: [String], _ name: String) throws -> NSMenuItem {
             let index = try XCTUnwrap(actions.firstIndex(of: name))
             return menu.items[index]
         }
-        XCTAssertEqual(try item("togglePins").title, String(localized: "Show All Pins"))
-        XCTAssertEqual(try item("toggleDesktopIcons").state, .on)
-        let moreSubmenu = try XCTUnwrap(try item("moreCaptureTools").submenu)
-        let selfTimer = try XCTUnwrap(moreSubmenu.items.first { $0.action == NSSelectorFromString("captureSelfTimer") })
-        XCTAssertEqual(selfTimer.attributedTitle?.string, String(localized: "Self-Timer") + "   5s")
-        XCTAssertEqual(try item("cameraPiP").submenu?.items.map(\.state), [.off, .on])
-        XCTAssertEqual(try item("openImageFile").keyEquivalent, "o")
-        XCTAssertEqual(try item("openPreferences").keyEquivalent, ",")
-        XCTAssertEqual(try item("quitApp").keyEquivalent, "q")
-        XCTAssertNotNil(try item("pinFromClipboard").toolTip)
-        XCTAssertNotNil(try item("editClipboardImage").toolTip)
-        XCTAssertNotNil(try item("openImageFile").toolTip)
-        XCTAssertNotNil(try item("openVideoFile").toolTip)
+        XCTAssertEqual(try item(in: initialActions, "toggleCameraOverlay").state, .off)
+        XCTAssertEqual(
+            try item(in: initialActions, "toggleCameraOverlay").toolTip,
+            String(localized: "Show or hide the floating camera overlay")
+        )
+
+        content.cameraOverlayVisible = true
+        let actions = rows
+        XCTAssertEqual(try item(in: actions, "togglePins").title, String(localized: "Show All Pins"))
+        XCTAssertEqual(try item(in: actions, "toggleDesktopIcons").state, .on)
+        XCTAssertEqual(try item(in: actions, "toggleCameraOverlay").state, .on)
+        XCTAssertNil(try item(in: actions, "toggleCameraOverlay").submenu)
+        XCTAssertEqual(try item(in: actions, "openImageFile").keyEquivalent, "o")
+        XCTAssertEqual(try item(in: actions, "openPreferences").keyEquivalent, ",")
+        XCTAssertEqual(try item(in: actions, "openPreferences").title, String(localized: "Settings…"))
+        XCTAssertEqual(try item(in: actions, "quitApp").keyEquivalent, "q")
+        XCTAssertNotNil(try item(in: actions, "editClipboardImage").toolTip)
+        XCTAssertNotNil(try item(in: actions, "openImageFile").toolTip)
+        XCTAssertNotNil(try item(in: actions, "openVideoOrProject").toolTip)
+    }
+
+    func testLegacyScreenshotHistoryClickActionCoercesToShowMenu() {
+        XCTAssertEqual(MenuBarController.normalizedClickAction(.screenshotHistory), .showMenu)
+        XCTAssertEqual(MenuBarController.normalizedClickAction(.allInOne), .allInOne)
     }
 
     private func hideGroup(_ group: MenuBarGroup) {

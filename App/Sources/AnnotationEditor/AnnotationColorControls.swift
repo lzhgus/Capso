@@ -27,13 +27,15 @@ struct AnnotationColorControls: View {
     /// Raise this when the controls sit in a window above the system color panel's own level.
     var colorPanelLevel: NSWindow.Level = .floating
 
+    @Environment(\.isEnabled) private var isEnabled
     @State private var sampler: NSColorSampler?
+    @State private var hexDraft = ""
     @StateObject private var colorPanel = AnnotationColorPanelController()
 
     var body: some View {
         HStack(spacing: spacing) {
             ForEach(AnnotationColor.allCases, id: \.self) { color in
-                Button(action: { currentColor = color }) {
+                Button(action: { applyColor(color) }) {
                     Circle()
                         .fill(Color(cgColor: color.cgColor))
                         .frame(width: swatchSize, height: swatchSize)
@@ -44,6 +46,8 @@ struct AnnotationColorControls: View {
                             Circle()
                                 .fill(currentColor == color ? selectedRingColor.opacity(0.12) : Color.clear)
                         )
+                        .frame(minWidth: 24, minHeight: 24)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(color.localizedDisplayName)
@@ -61,8 +65,8 @@ struct AnnotationColorControls: View {
                         .font(.system(size: max(10, swatchSize - 8), weight: .semibold))
                         .foregroundStyle(readableGlyphColor(for: currentColor.nsColor))
                 }
-                .frame(width: swatchSize + 8, height: swatchSize + 8)
-                .contentShape(Circle())
+                .frame(width: max(24, swatchSize + 8), height: max(24, swatchSize + 8))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .floatingHelp("Custom Color")
@@ -71,28 +75,65 @@ struct AnnotationColorControls: View {
                 Image(systemName: "eyedropper")
                     .font(.system(size: max(12, swatchSize - 6), weight: .medium))
                     .foregroundStyle(Color.primary.opacity(0.88))
-                    .frame(width: swatchSize + 8, height: swatchSize + 8)
+                    .frame(width: max(24, swatchSize + 8), height: max(24, swatchSize + 8))
                     .background(Circle().fill(Color.primary.opacity(0.08)))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .floatingHelp("Pick Color From Screen")
 
-            Button(action: copyCurrentHex) {
-                Text(currentColor.hexRGB)
+            HStack(spacing: 2) {
+                TextField("#FF3B30", text: $hexDraft)
+                    .textFieldStyle(.plain)
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 56, height: swatchSize + 8)
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 5)
+                    .frame(width: 62, height: swatchSize + 8)
                     .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.06)))
-                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.primary.opacity(0.14), lineWidth: 0.5))
+                    .onSubmit(commitHexDraft)
+                    .accessibilityLabel("HEX Color")
+
+                Button(action: copyCurrentHex) {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: max(24, swatchSize + 8))
+                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.06)))
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .floatingHelp("Copy HEX Color")
             }
-            .buttonStyle(.plain)
-            .floatingHelp("Copy HEX Color")
+        }
+        .opacity(isEnabled ? 1 : 0.4)
+        .onAppear {
+            hexDraft = currentColor.hexRGB
+        }
+        .onChange(of: currentColor) { _, newColor in
+            if hexDraft.uppercased() != newColor.hexRGB.uppercased() {
+                hexDraft = newColor.hexRGB
+            }
+        }
+    }
+
+    private func applyColor(_ color: AnnotationColor) {
+        currentColor = color
+        hexDraft = color.hexRGB
+    }
+
+    private func commitHexDraft() {
+        if let parsed = AnnotationColor(rawValue: hexDraft) {
+            applyColor(parsed)
+        } else {
+            hexDraft = currentColor.hexRGB
         }
     }
 
     private func showCustomColorPanel() {
         colorPanel.show(initialColor: currentColor.nsColor, level: colorPanelLevel) { color in
-            currentColor = AnnotationColor(nsColor: color)
+            applyColor(AnnotationColor(nsColor: color))
         }
     }
 
@@ -101,7 +142,7 @@ struct AnnotationColorControls: View {
         self.sampler = sampler
         sampler.show { color in
             if let color {
-                currentColor = AnnotationColor(nsColor: color)
+                applyColor(AnnotationColor(nsColor: color))
             }
             self.sampler = nil
         }

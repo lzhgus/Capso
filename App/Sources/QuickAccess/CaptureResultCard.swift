@@ -95,11 +95,84 @@ final class CaptureDelivery {
     }
 }
 
+/// Unified inline delivery failure bar shared across Copy, Save, and Cloud Upload errors.
+struct DeliveryFailureBar: View {
+    struct Model {
+        let title: String
+        let reason: String?
+        let secondaryTitle: String?
+        let onSecondary: (() -> Void)?
+        let onRetry: () -> Void
+        let dismissLabel: String
+        let usesCloseIconForDismiss: Bool
+        let onDismiss: () -> Void
+    }
+
+    let model: Model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color(nsColor: .recoveryWarning))
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    if let reason = model.reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        FailureReason(message: reason)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxHeight: 52)
+                            .help(reason)
+                    }
+                }
+            }
+
+            HStack(spacing: 5) {
+                if model.usesCloseIconForDismiss {
+                    FloatingCloseButton(label: model.dismissLabel, action: model.onDismiss)
+                } else {
+                    Button(model.dismissLabel, action: model.onDismiss)
+                        .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                Spacer(minLength: 0)
+                if let secondaryTitle = model.secondaryTitle, let onSecondary = model.onSecondary {
+                    Button(secondaryTitle, action: onSecondary)
+                        .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                Button("Retry", action: model.onRetry)
+                    .buttonStyle(RecoveryButtonStyle(compact: true))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(Color(nsColor: .recoveryWarning).opacity(0.32), lineWidth: 0.75)
+        )
+    }
+}
+
 struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
     var cardSize: QuickAccessCardSize = .default
     let delivery: CaptureDelivery
     var page: CapturePreviewPage?
     var confirmingDiscard = false
+    var isUploading = false
     var uploadFailure: UploadFailureToast?
     var onSaveAs: (() -> Void)?
     var onBack: () -> Void = {}
@@ -123,6 +196,39 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
     private let shape = RoundedRectangle(cornerRadius: CaptureResultMetrics.radius, style: .continuous)
     private let mediaShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
 
+    private var activeFailure: DeliveryFailureBar.Model? {
+        guard !confirmingDiscard else { return nil }
+        if let failed = delivery.failed {
+            let showSaveAs = failed == .save && delivery.failure?.destination == nil && onSaveAs != nil
+            return DeliveryFailureBar.Model(
+                title: failed.failure,
+                reason: delivery.failureReason,
+                secondaryTitle: showSaveAs ? String(localized: "Save As…") : nil,
+                onSecondary: showSaveAs ? onSaveAs : nil,
+                onRetry: { delivery.retry(copy: onCopy, save: onSave, saveAs: onSaveAs) },
+                dismissLabel: String(localized: "Back"),
+                usesCloseIconForDismiss: false,
+                onDismiss: {
+                    delivery.clearFailure()
+                    onBack()
+                }
+            )
+        }
+        if let uploadFailure, !delivery.isBusy {
+            return DeliveryFailureBar.Model(
+                title: String(localized: "Upload failed"),
+                reason: uploadFailure.message,
+                secondaryTitle: nil,
+                onSecondary: nil,
+                onRetry: uploadFailure.onRetry,
+                dismissLabel: String(localized: "Dismiss upload error"),
+                usesCloseIconForDismiss: true,
+                onDismiss: uploadFailure.onDismiss
+            )
+        }
+        return nil
+    }
+
     var body: some View {
         let mediaSize = cardSize.thumbnailSize
         let hasPages = (page?.count ?? 1) > 1
@@ -132,26 +238,12 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
                 .clipShape(mediaShape)
                 .overlay(mediaShape.stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
                 .disabled(delivery.isBusy || confirmingDiscard)
-                .overlay(alignment: hasPages ? .bottomLeading : .topLeading) {
+                .overlay(alignment: .bottom) {
                     if cardSize == .small && !confirmingDiscard && !delivery.isBusy && delivery.failed == nil {
                         actions()
-                            .opacity(revealed ? 1 : 0)
-                            .allowsHitTesting(revealed)
-                    }
-                }
-                .overlay(alignment: .topLeading) {
-                    if let reason = delivery.failureReason, !confirmingDiscard {
-                        FailureReason(message: reason)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(.black.opacity(0.8), in: mediaShape)
-                            .padding(.leading, 6)
-                            .padding(.trailing, 40)
-                            .padding(.top, hasPages ? 38 : 6)
-                            .padding(.bottom, 6)
-                            .help(reason)
+                            .padding(.bottom, 3)
+                            .opacity((revealed || isUploading) ? 1 : 0)
+                            .allowsHitTesting(revealed || isUploading)
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -159,30 +251,23 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
                         pageControls(page)
                     }
                 }
-                .overlay(alignment: .bottom) {
-                    if cardSize == .default, let uploadFailure {
-                        uploadFailure
-                            .padding(.horizontal, 8)
-                            .padding(.top, 40)
-                            .padding(.bottom, 8)
-                    }
-                }
                 .overlay(alignment: .topTrailing) {
                     if confirmingDiscard {
                         discardPrompt
-                    } else if revealed && !delivery.isBusy {
+                    } else if revealed && !delivery.isBusy && !isUploading {
                         FloatingCloseButton(overImage: true, action: onClose).padding(7)
                     }
                 }
-            if let failed = delivery.failed, !confirmingDiscard {
-                failureFooter(failed)
+            if let activeFailure {
+                DeliveryFailureBar(model: activeFailure)
                     .frame(width: mediaSize.width)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: 34)
+            } else if confirmingDiscard && cardSize == .small {
+                compactDiscardFooter
+                    .frame(width: mediaSize.width, height: 28)
             } else if cardSize == .default {
                 footer.frame(height: 34)
-            } else if let uploadFailure {
-                uploadFailure.frame(width: mediaSize.width)
             }
         }
         .padding(8)
@@ -208,7 +293,7 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
         .focusEffectDisabled()
         .focused($isFocused)
         .background {
-            if !delivery.isBusy {
+            if !delivery.isBusy && !isUploading {
                 Button {
                     EscapeKeyPressSwallower.shared.swallowRemainder(of: NSApp.currentEvent)
                     confirmingDiscard ? onKeep() : onClose()
@@ -261,68 +346,37 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
     }
 
     private var discardPrompt: some View {
-        VStack(spacing: 6) {
-            Image(systemName: "exclamationmark.triangle").foregroundStyle(Color(nsColor: .recoveryWarning))
+        VStack(spacing: cardSize == .small ? 3 : 6) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(cardSize == .small ? .caption : .body)
+                .foregroundStyle(Color(nsColor: .recoveryWarning))
                 .environment(\.colorScheme, .dark)
-            Text("Discard unsaved recording?").font(.headline)
-            Text("This will delete the original recording.").font(.callout)
+            Text("Discard unsaved recording?")
+                .font(cardSize == .small ? .caption.weight(.semibold) : .headline)
+                .minimumScaleFactor(0.85)
+            Text("This will delete the original recording.")
+                .font(cardSize == .small ? .caption2 : .callout)
+                .minimumScaleFactor(0.85)
         }
         .multilineTextAlignment(.center)
         .foregroundStyle(.white)
-        .padding(10)
+        .padding(cardSize == .small ? 6 : 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.black.opacity(0.8), in: mediaShape)
     }
 
-    private func failureFooter(_ failed: CaptureDelivery.Action) -> some View {
-        let status = HStack(spacing: 5) {
-            Image(systemName: "exclamationmark.triangle")
-                .foregroundStyle(Color(nsColor: .recoveryWarning))
-                .accessibilityHidden(true)
-            Text(failed.failure).font(.system(size: 11))
+    private var compactDiscardFooter: some View {
+        HStack(spacing: 4) {
+            Button("Discard", role: .destructive, action: onDiscard)
+            Spacer(minLength: 0)
+            Button("Keep", action: onKeep)
+                .keyboardShortcut(.defaultAction)
+            Button("Save", action: onSave)
+                .keyboardShortcut("s", modifiers: .command)
         }
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 5) {
-                status
-                Spacer(minLength: 0)
-                recoveryActions
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                status
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 5) { recoveryActions }
-                    VStack(alignment: .trailing, spacing: 5) {
-                        saveAsAction
-                        HStack(spacing: 5) { retryAndBack }
-                    }
-                    VStack(alignment: .trailing, spacing: 5) { recoveryActions }
-                }
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-        }
-        .padding(.horizontal, 3)
-    }
-
-    @ViewBuilder private var recoveryActions: some View {
-        saveAsAction
-        retryAndBack
-    }
-
-    @ViewBuilder private var saveAsAction: some View {
-        if delivery.failed == .save, delivery.failure?.destination == nil, let onSaveAs {
-            Button("Save As…", action: onSaveAs)
-                .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
-        }
-    }
-
-    @ViewBuilder private var retryAndBack: some View {
-        Button("Retry") { delivery.retry(copy: onCopy, save: onSave, saveAs: onSaveAs) }
-            .buttonStyle(RecoveryButtonStyle(compact: true))
-        Button("Back") {
-            delivery.clearFailure()
-            onBack()
-        }
-        .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
+        .controlSize(.mini)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
     }
 
     @ViewBuilder
@@ -360,14 +414,14 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
         } else {
             ZStack {
                 caption()
-                    .opacity(revealed ? 0 : 1)
-                    .accessibilityHidden(revealed && !voiceOver)
+                    .opacity((revealed || isUploading) ? 0 : 1)
+                    .accessibilityHidden((revealed || isUploading) && !voiceOver)
                 actions()
                     .padding(.horizontal, 4)
                     .padding(.vertical, 3)
                     .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .opacity(revealed ? 1 : 0)
-                    .allowsHitTesting(revealed)
+                    .opacity((revealed || isUploading) ? 1 : 0)
+                    .allowsHitTesting(revealed || isUploading)
             }
         }
     }
@@ -410,13 +464,14 @@ struct CaptureResultTool: View {
     var primary = false
     var succeeded = false
     var hovered = false
+    var buttonSize: CGSize = CGSize(width: 29, height: 28)
 
     var body: some View {
         Image(systemName: icon)
-            .font(.system(size: 14, weight: .medium))
+            .font(.system(size: buttonSize.width < 27 ? 12 : 14, weight: .medium))
             .symbolRenderingMode(.monochrome)
             .foregroundStyle(primary ? .white : succeeded ? .green : Color.primary.opacity(hovered ? 0.96 : 0.78))
-            .frame(width: 29, height: 28)
+            .frame(width: buttonSize.width, height: buttonSize.height)
             .background(
                 primary ? Color.accentColor.opacity(hovered ? 0.96 : 0.88) : Color.primary.opacity(hovered ? 0.12 : 0),
                 in: RoundedRectangle(cornerRadius: 6, style: .continuous)

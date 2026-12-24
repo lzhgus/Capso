@@ -42,9 +42,12 @@ struct QuickAccessView: View {
     let onTranslate: () -> Void
     let onPin: () -> Void
     let onPreview: () -> Void
+    var onShowInFinder: (() -> Void)? = nil
     let onDragStarted: () -> Void
     let onDragEnded: (Bool) -> Void
     let onHoverChanged: (Bool) -> Void
+    var onUploadAutoDismissHoldChanged: (Bool) -> Void = { _ in }
+    var onUploadingChanged: (Bool) -> Void = { _ in }
     let onClose: () -> Void
     var dragFileStore: QuickAccessDragFileStore = .shared
     var preferredFileState: QuickAccessPreferredFileState? = nil
@@ -55,6 +58,7 @@ struct QuickAccessView: View {
     var page: CapturePreviewPage?
     var onFailureDismissed: () -> Void = {}
     @State private var visualState: PanelUploadState = .idle
+    @State private var isCardHovered = false
     @State private var uploadAttemptGate = UploadAttemptGate()
     @State private var didStartAutoUpload = false
     @State private var dragFileID = UUID()
@@ -76,7 +80,20 @@ struct QuickAccessView: View {
     }
 
     private enum HoverAction: Hashable {
-        case copy, save, drag, annotate, pin, upload, linkCopied
+        case copy, save, annotate, pin, upload, linkCopied
+    }
+
+    private var canShowInFinder: Bool {
+        guard onShowInFinder != nil else { return false }
+        if let state = preferredFileState {
+            return state.canShowInFinder
+        }
+        guard let url = preferredFileURLProvider() else { return false }
+        return FileManager.default.isReadableFile(atPath: url.path)
+    }
+
+    private var isUploading: Bool {
+        visualState == .uploading
     }
 
     var body: some View {
@@ -84,16 +101,21 @@ struct QuickAccessView: View {
             cardSize: cardSize,
             delivery: delivery,
             page: page,
+            isUploading: isUploading,
             uploadFailure: uploadFailure,
             onSaveAs: onSaveAs,
             onBack: onFailureDismissed,
             onHoverChanged: { hovering in
+                isCardHovered = hovering
                 onHoverChanged(hovering)
                 handleCardHoverChanged(hovering)
             },
             onCopy: onCopy,
             onSave: onSave,
-            onClose: onClose
+            onClose: {
+                guard !isUploading else { return }
+                onClose()
+            }
         ) {
             Image(nsImage: thumbnail)
                 .resizable()
@@ -105,6 +127,17 @@ struct QuickAccessView: View {
                 .overlay {
                     if dragError == nil {
                         dragSource(onDoubleClick: onPreview)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if isCardHovered && dragError == nil && cardSize == .default {
+                        Capsule()
+                            .fill(Color.white.opacity(0.65))
+                            .frame(width: 28, height: 3)
+                            .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                            .padding(.bottom, 5)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                     }
                 }
                 .help(Text(dragError == nil
@@ -144,7 +177,16 @@ struct QuickAccessView: View {
                 prepareDragFileIfNeeded()
             }
         }
-        .onDisappear { cleanupPreparedDragFile() }
+        .onChange(of: preferredFileState?.uploadRequestCount ?? 0) { _, count in
+            if count > 0 {
+                Task { await performUpload() }
+            }
+        }
+        .onDisappear {
+            onUploadingChanged(false)
+            onUploadAutoDismissHoldChanged(false)
+            cleanupPreparedDragFile()
+        }
     }
 
     private var uploadFailure: UploadFailureToast? {
@@ -153,6 +195,8 @@ struct QuickAccessView: View {
             Task { await performUpload() }
         } onDismiss: {
             visualState = .idle
+            onUploadAutoDismissHoldChanged(false)
+            onFailureDismissed()
         }
     }
 
@@ -221,14 +265,10 @@ struct QuickAccessView: View {
 
     private var compactToolbar: some View {
         let actions = visibleActions
-        return VStack(spacing: 1) {
-            HStack(spacing: 1) {
-                ForEach(actions.prefix(4), id: \.self) { visibleTool($0) }
-            }
-            HStack(spacing: 1) {
-                ForEach(actions.dropFirst(4), id: \.self) { visibleTool($0) }
-                overflowMenu
-            }
+        let compactSize = actions.count >= 5 ? CGSize(width: 24, height: 24) : CGSize(width: 26, height: 26)
+        return HStack(spacing: 1) {
+            ForEach(actions, id: \.self) { visibleTool($0, buttonSize: compactSize) }
+            overflowMenu(buttonSize: compactSize)
         }
         .padding(2)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -245,102 +285,148 @@ struct QuickAccessView: View {
                 visibleTool(action)
             }
             toolDivider
-            overflowMenu
+            overflowMenu()
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Quick Access actions"))
     }
 
     private var visibleActions: [QuickAccessActionKind] {
-        QuickAccessActionLayout.visibleActions(sharingAvailable: shareCoordinator != nil)
+        QuickAccessMenuAction.visibleToolbarActions(sharingAvailable: shareCoordinator != nil)
     }
 
     private func startsNewGroup(_ action: QuickAccessActionKind) -> Bool {
         switch action {
-        case .drag, .upload:
+        case .pin, .upload:
             return true
-        case .annotate, .pin, .copy, .save, .ocr, .translate:
+        case .annotate, .copy, .save, .ocr, .translate, .drag:
             return false
         }
     }
 
     @ViewBuilder
-    private func visibleTool(_ action: QuickAccessActionKind) -> some View {
+    private func visibleTool(
+        _ action: QuickAccessActionKind,
+        buttonSize: CGSize = CGSize(width: 29, height: 28)
+    ) -> some View {
         switch action {
-        case .drag:
-            dragTool
         case .copy:
-            toolButton(.copy, icon: "doc.on.doc", action: onCopy)
+            toolButton(.copy, icon: "doc.on.doc", buttonSize: buttonSize) {
+                guard !isUploading else { return }
+                onCopy()
+            }
+            .disabled(isUploading)
+            .opacity(isUploading ? 0.4 : 1)
         case .save:
-            toolButton(.save, icon: "square.and.arrow.down", isPrimary: true) {
+            toolButton(.save, icon: "square.and.arrow.down", isPrimary: true, buttonSize: buttonSize) {
+                guard !isUploading else { return }
                 NSEvent.modifierFlags.contains(.option) ? onSaveAs() : onSave()
             }
+            .disabled(isUploading)
+            .opacity(isUploading ? 0.4 : 1)
         case .upload:
             if shareCoordinator != nil {
-                uploadButton
+                uploadButton(buttonSize: buttonSize)
             }
         case .annotate:
-            toolButton(.annotate, icon: "pencil.tip.crop.circle", action: onAnnotate)
+            toolButton(.annotate, icon: "pencil.tip.crop.circle", buttonSize: buttonSize) {
+                guard !isUploading else { return }
+                onAnnotate()
+            }
+            .disabled(isUploading)
+            .opacity(isUploading ? 0.4 : 1)
         case .pin:
-            toolButton(.pin, icon: "pin", action: onPin)
-        case .ocr, .translate:
+            toolButton(.pin, icon: "pin", buttonSize: buttonSize) {
+                guard !isUploading else { return }
+                onPin()
+            }
+            .disabled(isUploading)
+            .opacity(isUploading ? 0.4 : 1)
+        case .drag, .ocr, .translate:
             EmptyView()
         }
     }
 
-    private var overflowMenu: some View {
-        QuickAccessHoverMenu(
+    private func overflowMenu(buttonSize: CGSize = CGSize(width: 29, height: 28)) -> some View {
+        let sections = QuickAccessMenuAction.overflowMenuSections(
+            sharingAvailable: shareCoordinator != nil,
+            canShowInFinder: canShowInFinder,
+            includeUpload: !visibleActions.contains(.upload)
+        )
+        return QuickAccessHoverMenu(
             icon: "ellipsis",
-            helpText: String(localized: "More actions")
+            helpText: String(localized: "More actions"),
+            buttonSize: buttonSize
         ) {
-            Button(action: onSaveAs) {
-                Label("Save As…", systemImage: "square.and.arrow.down.on.square")
-            }
-            .keyboardShortcut("s", modifiers: [.command, .shift])
-            ForEach(QuickAccessActionLayout.overflowActions, id: \.rawValue) { action in
-                overflowTool(action)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func overflowTool(_ action: QuickAccessActionKind) -> some View {
-        switch action {
-        case .ocr:
-            Button(action: onOCR) {
-                Label("Extract Text", systemImage: "text.viewfinder")
-            }
-            .keyboardShortcut("o", modifiers: [.command, .shift])
-        case .translate:
-            Button(action: onTranslate) {
-                if let targetLanguageDisplay, !targetLanguageDisplay.isEmpty {
-                    Label("Translate to \(targetLanguageDisplay)", systemImage: "character.bubble")
-                } else {
-                    Label("Translate", systemImage: "character.bubble")
+            ForEach(Array(sections.enumerated()), id: \.offset) { sectionIndex, section in
+                if sectionIndex > 0 {
+                    Divider()
+                }
+                ForEach(section) { action in
+                    overflowItem(for: action)
                 }
             }
-            .keyboardShortcut("t", modifiers: [.command, .shift])
-        case .drag, .copy, .save, .upload, .annotate, .pin:
-            EmptyView()
         }
     }
 
     @ViewBuilder
-    private var uploadButton: some View {
+    private func overflowItem(for action: QuickAccessMenuAction) -> some View {
+        let title = action.title(
+            targetLanguageDisplay: targetLanguageDisplay,
+            includeTargetLanguage: action == .translate
+        )
+        let button = Button {
+            performMenuAction(action)
+        } label: {
+            Label(title, systemImage: action.symbol)
+        }
+        .disabled(isUploading)
+        if let shortcut = action.swiftUIShortcut {
+            button.keyboardShortcut(shortcut.key, modifiers: shortcut.modifiers)
+        } else {
+            button
+        }
+    }
+
+    private func performMenuAction(_ action: QuickAccessMenuAction) {
+        guard !isUploading else { return }
+        switch action {
+        case .copy: onCopy()
+        case .save: onSave()
+        case .saveAs: onSaveAs()
+        case .upload:
+            Task { await performUpload() }
+        case .annotate:
+            onAnnotate()
+        case .ocr: onOCR()
+        case .translate: onTranslate()
+        case .pin: onPin()
+        case .showInFinder: onShowInFinder?()
+        case .close:
+            onClose()
+        }
+    }
+
+    @ViewBuilder
+    private func uploadButton(buttonSize: CGSize = CGSize(width: 29, height: 28)) -> some View {
         if shareCoordinator != nil {
             switch visualState {
             case .idle, .failed:
                 toolButton(
                     .upload,
                     icon: "icloud.and.arrow.up",
+                    buttonSize: buttonSize,
                     action: { Task { await performUpload() } }
                 )
             case .uploading:
                 ProgressView()
                     .controlSize(.small)
-                    .frame(width: 28, height: 26)  // matches toolButton height
+                    .scaleEffect(buttonSize.width < 27 ? 0.65 : 0.75)
+                    .frame(width: buttonSize.width, height: buttonSize.height)
+                    .help(String(localized: "Uploading…"))
+                    .accessibilityLabel(String(localized: "Uploading…"))
             case .succeeded:
-                toolButton(.linkCopied, icon: "checkmark.circle.fill", action: {})
+                toolButton(.linkCopied, icon: "checkmark.circle.fill", buttonSize: buttonSize, action: {})
                     .foregroundStyle(.green)
                     .disabled(true)
             }
@@ -363,29 +449,6 @@ struct QuickAccessView: View {
                 onDragEnded(dropped)
             }
         )
-    }
-
-    private var dragTool: some View {
-        QuickAccessDragToolContainer(
-            isUnavailable: dragError != nil,
-            helpText: dragError == nil ? label(.drag) : dragUnavailableHelp,
-            accessibilityLabelText: label(.drag),
-            accessibilityHintText: dragError == nil ? hintForAccessibility(.drag) : dragUnavailableHelp,
-            onHoverEnter: {
-                cardHoverPreparationTask?.cancel()
-                cardHoverPreparationTask = nil
-                prepareDragFileIfNeeded()
-            }
-        ) {
-            dragSource()
-                .frame(width: 29, height: 28)
-                .disabled(dragError != nil)
-                .accessibilityHidden(true)
-        }
-    }
-
-    private var dragUnavailableHelp: String {
-        String(localized: "Drag unavailable because the temporary screenshot file could not be created")
     }
 
     private func reusablePreferredFileURL() -> URL? {
@@ -545,8 +608,6 @@ struct QuickAccessView: View {
             dragPreparationTask = nil
             let latestPreferred = preferredFileURLProvider()
             if Task.isCancelled {
-                // `cleanupPreparedDragFile()` already issued the single store-owned removal
-                // (or `releaseCacheEntry` if dropped); only clean up here if cancelled elsewhere.
                 if !didCleanupDragFile, !didDropDragFile, case .success(let url) = result {
                     let isReused = latestPreferred.map { $0.standardizedFileURL == url.standardizedFileURL } ?? false
                     if !isReused {
@@ -588,8 +649,6 @@ struct QuickAccessView: View {
         dragPreparationTask?.cancel()
         dragPreparationTask = nil
 
-        // The app that received a dropped file may read it long after the card closes;
-        // relinquish the in-memory pin so stale-file pruning removes it once it ages out.
         if didDropDragFile {
             preparedDragFileURL = nil
             ownsPreparedDragFile = false
@@ -613,7 +672,12 @@ struct QuickAccessView: View {
         guard let coord = shareCoordinator else { return }
         guard uploadAttemptGate.begin() else { return }
         visualState = .uploading
-        defer { uploadAttemptGate.finish() }
+        onUploadingChanged(true)
+        onUploadAutoDismissHoldChanged(true)
+        defer {
+            uploadAttemptGate.finish()
+            onUploadingChanged(false)
+        }
 
         let image = captureImage  // capture into local for the detached closure
         let pixelScale = pixelScale
@@ -636,8 +700,9 @@ struct QuickAccessView: View {
         }.value
 
         guard let tempURL else {
-            // Encode/write failed — show as failure
+            // Keep auto-dismiss suspended while the failure bar is displayed.
             visualState = .failed(.unknown("Failed to encode capture for upload"))
+            onUploadingChanged(false)
             return
         }
         defer { try? FileManager.default.removeItem(at: tempURL) }
@@ -645,14 +710,19 @@ struct QuickAccessView: View {
         do {
             _ = try await coord.upload(file: tempURL, contentType: output.format.mimeType)
             visualState = .succeeded
+            onUploadingChanged(false)
+            onUploadAutoDismissHoldChanged(false)
             try? await Task.sleep(for: .seconds(3))
             if case .succeeded = visualState {
                 visualState = .idle
             }
         } catch let err as ShareError {
+            // Keep auto-dismiss suspended until the user retries or dismisses the error.
             visualState = .failed(err)
+            onUploadingChanged(false)
         } catch {
             visualState = .failed(.unknown(error.localizedDescription))
+            onUploadingChanged(false)
         }
     }
 
@@ -667,22 +737,21 @@ struct QuickAccessView: View {
         _ kind: HoverAction,
         icon: String,
         isPrimary: Bool = false,
+        buttonSize: CGSize = CGSize(width: 29, height: 28),
         action: @escaping () -> Void
     ) -> some View {
         let button = QuickAccessToolButton(
             icon: icon,
             isPrimary: isPrimary,
             isSucceeded: kind == .linkCopied,
+            buttonSize: buttonSize,
             helpText: label(kind),
             accessibilityHintText: hintForAccessibility(kind),
             action: action
         )
 
         // Apply local keyboard shortcuts so pressing the hinted key activates the action
-        // once the user explicitly clicks or focuses the Quick Access panel. The panel
-        // appears via `orderFrontRegardless()` so it never steals focus on capture, while
-        // `.nonactivatingPanel` + `canBecomeKey = true` lets explicit focus enable
-        // shortcuts without activating the rest of Capso.
+        // once the user explicitly clicks or focuses the Quick Access panel.
         if let shortcut = shortcut(for: kind) {
             button.keyboardShortcut(shortcut.key, modifiers: shortcut.modifiers)
         } else {
@@ -692,12 +761,12 @@ struct QuickAccessView: View {
 
     private func shortcut(for kind: HoverAction) -> (key: KeyEquivalent, modifiers: EventModifiers)? {
         switch kind {
-        case .copy:      return ("c", [.command])
-        case .save:      return ("s", [.command])
-        case .drag:      return nil
-        case .annotate:  return ("e", [.command])
-        case .pin:       return ("p", [.command])
-        case .upload, .linkCopied: return nil
+        case .copy:      return QuickAccessMenuAction.copy.swiftUIShortcut
+        case .save:      return QuickAccessMenuAction.save.swiftUIShortcut
+        case .annotate:  return QuickAccessMenuAction.annotate.swiftUIShortcut
+        case .pin:       return QuickAccessMenuAction.pin.swiftUIShortcut
+        case .upload:    return QuickAccessMenuAction.upload.swiftUIShortcut
+        case .linkCopied: return nil
         }
     }
 
@@ -711,7 +780,6 @@ struct QuickAccessView: View {
         switch kind {
         case .copy: return String(localized: "Copy")
         case .save: return String(localized: "Save")
-        case .drag: return String(localized: "Drag Screenshot")
         case .annotate: return String(localized: "Annotate")
         case .pin: return String(localized: "Pin")
         case .upload: return String(localized: "Upload to Cloud")
@@ -723,7 +791,6 @@ struct QuickAccessView: View {
         switch kind {
         case .copy: return String(localized: "Copy to clipboard")
         case .save: return String(localized: "Save screenshot")
-        case .drag: return String(localized: "Drag this screenshot into another app using your screenshot export settings")
         case .annotate: return String(localized: "Open annotation editor")
         case .pin: return String(localized: "Pin to screen")
         case .upload: return String(localized: "Upload screenshot to cloud and copy link")
@@ -741,6 +808,7 @@ private struct QuickAccessToolButton: View {
     let icon: String
     let isPrimary: Bool
     let isSucceeded: Bool
+    var buttonSize: CGSize = CGSize(width: 29, height: 28)
     let helpText: String
     let accessibilityHintText: String
     let action: () -> Void
@@ -753,7 +821,8 @@ private struct QuickAccessToolButton: View {
                 icon: icon,
                 primary: isPrimary,
                 succeeded: isSucceeded,
-                hovered: isHovered
+                hovered: isHovered,
+                buttonSize: buttonSize
             )
         }
         .buttonStyle(.plain)
@@ -767,6 +836,7 @@ private struct QuickAccessToolButton: View {
 private struct QuickAccessHoverMenu<Content: View>: View {
     let icon: String
     let helpText: String
+    var buttonSize: CGSize = CGSize(width: 29, height: 28)
     @ViewBuilder let content: () -> Content
 
     @State private var isHovered = false
@@ -775,7 +845,13 @@ private struct QuickAccessHoverMenu<Content: View>: View {
         Menu {
             content()
         } label: {
-            CaptureResultTool(icon: icon, primary: false, succeeded: false, hovered: isHovered)
+            CaptureResultTool(
+                icon: icon,
+                primary: false,
+                succeeded: false,
+                hovered: isHovered,
+                buttonSize: buttonSize
+            )
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -786,79 +862,26 @@ private struct QuickAccessHoverMenu<Content: View>: View {
     }
 }
 
-private struct QuickAccessDragToolContainer<Overlay: View>: View {
-    let isUnavailable: Bool
-    let helpText: String
-    let accessibilityLabelText: String
-    let accessibilityHintText: String
-    let onHoverEnter: () -> Void
-    @ViewBuilder let overlay: () -> Overlay
+// MARK: - Upload Failure Adapter
 
-    @State private var isHovered = false
-
-    var body: some View {
-        ZStack {
-            CaptureResultTool(icon: "hand.draw", primary: false, succeeded: false, hovered: isHovered)
-                .opacity(isUnavailable ? 0.45 : 1)
-            overlay()
-        }
-        .onHover { hovering in
-            isHovered = hovering
-            if hovering {
-                onHoverEnter()
-            }
-        }
-        .help(Text(helpText))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(accessibilityLabelText))
-        .accessibilityHint(Text(accessibilityHintText))
-    }
-}
-
-// MARK: - Failure toast
-
+/// Source-compatible upload failure descriptor rendered by the unified `DeliveryFailureBar`.
 struct UploadFailureToast: View {
     let message: String
     let onRetry: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            if !message.contains(where: \.isNewline) {
-                HStack(spacing: 6) {
-                    warning
-                    Text(verbatim: message).fixedSize()
-                    actions
-                }
-            }
-            VStack(alignment: .trailing, spacing: 6) {
-                HStack(alignment: .top, spacing: 6) {
-                    warning
-                    FailureReason(message: message)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .frame(maxHeight: 52)
-                }
-                actions
-            }
-        }
-        .font(.system(size: 12))
-        .padding(.leading, 4)
-        .padding(6)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-    }
-
-    private var warning: some View {
-        Image(systemName: "exclamationmark.triangle")
-            .foregroundStyle(Color(nsColor: .recoveryWarning))
-            .accessibilityHidden(true)
-    }
-
-    private var actions: some View {
-        HStack(spacing: 6) {
-            Button("Retry", action: onRetry)
-                .buttonStyle(RecoveryButtonStyle(compact: true))
-            FloatingCloseButton(label: String(localized: "Dismiss upload error"), action: onDismiss)
-        }
-        .fixedSize()
+        DeliveryFailureBar(
+            model: DeliveryFailureBar.Model(
+                title: String(localized: "Upload failed"),
+                reason: message,
+                secondaryTitle: nil,
+                onSecondary: nil,
+                onRetry: onRetry,
+                dismissLabel: String(localized: "Dismiss upload error"),
+                usesCloseIconForDismiss: true,
+                onDismiss: onDismiss
+            )
+        )
     }
 }

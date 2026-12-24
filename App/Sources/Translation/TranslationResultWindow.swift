@@ -5,11 +5,21 @@ import SharedKit
 import OCRKit
 import TranslationKit
 
+/// Unified floating panel name for Translation (`.compose` + `.recognizing` +
+/// inline OCR/permission recovery + `.translating` with in-place language switching).
+typealias TranslationPanel = TranslationResultWindow
+
 @MainActor
 final class TranslationResultWindow: NSPanel {
     private static let cardWidth: CGFloat = 420
     private static let recognizingHeight: CGFloat = 160
+    private static let composeHeight: CGFloat = 300
+    private static let recoveryHeight: CGFloat = 190
 
+    /// Last user-dragged panel origin for `TranslationCardPosition.rememberLast`.
+    static var lastRememberedOrigin: NSPoint?
+
+    let panelState: TranslationPanelState
     private let settings: AppSettings
     private let anchor: NSRect?
     private let anchorScreen: NSScreen?
@@ -18,28 +28,63 @@ final class TranslationResultWindow: NSPanel {
     private var globalClickMonitor: Any?
     private var isPinned = false
     private var translationCompleted = false
+    private var hasUserDragged = false
     private var lastProgrammaticFrame: NSRect?
 
-    var onClose: (() -> Void)?
-    var onPinChanged: ((Bool) -> Void)?
-    var onChangeLanguage: (() -> Void)?
+    var onClose: (() -> Void)? {
+        didSet { panelState.onClose = onClose }
+    }
+    var onPinChanged: ((Bool) -> Void)? {
+        didSet { panelState.onPinChanged = onPinChanged }
+    }
+    var onTargetLanguageChanged: ((String) -> Void)? {
+        didSet { panelState.onTargetLanguageChanged = onTargetLanguageChanged }
+    }
+    var onSubmitCompose: ((String) -> Void)? {
+        didSet { panelState.onSubmitCompose = onSubmitCompose }
+    }
+    var onRetryOCR: (() -> Void)? {
+        didSet { panelState.onRetryOCR = onRetryOCR }
+    }
+    var onOpenInOCR: (() -> Void)? {
+        didSet { panelState.onOpenInOCR = onOpenInOCR }
+    }
+    var onOpenAccessibilitySettings: (() -> Void)? {
+        didSet { panelState.onOpenAccessibilitySettings = onOpenAccessibilitySettings }
+    }
+    var onRetryPermission: (() -> Void)? {
+        didSet { panelState.onRetryPermission = onRetryPermission }
+    }
 
     override var canBecomeKey: Bool { true }
 
     init(
         settings: AppSettings,
         anchor: NSRect?,
-        anchorScreen: NSScreen?
+        anchorScreen: NSScreen?,
+        options: TranslationRequestOptions? = nil
     ) {
         self.settings = settings
         self.anchor = anchor
         self.anchorScreen = anchorScreen
 
+        let initialOptions = options ?? TranslationRequestOptions(settings: settings)
+        let showNotice = initialOptions.connection.provider != .apple && !settings.translationOnboardingShown
+        self.panelState = TranslationPanelState(
+            target: initialOptions.target,
+            provider: initialOptions.connection.provider,
+            providerConfig: initialOptions.config,
+            autoCopy: initialOptions.autoCopy,
+            showOriginal: settings.translationShowOriginal,
+            showExternalProviderNotice: showNotice
+        )
+
         let frame = Self.positionedFrame(
             size: NSSize(width: Self.cardWidth, height: Self.recognizingHeight),
             anchor: anchor,
             anchorScreen: anchorScreen,
-            position: settings.translationCardPosition
+            position: settings.translationCardPosition,
+            rememberedOrigin: Self.lastRememberedOrigin
         )
 
         super.init(
@@ -52,20 +97,89 @@ final class TranslationResultWindow: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
+        animationBehavior = .none
         collectionBehavior = [.canJoinAllSpaces, .transient]
         // SwiftUI claims every press on the card, so the header drags the window itself.
         isMovableByWindowBackground = false
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
+
+        panelState.onTranslationStarted = { [weak self] in
+            self?.translationDidStart()
+        }
+        panelState.onTranslationCompleted = { [weak self] in
+            self?.translationDidComplete()
+        }
+        panelState.onLanguagePickerPresentedChanged = { [weak self] isPresented in
+            self?.languagePickerPresentationDidChange(isPresented)
+        }
+        panelState.onDismissExternalNotice = { [weak settings] in
+            settings?.translationOnboardingShown = true
+        }
+        panelState.onWindowDragged = { [weak self] origin in
+            Self.lastRememberedOrigin = origin
+            self?.hasUserDragged = true
+        }
+
+        let hostingView = NSHostingView(rootView: TranslationResultView(state: panelState))
+        hostingView.sizingOptions = []
+        contentView = hostingView
+        lastProgrammaticFrame = frame
+    }
+
+    func showCompose(initialText: String = "", options: TranslationRequestOptions) {
+        translationCompleted = false
+        disarmAutoDismiss()
+        panelState.composeText = initialText
+        panelState.target = options.target
+        panelState.provider = options.connection.provider
+        panelState.providerConfig = options.config
+        panelState.autoCopy = options.autoCopy
+        panelState.mode = .compose
+        panelState.height = Self.composeHeight
+        resize(height: Self.composeHeight)
+        NSApp.activate(ignoringOtherApps: true)
+        makeKeyAndOrderFront(nil)
+        focusComposeEditor()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isVisible, self.panelState.mode == .compose else { return }
+            self.focusComposeEditor()
+        }
     }
 
     func showRecognizing() {
         translationCompleted = false
         disarmAutoDismiss()
+        panelState.mode = .recognizing
+        panelState.height = Self.recognizingHeight
         resize(height: Self.recognizingHeight)
-        contentView = NSHostingView(rootView: TranslationRecognizingView(
-            onClose: { [weak self] in self?.onClose?() }
-        ))
+        orderFrontRegardless()
+    }
+
+    func showOCREmpty() {
+        translationCompleted = false
+        disarmAutoDismiss()
+        panelState.mode = .ocrEmpty
+        panelState.height = Self.recoveryHeight
+        resize(height: Self.recoveryHeight)
+        orderFrontRegardless()
+    }
+
+    func showOCRFailed(message: String) {
+        translationCompleted = false
+        disarmAutoDismiss()
+        panelState.mode = .ocrFailed(message)
+        panelState.height = Self.recoveryHeight
+        resize(height: Self.recoveryHeight)
+        orderFrontRegardless()
+    }
+
+    func showPermissionRequired(message: String) {
+        translationCompleted = false
+        disarmAutoDismiss()
+        panelState.mode = .permissionRequired(message)
+        panelState.height = Self.recoveryHeight
+        resize(height: Self.recoveryHeight)
         orderFrontRegardless()
     }
 
@@ -79,26 +193,24 @@ final class TranslationResultWindow: NSPanel {
             TranslationTextLine(text: $0.text, frame: $0.boundingBox)
         })
         let height = Self.preferredHeight(for: sourceText)
-        resize(height: height)
-        let view = TranslationResultView(
+        panelState.setTranslation(
             regions: regions,
-            target: options.target,
-            provider: options.connection.provider,
-            providerConfig: options.config,
-            autoCopy: options.autoCopy,
-            showOriginal: settings.translationShowOriginal,
-            onClose:          { [weak self] in self?.onClose?() },
-            onPinChanged:     { [weak self] isPinned in self?.onPinChanged?(isPinned) },
-            onChangeLanguage: { [weak self] in self?.onChangeLanguage?() },
-            onTranslationCompleted: { [weak self] in self?.translationDidComplete() },
-            height: height,
-            precomposedSourceText: sourceText
+            options: options,
+            precomposedSourceText: sourceText,
+            height: height
         )
-        // Plain NSHostingView (no NSHostingController sizingOptions) — prevents
-        // the window <=> SwiftUI layout feedback loop that was causing stack overflow.
-        contentView = NSHostingView(rootView: view)
-
+        resize(height: height)
         orderFrontRegardless()
+    }
+
+    private func focusComposeEditor() {
+        guard isVisible else { return }
+        contentView?.layoutSubtreeIfNeeded()
+        guard let textView = contentView?.firstSubview(of: NSTextView.self),
+              firstResponder !== textView else {
+            return
+        }
+        makeFirstResponder(textView)
     }
 
     static func preferredHeight(for text: String) -> CGFloat {
@@ -114,11 +226,14 @@ final class TranslationResultWindow: NSPanel {
     static func frameAfterResize(
         currentFrame: NSRect,
         lastProgrammaticFrame: NSRect?,
-        preferredFrame: NSRect
+        preferredFrame: NSRect,
+        hasUserDragged: Bool = false
     ) -> NSRect {
-        guard let lastProgrammaticFrame,
-              abs(currentFrame.minX - lastProgrammaticFrame.minX) > 0.5
-                || abs(currentFrame.minY - lastProgrammaticFrame.minY) > 0.5 else {
+        let movedFromProgrammatic = lastProgrammaticFrame.map {
+            abs(currentFrame.minX - $0.minX) > 0.5
+                || abs(currentFrame.minY - $0.minY) > 0.5
+        } ?? false
+        guard hasUserDragged || movedFromProgrammatic else {
             return preferredFrame
         }
         return NSRect(
@@ -129,25 +244,46 @@ final class TranslationResultWindow: NSPanel {
         )
     }
 
+    func translationDidStart() {
+        translationCompleted = false
+        disarmAutoDismiss()
+    }
+
     func translationDidComplete() {
         guard !translationCompleted else { return }
         translationCompleted = true
         armAutoDismissIfNeeded()
     }
 
+    private func languagePickerPresentationDidChange(_ isPresented: Bool) {
+        guard settings.translationAutoDismiss == .afterDelay else { return }
+        if isPresented {
+            dismissTimer?.invalidate()
+            dismissTimer = nil
+        } else {
+            armAutoDismissIfNeeded()
+        }
+    }
+
     private func armAutoDismissIfNeeded() {
         guard translationCompleted, !isPinned else { return }
         disarmAutoDismiss()
         if settings.translationAutoDismiss == .afterDelay {
-            dismissTimer = Timer.scheduledTimer(
-                withTimeInterval: settings.translationAutoDismissDelay,
+            guard !panelState.isLanguagePickerPresented else { return }
+            let timer = Timer(
+                timeInterval: settings.translationAutoDismissDelay,
                 repeats: false
             ) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, self.translationCompleted, !self.isPinned else { return }
+                MainActor.assumeIsolated {
+                    guard let self,
+                          self.translationCompleted,
+                          !self.isPinned,
+                          !self.panelState.isLanguagePickerPresented else { return }
                     self.onClose?()
                 }
             }
+            RunLoop.main.add(timer, forMode: .common)
+            dismissTimer = timer
         }
         if settings.translationAutoDismiss == .clickOutside {
             installClickOutsideMonitors()
@@ -156,6 +292,8 @@ final class TranslationResultWindow: NSPanel {
 
     func setPinned(_ pinned: Bool) {
         isPinned = pinned
+        panelState.isPinned = pinned
+        level = pinned ? .screenSaver : .floating
         if pinned {
             disarmAutoDismiss()
         } else {
@@ -163,8 +301,111 @@ final class TranslationResultWindow: NSPanel {
         }
     }
 
+    /// Returns `true` for the panel itself and any child/popover windows attached
+    /// to it so clicking inside the language picker popover never dismisses the card.
+    func ownsEventWindow(_ candidate: NSWindow?) -> Bool {
+        guard let candidate else { return false }
+        if candidate === self {
+            return true
+        }
+        if let children = childWindows, children.contains(where: { $0 === candidate }) {
+            return true
+        }
+        var currentParent = candidate.parent
+        while let parent = currentParent {
+            if parent === self { return true }
+            currentParent = parent.parent
+        }
+        if panelState.isLanguagePickerPresented {
+            let className = String(describing: type(of: candidate))
+            if className.contains("Popover") {
+                return true
+            }
+        }
+        return false
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        handleEscapeEvent(event) || super.performKeyEquivalent(with: event)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if !handleEscapeEvent(event) {
+            super.sendEvent(event)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if modifiers.isEmpty && event.keyCode == EscapeKeyPressFilter.escapeKeyCode {
+            if (firstResponder as? NSTextInputClient)?.hasMarkedText() == true {
+                super.keyDown(with: event)
+                return
+            }
+            if panelState.isLanguagePickerPresented {
+                panelState.isLanguagePickerPresented = false
+                return
+            }
+            guard !event.isARepeat else { return }
+            EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
+            dismissPanel()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if (firstResponder as? NSTextInputClient)?.hasMarkedText() == true {
+            // Let the input context discard marked text natively without calling
+            // `unmarkText()`, which would commit raw pinyin/kana.
+            (firstResponder as? NSTextView)?.inputContext?.discardMarkedText()
+            return
+        }
+        if panelState.isLanguagePickerPresented {
+            panelState.isLanguagePickerPresented = false
+            return
+        }
+        if let event = NSApp.currentEvent,
+           event.type == .keyDown,
+           event.keyCode == EscapeKeyPressFilter.escapeKeyCode {
+            guard !event.isARepeat else { return }
+            EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
+        }
+        dismissPanel()
+    }
+
+    private func handleEscapeEvent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard modifiers.isEmpty && event.keyCode == EscapeKeyPressFilter.escapeKeyCode else {
+            return false
+        }
+        // Let active IME composition handle Escape natively without committing raw pinyin/kana.
+        guard (firstResponder as? NSTextInputClient)?.hasMarkedText() != true else {
+            return false
+        }
+        // Let the language picker popover handle Escape without closing the translation panel.
+        guard !panelState.isLanguagePickerPresented else {
+            return false
+        }
+        guard !event.isARepeat else { return true }
+        EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
+        dismissPanel()
+        return true
+    }
+
+    private func dismissPanel() {
+        if let onClose {
+            onClose()
+        } else {
+            close()
+        }
+    }
+
     override func close() {
+        translationCompleted = false
         disarmAutoDismiss()
+        panelState.isLanguagePickerPresented = false
         super.close()
     }
 
@@ -175,18 +416,25 @@ final class TranslationResultWindow: NSPanel {
     }
 
     private func resize(height: CGFloat) {
+        if let lastProgrammaticFrame,
+           abs(frame.minX - lastProgrammaticFrame.minX) > 0.5
+            || abs(frame.minY - lastProgrammaticFrame.minY) > 0.5 {
+            hasUserDragged = true
+        }
         let preferredFrame = Self.positionedFrame(
             size: NSSize(width: Self.cardWidth, height: height),
             anchor: anchor,
             anchorScreen: anchorScreen,
-            position: settings.translationCardPosition
+            position: settings.translationCardPosition,
+            rememberedOrigin: Self.lastRememberedOrigin
         )
         let resizedFrame = Self.frameAfterResize(
             currentFrame: frame,
             lastProgrammaticFrame: lastProgrammaticFrame,
-            preferredFrame: preferredFrame
+            preferredFrame: preferredFrame,
+            hasUserDragged: hasUserDragged
         )
-        let targetScreen = anchorScreen ?? screen ?? NSScreen.main ?? NSScreen.screens.first!
+        let targetScreen = (hasUserDragged ? screen : nil) ?? anchorScreen ?? screen ?? NSScreen.main ?? NSScreen.screens.first!
         let constrainedFrame = constrainFrameRect(resizedFrame, to: targetScreen)
         setFrame(constrainedFrame, display: true)
         lastProgrammaticFrame = constrainedFrame
@@ -196,13 +444,13 @@ final class TranslationResultWindow: NSPanel {
         removeClickOutsideMonitors()
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self else { return event }
-            if !self.isPinned && event.window !== self {
+            if !self.isPinned && !self.ownsEventWindow(event.window) {
                 self.onClose?()
             }
             return event
         }
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            guard let self, !self.isPinned else { return }
+            guard let self, !self.isPinned, !self.panelState.isLanguagePickerPresented else { return }
             self.onClose?()
         }
     }
@@ -218,11 +466,12 @@ final class TranslationResultWindow: NSPanel {
         }
     }
 
-    private static func positionedFrame(
+    static func positionedFrame(
         size: NSSize,
         anchor: NSRect?,
         anchorScreen: NSScreen?,
-        position: TranslationCardPosition
+        position: TranslationCardPosition,
+        rememberedOrigin: NSPoint? = nil
     ) -> NSRect {
         let screen = anchorScreen ?? NSScreen.main ?? NSScreen.screens.first!
         let visible = screen.visibleFrame
@@ -238,8 +487,14 @@ final class TranslationResultWindow: NSPanel {
         }
 
         switch position {
-        case .centerScreen, .rememberLast:
+        case .centerScreen:
             return centered()
+
+        case .rememberLast:
+            guard let origin = rememberedOrigin else { return centered() }
+            let clampedX = max(visible.minX + padding, min(visible.maxX - size.width - padding, origin.x))
+            let clampedY = max(visible.minY + padding, min(visible.maxY - size.height - padding, origin.y))
+            return NSRect(x: clampedX, y: clampedY, width: size.width, height: size.height)
 
         case .belowSelection:
             guard let anchor else { return centered() }
@@ -255,37 +510,5 @@ final class TranslationResultWindow: NSPanel {
             }
             return centered()
         }
-    }
-}
-
-private struct TranslationRecognizingView: View {
-    let onClose: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Spacer()
-                FloatingCloseButton(action: onClose)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .dragsWindow()
-
-            HStack(spacing: 12) {
-                ProgressView().controlSize(.small)
-                Text("Recognizing text…")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.bottom, 24)
-        }
-        .frame(width: 420, height: 160)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
-        )
     }
 }
