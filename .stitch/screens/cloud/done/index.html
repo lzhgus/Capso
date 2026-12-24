@@ -4,58 +4,190 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>/cloud/done</title>
 <style>
-:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --red: #ff3b30; --ink: #1f1f1f; --muted: #727272; --rule: #d8d8d8; --glass: rgba(27,31,39,.83); --frost: rgba(248,249,252,.89); --edge: inset 0 0 0 .5px #ffffff40; --shadow: 0 4px 18px #0004; --font: -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; font: 400 13px/1.24 var(--font); color: var(--ink); }
+:root { color-scheme: light; --blue: #007aff; --green: #19ad46; --green-dot: #30d158; --amber-dot: #ff9400; --red: #ff3b30; --ink: #191b20; --muted: #6c707a; --font: -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif; --mono: ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace; font: 400 13px/1.24 var(--font); color: var(--ink); }
 * { box-sizing: border-box; }
-body, h1, h2, h3, p, figure, ol, ul, li { margin: 0px; padding: 0px; }
-body { background: rgb(228, 231, 237); }
-.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0px auto; background: rgb(214, 225, 232); }
-@media (min-width: 1440px) and (min-height: 901px) {
-  .stage { height: min(100vh, 1024px); }
-}
-@media (max-width: 1439px) {
-  .stage { zoom: calc(100vw / 1440px); }
-}
-button, input, select, kbd { appearance: none; border: 0px; background: none; margin: 0px; padding: 0px; font: inherit; color: inherit; white-space: nowrap; }
+body, h1, h2, h3, p, figure, ol, ul, li { margin: 0; padding: 0; }
+body { background: rgb(228, 231, 237); -webkit-font-smoothing: antialiased; }
+.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0 auto; background: rgb(214, 225, 232); }
+@media (min-width: 1440px) and (min-height: 901px) { .stage { height: min(100vh, 1024px); } }
+@media (max-width: 1439px) { .stage { zoom: calc(100vw / 1440px); } }
+button, input, select, kbd { appearance: none; border: 0; background: none; margin: 0; padding: 0; font: inherit; color: inherit; white-space: nowrap; }
 button { display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
 button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
 svg { display: block; flex: 0 0 auto; }
-.row, .center, .lights, .window-title, .palette, .stack { display: flex; align-items: center; }
+.row, .center, .lights, .window-title, .stack { display: flex; align-items: center; }
 .center { justify-content: center; }
 .stack { flex-direction: column; }
-.flex { flex: 1 1 0%; }
-.tool { position: relative; width: 30px; height: 30px; border-radius: 7.5px; }
-.wallpaper { position: absolute; inset: 0px; background: radial-gradient(at 95% 22%, rgb(157, 189, 201) 0px, transparent 57%), radial-gradient(at 36% 105%, rgb(142, 159, 192) 0px, transparent 56%), linear-gradient(127deg, rgb(48, 68, 101), rgb(97, 124, 147) 52%, rgb(71, 88, 105)); }
-.desktop-menu { position: absolute; left: 0px; right: 0px; top: 0px; background: rgba(244, 248, 253, 0.686); color: rgb(23, 27, 34); height: 28px; display: flex; align-items: center; gap: 22px; padding: 0px 21px; font-size: 13px; backdrop-filter: blur(25px); }
-.desktop-menu svg { margin: 0px -4px; }
+.flex { flex: 1 1 0%; min-width: 0; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.wallpaper { position: absolute; inset: 0; background: radial-gradient(at 95% 22%, rgb(157, 189, 201) 0, transparent 57%), radial-gradient(at 36% 105%, rgb(142, 159, 192) 0, transparent 56%), linear-gradient(127deg, rgb(48, 68, 101), rgb(97, 124, 147) 52%, rgb(71, 88, 105)); }
+.desktop-menu { position: absolute; left: 0; right: 0; top: 0; background: rgba(244, 248, 253, 0.72); color: rgb(23, 27, 34); height: 28px; display: flex; align-items: center; gap: 22px; padding: 0 21px; font-size: 13px; backdrop-filter: blur(25px); box-shadow: inset 0 -0.5px 0 rgba(255, 255, 255, 0.45); }
+.desktop-menu svg { margin: 0 -4px; }
 .float-center { position: absolute; left: 50%; top: 51.6%; width: max-content; height: max-content; }
-.scroll-inner::-webkit-scrollbar { width: 6px; }
-.scroll-inner::-webkit-scrollbar-thumb { border-radius: 8px; background: rgba(40, 47, 62, 0.2); }
-.wizard { width: 640px; height: 560px; display: flex; flex-direction: column; border-radius: 15px; background: linear-gradient(rgba(26, 26, 31, 0.98), rgba(15, 15, 20, 0.984)); box-shadow: rgba(255, 255, 255, 0.333) 0px 0.5px inset, rgba(16, 21, 26, 0.6) 0px 0px 0px 0.5px, rgba(10, 20, 41, 0.455) 0px 16px 48px; color: rgb(243, 243, 245); overflow: hidden; }
-.wizard header { padding: 10px 16px; border-bottom: 0.5px solid rgba(255, 255, 255, 0.137); font-weight: 600; color: rgba(255, 255, 255, 0.867); }
-.wizard header .panel-close { width:24px; height:24px; }
-.panel-close { position:relative; padding:0; border:none; color:#fff; border-radius:50%; }
-.panel-close::before { content:""; position:absolute; inset:50% auto auto 50%; width:24px; height:24px; transform:translate(-50%,-50%); border-radius:50%; background:rgb(255 255 255 / 12%); box-shadow:inset 0 0 0 .5px rgb(255 255 255 / 16%); }
-.panel-close:hover::before { background:rgb(255 255 255 / 21%); }
-.panel-close svg { position:relative; }
-.wizard footer { padding: 14px 20px; border-top: 0.5px solid rgba(255, 255, 255, 0.125); color: rgba(255, 255, 255, 0.537); gap: 14px; font-size: 11px; font-variant-numeric: tabular-nums; }
-.wiz-btn { padding: 8px 14px; font-size: 13px; color: white; font-weight: 600; line-height: 16px; border-radius: 7px; background: linear-gradient(rgb(77, 140, 250), rgb(51, 115, 235)); box-shadow: rgba(255, 255, 255, 0.267) 0px 0.5px inset, rgba(0, 0, 0, 0.133) 0px 3px 6px; }
-.wiz-btn.alt { background: rgba(255, 255, 255, 0.075); box-shadow: rgba(255, 255, 255, 0.2) 0px 0px 0px 0.5px inset; font-size: 12px; font-weight: 500; }
-.wiz-dots { gap: 6px; }
-.wiz-dots i { width: 6px; height: 6px; background: rgba(255, 255, 255, 0.18); border-radius: 50%; box-shadow: rgba(255, 255, 255, 0.133) 0px 0px 0px 0.5px inset; }
-.wiz-dots i.now { background: rgb(77, 140, 250); width: 8px; height: 8px; }
-.wiz-body { flex: 1 1 0%; min-height: 0px; padding: 24px; }
-.wiz-body p { font-size: 13px; line-height: 1.38; color: rgba(255, 255, 255, 0.72); }
-.wiz-body h1 { font-size: 22px; letter-spacing: -0.4px; line-height: 1.2; margin: 8px 0px; }
-.cloud-complete { text-align: center; height: 100%; justify-content: center; gap: 14px; }
-.cloud-complete .medal { height: 145px; width: 160px; background: radial-gradient(closest-side, rgba(48, 209, 88, 0.22), transparent); }
-.medal span { width: 79px; height: 79px; border-radius: 50%; color: rgb(18, 37, 27); background: rgb(70, 211, 119); clip-path: polygon(50% 0%, 61% 6%, 75% 5%, 82% 17%, 95% 25%, 94% 39%, 100% 50%, 94% 61%, 95% 75%, 83% 82%, 75% 95%, 61% 94%, 50% 100%, 39% 94%, 25% 95%, 18% 83%, 5% 75%, 6% 61%, 0% 50%, 6% 39%, 5% 25%, 17% 18%, 25% 5%, 39% 6%); }
-.cloud-complete h1 { margin: 0px; }
-.cloud-complete p { max-width: 395px; }
+
+/* Parent Settings Window (dimmed behind attached sheet) */
+.native-win { width: 720px; border-radius: 14px; overflow: hidden; background: linear-gradient(125deg, rgba(226, 233, 241, 0.97), rgba(244, 245, 247, 0.96) 57%, rgba(235, 238, 245, 0.98)); backdrop-filter: blur(30px); box-shadow: rgba(16, 21, 26, 0.34) 0 0 0 0.5px, rgba(255, 255, 255, 0.88) 0 0.5px 0 inset, rgba(10, 20, 41, 0.32) 0 20px 54px; position: relative; }
+.window-title { height: 32px; background: rgba(238, 241, 246, 0.82); border-bottom: 0.5px solid rgba(45, 53, 68, 0.14); justify-content: center; position: relative; font-size: 13px; font-weight: 700; color: #3d424d; }
+.lights { position: absolute; left: 13px; gap: 8px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; background: #c9cdd3; box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.10); }
+.sides { display: flex; align-items: stretch; height: 560px; position: relative; }
+.prefs-nav { width: 192px; flex: 0 0 auto; border-right: 1px solid rgba(65, 73, 92, 0.14); padding: 12px 8px; background: rgba(193, 208, 229, 0.28); display: flex; flex-direction: column; }
+.prefs-nav button { width: 100%; justify-content: flex-start; height: 31px; border-radius: 6px; margin-bottom: 2px; padding: 6px 10px; gap: 9px; font-size: 13px; font-weight: 450; color: #565e6b; }
+.prefs-nav button svg { width: 16px; height: 16px; color: #677080; }
+.prefs-nav button.current { background: rgba(255, 255, 255, 0.68); color: #161a20; font-weight: 600; box-shadow: inset 0 0.5px 0 #fff, 0 0.5px 2px rgba(0, 0, 0, 0.08); }
+.prefs-nav button.current svg { color: var(--blue); }
+.nav-dot { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--amber-dot); opacity: 0.7; }
+.prefs-bg-pane { flex: 1 1 0%; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; opacity: 0.45; }
+.prefs-bg-pane h1 { font-size: 19px; font-weight: 700; letter-spacing: -0.3px; }
+.bg-card { border-radius: 8px; background: rgba(255, 255, 255, 0.62); border: 0.5px solid rgba(41, 45, 58, 0.12); padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.bg-line { height: 12px; border-radius: 4px; background: rgba(68, 78, 96, 0.12); }
+
+.sheet-scrim { position: absolute; inset: 0; background: rgba(22, 30, 44, 0.22); backdrop-filter: blur(1.5px); }
+
+/* Window-Attached Native Adaptive Sheet */
+.sheet { position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: 584px; height: 524px; border-radius: 0 0 13px 13px; background: linear-gradient(180deg, #fafbfd 0%, #f3f5f9 100%); box-shadow: 0 0 0 0.5px rgba(20, 28, 42, 0.22), inset 0 0.5px 0 rgba(255, 255, 255, 0.92), 0 18px 44px rgba(10, 20, 41, 0.30), 0 4px 12px rgba(10, 20, 41, 0.14); display: flex; flex-direction: column; overflow: hidden; }
+.sheet-head { padding: 12px 18px 10px; background: rgba(255, 255, 255, 0.84); border-bottom: 0.5px solid rgba(41, 49, 64, 0.11); display: flex; flex-direction: column; gap: 9px; }
+.sheet-title-row { display: flex; align-items: center; justify-content: space-between; }
+.sheet-title { font-size: 14px; font-weight: 700; color: #181b22; }
+.close-btn { width: 22px; height: 22px; border-radius: 50%; background: rgba(54, 60, 68, 0.09); color: #363c44; box-shadow: inset 0 0 0 0.5px rgba(54, 60, 68, 0.14); }
+
+/* 3-Step Stepper */
+.stepper { display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
+.step-item { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; color: #7a818f; }
+.step-item.done { color: #197a37; }
+.step-item.now { color: #161a22; font-weight: 650; }
+.step-dot { width: 17px; height: 17px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; background: rgba(120, 128, 142, 0.16); color: #676f7d; }
+.step-item.done .step-dot { background: rgba(48, 209, 88, 0.18); color: #148a38; }
+.step-item.now .step-dot { background: #19ad46; color: #fff; box-shadow: 0 0 0 2.5px rgba(48, 209, 88, 0.22); }
+.step-line { flex: 1 1 0%; height: 1.5px; background: rgba(48, 209, 88, 0.45); border-radius: 2px; }
+
+/* Completion Body */
+.done-body { flex: 1 1 0%; min-height: 0; padding: 24px 36px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 14px; }
+.medal { width: 104px; height: 104px; border-radius: 50%; background: radial-gradient(closest-side, rgba(48, 209, 88, 0.22), transparent); display: flex; align-items: center; justify-content: center; }
+.medal span { width: 66px; height: 66px; border-radius: 50%; background: linear-gradient(145deg, #34d058, #1fa647); color: #fff; box-shadow: 0 8px 20px rgba(31, 166, 71, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.4); }
+.done-body h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.4px; color: #161a22; }
+.done-body p { font-size: 13px; line-height: 1.45; color: #565d6a; max-width: 416px; }
+
+.url-card { width: 100%; max-width: 460px; padding: 11px 14px; border-radius: 10px; background: #fff; border: 0.5px solid rgba(41, 49, 64, 0.12); box-shadow: 0 2px 6px rgba(24, 34, 54, 0.05); text-align: left; display: flex; flex-direction: column; gap: 6px; }
+.url-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: #676f7d; }
+.r2-mini { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: #1f232b; }
+.r2-mini i { width: 18px; height: 18px; border-radius: 5px; background: linear-gradient(135deg, #f6821f, #e55f00); color: #fff; font-style: normal; font-size: 9px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; }
+.url-sample { font-family: var(--mono); font-size: 11.5px; color: #15345a; background: rgba(232, 237, 244, 0.72); padding: 6px 9px; border-radius: 6px; }
+
+.native-btn { background: #fff; color: #262627; border-radius: 7px; border: 0.5px solid rgba(0, 0, 0, 0.16); box-shadow: 0 0.5px 1.5px rgba(0, 0, 0, 0.08); min-height: 30px; padding: 6px 14px; font-size: 12.5px; font-weight: 550; gap: 6px; }
+.native-btn.primary { background: linear-gradient(180deg, #1a88ff, #007aff); color: #fff; border-color: rgba(0, 62, 138, 0.25); font-weight: 600; min-height: 28px; padding: 5px 15px; box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.30), 0 2px 5px rgba(0, 122, 255, 0.26); }
+
+.sheet-foot { padding: 10px 18px; background: rgba(255, 255, 255, 0.84); border-top: 0.5px solid rgba(41, 49, 64, 0.11); display: flex; align-items: center; gap: 10px; }
+.dots { display: flex; align-items: center; gap: 5px; }
+.dots i { width: 6px; height: 6px; border-radius: 50%; background: #30d158; }
+.dots i.now { width: 8px; height: 8px; background: var(--blue); }
+.step-count { font-size: 11px; color: #676f7d; font-variant-numeric: tabular-nums; margin-left: 3px; }
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true"><defs>
+  <path id="i-gear" d="M13 2h-2L9 5 6 4 4 6l1 3-3 2v2l3 2-1 3 2 2 3-1 2 3h2l2-3 3 1 2-2-1-3 3-2v-2l-3-2 1-3-2-2-3 1zM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/>
+  <path id="i-shield" d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 11h6v5H9zm1 0V9a2 2 0 0 1 4 0v2"/>
+  <path id="i-cam" d="M3 6h4l2-3h6l2 3h4q1 0 1 1v12q0 1-1 1H3q-1 0-1-1V7q0-1 1-1ZM16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/>
+  <path id="i-rec" d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"/>
+  <path id="i-cloud" d="M6 18a4 4 0 0 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8Z"/>
+  <path id="i-ocr" d="M3 8V6q0-3 3-3h2m8 0h2q3 0 3 3v2M3 16v2q0 3 3 3h2m8 0h2q3 0 3-3v-2M7 9h10M7 12h10M7 15h7"/>
+  <path id="i-kbd" d="M2 5h20v14H2ZM5 9h.5m3 0h.5m3 0h.5m3 0h.5M5 12h.5m3 0h.5m3 0h.5m3 0h.5m-8 3h8"/>
+  <path id="i-check" d="m3 12 6 6L21 5"/>
+  <path id="i-x" d="M5 5l14 14M19 5 5 19"/>
+</defs></svg>
 <main class="stage" aria-label="Capso cloud done">
-<div class="wallpaper"></div><div class="desktop-menu"><b>Capso</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span><span class="flex"></span><span class="center "><img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC"></span><svg class="glyph" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"></path></svg><svg class="glyph" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"></path></svg><span>Sat Jul 18 &nbsp; 9:00 AM</span></div><div class="float-center " style="transform:translate(-50%,-50%) scale(1.39)"><div class="wizard"><header class="row">Cloud Share Setup<span class="flex"></span><button type="button" aria-label="Close" title="Close" class="tool panel-close"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"></path></svg></button></header><div class="wiz-body check-fit"><div class="cloud-complete stack"><div class="medal center"><span class="center"><svg class="glyph" width="45" height="45" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 12 6 6L21 5"></path></svg></span></div><h1>Cloud Share is ready</h1><p>Next time you capture a screenshot, click the cloud icon in Quick Access — your share link will be on your clipboard, ready to paste in Slack or Discord.</p><button class="wiz-btn alt" type="button"><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h4l2-3h6l2 3h4q1 0 1 1v12q0 1-1 1H3q-1 0-1-1V7q0-1 1-1ZM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z"></path></svg>Take a test capture &nbsp; →</button></div></div><footer class="row"><div class="row wiz-dots"><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class="now"></i></div>6 of 6<span class="flex"></span><button class="wiz-btn " type="button"><svg class="glyph" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 12 6 6L21 5"></path></svg>Done</button></footer></div></div>
-</main>
+  <div class="wallpaper"></div>
+  <div class="desktop-menu">
+    <b>Capso</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span><span class="flex"></span>
+    <span class="center"><img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC"></span>
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
+    <span>Sat Jul 18 &nbsp; 9:00 AM</span>
+  </div>
 
+  <div class="float-center" style="transform:translate(-50%,-50%) scale(1.36)">
+    <section class="native-win" aria-label="Capso Settings with Cloud Share Completion Sheet">
+      <div class="window-title">
+        <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>Capso Settings — Delivery &amp; Cloud</span>
+      </div>
+      <div class="sides">
+        <nav class="prefs-nav" aria-hidden="true">
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round"><use href="#i-gear"/></svg>General</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round"><use href="#i-shield"/></svg>Permissions<span class="nav-dot"></span></button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round"><use href="#i-cam"/></svg>Screenshots</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round"><use href="#i-rec"/></svg>Recording</button>
+          <button type="button" class="current"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round"><use href="#i-cloud"/></svg>Delivery &amp; Cloud</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round"><use href="#i-ocr"/></svg>Text &amp; Translation</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round"><use href="#i-kbd"/></svg>Shortcuts</button>
+        </nav>
+        <div class="prefs-bg-pane" aria-hidden="true">
+          <h1>Delivery &amp; Cloud</h1>
+          <div class="bg-card"><div class="bg-line" style="width:45%"></div><div class="bg-line" style="width:72%"></div></div>
+          <div class="bg-card"><div class="bg-line" style="width:55%"></div><div class="bg-line" style="width:80%"></div><div class="bg-line" style="width:62%"></div></div>
+          <div class="bg-card"><div class="bg-line" style="width:40%"></div><div class="bg-line" style="width:68%"></div></div>
+        </div>
+
+        <div class="sheet-scrim" aria-hidden="true"></div>
+
+        <!-- Attached 3-Step Native Adaptive Sheet (Step 3 of 3) -->
+        <div class="sheet" role="dialog" aria-label="Cloud Share Setup Step 3 of 3">
+          <header class="sheet-head">
+            <div class="sheet-title-row">
+              <div class="sheet-title">Cloud Share Setup</div>
+              <button type="button" class="close-btn" aria-label="Close">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><use href="#i-x"/></svg>
+              </button>
+            </div>
+            <div class="stepper" aria-label="Setup progress">
+              <span class="step-item done"><span class="step-dot">✓</span><span>1. Provider</span></span>
+              <span class="step-line"></span>
+              <span class="step-item done"><span class="step-dot">✓</span><span>2. Credentials &amp; Test</span></span>
+              <span class="step-line"></span>
+              <span class="step-item now"><span class="step-dot">✓</span><span>3. Done</span></span>
+            </div>
+          </header>
+
+          <div class="done-body">
+            <div class="medal">
+              <span class="center">
+                <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg>
+              </span>
+            </div>
+            <h1>Cloud Share is ready</h1>
+            <p>Next time you capture a screenshot or recording, click Upload to Cloud in Quick Access or press ⌘U — your public share link will be copied to the clipboard.</p>
+
+            <div class="url-card">
+              <div class="url-meta">
+                <span class="r2-mini"><i>R2</i>Cloudflare R2 · photo-walk</span>
+                <span style="color:#137a32;font-weight:600">Verified (0.4s)</span>
+              </div>
+              <div class="url-sample">https://cdn.example.com/screenshots/2026-07-18-screenshot.png</div>
+            </div>
+
+            <button class="native-btn" type="button">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><use href="#i-cam"/></svg>
+              Take a Test Capture &nbsp; →
+            </button>
+          </div>
+
+          <footer class="sheet-foot">
+            <div class="dots" aria-hidden="true">
+              <i></i>
+              <i></i>
+              <i class="now"></i>
+            </div>
+            <span class="step-count">Step 3 of 3</span>
+            <span class="flex"></span>
+            <button class="native-btn primary" type="button">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg>
+              Done
+            </button>
+          </footer>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
 </body></html>

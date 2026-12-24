@@ -4,64 +4,14 @@
   "url": "https://stitch.google.com/projects/10933257601057051227",
   "screens": [
     {
-      "screenId": "node_3589040405156066886",
-      "title": "/capture/controls",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/capture/controls/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 60,
-      "y": 2540
-    },
-    {
       "screenId": "node_1592571930501401347",
       "title": "/capture/menu",
       "deviceType": "DESKTOP",
       "sourceUri": "screens/capture/menu/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 1740,
-      "y": 2540
-    },
-    {
-      "screenId": "node_4308898110485658275",
-      "title": "/capture/multi-window",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/capture/multi-window/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 1740,
-      "y": 8760
-    },
-    {
-      "screenId": "node_9803573872513438211",
-      "title": "/capture/presets",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/capture/presets/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 3420,
-      "y": 8760
-    },
-    {
-      "screenId": "node_16882799378716724674",
-      "title": "/capture/redact",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/capture/redact/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 1740,
-      "y": 3764
-    },
-    {
-      "screenId": "node_10294464231899003718",
-      "title": "/capture/scrolling",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/capture/scrolling/index.html",
-      "width": 1440,
-      "height": 1024,
       "x": 60,
-      "y": 4988
+      "y": 0
     },
     {
       "screenId": "node_10127143331176657111",
@@ -70,38 +20,18 @@
       "sourceUri": "screens/capture/selection/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 3420,
-      "y": 2540
+      "x": 60,
+      "y": 1260
     },
     {
-      "screenId": "node_7314843336337768019",
-      "title": "/capture/subtitle-editor",
+      "screenId": "node_9803573872513438211",
+      "title": "/capture/presets",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/capture/subtitle-editor/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 3420,
-      "y": 4988
-    },
-    {
-      "screenId": "node_8694379432068702076",
-      "title": "/capture/subtitle-options",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/capture/subtitle-options/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 3420,
-      "y": 11208
-    },
-    {
-      "screenId": "node_12898400474783863047",
-      "title": "/capture/subtitles",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/capture/subtitles/index.html",
+      "sourceUri": "screens/capture/presets/index.html",
       "width": 1440,
       "height": 1024,
       "x": 1740,
-      "y": 4988
+      "y": 1260
     },
     {
       "screenId": "node_8122821828157178856",
@@ -111,7 +41,7 @@
       "width": 1440,
       "height": 1024,
       "x": 3420,
-      "y": 3764
+      "y": 1260
     },
     {
       "screenId": "node_16719286597578148320",
@@ -120,368 +50,68 @@
       "sourceUri": "screens/capture/toolbar/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 60,
-      "y": 3764
-    },
-    {
-      "screenId": "node_3123453654532448171",
-      "title": "/capture/upload",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/capture/upload/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 3420,
-      "y": 15080
-    },
-    {
-      "screenId": "node_17445482110961526638",
-      "title": "/capture/window",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/capture/window/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 60,
-      "y": 8760
-    },
-    {
-      "screenId": "node_3329501872151901438",
-      "title": "/cloud/connection",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/cloud/connection/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 7020,
-      "y": 5036
-    },
-    {
-      "screenId": "node_15702781329771765960",
-      "title": "/cloud/credentials",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/cloud/credentials/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 5340,
-      "y": 5036
-    },
-    {
-      "screenId": "node_18368660801361156072",
-      "title": "/cloud/done",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/cloud/done/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 8700,
-      "y": 5036
-    },
-    {
-      "screenId": "node_16812623020276086051",
-      "title": "/cloud/prepare",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/cloud/prepare/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 8700,
-      "y": 3812
-    },
-    {
-      "screenId": "node_859722388647970921",
-      "title": "/cloud/provider",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/cloud/provider/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 7020,
-      "y": 3812
-    },
-    {
-      "screenId": "node_2285460635017907414",
-      "title": "/cloud/welcome",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/cloud/welcome/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 5340,
-      "y": 3812
-    },
-    {
-      "screenId": "node_403291418920892787",
-      "title": "/editor/annotate",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/editor/annotate/index.html",
-      "width": 1560,
-      "height": 1024,
-      "x": 0,
-      "y": 7436
-    },
-    {
-      "screenId": "node_16847481133552207178",
-      "title": "/editor/beautify",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/editor/beautify/index.html",
-      "width": 1560,
-      "height": 1024,
-      "x": 3360,
-      "y": 7436
-    },
-    {
-      "screenId": "node_3460762578331346267",
-      "title": "/editor/crop",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/editor/crop/index.html",
-      "width": 1560,
-      "height": 1024,
-      "x": 1680,
-      "y": 7436
-    },
-    {
-      "screenId": "node_2566064431144141827",
-      "title": "/editor/inline",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/editor/inline/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 60,
-      "y": 9984
-    },
-    {
-      "screenId": "node_15725428538896761689",
-      "title": "/editor/options",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/editor/options/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 1740,
-      "y": 9984
-    },
-    {
-      "screenId": "node_9331662233598625699",
-      "title": "/feedback/dialogs",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/feedback/dialogs/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 8700,
-      "y": 6400
-    },
-    {
-      "screenId": "node_7780229646431514147",
-      "title": "/feedback/status",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/feedback/status/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 7020,
-      "y": 6400
-    },
-    {
-      "screenId": "node_14191256818501416817",
-      "title": "/ocr/empty",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/ocr/empty/index.html",
-      "width": 1800,
-      "height": 1024,
-      "x": 1120,
+      "x": 5100,
       "y": 1260
     },
     {
-      "screenId": "node_2802717812852101896",
-      "title": "/ocr/failed",
+      "screenId": "node_10294464231899003718",
+      "title": "/capture/scrolling",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/ocr/failed/index.html",
-      "width": 1800,
+      "sourceUri": "screens/capture/scrolling/index.html",
+      "width": 1440,
       "height": 1024,
-      "x": 3080,
+      "x": 6780,
       "y": 1260
     },
     {
-      "screenId": "node_12199742833717030270",
-      "title": "/ocr/guide",
+      "screenId": "node_12898400474783863047",
+      "title": "/capture/subtitles",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/ocr/guide/index.html",
+      "sourceUri": "screens/capture/subtitles/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 60,
-      "y": 12632
+      "x": 8460,
+      "y": 1260
     },
     {
       "screenId": "node_12389070664429171332",
       "title": "/ocr/ready",
       "deviceType": "DESKTOP",
       "sourceUri": "screens/ocr/ready/index.html",
-      "width": 1800,
-      "height": 1024,
-      "x": 1120,
-      "y": 0
-    },
-    {
-      "screenId": "node_2115687148584927942",
-      "title": "/ocr/recognizing",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/ocr/recognizing/index.html",
-      "width": 1800,
-      "height": 1024,
-      "x": 3080,
-      "y": 0
-    },
-    {
-      "screenId": "node_13193428898135299537",
-      "title": "/recording/active",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/recording/active/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 7020,
-      "y": 9088
+      "x": 10140,
+      "y": 1260
     },
     {
-      "screenId": "node_11578076978267498136",
-      "title": "/recording/audio-warning",
+      "screenId": "node_16353472437069173147",
+      "title": "/ocr/states",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/recording/audio-warning/index.html",
+      "sourceUri": "screens/ocr/states/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 5340,
-      "y": 10312
+      "x": 11820,
+      "y": 1260
     },
     {
-      "screenId": "node_6925407664462293946",
-      "title": "/recording/camera",
+      "screenId": "node_10671068955621570747",
+      "title": "/translation/panel",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/recording/camera/index.html",
+      "sourceUri": "screens/translation/panel/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 8700,
-      "y": 10312
+      "x": 13500,
+      "y": 1260
     },
     {
-      "screenId": "node_123178704186821469",
-      "title": "/recording/countdown",
+      "screenId": "node_13900516415282178529",
+      "title": "/translation/states",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/recording/countdown/index.html",
+      "sourceUri": "screens/translation/states/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 5340,
-      "y": 9088
-    },
-    {
-      "screenId": "node_16542423827512127410",
-      "title": "/recording/mode",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/recording/mode/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 5340,
-      "y": 7864
-    },
-    {
-      "screenId": "node_6939390493705650965",
-      "title": "/recording/options",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/recording/options/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 8700,
-      "y": 7864
-    },
-    {
-      "screenId": "node_7706351814751757662",
-      "title": "/recording/paused",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/recording/paused/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 8700,
-      "y": 9088
-    },
-    {
-      "screenId": "node_7306310979267059110",
-      "title": "/recording/preview",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/recording/preview/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 7020,
-      "y": 10312
-    },
-    {
-      "screenId": "node_17482758470571855986",
-      "title": "/recording/prompter-edit",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/recording/prompter-edit/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 5340,
-      "y": 11536
-    },
-    {
-      "screenId": "node_13749188934337055355",
-      "title": "/recording/prompter-play",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/recording/prompter-play/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 7020,
-      "y": 11536
-    },
-    {
-      "screenId": "node_15930556982619284813",
-      "title": "/recording/prompter-settings",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/recording/prompter-settings/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 8700,
-      "y": 11536
-    },
-    {
-      "screenId": "node_6514308559885493643",
-      "title": "/recording/toolbar",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/recording/toolbar/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 7020,
-      "y": 7864
-    },
-    {
-      "screenId": "node_10579936178574552905",
-      "title": "/results/gestures",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/results/gestures/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 1740,
-      "y": 15080
-    },
-    {
-      "screenId": "node_10833816229237507810",
-      "title": "/results/pin",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/results/pin/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 1740,
-      "y": 6212
-    },
-    {
-      "screenId": "node_3852740198906212500",
-      "title": "/results/pin-options",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/results/pin-options/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 1740,
-      "y": 11208
-    },
-    {
-      "screenId": "node_11265821864060229815",
-      "title": "/results/preview",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/results/preview/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 3420,
-      "y": 9984
+      "x": 15180,
+      "y": 1260
     },
     {
       "screenId": "node_11152795160275890980",
@@ -491,47 +121,187 @@
       "width": 1440,
       "height": 1024,
       "x": 60,
-      "y": 6212
+      "y": 2520
     },
     {
-      "screenId": "node_8536309115493476783",
-      "title": "/results/sharing",
+      "screenId": "node_10579936178574552905",
+      "title": "/results/gestures",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/results/sharing/index.html",
+      "sourceUri": "screens/results/gestures/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 60,
-      "y": 11208
+      "x": 1740,
+      "y": 2520
     },
     {
-      "screenId": "node_9081455701197709831",
-      "title": "/results/translation",
+      "screenId": "node_10833816229237507810",
+      "title": "/results/pin",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/results/translation/index.html",
+      "sourceUri": "screens/results/pin/index.html",
       "width": 1440,
       "height": 1024,
       "x": 3420,
-      "y": 6212
+      "y": 2520
     },
     {
-      "screenId": "node_10130545073851765082",
-      "title": "/settings/cloud-share",
+      "screenId": "node_11916159274594276387",
+      "title": "/recording/setup",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/settings/cloud-share/index.html",
+      "sourceUri": "screens/recording/setup/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 8700,
-      "y": 1224
+      "x": 60,
+      "y": 3780
     },
     {
-      "screenId": "node_2501900529695267732",
-      "title": "/settings/export",
+      "screenId": "node_123178704186821469",
+      "title": "/recording/countdown",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/settings/export/index.html",
+      "sourceUri": "screens/recording/countdown/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 5340,
-      "y": 2448
+      "x": 1740,
+      "y": 3780
+    },
+    {
+      "screenId": "node_13193428898135299537",
+      "title": "/recording/active",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/recording/active/index.html",
+      "width": 1440,
+      "height": 1024,
+      "x": 3420,
+      "y": 3780
+    },
+    {
+      "screenId": "node_7306310979267059110",
+      "title": "/recording/preview",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/recording/preview/index.html",
+      "width": 1440,
+      "height": 1024,
+      "x": 5100,
+      "y": 3780
+    },
+    {
+      "screenId": "node_6925407664462293946",
+      "title": "/recording/camera",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/recording/camera/index.html",
+      "width": 1440,
+      "height": 1024,
+      "x": 6780,
+      "y": 3780
+    },
+    {
+      "screenId": "node_403291418920892787",
+      "title": "/editor/annotate",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/editor/annotate/index.html",
+      "width": 1440,
+      "height": 1024,
+      "x": 60,
+      "y": 5040
+    },
+    {
+      "screenId": "node_3460762578331346267",
+      "title": "/editor/crop",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/editor/crop/index.html",
+      "width": 1440,
+      "height": 1024,
+      "x": 1740,
+      "y": 5040
+    },
+    {
+      "screenId": "node_16847481133552207178",
+      "title": "/editor/beautify",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/editor/beautify/index.html",
+      "width": 1440,
+      "height": 1024,
+      "x": 3420,
+      "y": 5040
+    },
+    {
+      "screenId": "node_10251808788673791148",
+      "title": "/video/frame",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/video/frame/index.html",
+      "width": 1560,
+      "height": 975,
+      "x": 60,
+      "y": 6300
+    },
+    {
+      "screenId": "node_18241573439154611631",
+      "title": "/video/effects",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/video/effects/index.html",
+      "width": 1560,
+      "height": 975,
+      "x": 1740,
+      "y": 6300
+    },
+    {
+      "screenId": "node_2113950403178478846",
+      "title": "/video/audio",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/video/audio/index.html",
+      "width": 1440,
+      "height": 1024,
+      "x": 3420,
+      "y": 6300
+    },
+    {
+      "screenId": "node_10998584751197397888",
+      "title": "/video/subtitles",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/video/subtitles/index.html",
+      "width": 1560,
+      "height": 975,
+      "x": 5100,
+      "y": 6300
+    },
+    {
+      "screenId": "node_15778952307822289431",
+      "title": "/video/motion",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/video/motion/index.html",
+      "width": 1560,
+      "height": 975,
+      "x": 6780,
+      "y": 6300
+    },
+    {
+      "screenId": "node_13301728974494408266",
+      "title": "/video/smart-cut",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/video/smart-cut/index.html",
+      "width": 1560,
+      "height": 975,
+      "x": 8460,
+      "y": 6300
+    },
+    {
+      "screenId": "node_11054945823643083572",
+      "title": "/video/export",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/video/export/index.html",
+      "width": 1440,
+      "height": 1024,
+      "x": 10140,
+      "y": 6300
+    },
+    {
+      "screenId": "node_7314843336337768019",
+      "title": "/capture/subtitle-editor",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/capture/subtitle-editor/index.html",
+      "width": 1440,
+      "height": 1024,
+      "x": 11820,
+      "y": 6300
     },
     {
       "screenId": "node_9382967050697265074",
@@ -540,28 +310,8 @@
       "sourceUri": "screens/settings/general/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 5340,
-      "y": 0
-    },
-    {
-      "screenId": "node_10753603516113172437",
-      "title": "/settings/menu-bar-items",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/settings/menu-bar-items/index.html",
-      "width": 1440,
-      "height": 1024,
       "x": 60,
-      "y": 15080
-    },
-    {
-      "screenId": "node_13167308869684582672",
-      "title": "/settings/panels",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/settings/panels/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 5340,
-      "y": 6400
+      "y": 7560
     },
     {
       "screenId": "node_7355797844025698939",
@@ -570,28 +320,8 @@
       "sourceUri": "screens/settings/permissions/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 7020,
-      "y": 0
-    },
-    {
-      "screenId": "node_15599808682536696761",
-      "title": "/settings/quick-access",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/settings/quick-access/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 7020,
-      "y": 1224
-    },
-    {
-      "screenId": "node_5460938496860757966",
-      "title": "/settings/recording",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/settings/recording/index.html",
-      "width": 1440,
-      "height": 1024,
-      "x": 5340,
-      "y": 1224
+      "x": 1740,
+      "y": 7560
     },
     {
       "screenId": "node_1645127700248240579",
@@ -600,18 +330,28 @@
       "sourceUri": "screens/settings/screenshots/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 8700,
-      "y": 0
+      "x": 3420,
+      "y": 7560
     },
     {
-      "screenId": "node_2225429719164681774",
-      "title": "/settings/shortcuts",
+      "screenId": "node_5460938496860757966",
+      "title": "/settings/recording",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/settings/shortcuts/index.html",
+      "sourceUri": "screens/settings/recording/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 8700,
-      "y": 2448
+      "x": 5100,
+      "y": 7560
+    },
+    {
+      "screenId": "node_16768410115666496241",
+      "title": "/settings/delivery-cloud",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/settings/delivery-cloud/index.html",
+      "width": 1440,
+      "height": 1024,
+      "x": 6780,
+      "y": 7560
     },
     {
       "screenId": "node_10937098006499335074",
@@ -620,198 +360,68 @@
       "sourceUri": "screens/settings/text-translation/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 7020,
-      "y": 2448
+      "x": 8460,
+      "y": 7560
     },
     {
-      "screenId": "node_365919222632980701",
-      "title": "/translation/failed",
+      "screenId": "node_2225429719164681774",
+      "title": "/settings/shortcuts",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/translation/failed/index.html",
+      "sourceUri": "screens/settings/shortcuts/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 3420,
-      "y": 13856
+      "x": 10140,
+      "y": 7560
     },
     {
-      "screenId": "node_1464781534565247301",
-      "title": "/translation/guide",
+      "screenId": "node_13167308869684582672",
+      "title": "/settings/panels",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/translation/guide/index.html",
+      "sourceUri": "screens/settings/panels/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 1740,
-      "y": 12632
+      "x": 11820,
+      "y": 7560
     },
     {
-      "screenId": "node_12141686381784460080",
-      "title": "/translation/input",
+      "screenId": "node_1968885222958636052",
+      "title": "/cloud/setup",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/translation/input/index.html",
+      "sourceUri": "screens/cloud/setup/index.html",
       "width": 1440,
       "height": 1024,
-      "x": 3420,
-      "y": 12632
+      "x": 13500,
+      "y": 7560
     },
     {
-      "screenId": "node_5054029960957840703",
-      "title": "/translation/language",
+      "screenId": "node_18368660801361156072",
+      "title": "/cloud/done",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/translation/language/index.html",
+      "sourceUri": "screens/cloud/done/index.html",
+      "width": 1440,
+      "height": 1024,
+      "x": 15180,
+      "y": 7560
+    },
+    {
+      "screenId": "node_7780229646431514147",
+      "title": "/feedback/status",
+      "deviceType": "DESKTOP",
+      "sourceUri": "screens/feedback/status/index.html",
       "width": 1440,
       "height": 1024,
       "x": 60,
-      "y": 13856
+      "y": 8820
     },
     {
-      "screenId": "node_6097788483248595413",
-      "title": "/translation/progress",
+      "screenId": "node_9331662233598625699",
+      "title": "/feedback/dialogs",
       "deviceType": "DESKTOP",
-      "sourceUri": "screens/translation/progress/index.html",
+      "sourceUri": "screens/feedback/dialogs/index.html",
       "width": 1440,
       "height": 1024,
       "x": 1740,
-      "y": 13856
-    },
-    {
-      "screenId": "node_2113950403178478846",
-      "title": "/video/audio",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/video/audio/index.html",
-      "width": 1560,
-      "height": 1024,
-      "x": 8640,
-      "y": 13000
-    },
-    {
-      "screenId": "node_7360670765813390524",
-      "title": "/video/done",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/video/done/index.html",
-      "width": 1560,
-      "height": 1024,
-      "x": 8640,
-      "y": 15448
-    },
-    {
-      "screenId": "node_18241573439154611631",
-      "title": "/video/effects",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/video/effects/index.html",
-      "width": 1560,
-      "height": 1024,
-      "x": 6960,
-      "y": 13000
-    },
-    {
-      "screenId": "node_10251808788673791148",
-      "title": "/video/frame",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/video/frame/index.html",
-      "width": 1560,
-      "height": 1024,
-      "x": 5280,
-      "y": 13000
-    },
-    {
-      "screenId": "node_15778952307822289431",
-      "title": "/video/motion",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/video/motion/index.html",
-      "width": 1560,
-      "height": 1024,
-      "x": 6960,
-      "y": 14224
-    },
-    {
-      "screenId": "node_13167308869684581658",
-      "title": "/video/progress",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/video/progress/index.html",
-      "width": 1560,
-      "height": 1024,
-      "x": 6960,
-      "y": 15448
-    },
-    {
-      "screenId": "node_13301728974494408266",
-      "title": "/video/smart-cut",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/video/smart-cut/index.html",
-      "width": 1560,
-      "height": 1024,
-      "x": 5280,
-      "y": 15448
-    },
-    {
-      "screenId": "node_10998584751197397888",
-      "title": "/video/subtitles",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/video/subtitles/index.html",
-      "width": 1560,
-      "height": 1024,
-      "x": 5280,
-      "y": 14224
-    },
-    {
-      "screenId": "node_16915189511386822596",
-      "title": "/video/timeline",
-      "deviceType": "DESKTOP",
-      "sourceUri": "screens/video/timeline/index.html",
-      "width": 1560,
-      "height": 1024,
-      "x": 8640,
-      "y": 14224
+      "y": 8820
     }
-  ],
-  "designSystem": {
-    "canvasNodeId": "node_16574472628738000301",
-    "sourceUri": "DESIGN.md",
-    "name": "Capso",
-    "primaryColor": "#007aff",
-    "secondaryColor": "#727272",
-    "backgroundColor": "#f6f6f6",
-    "fontFamily": "SF Pro",
-    "ocrTranscript": {
-      "style": "Floating paper",
-      "backgroundColor": "#edeff2",
-      "paperColor": "#ffffff",
-      "cornerRadius": 12,
-      "fontSize": 14,
-      "lineHeight": 24,
-      "shadow": "light"
-    },
-    "sharedTextEditor": {
-      "style": "Floating paper",
-      "backgroundColor": "#edeff2",
-      "paperColor": "#ffffff",
-      "cornerRadius": 12,
-      "fontSize": 14,
-      "lineHeight": 24,
-      "shadow": "light",
-      "insetX": 18,
-      "insetY": 17,
-      "screens": [
-        "/ocr/ready",
-        "/translation/input"
-      ]
-    },
-    "floatingClose": {
-      "alignment": "top-right",
-      "diameter": 24,
-      "pinnedDiameter": 32,
-      "pinLockAlignment": "top-left"
-    },
-    "actionSymbols": {
-      "copy": "doc.on.doc",
-      "done": "checkmark",
-      "save": "square.and.arrow.down"
-    },
-    "recovery": {
-      "warningOnLight": "#c76600",
-      "warningOnDark": "#ff9400",
-      "primary": "Retry",
-      "primaryColor": "#007aff"
-    }
-  }
+  ]
 }

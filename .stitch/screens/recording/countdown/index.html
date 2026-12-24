@@ -50,9 +50,11 @@ svg { display: block; flex: 0 0 auto; }
 .scroll-inner::-webkit-scrollbar { width: 6px; }
 .scroll-inner::-webkit-scrollbar-thumb { border-radius: 8px; background: rgba(40, 47, 62, 0.2); }
 .rec-area { position: absolute; left: 183px; top: 158px; width: 1074px; height: 503px; outline: 3px solid rgb(255, 59, 48); outline-offset: 2px; }
-.rec-count { width: 112px; height: 116px; border-radius: 18px; gap: 7px; justify-content: center; font-size: 11px; font-weight: 500; }
+.rec-count { position: relative; width: 112px; height: 116px; border-radius: 18px; gap: 7px; justify-content: center; font-size: 11px; font-weight: 500; }
 .rec-count strong { position: relative; font-size: 40px; font-weight: 600; width: 74px; height: 74px; font-family: ui-rounded, -apple-system, Arial, sans-serif; }
-.rec-count svg { position: absolute; left: -2px; top: -2px; }
+.rec-count strong svg { position: absolute; left: -2px; top: -2px; }
+.count-cancel { position: absolute; top: 7px; right: 7px; width: 20px; height: 20px; border: 0; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.14); color: rgba(255, 255, 255, 0.78); box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.22); }
+.count-cancel:hover { background: rgba(255, 255, 255, 0.24); color: #fff; }
 </style>
 </head>
 <body>
@@ -98,7 +100,7 @@ svg { display: block; flex: 0 0 auto; }
     <path fill="#9e4933" d="M490 422h67l-12 10h-45z"></path>
     <path d="M662 120q8-2 14 5 4-10 15-11m-67 40q8-2 12 4 5-8 13-9m27-66q6-1 9 3 4-5 10-6" stroke="#235451" stroke-width="2.4" fill="none" stroke-linecap="round"></path>
   </g>
-</svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13m3-13a3 3 0 1 1-6 0 3 3 0 1 1 6 0"></path></svg>Meet at the north entrance.</div></div></div><div class="meta-strip"><div><strong>Route and meeting point</strong><span>walks@example.org</span></div><b>View route &nbsp; ↗</b></div></div><div class="rec-area"></div><div style="position:absolute;left:664px;top:351px;transform-origin:0 0;transform:scale(1)" class=""><div class="hud rec-count stack"><strong class="center">2<svg viewBox="0 0 78 78" width="78" height="78" fill="none" stroke-width="3"><circle cx="39" cy="39" r="37" stroke="#ffffff29"></circle><circle cx="39" cy="39" r="37" stroke="#ff3b30" stroke-linecap="round" stroke-dasharray="155 240" transform="rotate(-90 39 39)"></circle></svg></strong>Esc to cancel</div></div>
+</svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13m3-13a3 3 0 1 1-6 0 3 3 0 1 1 6 0"></path></svg>Meet at the north entrance.</div></div></div><div class="meta-strip"><div><strong>Route and meeting point</strong><span>walks@example.org</span></div><b>View route &nbsp; ↗</b></div></div><div class="rec-area"></div><div style="position:absolute;left:664px;top:351px;transform-origin:0 0;transform:scale(1)" class=""><div class="hud rec-count stack"><button type="button" class="count-cancel" aria-label="Cancel countdown" title="Cancel countdown (Esc)"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"></path></svg></button><strong class="center">2<svg viewBox="0 0 78 78" width="78" height="78" fill="none" stroke-width="3"><circle cx="39" cy="39" r="37" stroke="#ffffff29"></circle><circle cx="39" cy="39" r="37" stroke="#ff3b30" stroke-linecap="round" stroke-dasharray="155 240" transform="rotate(-90 39 39)"></circle></svg></strong>Esc to cancel</div></div>
 </main>
 
 </body></html>

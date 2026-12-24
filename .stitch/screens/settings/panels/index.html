@@ -4,72 +4,263 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>/settings/panels</title>
 <style>
-:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --red: #ff3b30; --ink: #1f1f1f; --muted: #727272; --rule: #d8d8d8; --glass: rgba(27,31,39,.83); --frost: rgba(248,249,252,.89); --edge: inset 0 0 0 .5px #ffffff40; --shadow: 0 4px 18px #0004; --font: -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; font: 400 13px/1.24 var(--font); color: var(--ink); }
+:root { color-scheme: light; --blue: #007aff; --green: #30d158; --red: #ff3b30; --ink: #191b20; --muted: #6c707a; --frost: rgba(248, 249, 252, 0.92); --font: -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif; --mono: ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace; font: 400 13px/1.24 var(--font); color: var(--ink); }
 * { box-sizing: border-box; }
-body, h1, h2, h3, p, figure, ol, ul, li { margin: 0px; padding: 0px; }
-body { background: rgb(228, 231, 237); }
-.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0px auto; background: rgb(214, 225, 232); }
-@media (min-width: 1440px) and (min-height: 901px) {
-  .stage { height: min(100vh, 1024px); }
-}
-@media (max-width: 1439px) {
-  .stage { zoom: calc(100vw / 1440px); }
-}
-button, input, select, kbd { appearance: none; border: 0px; background: none; margin: 0px; padding: 0px; font: inherit; color: inherit; white-space: nowrap; }
-button { display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
+body, h1, h2, h3, h4, p, figure, ol, ul, li { margin: 0; padding: 0; }
+body { background: rgb(228, 231, 237); -webkit-font-smoothing: antialiased; }
+.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0 auto; background: rgb(214, 225, 232); }
+@media (min-width: 1440px) and (min-height: 901px) { .stage { height: min(100vh, 1024px); } }
+@media (max-width: 1439px) { .stage { zoom: calc(100vw / 1440px); } }
+button, input, select, kbd { appearance: none; border: 0; background: none; margin: 0; padding: 0; font: inherit; color: inherit; white-space: nowrap; }
+button { display: inline-flex; gap: 5px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
 button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
+button:disabled { opacity: 0.36; }
 svg { display: block; flex: 0 0 auto; }
-.row, .center, .lights, .window-title, .palette, .stack { display: flex; align-items: center; }
-.flex { flex: 1 1 0%; }
-.frost { background: var(--frost); backdrop-filter: blur(32px) saturate(145%); box-shadow: rgba(255, 255, 255, 0.565) 0px 0px 0px 1px inset, rgba(0, 0, 0, 0.133) 0px 0px 0px 0.5px, rgba(0, 0, 0, 0.2) 0px 10px 35px; }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
-.native-win { overflow: hidden; border-radius: 14px; background: rgb(245, 245, 246); box-shadow: rgba(16, 21, 26, 0.333) 0px 0px 0px 0.5px, rgba(255, 255, 255, 0.867) 0px 0.5px 0px inset, rgba(10, 20, 41, 0.29) 0px 16px 48px, rgba(16, 22, 35, 0.25) 0px 1px 6px; }
-.native-btn, .field { background: rgb(255, 255, 255); color: rgb(38, 38, 39); border-radius: 5px; border: 0.5px solid rgba(0, 0, 0, 0.133); box-shadow: rgba(0, 0, 0, 0.067) 0px 0.5px 1px; min-height: 22px; padding: 2px 9px; font-size: 12px; font-weight: 450; gap: 5px; }
-.native-btn.blue { background: rgb(0, 122, 255); color: white; border-color: rgba(0, 0, 0, 0.067); }
-.native-btn.large { font-size: 13px; min-height: 27px; padding: 4px 14px; font-weight: 500; border-radius: 6px; }
-.field { box-shadow: rgba(0, 0, 0, 0.03) 0px 1px 1px inset; padding: 3px 6px; font-weight: 400; overflow: hidden; white-space: nowrap; }
-.field.active { outline: 2px solid rgba(0, 122, 255, 0.42); }
-.native-seg { padding: 2px; background: rgba(115, 120, 129, 0.15); box-shadow: rgba(0, 0, 0, 0.067) 0px 0px 0px 0.5px inset; border-radius: 6px; gap: 2px; flex: 0 0 auto; }
-.native-seg button { flex: 1 1 0%; height: 20px; font-size: 12px; padding: 0px 9px; min-width: fit-content; border-radius: 4px; }
-.native-seg [aria-pressed="true"] { background: white; color: var(--ink); box-shadow: rgba(0, 0, 0, 0.067) 0px 0px 0.5px 1px, rgba(0, 0, 0, 0.133) 0px 1px 2px; }
-.scroll-inner { overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(106, 113, 124, 0.33) transparent; }
-.scroll-inner::-webkit-scrollbar { width: 6px; }
-.scroll-inner::-webkit-scrollbar-thumb { border-radius: 8px; background: rgba(40, 47, 62, 0.2); }
-.plate { height: 100%; padding: 48px 62px 50px; background: linear-gradient(124deg, rgb(232, 238, 243), rgb(247, 248, 250) 54%, rgb(226, 232, 238)); display: flex; flex-direction: column; color: rgb(26, 37, 52); }
-.plate > header { border-bottom: 1px solid rgba(24, 38, 55, 0.14); padding: 0px 0px 22px; display: flex; align-items: end; justify-content: space-between; margin-bottom: 24px; }
-.plate > header > div > div, .plate > header > b { font: 600 12px / 1.5 ui-monospace, Menlo, monospace; color: rgb(86, 110, 132); letter-spacing: 0.08em; }
-.plate > header > b { letter-spacing: 0.025em; font-size: 13px; font-weight: 500; }
-.plate h1 { font-size: 34px; letter-spacing: -1.1px; line-height: 1.1; margin-top: 7px; }
-.sample-grid { display: grid; grid-template-columns: repeat(2, minmax(0px, 1fr)); grid-auto-rows: 1fr; gap: 20px; flex: 1 1 0%; min-height: 0px; }
-.spec { position: relative; display: flex; flex-direction: column; border-radius: 14px; background: rgba(255, 255, 255, 0.6); border: 1px solid rgba(46, 68, 84, 0.1); }
-.spec h2 { padding: 18px 21px 0px; display: flex; justify-content: space-between; font-size: 16px; font-weight: 600; letter-spacing: -0.015em; }
-.spec h2 small { color: rgb(102, 120, 138); font: 500 12px / 1.6 ui-monospace, Menlo, monospace; letter-spacing: 0px; }
-.sample { display: flex; align-items: center; justify-content: center; flex: 1 1 0%; position: relative; min-height: 0px; }
-.subtitle-plate .spec:first-child, .settings-forms .spec:first-child { grid-row: span 2; }
-.setup-sheet { padding: 20px; width: 520px; background: rgb(239, 240, 243); }
-.setup-sheet header { padding-bottom: 14px; }
-.setup-sheet h3 { font-size: 18px; font-weight: 650; letter-spacing: -0.3px; }
-.setup-sheet p { font-size: 11px; line-height: 1.3; color: rgb(108, 110, 117); margin-top: 5px; }
-.setup-sheet .scroll-inner { height: 360px; mask-image: linear-gradient(rgb(0, 0, 0) 97%, transparent); }
-.setup-sheet h4 { font-size: 11px; color: rgb(108, 112, 121); letter-spacing: 0.8px; text-transform: uppercase; margin: 14px 0px 7px 2px; }
-.setup-sheet h4:first-child { margin-top: 3px; }
-.setup-sheet .commands { background: rgba(255, 255, 255, 0.667); border-radius: 8px; }
-.setup-sheet .command { padding: 8px 13px; }
-.command + .command { border-top: 1px solid rgba(0, 0, 0, 0.067); }
-.setup-sheet .command button { background: rgba(0, 0, 0, 0.047); padding: 5px 8px; border-radius: 6px; font-size: 11px; }
-.setup-sheet footer { margin-top: 16px; }
-.new-preset { padding: 24px; width: 360px; display: grid; gap: 16px; background: rgb(242, 243, 246); }
-.new-preset h3 { font-size: 16px; }
-.new-preset .pre-label { font-size: 11.5px; margin-bottom: 6px; }
-.new-preset .field { height: 23px; }
-.token-table { padding: 14px; width: 300px; border-radius: 12px; }
-.token-table .row { font-size: 11.5px; margin-top: 9px; color: rgb(99, 102, 113); }
-.token-table code { width: 88px; color: rgb(38, 40, 49); font-size: 11px; font-family: ui-monospace, Menlo, monospace; }
+.row, .center, .stack { display: flex; align-items: center; }
+.center { justify-content: center; }
+.flex { flex: 1 1 0%; min-width: 0; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.frost { background: var(--frost); backdrop-filter: blur(32px) saturate(145%); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.72), 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 10px 30px rgba(15, 25, 44, 0.16); }
+.native-win { overflow: hidden; border-radius: 12px; background: linear-gradient(145deg, #f0f3f8, #f7f8fb 48%, #edeff4); box-shadow: 0 0 0 0.5px rgba(16, 21, 26, 0.24), inset 0 0.5px 0 rgba(255, 255, 255, 0.9), 0 12px 30px rgba(10, 20, 41, 0.18), 0 1px 4px rgba(16, 22, 35, 0.12); }
+.native-btn, .field { background: #fff; color: #262627; border-radius: 5px; border: 0.5px solid rgba(0, 0, 0, 0.14); box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.07); min-height: 22px; padding: 2px 9px; font-size: 11.5px; font-weight: 500; gap: 4px; }
+.native-btn.blue { background: var(--blue); color: #fff; border-color: rgba(0, 55, 113, 0.18); }
+.field { box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.03); padding: 3px 7px; font-weight: 400; }
+.field.active { outline: 2px solid rgba(0, 122, 255, 0.36); border-color: rgba(0, 122, 255, 0.6); }
+.native-seg { padding: 2px; background: rgba(115, 120, 129, 0.15); box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.07); border-radius: 6px; gap: 2px; flex: 0 0 auto; }
+.native-seg button { flex: 1 1 0%; height: 20px; font-size: 11.5px; padding: 0 9px; border-radius: 4.5px; }
+.native-seg [aria-pressed="true"] { background: #fff; color: var(--ink); font-weight: 550; box-shadow: 0 0 0.5px 0.5px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.12); }
+.switch { width: 26px; height: 15px; background: rgba(133, 136, 147, 0.34); box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.08); border-radius: 30px; justify-content: flex-start; padding: 1.5px; flex: 0 0 auto; }
+.switch::before { content: ""; border-radius: 100%; width: 12px; height: 12px; background: #fff; box-shadow: 0 0.5px 2px rgba(0, 0, 0, 0.25); }
+.switch[aria-checked="true"] { background: var(--blue); justify-content: flex-end; }
+.ck { font-size: 12px; gap: 6px; }
+.ck i { display: flex; align-items: center; justify-content: center; width: 14px; height: 14px; background: #fff; border-radius: 4px; box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.22); }
+.ck[aria-checked="true"] i { background: var(--blue); color: #fff; box-shadow: none; }
+
+.plate { height: 100%; padding: 34px 48px 36px; background: linear-gradient(124deg, rgb(232, 238, 243), rgb(247, 248, 250) 54%, rgb(226, 232, 238)); display: flex; flex-direction: column; color: rgb(26, 37, 52); }
+.plate > header { border-bottom: 1px solid rgba(24, 38, 55, 0.14); padding: 0 0 16px; display: flex; align-items: end; justify-content: space-between; margin-bottom: 18px; }
+.plate > header > div > div, .plate > header > b { font: 600 11.5px/1.5 ui-monospace, Menlo, monospace; color: rgb(86, 110, 132); letter-spacing: 0.08em; }
+.plate > header > b { letter-spacing: 0.025em; font-size: 12.5px; font-weight: 500; }
+.plate h1 { font-size: 30px; letter-spacing: -0.9px; line-height: 1.1; margin-top: 5px; }
+
+.plate-rows { flex: 1 1 0%; min-height: 0; display: flex; flex-direction: column; gap: 16px; }
+.row-top { flex: 1.24 1 0%; min-height: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.row-bot { flex: 0.92 1 0%; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+
+.spec { position: relative; display: flex; flex-direction: column; border-radius: 13px; background: rgba(255, 255, 255, 0.62); border: 1px solid rgba(46, 68, 84, 0.10); overflow: hidden; }
+.spec h2 { padding: 13px 17px 0; display: flex; justify-content: space-between; align-items: baseline; font-size: 14.5px; font-weight: 650; letter-spacing: -0.015em; }
+.spec h2 small { color: rgb(102, 120, 138); font: 500 11px/1.5 ui-monospace, Menlo, monospace; }
+.sample { display: flex; align-items: center; justify-content: center; flex: 1 1 0%; position: relative; min-height: 0; padding: 10px 14px 14px; }
+
+/* Compact Sheet Shells */
+.sheet-card { width: 392px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.sheet-card header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sheet-card h3 { font-size: 14px; font-weight: 700; letter-spacing: -0.2px; }
+.sheet-card .sub { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+.sheet-list { display: flex; flex-direction: column; gap: 8px; max-height: 222px; overflow: hidden; mask-image: linear-gradient(rgb(0, 0, 0) 90%, transparent); }
+.sheet-card footer { display: flex; align-items: center; justify-content: space-between; padding-top: 8px; border-top: 0.5px solid rgba(65, 73, 92, 0.12); }
+
+.sort-box { border-radius: 8px; border: 0.5px solid rgba(37, 44, 55, 0.11); background: rgba(255, 255, 255, 0.78); overflow: hidden; }
+.sort-head { font-size: 10.5px; font-weight: 600; color: #5b6370; padding: 6px 11px; display: flex; align-items: center; justify-content: space-between; background: rgba(236, 240, 247, 0.52); }
+.sort-item { border-top: 0.5px solid rgba(68, 75, 92, 0.10); padding: 6px 11px; display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.sort-item > svg { color: #9aa0a8; }
+.sort-item .arr { color: #0b6ed1; padding: 1px; }
+.sort-item .arr.up { transform: rotate(180deg); }
+
+.cmd-group { font-size: 10px; font-weight: 650; letter-spacing: 0.7px; text-transform: uppercase; color: #6e7480; margin: 2px 0 3px 2px; }
+.cmd-row { padding: 6px 10px; display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
+.cmd-row + .cmd-row { border-top: 0.5px solid rgba(68, 75, 92, 0.10); }
+.cmd-pill { background: rgba(0, 0, 0, 0.048); padding: 3px 7px; border-radius: 5px; font-family: var(--mono); font-size: 10.5px; color: #2b323d; gap: 4px; }
+
+/* Add Custom Preset */
+.preset-sheet { width: 390px; padding: 18px 20px; display: grid; gap: 12px; }
+.preset-sheet h3 { font-size: 15px; font-weight: 700; }
+.pre-label { font-size: 11px; color: #4d5462; font-weight: 550; margin-bottom: 4px; }
+.preset-sheet .field { height: 26px; display: flex; align-items: center; }
+
+/* Filename Tokens Popover */
+.token-pop { width: 410px; padding: 14px 16px; border-radius: 12px; display: flex; flex-direction: column; gap: 8px; }
+.token-pop header { display: flex; align-items: center; justify-content: space-between; }
+.token-pop header b { font-size: 13px; font-weight: 650; }
+.token-pop header small { font-size: 10.5px; color: var(--muted); }
+.tok-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
+.tok-item { display: flex; align-items: center; gap: 8px; font-size: 11px; color: #5b616e; }
+.tok-btn { font-family: var(--mono); font-size: 10.5px; font-weight: 600; color: #0062cc; background: rgba(0, 122, 255, 0.09); border: 0.5px solid rgba(0, 122, 255, 0.26); border-radius: 5px; padding: 2.5px 7px; min-width: 82px; justify-content: center; }
+.tok-preview { margin-top: 2px; padding: 7px 10px; border-radius: 7px; background: rgba(232, 237, 244, 0.72); border: 0.5px solid rgba(45, 56, 76, 0.10); display: flex; align-items: center; justify-content: space-between; font-size: 10.5px; color: #5b616e; }
+.tok-preview code { font-family: var(--mono); font-size: 10.5px; color: #19263b; font-weight: 550; }
 </style>
 </head>
-<body><svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true"><defs><path id="icon-0" d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"></path></defs></svg>
+<body>
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true"><defs>
+  <path id="i-drag" d="M5 8h14M5 12h14M5 16h14"/>
+  <path id="i-down" d="m5 9 7 7 7-7"/>
+  <path id="i-check" d="m3 12 6 6L21 5"/>
+  <path id="i-copy" d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/>
+</defs></svg>
 <main class="stage" aria-label="Capso settings panels">
-<div class="plate settings-forms"><header><div><div>CAPSO &nbsp; / &nbsp; MACOS</div><h1>Settings panels</h1></div><b>12 &nbsp; / &nbsp; Sheets and popovers</b></header><div class="sample-grid"><section class="spec"><h2>Automation URLs<small>27 commands</small></h2><div class="sample"><div class="native-win setup-sheet"><header class="row"><div><h3>Automation URLs</h3><p>Trigger Capso actions from Raycast, Alfred, Shortcuts, or shell scripts.</p></div><span class="flex"></span><button class="native-btn " type="button"><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"></path></svg>Copy All</button></header><div class="scroll-inner"><h4>Screenshots</h4><div class="commands"><div class="row command" style="gap:8px">All-in-One<span class="flex"></span><button class="mono" type="button">capso://grab/all-in-one<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Capture Area<span class="flex"></span><button class="mono" type="button">capso://grab/area<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Capture Fullscreen<span class="flex"></span><button class="mono" type="button">capso://grab/fullscreen<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Capture Window<span class="flex"></span><button class="mono" type="button">capso://grab/window<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Scrolling Capture<span class="flex"></span><button class="mono" type="button">capso://grab/scrolling<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Subtitle Capture<span class="flex"></span><button class="mono" type="button">capso://grab/subtitles<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Self-Timer<span class="flex"></span><button class="mono" type="button">capso://grab/self-timer<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Capture Previous Area<span class="flex"></span><button class="mono" type="button">capso://grab/last-area<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Capture Area to Clipboard<span class="flex"></span><button class="mono" type="button">capso://grab/clipboard<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Capture and Share to Cloud<span class="flex"></span><button class="mono" type="button">capso://grab/share<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Capture Area &amp; Annotate<span class="flex"></span><button class="mono" type="button">capso://grab/annotate<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Capture Area &amp; Pin<span class="flex"></span><button class="mono" type="button">capso://grab/area-and-pin<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div></div><h4>Clipboard</h4><div class="commands"><div class="row command" style="gap:8px">Pin from Clipboard<span class="flex"></span><button class="mono" type="button">capso://grab/pin<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Hide / Show All Pins<span class="flex"></span><button class="mono" type="button">capso://grab/toggle-pins<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Edit Clipboard Image<span class="flex"></span><button class="mono" type="button">capso://grab/edit-clipboard<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Open Image File<span class="flex"></span><button class="mono" type="button">capso://grab/open-image<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Open Video File<span class="flex"></span><button class="mono" type="button">capso://grab/open-video<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div></div><h4>Text &amp; Translation</h4><div class="commands"><div class="row command" style="gap:8px">Capture Text (OCR)<span class="flex"></span><button class="mono" type="button">capso://grab/ocr<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Capture &amp; Translate<span class="flex"></span><button class="mono" type="button">capso://grab/translate<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Translate Selected Text<span class="flex"></span><button class="mono" type="button">capso://grab/translate-selection<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Translate Typed Text<span class="flex"></span><button class="mono" type="button">capso://grab/translate-text<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div></div><h4>Recording</h4><div class="commands"><div class="row command" style="gap:8px">Record Area<span class="flex"></span><button class="mono" type="button">capso://grab/record<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Record Full Screen<span class="flex"></span><button class="mono" type="button">capso://grab/record-fullscreen<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div></div><h4>Desktop</h4><div class="commands"><div class="row command" style="gap:8px">Hide Desktop Icons<span class="flex"></span><button class="mono" type="button">capso://grab/hide-desktop-icons<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Show Desktop Icons<span class="flex"></span><button class="mono" type="button">capso://grab/show-desktop-icons<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div><div class="row command" style="gap:8px">Toggle Desktop Icons<span class="flex"></span><button class="mono" type="button">capso://grab/toggle-desktop-icons<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div></div><h4>Settings</h4><div class="commands"><div class="row command" style="gap:8px">Preferences<span class="flex"></span><button class="mono" type="button">capso://grab/preferences<svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></button></div></div></div><footer class="row"><span class="flex"></span><button class="native-btn blue large" type="button"><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 12 6 6L21 5"></path></svg>Done</button></footer></div></div></section><section class="spec"><h2>Screenshot preset<small>Aspect ratio</small></h2><div class="sample"><div class="native-win new-preset"><h3>Add Custom Preset</h3><div class="native-seg row " role="group"><button aria-pressed="true" type="button">Aspect Ratio</button><button aria-pressed="false" type="button">Fixed Size</button></div><div class="row " style="gap:16px"><div><div class="pre-label">Width ratio</div><div class="field row active" style="width:148px">21</div></div><div><div class="pre-label">Height ratio</div><div class="field row " style="width:148px">9</div></div></div><div><div class="pre-label">Name (optional)</div><div class="field row " style="width:100%">Cinema</div></div><div class="row " style="gap:8px"><button class="native-btn " type="button">Cancel</button><span class="flex"></span><button class="native-btn blue" type="button">Add</button></div></div></div></section><section class="spec"><h2>Filename tokens<small>Export</small></h2><div class="sample"><div class="token-table frost"><b>Filename Tokens</b><div class="row " style="gap:8px"><code>{date}</code>2026-06-07</div><div class="row " style="gap:8px"><code>{time}</code>16.11.23</div><div class="row " style="gap:8px"><code>{timestamp}</code>2026-06-07 at 16.11.23</div><div class="row " style="gap:8px"><code>{source}</code> - Safari</div><div class="row " style="gap:8px"><code>{app}</code>Safari</div><div class="row " style="gap:8px"><code>{window}</code>Example Window</div><div class="row " style="gap:8px"><code>{random}</code>8-character random text</div></div></div></section></div></div>
-</main>
+  <div class="plate">
+    <header>
+      <div>
+        <div>CAPSO &nbsp; / &nbsp; MACOS</div>
+        <h1>Settings panels</h1>
+      </div>
+      <b>Settings &nbsp; / &nbsp; Secondary sheets &amp; popovers</b>
+    </header>
+    <div class="plate-rows">
+      <div class="row-top">
+        <!-- 1. Menu Bar Items Sheet -->
+        <section class="spec">
+          <h2>Menu Bar Items<small>General → Customize…</small></h2>
+          <div class="sample">
+            <div class="native-win sheet-card">
+              <header>
+                <div><h3>Menu Bar Items</h3><div class="sub">Reorder and toggle items in the menu bar</div></div>
+              </header>
+              <div class="sheet-list">
+                <div class="sort-box">
+                  <div class="sort-head"><span>Capture</span><button disabled class="native-btn" type="button" style="min-height:18px;font-size:10px;padding:1px 6px">Reset</button></div>
+                  <div class="sort-item"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round"><use href="#i-drag"/></svg><span class="flex">Smart Screenshot</span><button class="arr up" disabled type="button"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><use href="#i-down"/></svg></button><button class="arr" type="button"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><use href="#i-down"/></svg></button><button class="switch" role="switch" aria-checked="true" type="button"></button></div>
+                  <div class="sort-item"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round"><use href="#i-drag"/></svg><span class="flex">Smart Recording</span><button class="arr up" type="button"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><use href="#i-down"/></svg></button><button class="arr" type="button"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><use href="#i-down"/></svg></button><button class="switch" role="switch" aria-checked="true" type="button"></button></div>
+                  <div class="sort-item"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round"><use href="#i-drag"/></svg><span class="flex">Long &amp; Subtitle Capture</span><button class="arr up" type="button"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><use href="#i-down"/></svg></button><button class="arr" disabled type="button"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><use href="#i-down"/></svg></button><button class="switch" role="switch" aria-checked="true" type="button"></button></div>
+                </div>
+                <div class="sort-box">
+                  <div class="sort-head"><span>Workspace</span><button disabled class="native-btn" type="button" style="min-height:18px;font-size:10px;padding:1px 6px">Reset</button></div>
+                  <div class="sort-item"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round"><use href="#i-drag"/></svg><span class="flex">Pin from Clipboard</span><button class="switch" role="switch" aria-checked="true" type="button"></button></div>
+                  <div class="sort-item"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round"><use href="#i-drag"/></svg><span class="flex">Hide Desktop Icons</span><button class="switch" role="switch" aria-checked="false" type="button"></button></div>
+                </div>
+              </div>
+              <footer>
+                <button class="native-btn" type="button">Reset All</button>
+                <button class="native-btn blue" type="button"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg>Done</button>
+              </footer>
+            </div>
+          </div>
+        </section>
 
+        <!-- 2. Annotate Toolbar Customize Sheet -->
+        <section class="spec">
+          <h2>Annotate Toolbar<small>Screenshots → Customize…</small></h2>
+          <div class="sample">
+            <div class="native-win sheet-card">
+              <header>
+                <div><h3>Annotate Window Toolbar</h3><div class="sub">Drag to reorder · Hidden tools move to overflow chevron</div></div>
+              </header>
+              <div class="sheet-list">
+                <div class="sort-box">
+                  <div class="sort-item"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round"><use href="#i-drag"/></svg><button class="ck flex" style="justify-content:flex-start" role="checkbox" aria-checked="true" type="button"><i><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><use href="#i-check"/></svg></i>Select</button><span class="mono" style="font-size:10px;color:#828996">Slot 1</span></div>
+                  <div class="sort-item"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round"><use href="#i-drag"/></svg><button class="ck flex" style="justify-content:flex-start" role="checkbox" aria-checked="true" type="button"><i><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><use href="#i-check"/></svg></i>Rectangle &amp; Ellipse</button><span class="mono" style="font-size:10px;color:#828996">Slot 2</span></div>
+                  <div class="sort-item"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round"><use href="#i-drag"/></svg><button class="ck flex" style="justify-content:flex-start" role="checkbox" aria-checked="true" type="button"><i><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><use href="#i-check"/></svg></i>Arrow &amp; Line</button><span class="mono" style="font-size:10px;color:#828996">Slot 3</span></div>
+                  <div class="sort-item"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round"><use href="#i-drag"/></svg><button class="ck flex" style="justify-content:flex-start" role="checkbox" aria-checked="true" type="button"><i><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><use href="#i-check"/></svg></i>Freehand &amp; Highlighter</button><span class="mono" style="font-size:10px;color:#828996">Slot 4</span></div>
+                  <div class="sort-item"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round"><use href="#i-drag"/></svg><button class="ck flex" style="justify-content:flex-start" role="checkbox" aria-checked="true" type="button"><i><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><use href="#i-check"/></svg></i>Pixelate &amp; Redact</button><span class="mono" style="font-size:10px;color:#828996">Slot 5</span></div>
+                  <div class="sort-item"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round"><use href="#i-drag"/></svg><button class="ck flex" style="justify-content:flex-start" role="checkbox" aria-checked="false" type="button"><i></i>Spotlight</button><span class="mono" style="font-size:10px;color:#828996">Hidden</span></div>
+                  <div class="sort-item"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round"><use href="#i-drag"/></svg><button class="ck flex" style="justify-content:flex-start" role="checkbox" aria-checked="true" type="button"><i><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><use href="#i-check"/></svg></i>Loupe &amp; Counter</button><span class="mono" style="font-size:10px;color:#828996">Slot 6</span></div>
+                </div>
+              </div>
+              <footer>
+                <button class="native-btn" type="button">Reset to Defaults</button>
+                <button class="native-btn blue" type="button"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg>Done</button>
+              </footer>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. Automation URLs Sheet -->
+        <section class="spec">
+          <h2>Automation URLs<small>General → View Commands…</small></h2>
+          <div class="sample">
+            <div class="native-win sheet-card">
+              <header>
+                <div><h3>Automation URLs</h3><div class="sub">Trigger actions from Raycast, Alfred, or Shortcuts</div></div>
+                <button class="native-btn" type="button"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83"><use href="#i-copy"/></svg>Copy All</button>
+              </header>
+              <div class="sheet-list">
+                <div>
+                  <div class="cmd-group">Screenshots</div>
+                  <div class="sort-box">
+                    <div class="cmd-row"><span class="flex">All-in-One</span><button class="cmd-pill" type="button">capso://grab/all-in-one<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83"><use href="#i-copy"/></svg></button></div>
+                    <div class="cmd-row"><span class="flex">Capture Area</span><button class="cmd-pill" type="button">capso://grab/area<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83"><use href="#i-copy"/></svg></button></div>
+                    <div class="cmd-row"><span class="flex">Scrolling Capture</span><button class="cmd-pill" type="button">capso://grab/scrolling<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83"><use href="#i-copy"/></svg></button></div>
+                    <div class="cmd-row"><span class="flex">Share to Cloud</span><button class="cmd-pill" type="button">capso://grab/share<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83"><use href="#i-copy"/></svg></button></div>
+                  </div>
+                </div>
+                <div>
+                  <div class="cmd-group">Text &amp; Recording</div>
+                  <div class="sort-box">
+                    <div class="cmd-row"><span class="flex">Capture Text (OCR)</span><button class="cmd-pill" type="button">capso://grab/ocr<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83"><use href="#i-copy"/></svg></button></div>
+                    <div class="cmd-row"><span class="flex">Record Area</span><button class="cmd-pill" type="button">capso://grab/record<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83"><use href="#i-copy"/></svg></button></div>
+                  </div>
+                </div>
+              </div>
+              <footer>
+                <span style="font-size:11px;color:#6c707a">27 URL commands available</span>
+                <button class="native-btn blue" type="button"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg>Done</button>
+              </footer>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="row-bot">
+        <!-- 4. Add Custom Preset Sheet -->
+        <section class="spec">
+          <h2>Add Custom Preset<small>Screenshots → Capture Presets</small></h2>
+          <div class="sample">
+            <div class="native-win preset-sheet">
+              <h3>Add Custom Preset</h3>
+              <div class="native-seg row" role="group">
+                <button aria-pressed="true" type="button">Aspect Ratio</button>
+                <button aria-pressed="false" type="button">Fixed Size</button>
+              </div>
+              <div class="row" style="gap:14px">
+                <div class="flex">
+                  <div class="pre-label">Width ratio</div>
+                  <div class="field active mono">21</div>
+                </div>
+                <div class="flex">
+                  <div class="pre-label">Height ratio</div>
+                  <div class="field mono">9</div>
+                </div>
+              </div>
+              <div>
+                <div class="pre-label">Name (optional)</div>
+                <div class="field">Cinema Ultrawide</div>
+              </div>
+              <div class="row" style="gap:8px">
+                <button class="native-btn" type="button">Cancel</button>
+                <span class="flex"></span>
+                <button class="native-btn blue" type="button">Add Preset</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. Filename Tokens Popover -->
+        <section class="spec">
+          <h2>Filename Tokens<small>Screenshots → Clickable Popover</small></h2>
+          <div class="sample">
+            <div class="token-pop frost">
+              <header>
+                <b>Filename Tokens</b>
+                <small>Click a token to insert at cursor</small>
+              </header>
+              <div class="tok-grid">
+                <div class="tok-item"><button class="tok-btn" type="button">{date}</button><span>2026-07-18</span></div>
+                <div class="tok-item"><button class="tok-btn" type="button">{time}</button><span>09.00.00</span></div>
+                <div class="tok-item"><button class="tok-btn" type="button">{timestamp}</button><span>2026-07-18 at 09.00</span></div>
+                <div class="tok-item"><button class="tok-btn" type="button">{app}</button><span>Safari</span></div>
+                <div class="tok-item"><button class="tok-btn" type="button">{window}</button><span>Design Spec</span></div>
+                <div class="tok-item"><button class="tok-btn" type="button">{source}</button><span> - Safari</span></div>
+                <div class="tok-item"><button class="tok-btn" type="button">{random}</button><span>8-char ID</span></div>
+                <div class="tok-item"><button class="tok-btn" type="button">{counter}</button><span>001</span></div>
+              </div>
+              <div class="tok-preview">
+                <span>Live Preview</span>
+                <code>Capso-2026-07-18-09.00-Safari.heic</code>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+</main>
 </body></html>

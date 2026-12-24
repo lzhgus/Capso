@@ -1,0 +1,735 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>/translation/panel</title>
+<style>
+:root {
+  color-scheme: dark;
+  --blue: #0a84ff;
+  --blue-bright: #7cc0ff;
+  --green: #30d158;
+  --glass: rgba(24, 28, 36, .88);
+  --dock-glass: rgba(24, 28, 36, .90);
+  --edge: inset 0 0 0 .5px rgba(255, 255, 255, .22);
+  --dock-edge: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+  --shadow: 0 8px 28px rgba(0, 0, 0, .42);
+  --dock-shadow: 0 12px 36px rgba(0, 0, 0, .44);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  font: 400 13px/1.25 var(--font);
+  color: #fff;
+}
+* { box-sizing: border-box; }
+body, h1, h2, h3, p, figure { margin: 0; padding: 0; }
+body { background: #e4e7ed; -webkit-font-smoothing: antialiased; }
+button, kbd {
+  appearance: none;
+  border: 0;
+  background: none;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+}
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  line-height: 1;
+}
+button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+svg { display: block; flex: 0 0 auto; }
+.flex { flex: 1 1 0%; min-width: 0; }
+.row { display: flex; align-items: center; }
+.center { display: inline-flex; align-items: center; justify-content: center; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+.stage {
+  isolation: isolate;
+  width: 1440px;
+  height: 900px;
+  position: relative;
+  overflow: hidden;
+  margin: 0 auto;
+  background: #1b1f27;
+}
+@media (min-width: 1440px) and (min-height: 901px) {
+  .stage { height: min(100vh, 1024px); }
+}
+@media (max-width: 1439px) {
+  .stage { zoom: calc(100vw / 1440px); }
+}
+
+.wallpaper {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(at 95% 22%, #9dbdc9 0, transparent 57%),
+    radial-gradient(at 36% 105%, #8e9fc0 0, transparent 56%),
+    linear-gradient(127deg, #304465, #617c93 52%, #475869);
+}
+
+.desktop-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 28px;
+  background: rgba(244, 248, 253, .72);
+  color: #171b22;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 0 21px;
+  font-size: 13px;
+  backdrop-filter: blur(25px);
+  z-index: 20;
+}
+.desktop-menu svg { margin: 0 -4px; }
+
+.lights { display: flex; gap: 8px; }
+.lights i { width: 13px; height: 13px; border-radius: 50%; background: #ff5c60; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .14); }
+.lights i + i { background: #fac800; }
+.lights i:last-child { background: #35c759; }
+
+/* Frozen City Photo Walk Browser Window */
+.browser {
+  position: absolute;
+  top: 105px;
+  left: 72px;
+  width: 980px;
+  height: 643px;
+  background: #fff;
+  border: 1px solid rgba(20, 39, 61, .18);
+  box-shadow: 0 20px 65px rgba(23, 33, 51, .33);
+  border-radius: 16px;
+  overflow: hidden;
+  color: #1f1f1f;
+  display: flex;
+  flex-direction: column;
+  z-index: 1;
+}
+.browser-title {
+  display: flex;
+  align-items: center;
+  position: relative;
+  gap: 12px;
+  height: 52px;
+  flex: none;
+  padding: 0 16px;
+  background: #f3f4f6;
+  border-bottom: 1px solid rgba(24, 38, 53, .13);
+  color: #5c6573;
+}
+.url {
+  position: absolute;
+  left: 26%;
+  width: 48%;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 500;
+  background: #e5e8eb;
+  height: 28px;
+  gap: 6px;
+  border-radius: 8px;
+  color: #455063;
+}
+
+.photo {
+  position: relative;
+  flex: 1 1 0%;
+  background: #fbfaf4;
+  overflow: hidden;
+  color: #193736;
+}
+.photo svg.art {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.poster-copy {
+  position: absolute;
+  top: 48px;
+  left: 56px;
+  color: #143836;
+  width: 440px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.poster-copy .tagline {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font: 600 12px/1.3 var(--mono);
+  letter-spacing: .08em;
+  color: #1a6963;
+}
+.poster-copy .tagline::before {
+  content: "";
+  height: 2px;
+  width: 26px;
+  background: currentColor;
+}
+.poster-copy h2 {
+  font: 700 48px/1.05 Georgia, "Times New Roman", serif;
+  letter-spacing: -.035em;
+  margin: 18px 0 22px;
+}
+.poster-copy .schedule {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.poster-copy .date-line { font-size: 20px; line-height: 1.3; font-weight: 600; letter-spacing: -.015em; }
+.poster-copy .time-line { font-size: 17px; line-height: 1.35; font-weight: 500; color: #214e4a; }
+.poster-copy .notes {
+  border-top: 1px solid rgba(23, 66, 62, .22);
+  margin-top: 24px;
+  padding-top: 18px;
+  width: 316px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 15px;
+  line-height: 1.4;
+  color: #1c4441;
+}
+.poster-copy .note-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.meta-strip {
+  height: 102px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #fff;
+  padding: 0 56px;
+  border-top: 1px solid rgba(23, 66, 62, .12);
+  color: #214a46;
+}
+.meta-left {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.meta-left strong { font-size: 18px; font-weight: 650; line-height: 1.25; }
+.meta-left span { font-size: 14px; font-weight: 500; color: #0f7267; }
+.meta-cta {
+  padding: 10px 18px;
+  background: #16423e;
+  color: #fff;
+  border-radius: 30px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+/* Frozen Smart Screenshot Selection Box */
+.select-box {
+  position: absolute;
+  left: 73px;
+  top: 158px;
+  width: 978px;
+  height: 589px;
+  box-shadow:
+    0 0 0 1px rgba(10, 132, 255, .78),
+    0 0 0 2000px rgba(8, 13, 24, .38),
+    inset 0 0 0 1.5px rgba(255, 255, 255, .96);
+  pointer-events: none;
+  z-index: 4;
+}
+.select-tag {
+  position: absolute;
+  left: 72px;
+  top: 68px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: rgba(20, 24, 32, .88);
+  color: #fff;
+  font: 600 11px/1 var(--mono);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20), 0 4px 12px rgba(0, 0, 0, .28);
+  z-index: 12;
+}
+.select-tag i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--blue);
+  box-shadow: 0 0 7px rgba(10, 132, 255, .85);
+}
+.select-tag .sep { opacity: .4; }
+.select-tag .mode-label { font-family: var(--font); font-weight: 600; color: var(--blue-bright); }
+
+/* Dark Glass HUD & Morphed Bottom Bar */
+.hud {
+  background: var(--glass);
+  color: #fff;
+  backdrop-filter: blur(26px) saturate(150%);
+  box-shadow: var(--edge), var(--shadow);
+  border-radius: 13px;
+}
+.bottom-bar {
+  position: absolute;
+  left: 562px;
+  top: 766px;
+  transform: translateX(-50%);
+  height: 48px;
+  padding: 6px 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 12;
+}
+.btn-soft {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .13);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, .94);
+}
+.bar-sep {
+  width: 1px;
+  height: 20px;
+  background: rgba(255, 255, 255, .16);
+}
+.mode-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, .08);
+}
+.mode-seg button {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 6.5px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, .74);
+}
+.mode-seg button.active {
+  background: var(--blue);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(10, 132, 255, .42);
+}
+.btn-primary {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 8px;
+  background: var(--blue);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+}
+.kbd-chip {
+  font: 600 10.5px/1 var(--mono);
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, .20);
+  color: rgba(255, 255, 255, .92);
+}
+
+/* Unified 320px Right-Hand Dark Glass Translation Side Dock */
+.side-dock {
+  position: absolute;
+  right: 36px;
+  top: 105px;
+  width: 320px;
+  height: 643px;
+  min-height: 380px;
+  border-radius: 15px;
+  background: var(--dock-glass);
+  backdrop-filter: blur(28px) saturate(155%);
+  box-shadow: var(--dock-edge), var(--dock-shadow);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 12;
+}
+.dock-head {
+  height: 46px;
+  flex: none;
+  padding: 0 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, .09);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 6px;
+}
+.icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .09);
+  color: rgba(255, 255, 255, .86);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .14);
+}
+.head-left { justify-self: start; display: flex; align-items: center; }
+.head-right { justify-self: end; display: flex; align-items: center; gap: 7px; }
+.lang-pill {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: rgba(10, 132, 255, .18);
+  border: .5px solid rgba(10, 132, 255, .44);
+  color: #8cc8ff;
+  font-size: 12px;
+  font-weight: 600;
+  gap: 5px;
+}
+.floating-close {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .13);
+  color: rgba(255, 255, 255, .88);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+}
+
+.dock-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  padding: 15px 15px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+}
+.eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 650;
+  letter-spacing: .07em;
+  color: rgba(226, 234, 246, .56);
+}
+.sel-hint {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: #8cc8ff;
+  background: rgba(10, 132, 255, .16);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.translated-text {
+  margin-top: 9px;
+  font-size: 14.5px;
+  line-height: 23px;
+  font-weight: 500;
+  color: #f3f5fa;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.translated-text .sel {
+  background: rgba(10, 132, 255, .48);
+  color: #fff;
+  border-radius: 3px;
+  padding: 1px 3px;
+  margin: 0 -3px;
+}
+.translated-text .sub-line {
+  font-size: 13.5px;
+  font-weight: 400;
+  line-height: 21px;
+  color: rgba(240, 244, 252, .88);
+}
+
+.original-section {
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, .09);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.collapse-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: .07em;
+  color: rgba(226, 234, 246, .58);
+}
+.copy-orig {
+  width: 24px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .08);
+  color: rgba(255, 255, 255, .80);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .12);
+}
+.original-well {
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .045);
+  border: .5px solid rgba(255, 255, 255, .09);
+  font-size: 12.5px;
+  line-height: 20px;
+  color: rgba(226, 232, 242, .74);
+}
+
+.dock-foot {
+  height: 38px;
+  flex: none;
+  padding: 0 14px;
+  border-top: 1px solid rgba(255, 255, 255, .09);
+  background: rgba(16, 19, 26, .58);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: rgba(226, 234, 246, .66);
+}
+.foot-kbd {
+  font: 600 10px/1 var(--mono);
+  color: #e6eefc;
+  background: rgba(10, 132, 255, .20);
+  border: .5px solid rgba(10, 132, 255, .42);
+  padding: 2px 5px;
+  border-radius: 4px;
+  margin-right: 4px;
+}
+.foot-dot { opacity: .4; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
+  <defs>
+    <path id="copy-glyph" d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/>
+    <path id="pin-glyph" d="m9 4 1-1 11 11-1 1-3-1-5 4-1 3-8-8 3-1 4-5zm-2 13-5 5"/>
+    <path id="close-glyph" d="M5 5l14 14M19 5 5 19"/>
+    <path id="chev-down" d="m6 9 6 6 6-6"/>
+  </defs>
+</svg>
+
+<main class="stage" aria-label="Capso translation in Smart Screenshot dock">
+  <div class="wallpaper"></div>
+
+  <div class="desktop-menu">
+    <b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span>
+    <span class="flex"></span>
+    <span class="center">
+      <img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC">
+    </span>
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
+    <span>Sat Jul 18 &nbsp; 9:00 AM</span>
+  </div>
+
+  <!-- Frozen City Photo Walk Browser Window -->
+  <div class="browser">
+    <div class="browser-title">
+      <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM9 4v16"/></svg>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+      <div class="url row">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10h12v11H6ZM8 10V7a4 4 0 0 1 8 0v3M12 15v2"/></svg>
+        example.org/walk
+      </div>
+      <div class="flex"></div>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17H6a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8h-1m-5 4V10m-4 4 4-4 4 4"/></svg>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#copy-glyph"/></svg>
+    </div>
+
+    <div class="photo">
+      <svg class="art" viewBox="0 0 1080 540" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Coastal hillside, evening sun and old buildings beside the water">
+        <defs>
+          <linearGradient id="walk-tr-sky" x2="0" y2="1"><stop stop-color="#7ac2c0"/><stop offset="1" stop-color="#ffdfac"/></linearGradient>
+          <linearGradient id="walk-tr-sea" x2=".2" y2="1"><stop stop-color="#62b7ae"/><stop offset="1" stop-color="#247575"/></linearGradient>
+          <clipPath id="walk-tr-arch"><path d="M460 540V320a300 300 0 0 1 600 0v220Z"/></clipPath>
+        </defs>
+        <path fill="#f8f4e9" d="M0 0h1080v540H0z"/>
+        <g clip-path="url(#walk-tr-arch)">
+          <path fill="url(#walk-tr-sky)" d="M440 0h640v540H440z"/>
+          <circle cx="805" cy="175" r="78" fill="#ffda85"/>
+          <path d="M530 172h135q-54-7-73-15t-62 15M845 122h200q-84-8-112-12t-88 12" fill="#fff2ca" opacity=".78"/>
+          <path fill="#83b4a9" d="M430 264Q533 161 651 221T873 226L1064 153v276H430Z"/>
+          <path fill="#387e79" d="M452 341Q540 322 636 287Q742 265 840 294L1010 221l70-32v250H452Z"/>
+          <path fill="#226360" d="M440 302q140 22 248 91l229-48 161-133v233H440Z"/>
+          <path fill="url(#walk-tr-sea)" d="M430 398h650v142H430Z"/>
+          <path fill="none" stroke="#f5d493" opacity=".5" stroke-width="2.1" d="M446 448h16M507 456h58M568 463h49M629 470h40M690 477h31M751 484h22M812 491h18M873 498h60M934 505h51M573 448h18M634 456h62M695 463h53M756 470h44M817 477h35M878 484h26M939 491h22"/>
+          <path fill="#205b59" d="M1062 272 979 298l-88 57-178 41-74 18-9 21 432 23Z"/>
+          <path fill="#ef9e66" d="M689 302h244v116H689Z"/>
+          <path fill="#ffc98d" d="M689 302h122v116H689Z"/>
+          <path fill="#a54835" d="M680 303l34-28h202l26 28Z"/>
+          <path fill="#492d2d" d="M811 303h124v8H811z"/>
+          <g fill="#ffd9a1">
+            <path d="M704 318h15v31h-15zM704 365h15v30h-15zM743 318h15v31h-15zM743 365h15v30h-15zM782 318h15v31h-15zM782 365h15v30h-15zM821 318h15v31h-15zM821 365h15v30h-15zM860 318h15v31h-15zM860 365h15v30h-15zM899 318h15v31h-15zM899 365h15v30h-15z"/>
+          </g>
+          <path fill="#954535" d="M750 418v-37a15 15 0 0 1 30 0v37z"/>
+          <path fill="#f5c07c" d="M883 238h61v177h-61z"/>
+          <path fill="#db774c" d="M921 238h23v177h-23z"/>
+          <path fill="#993e2b" d="M875 239h77l-39-63Z"/>
+          <path fill="#6b473b" d="M893 278v-16a10 10 0 0 1 20 0v16z"/>
+          <circle fill="#ffeacc" cx="904" cy="306" r="9"/>
+          <path stroke="#735343" stroke-width="2" fill="none" d="M904 300v7h4"/>
+          <path fill="#ffd399" d="M634 349h64v68h-64z"/>
+          <path fill="#b4543c" d="M628 350h77l-38-25Z"/>
+          <path fill="#71423b" d="M650 369h9v17h-9zm21 0h9v17h-9z"/>
+          <path fill="#163e3e" d="M610 420q180-17 460 7v31l-478-29Z"/>
+          <g fill="#163d39">
+            <path d="M975 441q-55-41 4-244 39 123 15 186 0-154 42-231 42 159 6 304Z"/>
+            <path d="M643 419q-36-84 4-171 35 106 5 170zm26-5q-17-67 7-134 24 90 1 135Z"/>
+          </g>
+          <path fill="#fff3d3" d="M555 394v50h-33zM560 410v34h21z"/>
+          <path fill="#9e4933" d="M520 447h67l-12 10h-45z"/>
+          <path d="M692 140q8-2 14 5 4-10 15-11m-67 40q8-2 12 4 5-8 13-9m27-66q6-1 9 3 4-5 10-6" stroke="#235451" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+        </g>
+      </svg>
+
+      <div class="poster-copy">
+        <div class="tagline">WEEKEND WORKSHOP</div>
+        <h2>City Photo Walk</h2>
+        <div class="schedule">
+          <div class="date-line">Saturday, July 18</div>
+          <div class="time-line">9:30 AM – 11:00 AM</div>
+        </div>
+        <div class="notes">
+          <div class="note-line">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13m3-13a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></svg>
+            <span>Meet at the north entrance.</span>
+          </div>
+          <div class="note-line">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h3l2-2h6l2 2h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="3.5"/></svg>
+            <span>Bring a camera and water.</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="meta-strip">
+      <div class="meta-left">
+        <strong>Route and meeting point</strong>
+        <span>walks@example.org</span>
+      </div>
+      <span class="meta-cta">View route &nbsp; ↗</span>
+    </div>
+  </div>
+
+  <!-- Frozen Selection Frame -->
+  <div class="select-tag">
+    <i></i>
+    <span>978 × 589 pt</span>
+    <span class="sep">·</span>
+    <span class="mode-label">Box Translation</span>
+  </div>
+  <div class="select-box" aria-label="Frozen Translate selection 978 by 589 points"></div>
+
+  <!-- Morphed Bottom Bar directly below Selection Box -->
+  <div class="hud bottom-bar" role="toolbar" aria-label="Smart Screenshot mode bar">
+    <button type="button" class="btn-soft">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><use href="#close-glyph"/></svg>
+      Cancel
+    </button>
+    <span class="bar-sep" aria-hidden="true"></span>
+    <div class="mode-seg" role="group" aria-label="Capture mode">
+      <button type="button" aria-pressed="false">Still</button>
+      <button type="button" aria-pressed="false">Scroll</button>
+      <button type="button" aria-pressed="false">Subtitles</button>
+      <button type="button" aria-pressed="false">OCR</button>
+      <button type="button" class="active" aria-pressed="true">Translate</button>
+    </div>
+    <span class="bar-sep" aria-hidden="true"></span>
+    <button type="button" class="btn-primary" aria-keyshortcuts="Shift+Meta+C">
+      <kbd class="kbd-chip">⇧⌘C</kbd>
+      <span>Copy</span>
+    </button>
+  </div>
+
+  <!-- Right-Hand 320px Dark Glass Translation Side Dock -->
+  <aside class="side-dock" aria-label="Translation side dock">
+    <header class="dock-head">
+      <div class="head-left">
+        <button type="button" class="icon-btn" title="Pin as standalone floating panel" aria-label="Pin as standalone floating panel">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#pin-glyph"/></svg>
+        </button>
+      </div>
+      <button type="button" class="lang-pill" aria-label="Change translation language pair">
+        <span>EN → French</span>
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><use href="#chev-down"/></svg>
+      </button>
+      <div class="head-right">
+        <button type="button" class="icon-btn" title="Copy full translation (⇧⌘C)" aria-label="Copy full translation">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#copy-glyph"/></svg>
+        </button>
+        <button type="button" class="floating-close" aria-label="Close">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><use href="#close-glyph"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="dock-body">
+      <section aria-label="Translated text">
+        <div class="eyebrow">
+          <span>TRANSLATION</span>
+          <span class="sel-hint">⌘C copies selection</span>
+        </div>
+        <div class="translated-text">
+          <div><span class="sel">Balade photo en ville</span></div>
+          <div class="sub-line">Atelier du week-end<br>Samedi 18 juillet · 9 h 30 – 11 h 00</div>
+          <div class="sub-line">Rendez-vous à l’entrée nord.<br>Apportez un appareil photo et de l’eau.</div>
+          <div class="sub-line">Itinéraire et point de rendez-vous</div>
+        </div>
+      </section>
+
+      <section class="original-section" aria-label="Original recognized text">
+        <div class="eyebrow">
+          <button type="button" class="collapse-toggle" aria-expanded="true">
+            <span>ORIGINAL</span>
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#chev-down"/></svg>
+          </button>
+          <span class="flex"></span>
+          <button type="button" class="copy-orig" title="Copy original text" aria-label="Copy original text">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><use href="#copy-glyph"/></svg>
+          </button>
+        </div>
+        <div class="original-well">
+          WEEKEND WORKSHOP<br>
+          City Photo Walk<br>
+          Saturday, July 18 · 9:30 AM – 11:00 AM<br>
+          Meet at the north entrance.<br>
+          Bring a camera and water.<br>
+          Route and meeting point
+        </div>
+      </section>
+    </div>
+
+    <footer class="dock-foot">
+      <span>Apple Translation</span>
+      <span class="flex"></span>
+      <span><kbd class="foot-kbd">⇧⌘C</kbd>Copy</span>
+      <span class="foot-dot">·</span>
+      <span class="mono">Esc</span>
+    </footer>
+  </aside>
+</main>
+</body>
+</html>

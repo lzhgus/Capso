@@ -4,97 +4,383 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>/results/pin</title>
 <style>
-:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --red: #ff3b30; --ink: #1f1f1f; --muted: #727272; --rule: #d8d8d8; --glass: rgba(27,31,39,.83); --frost: rgba(248,249,252,.89); --edge: inset 0 0 0 .5px #ffffff40; --shadow: 0 4px 18px #0004; --font: -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; font: 400 13px/1.24 var(--font); color: var(--ink); }
+:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --ink: #1f1f1f; --close-ink: #363c44; --glass: rgba(27, 31, 39, .86); --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; font: 400 13px/1.3 var(--font); color: var(--ink); }
 * { box-sizing: border-box; }
-body, h1, h2, h3, p, figure, ol, ul, li { margin: 0px; padding: 0px; }
-body { background: rgb(228, 231, 237); }
-.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0px auto; background: rgb(214, 225, 232); }
+body, h1, h2, h3, p, figure { margin: 0; padding: 0; }
+body { background: #e4e7ed; -webkit-font-smoothing: antialiased; }
+.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0 auto; background: #d6e1e8; }
 @media (min-width: 1440px) and (min-height: 901px) {
   .stage { height: min(100vh, 1024px); }
 }
 @media (max-width: 1439px) {
   .stage { zoom: calc(100vw / 1440px); }
 }
-button, input, select, kbd { appearance: none; border: 0px; background: none; margin: 0px; padding: 0px; font: inherit; color: inherit; white-space: nowrap; }
-button { display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
-button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
+button, kbd { appearance: none; border: 0; background: none; margin: 0; padding: 0; font: inherit; color: inherit; white-space: nowrap; }
+button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 0 0 auto; line-height: 1; }
+button:focus-visible { outline: 2px solid var(--blue-dark); outline-offset: 2px; }
 svg { display: block; flex: 0 0 auto; }
-.row, .center, .lights, .window-title, .palette, .stack { display: flex; align-items: center; }
-.center { justify-content: center; }
+.ic { fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.center { display: flex; align-items: center; justify-content: center; }
 .flex { flex: 1 1 0%; }
-.tool { position: relative; width: 30px; height: 30px; border-radius: 7.5px; }
-.wallpaper { position: absolute; inset: 0px; background: radial-gradient(at 95% 22%, rgb(157, 189, 201) 0px, transparent 57%), radial-gradient(at 36% 105%, rgb(142, 159, 192) 0px, transparent 56%), linear-gradient(127deg, rgb(48, 68, 101), rgb(97, 124, 147) 52%, rgb(71, 88, 105)); }
-.desktop-menu { position: absolute; left: 0px; right: 0px; top: 0px; background: rgba(244, 248, 253, 0.686); color: rgb(23, 27, 34); height: 28px; display: flex; align-items: center; gap: 22px; padding: 0px 21px; font-size: 13px; backdrop-filter: blur(25px); }
-.desktop-menu svg { margin: 0px -4px; }
-.photo { position: relative; background: rgb(251, 250, 244); overflow: hidden; display: block; isolation: isolate; color: rgb(25, 55, 54); container-type: inline-size; }
+.wallpaper { position: absolute; inset: 0; background: radial-gradient(at 95% 22%, rgb(157, 189, 201) 0, transparent 57%), radial-gradient(at 36% 105%, rgb(142, 159, 192) 0, transparent 56%), linear-gradient(127deg, rgb(48, 68, 101), rgb(97, 124, 147) 52%, rgb(71, 88, 105)); }
+.desktop-menu { position: absolute; left: 0; right: 0; top: 0; height: 28px; background: rgba(244, 248, 253, .72); color: #171b22; display: flex; align-items: center; gap: 22px; padding: 0 21px; font-size: 13px; backdrop-filter: blur(25px); z-index: 10; }
+.desktop-menu svg { margin: 0 -4px; }
+.board-header { position: absolute; top: 46px; left: 48px; right: 48px; display: flex; align-items: flex-end; justify-content: space-between; color: #fff; z-index: 2; }
+.board-kicker { display: inline-flex; align-items: center; gap: 8px; font: 600 11px/14px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: rgba(226, 238, 250, .88); margin-bottom: 5px; }
+.board-header h1 { font-size: 28px; font-weight: 700; letter-spacing: -.025em; line-height: 1.15; text-shadow: 0 2px 12px rgba(10, 20, 36, .25); }
+.header-chips { display: flex; gap: 8px; align-items: center; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; background: rgba(18, 25, 38, .44); border: 1px solid rgba(255, 255, 255, .18); color: rgba(244, 248, 253, .94); font-size: 11.5px; font-weight: 500; backdrop-filter: blur(14px); }
+.chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--blue-dark); }
+.chip i.green { background: var(--green); }
+.split { position: absolute; top: 116px; left: 48px; right: 48px; bottom: 42px; display: grid; grid-template-columns: 1fr 1fr; gap: 32px; z-index: 2; }
+.transition-bridge { position: absolute; left: 50%; top: 295px; transform: translateX(-50%); z-index: 8; display: inline-flex; align-items: center; gap: 5px; padding: 6px 11px; border-radius: 999px; background: var(--blue); color: #fff; font-size: 11px; font-weight: 650; box-shadow: 0 6px 18px rgba(0, 82, 185, .45), 0 0 0 2px rgba(255, 255, 255, .85); }
+.bay { position: relative; display: flex; flex-direction: column; border-radius: 18px; background: rgba(19, 27, 42, .28); border: 1px solid rgba(255, 255, 255, .18); box-shadow: 0 18px 42px rgba(10, 18, 32, .22), inset 0 1px 0 rgba(255, 255, 255, .18); backdrop-filter: blur(10px); padding: 20px 26px 18px; overflow: hidden; }
+.bay.dark-env { background: radial-gradient(at 85% 15%, rgba(56, 78, 114, .55), transparent 60%), linear-gradient(155deg, rgba(20, 24, 33, .90), rgba(15, 18, 25, .94)); border-color: rgba(255, 255, 255, .15); }
+.bay-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 12px; border-bottom: 1px solid rgba(255, 255, 255, .13); }
+.bay-title { display: flex; flex-direction: column; gap: 3px; }
+.bay-title h2 { font-size: 15.5px; font-weight: 650; color: #fff; letter-spacing: -.01em; }
+.bay-title p { font-size: 11.5px; color: rgba(224, 234, 246, .82); }
+.state-tag { font: 600 11px/14px var(--mono); padding: 4px 9px; border-radius: 7px; background: rgba(255, 255, 255, .13); border: .5px solid rgba(255, 255, 255, .22); color: #eef5ff; }
+.state-tag.blue { background: rgba(10, 132, 255, .25); border-color: rgba(10, 132, 255, .6); color: #9ed0ff; }
+.bay-body { position: relative; flex: 1 1 0%; display: flex; flex-direction: column; align-items: center; padding-top: 22px; }
+.photo { position: relative; background: #fbfaf4; overflow: hidden; display: block; isolation: isolate; color: #193736; container-type: inline-size; width: 100%; }
 .photo svg.art { display: block; width: 100%; height: auto; }
-.poster-copy { position: absolute; top: 15%; left: 6.3%; color: rgb(20, 56, 54); width: 39%; }
-.poster-copy .tagline { display: flex; align-items: center; gap: 1cqw; font: 600 1.17cqw / 1.3 ui-monospace, Menlo, monospace; letter-spacing: 0.08em; color: rgb(26, 105, 99); }
-.poster-copy .tagline::before { content: ""; height: 2px; width: 3.1cqw; background: currentcolor; }
-.poster-copy h2 { font: 600 6.5cqw / 0.99 Georgia, "Times New Roman", serif; letter-spacing: -0.055em; margin: 2.7cqw 0px 2.4cqw; }
-.poster-copy p { font-size: 1.56cqw; line-height: 1.55; font-weight: 500; letter-spacing: -0.01em; }
-.poster-copy .detail { border-top: 1px solid rgba(23, 66, 62, 0.25); margin-top: 2.6cqw; padding-top: 1.55cqw; width: 29cqw; font-size: 1.25cqw; display: flex; align-items: center; gap: 0.6cqw; }
+.poster-copy { position: absolute; top: 15%; left: 6.3%; color: #143836; width: 39%; }
+.poster-copy .tagline { display: flex; align-items: center; gap: 1cqw; font: 600 1.17cqw/1.3 var(--mono); letter-spacing: .08em; color: #1a6963; }
+.poster-copy .tagline::before { content: ""; height: 2px; width: 3.1cqw; background: currentColor; }
+.poster-copy h2 { font: 600 6.5cqw/1.06 Georgia, "Times New Roman", serif; letter-spacing: -.055em; margin: 2.1cqw 0 1.8cqw; color: #143836; }
+.poster-copy p { font-size: 1.56cqw; line-height: 1.55; font-weight: 500; letter-spacing: -.01em; color: #143836; }
+.poster-copy .detail { border-top: 1px solid rgba(23, 66, 62, .25); margin-top: 2.4cqw; padding-top: 1.5cqw; width: 29cqw; font-size: 1.25cqw; display: flex; align-items: center; gap: .6cqw; }
 .detail svg { width: 1.5cqw; height: 1.5cqw; }
-.marking { position: absolute; inset: 0px; width: 100%; height: 100%; pointer-events: none; }
-.floating-shot { width: 720px; position: absolute; left: 360px; top: 281px; background: rgb(255, 255, 255); overflow: hidden; border-radius: 8px; box-shadow: rgba(11, 27, 56, 0.4) 0px 12px 34px, rgba(16, 23, 37, 0.25) 0px 0px 0px 0.5px; }
-.panel-close { display:inline-flex; align-items:center; justify-content:center; flex:none; width:24px; height:24px; padding:0; border:0; border-radius:50%; background:rgba(248,249,250,.93); color:#363c44; box-shadow:inset 0 0 0 .5px rgb(24 33 50 / 14%), 0 1px 4px rgb(18 27 43 / 14%); }
-.panel-close:hover { background:#fff; color:#15191e; }
-.panel-close:focus-visible { outline:2px solid #007aff; outline-offset:1px; }
-.floating-shot .tool { position:absolute; top:12px; right:12px; width:32px; height:32px; border-radius:50%; }
-.floating-shot .lock { right:auto; left:12px; color:#363c44; background:rgba(248,249,250,.93); box-shadow:inset 0 0 0 .5px rgb(24 33 50 / 14%),0 1px 4px rgb(18 27 43 / 14%); }
-.floating-shot .lock:hover { background:#fff; color:#15191e; }
-.floating-shot .lock:focus-visible { outline:2px solid #007aff; outline-offset:1px; }
-.floating-shot .zoom { position: absolute; left: calc(50% - 34px); top: 14px; width: 68px; height: 28px; border-radius: 14px; background: rgba(0, 0, 0, 0.55); color: white; font-weight: 600; font-size: 13px; }
-.floating-shot .handle { position: absolute; width: 8px; height: 8px; border-radius: 2px; bottom: 6px; right: 6px; background: rgba(255, 255, 255, 0.85); box-shadow: rgba(0, 0, 0, 0.2) 0px 1px 4px; }
+.marking { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.floating-win { position: relative; width: 590px; border-radius: 8px; overflow: hidden; box-shadow: rgba(11, 24, 48, .44) 0 16px 40px, rgba(16, 23, 37, .28) 0 0 0 .5px; }
+.floating-win.pinned-host { background: transparent; overflow: visible; }
+.under-code { position: absolute; inset: 0; border-radius: 8px; background: #1b1f27; border: .5px solid rgba(255, 255, 255, .12); padding: 18px 22px; font: 400 11.5px/20px var(--mono); color: rgba(188, 204, 224, .62); overflow: hidden; }
+.under-code b { color: #79b8ff; font-weight: 500; }
+.under-code em { color: #85e89d; font-style: normal; }
+.under-code i { color: #f97583; font-style: normal; }
+.photo-frame { border-radius: 8px; overflow: hidden; position: relative; }
+.opacity-75 .photo { opacity: .75; }
+.ctrl-circle { position: absolute; top: 12px; width: 32px; height: 32px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; z-index: 4; }
+.ctrl-light { background: rgba(248, 249, 250, .93); color: var(--close-ink); box-shadow: inset 0 0 0 .5px rgba(24, 33, 50, .16), 0 2px 6px rgba(18, 27, 43, .22); }
+.ctrl-dark { background: rgba(34, 38, 46, .88); color: #fff; backdrop-filter: blur(18px); box-shadow: inset 0 0 0 .75px rgba(255, 255, 255, .26), 0 3px 10px rgba(0, 0, 0, .44); }
+.ctrl-pin-active { background: var(--blue-dark); color: #fff; box-shadow: inset 0 0 0 .75px rgba(255, 255, 255, .3), 0 3px 10px rgba(10, 132, 255, .46); }
+.ctrl-lock-active { background: rgba(30, 36, 46, .9); color: #4da6ff; backdrop-filter: blur(18px); box-shadow: inset 0 0 0 1px rgba(77, 166, 255, .72), 0 3px 10px rgba(0, 0, 0, .44); }
+.pos-left { left: 12px; }
+.pos-left-2 { left: 52px; }
+.pos-right { right: 12px; }
+.zoom-pill { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); height: 28px; min-width: 68px; padding: 0 11px; border-radius: 14px; background: rgba(15, 19, 26, .68); color: #fff; font: 600 12.5px/1 var(--mono); backdrop-filter: blur(12px); box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .18); z-index: 4; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.dot-blue { width: 6px; height: 6px; border-radius: 50%; background: var(--blue-dark); }
+.action-pill { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 3px; padding: 5px 6px; border-radius: 12px; background: var(--glass); backdrop-filter: blur(22px) saturate(145%); box-shadow: inset 0 0 0 .6px rgba(255, 255, 255, .22), 0 8px 24px rgba(0, 0, 0, .34); z-index: 4; }
+.pill-btn { height: 28px; padding: 0 10px; border-radius: 8px; color: rgba(255, 255, 255, .94); font-size: 12px; font-weight: 500; gap: 5px; }
+.pill-btn.hover { background: rgba(255, 255, 255, .13); }
+.pill-btn.primary { background: var(--blue); color: #fff; font-weight: 600; padding: 0 12px; box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22); }
+.pill-div { width: 1px; height: 16px; background: rgba(255, 255, 255, .2); margin: 0 3px; }
+.resize-handle { position: absolute; right: 6px; bottom: 6px; width: 8px; height: 8px; border-radius: 2px; background: rgba(255, 255, 255, .9); box-shadow: 0 1px 4px rgba(0, 0, 0, .3); z-index: 4; }
+.detail-row { width: 590px; margin-top: 22px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.sub-card { position: relative; border-radius: 13px; padding: 14px 16px; background: rgba(14, 20, 32, .40); border: 1px solid rgba(255, 255, 255, .14); display: flex; flex-direction: column; gap: 10px; min-height: 224px; color: #eef4fc; }
+.bay.dark-env .sub-card { background: rgba(255, 255, 255, .05); border-color: rgba(255, 255, 255, .12); }
+.sub-head { display: flex; align-items: center; justify-content: space-between; }
+.sub-head h3 { font-size: 13px; font-weight: 650; color: #fff; }
+.sub-head small { font: 600 10px/12px var(--mono); color: #9ed0ff; }
+.spec-list { display: flex; flex-direction: column; gap: 8px; font-size: 11.5px; line-height: 16px; color: rgba(232, 240, 250, .9); }
+.spec-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px; border-radius: 7px; background: rgba(255, 255, 255, .06); border: .5px solid rgba(255, 255, 255, .09); }
+.spec-row kbd { font: 600 11px/1 var(--mono); padding: 3px 6px; border-radius: 5px; background: rgba(255, 255, 255, .14); color: #fff; }
+.spec-bullet { display: flex; align-items: flex-start; gap: 7px; }
+.spec-bullet i { width: 5px; height: 5px; border-radius: 50%; background: #6cc4ff; margin-top: 5px; flex: none; }
+.card-foot-pill { margin-top: auto; padding: 6px 9px; border-radius: 7px; background: rgba(10, 132, 255, .20); border: .5px solid rgba(10, 132, 255, .42); font: 600 10.5px/13px var(--mono); color: #c2e2ff; }
+.dark-menu-stage { position: relative; flex: 1 1 0%; min-height: 172px; }
+.d-menu { position: absolute; border-radius: 10px; padding: 4px; background: rgba(38, 41, 49, .95); backdrop-filter: blur(24px); box-shadow: inset 0 0 0 .6px rgba(255, 255, 255, .18), 0 10px 26px rgba(0, 0, 0, .45); color: rgba(244, 246, 250, .94); }
+.d-menu.main { left: 0; top: 4px; width: 146px; }
+.d-menu.sub { left: 152px; top: 64px; width: 98px; }
+.d-menu button { display: flex; width: 100%; height: 22px; padding: 0 8px; border-radius: 5px; font-size: 12px; justify-content: flex-start; gap: 6px; }
+.d-menu button.picked { background: var(--blue-dark); color: #fff; font-weight: 550; }
+.d-menu hr { height: 1px; border: 0; background: rgba(255, 255, 255, .12); margin: 4px 6px; }
+.check-slot { width: 12px; display: inline-flex; align-items: center; justify-content: center; }
+.ghost-stage { position: relative; flex: 1 1 0%; border-radius: 9px; overflow: hidden; background: #171a21; border: .5px solid rgba(255, 255, 255, .14); }
+.ghost-under { position: absolute; inset: 0; padding: 12px; font: 400 10px/17px var(--mono); color: rgba(196, 212, 232, .78); }
+.ghost-under b { color: #79b8ff; }
+.ghost-under em { color: #85e89d; font-style: normal; }
+.ghost-shot { position: absolute; inset: 10px 10px 34px 10px; border-radius: 6px; overflow: hidden; border: 1px dashed rgba(10, 132, 255, .55); }
+.ghost-shot .photo { opacity: .08; }
+.ghost-ctrl { position: absolute; top: 6px; width: 24px; height: 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; z-index: 4; }
+.ghost-cursor { position: absolute; left: 134px; top: 58px; z-index: 5; filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .5)); }
+.click-through-bar { position: absolute; left: 8px; right: 8px; bottom: 7px; height: 22px; border-radius: 6px; background: rgba(10, 132, 255, .22); border: .5px solid rgba(10, 132, 255, .5); color: #b7dcff; font: 600 10px/1 var(--mono); display: flex; align-items: center; justify-content: center; gap: 5px; z-index: 5; white-space: nowrap; }
+.bay-notes { margin-top: auto; width: 100%; padding-top: 11px; border-top: 1px solid rgba(255, 255, 255, .12); display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 11px; color: rgba(230, 239, 250, .86); }
+.bay-notes span { display: inline-flex; align-items: center; gap: 6px; }
+.dot { width: 5px; height: 5px; border-radius: 50%; background: #6cc4ff; flex: none; }
+.dot.green { background: #5ce67e; }
+.stage-foot { position: absolute; left: 48px; right: 48px; bottom: 13px; display: flex; justify-content: space-between; font: 500 11px/14px var(--mono); color: rgba(228, 238, 250, .72); z-index: 2; }
 </style>
 </head>
 <body>
-<main class="stage" aria-label="Capso results pin">
-<div class="wallpaper"></div><div class="desktop-menu"><b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span><span class="flex"></span><span class="center "><img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC"></span><svg class="glyph" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"></path></svg><svg class="glyph" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"></path></svg><span>Sat Jul 18 &nbsp; 9:00 AM</span></div><section class="floating-shot" aria-label="Pinned screenshot"><div class="photo"><svg class="art" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 506" role="img" aria-label="A coastal hillside, evening sun and old buildings beside the water">
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
   <defs>
-    <linearGradient id="walk-pinned-sky" x2="0" y2="1"><stop stop-color="#7ac2c0"></stop><stop offset="1" stop-color="#ffdfac"></stop></linearGradient>
-    <linearGradient id="walk-pinned-sea" x2=".2" y2="1"><stop stop-color="#62b7ae"></stop><stop offset="1" stop-color="#247575"></stop></linearGradient>
-    <clipPath id="walk-pinned-arch"><path d="M420 506V300a311 311 0 0 1 622 0v206Z"></path></clipPath>
-  </defs>
-  <path fill="#f8f4e9" d="M0 0h1080v506H0z"></path>
-  <g clip-path="url(#walk-pinned-arch)">
-    <path fill="url(#walk-pinned-sky)" d="M397 0h675v506H397z"></path>
-    <circle cx="785" cy="155" r="80" fill="#ffda85"></circle>
-    <path d="M500 152h140q-54-7-73-15t-67 15M832 103h210q-87-8-117-12t-93 12" fill="#fff2ca" opacity=".78"></path>
-    <path fill="#83b4a9" d="M390 244Q493 141 611 201T843 206L1044 133v276H390Z"></path>
-    <path fill="#387e79" d="M412 321Q500 302 596 267Q702 245 800 274L980 201l90-39v250H412Z"></path>
-    <path fill="#226360" d="M400 282q140 22 248 91l239-48 161-133v233H400Z"></path>
-    <path fill="url(#walk-pinned-sea)" d="M390 373h690v134H390Z"></path>
-    <path fill="none" stroke="#f5d493" opacity=".5" stroke-width="2.1" d="M396 423h11M457 430h58M518 437h49M579 444h40M640 451h31M701 458h22M762 465h13M823 472h60M884 479h51M945 486h42M401 493h33M462 500h24M523 423h15M584 430h62M645 437h53M706 444h44M767 451h35M828 458h26M889 465h17M950 472h64M406 479h55M467 486h46M528 493h37M589 500h28M650 423h19M711 430h66M772 437h57M833 444h48M894 451h39M955 458h30"></path>
-    <path fill="#205b59" d="M1042 247 959 273l-88 57-178 41-74 18-9 21 432 23Z"></path>
-    <path fill="#ef9e66" d="M659 277h244v116H659Z"></path>
-    <path fill="#ffc98d" d="M659 277h122v116H659Z"></path>
-    <path fill="#a54835" d="M650 278l34-28h202l26 28Z"></path>
-    <path fill="#492d2d" d="M781 278h124v8H781z"></path>
-    <g fill="#52403b"><path fill="#ffd9a1" d="M674 293h15v31h-15zM674 340h15v30h-15z"></path><path fill="#ffd9a1" d="M713 293h15v31h-15zM713 340h15v30h-15z"></path><path fill="#ffd9a1" d="M752 293h15v31h-15zM752 340h15v30h-15z"></path><path fill="#ffd9a1" d="M791 293h15v31h-15zM791 340h15v30h-15z"></path><path fill="#ffd9a1" d="M830 293h15v31h-15zM830 340h15v30h-15z"></path><path fill="#ffd9a1" d="M869 293h15v31h-15zM869 340h15v30h-15z"></path></g>
-    <path fill="#954535" d="M720 393v-37a15 15 0 0 1 30 0v37z"></path>
-    <path fill="#f5c07c" d="M853 213h61v177h-61z"></path>
-    <path fill="#db774c" d="M891 213h23v177h-23z"></path>
-    <path fill="#993e2b" d="M845 214h77l-39-63Z"></path>
-    <path fill="#6b473b" d="M863 253v-16a10 10 0 0 1 20 0v16z"></path>
-    <circle fill="#ffeacc" cx="874" cy="281" r="9"></circle>
-    <path stroke="#735343" stroke-width="2" fill="none" d="M874 275v7h4"></path>
-    <path fill="#ffd399" d="M604 324h64v68h-64z"></path>
-    <path fill="#b4543c" d="M598 325h77l-38-25Z"></path>
-    <path fill="#71423b" d="M620 344h9v17h-9zm21 0h9v17h-9z"></path>
-    <path fill="#163e3e" d="M580 395q180-17 460 7v31l-478-29Z"></path>
-    <g fill="#163d39">
-      <path d="M955 416q-55-41 4-244 39 123 15 186 0-154 42-231 42 159 6 304Z"></path>
-      <path d="M613 394q-36-84 4-171 35 106 5 170zm26-5q-17-67 7-134 24 90 1 135Z"></path>
+    <linearGradient id="walk-sky" x2="0" y2="1"><stop stop-color="#7ac2c0"/><stop offset="1" stop-color="#ffdfac"/></linearGradient>
+    <linearGradient id="walk-sea" x2=".2" y2="1"><stop stop-color="#62b7ae"/><stop offset="1" stop-color="#247575"/></linearGradient>
+    <clipPath id="walk-arch"><path d="M420 506V300a311 311 0 0 1 622 0v206Z"/></clipPath>
+    <g id="art-city-walk">
+      <path fill="#f8f4e9" d="M0 0h1080v506H0z"/>
+      <g clip-path="url(#walk-arch)">
+        <path fill="url(#walk-sky)" d="M397 0h675v506H397z"/>
+        <circle cx="785" cy="155" r="80" fill="#ffda85"/>
+        <path d="M500 152h140q-54-7-73-15t-67 15M832 103h210q-87-8-117-12t-93 12" fill="#fff2ca" opacity=".78"/>
+        <path fill="#83b4a9" d="M390 244Q493 141 611 201T843 206L1044 133v276H390Z"/>
+        <path fill="#387e79" d="M412 321Q500 302 596 267Q702 245 800 274L980 201l90-39v250H412Z"/>
+        <path fill="#226360" d="M400 282q140 22 248 91l239-48 161-133v233H400Z"/>
+        <path fill="url(#walk-sea)" d="M390 373h690v134H390Z"/>
+        <path fill="none" stroke="#f5d493" opacity=".5" stroke-width="2.1" d="M396 423h11M457 430h58M518 437h49M579 444h40M640 451h31M701 458h22M762 465h13M823 472h60M884 479h51M945 486h42M401 493h33M462 500h24M523 423h15M584 430h62M645 437h53M706 444h44M767 451h35M828 458h26M889 465h17M950 472h64M406 479h55M467 486h46M528 493h37M589 500h28M650 423h19M711 430h66M772 437h57M833 444h48M894 451h39M955 458h30"/>
+        <path fill="#205b59" d="M1042 247 959 273l-88 57-178 41-74 18-9 21 432 23Z"/>
+        <path fill="#ef9e66" d="M659 277h244v116H659Z"/>
+        <path fill="#ffc98d" d="M659 277h122v116H659Z"/>
+        <path fill="#a54835" d="M650 278l34-28h202l26 28Z"/>
+        <path fill="#492d2d" d="M781 278h124v8H781z"/>
+        <path fill="#ffd9a1" d="M674 293h15v31h-15zM674 340h15v30h-15zM713 293h15v31h-15zM713 340h15v30h-15zM752 293h15v31h-15zM752 340h15v30h-15zM791 293h15v31h-15zM791 340h15v30h-15zM830 293h15v31h-15zM830 340h15v30h-15zM869 293h15v31h-15zM869 340h15v30h-15z"/>
+        <path fill="#954535" d="M720 393v-37a15 15 0 0 1 30 0v37z"/>
+        <path fill="#f5c07c" d="M853 213h61v177h-61z"/>
+        <path fill="#db774c" d="M891 213h23v177h-23z"/>
+        <path fill="#993e2b" d="M845 214h77l-39-63Z"/>
+        <path fill="#6b473b" d="M863 253v-16a10 10 0 0 1 20 0v16z"/>
+        <circle fill="#ffeacc" cx="874" cy="281" r="9"/>
+        <path stroke="#735343" stroke-width="2" fill="none" d="M874 275v7h4"/>
+        <path fill="#ffd399" d="M604 324h64v68h-64z"/>
+        <path fill="#b4543c" d="M598 325h77l-38-25Z"/>
+        <path fill="#71423b" d="M620 344h9v17h-9zm21 0h9v17h-9z"/>
+        <path fill="#163e3e" d="M580 395q180-17 460 7v31l-478-29Z"/>
+        <path fill="#163d39" d="M955 416q-55-41 4-244 39 123 15 186 0-154 42-231 42 159 6 304ZM613 394q-36-84 4-171 35 106 5 170zm26-5q-17-67 7-134 24 90 1 135Z"/>
+        <path fill="#fff3d3" d="M525 369v50h-33zM530 385v34h21z"/>
+        <path fill="#9e4933" d="M490 422h67l-12 10h-45z"/>
+        <path d="M662 120q8-2 14 5 4-10 15-11m-67 40q8-2 12 4 5-8 13-9m27-66q6-1 9 3 4-5 10-6" stroke="#235451" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+      </g>
     </g>
-    <path fill="#fff3d3" d="M525 369v50h-33zM530 385v34h21z"></path>
-    <path fill="#9e4933" d="M490 422h67l-12 10h-45z"></path>
-    <path d="M662 120q8-2 14 5 4-10 15-11m-67 40q8-2 12 4 5-8 13-9m27-66q6-1 9 3 4-5 10-6" stroke="#235451" stroke-width="2.4" fill="none" stroke-linecap="round"></path>
-  </g>
-</svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13m3-13a3 3 0 1 1-6 0 3 3 0 1 1 6 0"></path></svg>Meet at the north entrance.</div></div><svg viewBox="0 0 1080 506" class="marking" fill="none" aria-hidden="true">
-<path d="M484 265 346 321m31-31-31 31 45 2" stroke="#ff3b30" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"></path>
-<rect x="54" y="281" width="279" height="79" rx="8" stroke="#ff3b30" stroke-width="4"></rect>
-<circle cx="58" cy="283" r="17" fill="#ff3b30"></circle><text x="58" y="290" font-size="19" font-weight="700" text-anchor="middle" fill="white">1</text></svg></div><button type="button" aria-label="Lock" title="Lock" class="tool lock"><svg class="glyph" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10h12v11H6ZM8 10V7a4 4 0 0 1 8 0M12 15v2"></path></svg></button><span class="zoom center">100%</span><button type="button" aria-label="Close" title="Close" class="tool panel-close"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"></path></svg></button><span class="handle"></span></section>
-</main>
+    <g id="art-marking">
+      <path d="M484 265 346 321m31-31-31 31 45 2" stroke="#ff3b30" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <rect x="54" y="281" width="279" height="79" rx="8" stroke="#ff3b30" stroke-width="4" fill="none"/>
+      <circle cx="58" cy="283" r="17" fill="#ff3b30"/>
+      <text x="58" y="290" font-size="19" font-weight="700" text-anchor="middle" fill="#fff">1</text>
+    </g>
+    <path id="ic-loc" d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13m3-13a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/>
+    <path id="ic-pin" d="m9 4 1-1 11 11-1 1-3-1-5 4-1 3-8-8 3-1 4-5zm-2 13-5 5"/>
+    <path id="ic-lock" d="M6 10h12v11H6ZM8 10V7a4 4 0 0 1 8 0v3M12 15v2"/>
+    <path id="ic-x" d="M5 5l14 14M19 5 5 19"/>
+    <path id="ic-ann" d="M20 12a9 9 0 1 1-8-9m-5 14 1-4L18 3l3 3-10 10zM16 5l3 3"/>
+    <path id="ic-ocr" d="M3 8V6q0-3 3-3h2m8 0h2q3 0 3 3v2M3 16v2q0 3 3 3h2m8 0h2q3 0 3-3v-2M7 9h10M7 12h10M7 15h7"/>
+    <path id="ic-tr" d="M2 6h12M8 3v3m4 0q-1 7-9 11M5 9q2 4 6 6m0 6 5-12h1l5 12m-9-4h7"/>
+    <path id="ic-copy" d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/>
+    <path id="ic-save" d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"/>
+  </defs>
+</svg>
 
+<main class="stage" aria-label="Capso results pin">
+  <div class="wallpaper"></div>
+  <div class="desktop-menu">
+    <b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span>
+    <span class="flex"></span>
+    <span class="center"><img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC"></span>
+    <svg class="ic" width="19" height="19" viewBox="0 0 24 24"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
+    <svg class="ic" width="17" height="17" viewBox="0 0 24 24" style="stroke-width:2.6"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
+    <span>Sat Jul 18 &nbsp; 9:00 AM</span>
+  </div>
+
+  <header class="board-header">
+    <div>
+      <div class="board-kicker"><span>CAPSO &nbsp;/&nbsp; MACOS &nbsp;/&nbsp; RESULTS</span></div>
+      <h1>FloatingScreenshotWindow (Preview &amp; Pin)</h1>
+    </div>
+    <div class="header-chips">
+      <span class="chip"><i class="green"></i>Unified Inspection &amp; Always-on-Top</span>
+      <span class="chip"><i></i>Adaptive FloatingCloseButton</span>
+      <span class="chip"><i></i>Preserved Opacity &amp; Click-Through</span>
+    </div>
+  </header>
+
+  <div class="transition-bridge" aria-hidden="true">
+    <span>Click Pin</span>
+    <svg class="ic" width="13" height="13" viewBox="0 0 24 24" style="stroke-width:2.4"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+  </div>
+
+  <div class="split">
+    <!-- Left: Unpinned Inspection State -->
+    <section class="bay" aria-label="Unpinned Inspection State">
+      <div class="bay-head">
+        <div class="bay-title">
+          <h2>Unpinned Inspection</h2>
+          <p>Double-clicking Quick Access opens with hover controls &amp; quick actions</p>
+        </div>
+        <span class="state-tag">UNPINNED · LIGHT</span>
+      </div>
+      <div class="bay-body">
+        <div class="floating-win">
+          <div class="photo-frame">
+            <div class="photo">
+              <svg class="art" viewBox="0 0 1080 506"><use href="#art-city-walk"/></svg>
+              <div class="poster-copy">
+                <div class="tagline">WEEKEND WORKSHOP</div>
+                <h2>City Photo<br>Walk</h2>
+                <p>Saturday, July 18<br>9:30 AM – 11:00 AM</p>
+                <div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div>
+              </div>
+              <svg viewBox="0 0 1080 506" class="marking"><use href="#art-marking"/></svg>
+            </div>
+          </div>
+
+          <button type="button" title="Pin on top" aria-label="Pin on top" class="ctrl-circle ctrl-light pos-left"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-pin"/></svg></button>
+          <span class="zoom-pill">100%</span>
+          <button type="button" title="Close" aria-label="Close" class="ctrl-circle ctrl-light pos-right"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg></button>
+
+          <div class="action-pill" role="toolbar" aria-label="Floating screenshot quick actions">
+            <button type="button" class="pill-btn hover"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-ann"/></svg><span>Annotate</span></button>
+            <button type="button" class="pill-btn"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-ocr"/></svg><span>OCR</span></button>
+            <button type="button" class="pill-btn"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-tr"/></svg><span>Translate</span></button>
+            <span class="pill-div"></span>
+            <button type="button" class="pill-btn"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-copy"/></svg><span>Copy</span></button>
+            <button type="button" class="pill-btn primary"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" style="stroke-width:2"><use href="#ic-save"/></svg><span>Save</span></button>
+          </div>
+          <span class="resize-handle"></span>
+        </div>
+
+        <div class="detail-row">
+          <div class="sub-card">
+            <div class="sub-head">
+              <h3>Inspection Controls</h3>
+              <small>HOVER CHROME</small>
+            </div>
+            <div class="spec-list">
+              <div class="spec-bullet"><i></i><span><b>Hover top bar</b> reveals Pin toggle, live zoom pill, and shared 32 px FloatingCloseButton.</span></div>
+              <div class="spec-bullet"><i></i><span><b>Quick-action pill</b> launches Annotate, OCR, Translate, Copy, or Save directly in place.</span></div>
+              <div class="spec-bullet"><i></i><span><b>Smooth zoom &amp; resize</b> via trackpad scroll or bottom-right corner drag handle.</span></div>
+            </div>
+            <div class="card-foot-pill">Click Pin to promote in place</div>
+          </div>
+
+          <div class="sub-card">
+            <div class="sub-head">
+              <h3>Keyboard Shortcuts</h3>
+              <small>ACTIVE WINDOW</small>
+            </div>
+            <div class="spec-list">
+              <div class="spec-row"><span>Copy image</span><kbd>⌘C</kbd></div>
+              <div class="spec-row"><span>Save to default folder</span><kbd>⌘S</kbd></div>
+              <div class="spec-row"><span>Toggle Pin always-on-top</span><kbd>⌘P</kbd></div>
+              <div class="spec-row"><span>Close inspection window</span><kbd>Esc / Space</kbd></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="bay-notes">
+          <span><i class="dot green"></i>Unfilled Pin upgrades to Always-on-Top</span>
+          <span><i class="dot"></i>Shared 32 px FloatingCloseButton</span>
+          <span><i class="dot"></i>Corner resize handle</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right: Pinned & Locked State (Dark-Mode Adaptive Chrome) -->
+    <section class="bay dark-env" aria-label="Pinned and Locked State">
+      <div class="bay-head">
+        <div class="bay-title">
+          <h2>Pinned &amp; Locked</h2>
+          <p>Dark-mode-adaptive chrome · Preserved 75% opacity · Hover click-through</p>
+        </div>
+        <span class="state-tag blue">PINNED · LOCKED · DARK</span>
+      </div>
+      <div class="bay-body">
+        <div class="floating-win pinned-host opacity-75">
+          <div class="under-code" aria-hidden="true">
+            <div><b>final class</b> FloatingScreenshotWindow: NSPanel {</div>
+            <div>&nbsp;&nbsp;<b>var</b> isPinned: Bool = <em>true</em></div>
+            <div>&nbsp;&nbsp;<b>var</b> isLocked: Bool = <em>true</em> &nbsp;<i>// click-through enabled</i></div>
+            <div>&nbsp;&nbsp;<b>var</b> customOpacity: CGFloat = <em>0.75</em> &nbsp;<i>// preserved across lock</i></div>
+            <div>&nbsp;&nbsp;<b>let</b> closeButton = FloatingCloseButton(style: .adaptive)</div>
+            <div>&nbsp;&nbsp;<b>func</b> applyHoverFade() { alphaValue = isLocked ? <em>0.08</em> : customOpacity }</div>
+            <div>&nbsp;&nbsp;<b>func</b> togglePin() { level = isPinned ? .floating : .normal }</div>
+            <div>&nbsp;&nbsp;<b>func</b> restoreOpacity() { imageView.alphaValue = customOpacity }</div>
+            <div>&nbsp;&nbsp;<i>// Lazily mounts companion chrome panel only while click-through is active</i></div>
+            <div>}</div>
+          </div>
+
+          <div class="photo-frame">
+            <div class="photo">
+              <svg class="art" viewBox="0 0 1080 506"><use href="#art-city-walk"/></svg>
+              <div class="poster-copy">
+                <div class="tagline">WEEKEND WORKSHOP</div>
+                <h2>City Photo<br>Walk</h2>
+                <p>Saturday, July 18<br>9:30 AM – 11:00 AM</p>
+                <div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div>
+              </div>
+              <svg viewBox="0 0 1080 506" class="marking"><use href="#art-marking"/></svg>
+            </div>
+          </div>
+
+          <button type="button" title="Unpin" aria-label="Unpin" class="ctrl-circle ctrl-pin-active pos-left"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="fill:currentColor;stroke-width:1.5"><use href="#ic-pin"/></svg></button>
+          <button type="button" title="Unlock" aria-label="Unlock" class="ctrl-circle ctrl-lock-active pos-left-2"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="stroke-width:2.1"><use href="#ic-lock"/></svg></button>
+          <span class="zoom-pill"><span class="dot-blue"></span>Locked · 75%</span>
+          <button type="button" title="Close" aria-label="Close" class="ctrl-circle ctrl-dark pos-right"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg></button>
+        </div>
+
+        <div class="detail-row">
+          <div class="sub-card">
+            <div class="sub-head">
+              <h3>Opacity Menu</h3>
+              <small>75% CHECKED</small>
+            </div>
+            <div class="dark-menu-stage">
+              <div class="d-menu main" role="menu">
+                <button type="button" role="menuitem"><span>Copy</span><span class="flex"></span></button>
+                <button type="button" role="menuitem"><span>Extract Text</span><span class="flex"></span></button>
+                <button type="button" role="menuitem"><span>Save</span><span class="flex"></span></button>
+                <button type="button" role="menuitem"><span>Unlock</span><span class="flex"></span></button>
+                <hr>
+                <button type="button" role="menuitem" class="picked"><span>Opacity</span><span class="flex"></span><svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="stroke-width:2.2"><path d="m9 5 7 7-7 7"/></svg></button>
+              </div>
+              <div class="d-menu sub" role="menu">
+                <button type="button" role="menuitem"><span class="check-slot"></span><span>100%</span></button>
+                <button type="button" role="menuitem" class="picked"><span class="check-slot"><svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="stroke-width:2.6"><path d="m4 12 5 5L20 6"/></svg></span><span>75%</span></button>
+                <button type="button" role="menuitem"><span class="check-slot"></span><span>50%</span></button>
+                <button type="button" role="menuitem"><span class="check-slot"></span><span>25%</span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="sub-card">
+            <div class="sub-head">
+              <h3>Hover Click-Through</h3>
+              <small>8% GHOST FADE</small>
+            </div>
+            <div class="ghost-stage">
+              <div class="ghost-under" aria-hidden="true">
+                <div><b>let</b> doc = editor.activeBuffer</div>
+                <div>doc.select(line: <em>42</em>)</div>
+                <div>doc.insert(<em>"Click reaches app below"</em>)</div>
+                <div>renderLayout(animated: <em>true</em>)</div>
+              </div>
+              <div class="ghost-shot">
+                <div class="photo"><svg class="art" viewBox="0 0 1080 506"><use href="#art-city-walk"/></svg></div>
+                <span class="ghost-ctrl ctrl-pin-active" style="left:6px"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="fill:currentColor;stroke-width:1.5"><use href="#ic-pin"/></svg></span>
+                <span class="ghost-ctrl ctrl-lock-active" style="left:35px"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.1"><use href="#ic-lock"/></svg></span>
+                <span class="ghost-ctrl ctrl-dark" style="right:6px"><svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="stroke-width:2.5"><use href="#ic-x"/></svg></span>
+              </div>
+              <svg class="ghost-cursor" width="22" height="22" viewBox="0 0 24 24" fill="#111" stroke="#fff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3 20 13l-7 1 4 6-3 1-4-6-5 5z"/></svg>
+              <div class="click-through-bar">
+                <svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="stroke-width:2.2"><path d="M12 5v14m-5-5 5 5 5-5"/></svg>
+                <span>Click-through · Controls reachable</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="bay-notes">
+          <span><i class="dot"></i>Blue filled Pin + closed Lock</span>
+          <span><i class="dot green"></i>Dark-adaptive FloatingCloseButton</span>
+          <span><i class="dot"></i>Custom 75% opacity retained on unlock</span>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <footer class="stage-foot">
+    <span>CAPSO · RESULTS / FLOATING SCREENSHOT WINDOW</span>
+    <span>Unpinned Inspection · Pinned &amp; Locked · 75% Opacity · 8% Click-Through</span>
+  </footer>
+</main>
 </body></html>

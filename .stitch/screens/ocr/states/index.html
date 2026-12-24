@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>/ocr/states</title>
+<style>
+:root {
+  color-scheme: dark;
+  --blue: #0a84ff;
+  --amber: #ff9400;
+  --dock-glass: rgba(24, 28, 36, .90);
+  --surround: #26272a;
+  --paper: #333538;
+  --paper-ink: #efeff2;
+  --dock-edge: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+  --dock-shadow: 0 12px 36px rgba(0, 0, 0, .44);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  font: 400 13px/1.25 var(--font);
+  color: #eef2f8;
+}
+* { box-sizing: border-box; }
+body, h1, h2, h3, h4, p { margin: 0; padding: 0; }
+body { background: #12161d; -webkit-font-smoothing: antialiased; }
+button, kbd {
+  appearance: none;
+  border: 0;
+  background: none;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+}
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  line-height: 1;
+}
+button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+button:disabled { opacity: .34; }
+svg { display: block; flex: 0 0 auto; }
+.flex { flex: 1 1 0%; min-width: 0; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+.stage {
+  isolation: isolate;
+  width: 1440px;
+  height: 900px;
+  overflow: hidden;
+  position: relative;
+  margin: 0 auto;
+  background: #171c24;
+}
+@media (min-width: 1440px) and (min-height: 901px) {
+  .stage { height: min(100vh, 1024px); }
+}
+@media (max-width: 1439px) {
+  .stage { zoom: calc(100vw / 1440px); }
+}
+
+.plate {
+  height: 100%;
+  padding: 30px 48px 30px;
+  background:
+    radial-gradient(at 88% 12%, rgba(74, 118, 158, .22), transparent 48%),
+    radial-gradient(at 14% 92%, rgba(62, 88, 128, .20), transparent 52%),
+    linear-gradient(135deg, #171c24, #1e242f 54%, #151a22);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.plate-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, .10);
+  flex: none;
+}
+.kicker {
+  font: 600 11px/1.4 var(--mono);
+  letter-spacing: .10em;
+  color: #8499b2;
+}
+.plate-head h1 {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -.03em;
+  line-height: 1.15;
+  margin-top: 4px;
+  color: #f4f7fc;
+}
+.plate-meta {
+  font: 500 12px/1.4 var(--mono);
+  color: #8fa2b8;
+}
+
+/* 3-Column Non-Ready States Grid */
+.states-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  flex: 1 1 0%;
+  min-height: 0;
+}
+.spec-col {
+  border-radius: 16px;
+  background: rgba(255, 255, 255, .035);
+  border: 1px solid rgba(255, 255, 255, .08);
+  padding: 16px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  min-height: 0;
+}
+.col-head {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.col-head h2 {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -.015em;
+  color: #f2f5fa;
+}
+.col-head small {
+  font: 500 11px/1.2 var(--mono);
+  color: #8496ac;
+}
+
+/* Exact 320px Dark Glass OCR Side Dock Shell */
+.side-dock {
+  width: 320px;
+  flex: 1 1 0%;
+  min-height: 380px;
+  border-radius: 15px;
+  background: var(--dock-glass);
+  backdrop-filter: blur(28px) saturate(155%);
+  box-shadow: var(--dock-edge), var(--dock-shadow);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.dock-head {
+  padding: 12px 12px 10px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, .09);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dock-title-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.dock-title-stack h3 {
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.15;
+  color: #fff;
+}
+.state-pill {
+  align-self: flex-start;
+  font: 500 10.5px/1 var(--mono);
+  color: rgba(226, 234, 246, .74);
+  background: rgba(255, 255, 255, .08);
+  padding: 3px 7px;
+  border-radius: 5px;
+}
+.state-pill.blue {
+  color: #7cc0ff;
+  background: rgba(10, 132, 255, .18);
+}
+.state-pill.amber {
+  color: #ffb84d;
+  background: rgba(255, 148, 0, .18);
+}
+.dock-controls {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .09);
+  color: rgba(255, 255, 255, .86);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .14);
+}
+.icon-btn.pinned {
+  background: rgba(10, 132, 255, .26);
+  color: #7cc0ff;
+  box-shadow: inset 0 0 0 .5px rgba(10, 132, 255, .55);
+}
+.floating-close {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .13);
+  color: rgba(255, 255, 255, .88);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+}
+
+.dock-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  background: var(--surround);
+  padding: 18px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.status-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #eef1f7;
+  line-height: 1.3;
+}
+.status-sub {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #9ba3b0;
+  max-width: 248px;
+}
+.btn-cancel {
+  margin-top: 4px;
+  height: 28px;
+  padding: 0 14px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .12);
+  color: #f2f5fa;
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .16);
+}
+
+/* Failed scrollable error region */
+.error-scroll {
+  width: 100%;
+  max-height: 110px;
+  padding: 10px 16px 10px 12px;
+  border-radius: 9px;
+  background: var(--paper);
+  border: .5px solid rgba(255, 148, 0, .34);
+  text-align: left;
+  font-size: 12px;
+  line-height: 18px;
+  color: #e4e7ee;
+  position: relative;
+  overflow: hidden;
+}
+.error-scroll::after {
+  content: "";
+  position: absolute;
+  right: 4px;
+  top: 10px;
+  width: 3.5px;
+  height: 44px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, .26);
+}
+.btn-retry {
+  margin-top: 2px;
+  height: 30px;
+  padding: 0 18px;
+  border-radius: 7.5px;
+  background: var(--blue);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22), 0 4px 12px rgba(10, 132, 255, .32);
+}
+
+.dock-foot {
+  padding: 10px 12px;
+  border-top: 1px solid rgba(255, 255, 255, .09);
+  background: rgba(16, 19, 26, .58);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dock-btn {
+  flex: 1 1 0%;
+  height: 30px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 0 9px;
+}
+.dock-btn.secondary {
+  background: rgba(255, 255, 255, .11);
+  color: #f4f6fa;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .15);
+}
+.dock-btn.primary {
+  background: var(--blue);
+  color: #fff;
+  font-weight: 600;
+}
+.kbd-chip {
+  font: 600 10px/1 var(--mono);
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, .20);
+  color: rgba(255, 255, 255, .90);
+}
+.dock-btn.secondary .kbd-chip {
+  background: rgba(255, 255, 255, .10);
+  color: rgba(255, 255, 255, .78);
+}
+
+/* Compact Detached / Pinned Standalone Sample Strip */
+.detached-strip {
+  height: 206px;
+  flex: none;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, .035);
+  border: 1px solid rgba(255, 255, 255, .08);
+  padding: 16px 24px;
+  display: grid;
+  grid-template-columns: 1fr 540px;
+  align-items: center;
+  gap: 28px;
+}
+.detached-info {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.detached-info .tag-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tag-chip {
+  font: 600 10.5px/1 var(--mono);
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(10, 132, 255, .18);
+  border: .5px solid rgba(10, 132, 255, .44);
+  color: #7cc0ff;
+}
+.tag-chip.neutral {
+  background: rgba(255, 255, 255, .08);
+  border-color: rgba(255, 255, 255, .14);
+  color: #c5d1e0;
+}
+.detached-info h2 {
+  font-size: 16px;
+  font-weight: 650;
+  color: #f4f7fc;
+  letter-spacing: -.015em;
+}
+.detached-info p {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #9ba8b9;
+  max-width: 680px;
+}
+
+.detached-vignette {
+  height: 174px;
+  border-radius: 12px;
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(at 92% 18%, #9dbdc9 0, transparent 58%),
+    radial-gradient(at 24% 108%, #8e9fc0 0, transparent 56%),
+    linear-gradient(127deg, #304465, #617c93 52%, #475869);
+  border: 1px solid rgba(255, 255, 255, .14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+.floating-sample {
+  width: 340px;
+  border-radius: 13px;
+  background: var(--dock-glass);
+  backdrop-filter: blur(26px) saturate(150%);
+  box-shadow: var(--dock-edge), 0 10px 28px rgba(0, 0, 0, .44);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.floating-sample .fs-head {
+  height: 36px;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, .09);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.floating-sample .fs-head strong { font-size: 12.5px; font-weight: 650; color: #fff; }
+.floating-sample .fs-head .pin-badge {
+  font: 600 10px/1 var(--mono);
+  color: #7cc0ff;
+  background: rgba(10, 132, 255, .20);
+  padding: 3px 6px;
+  border-radius: 4px;
+}
+.floating-sample .fs-body {
+  background: var(--surround);
+  padding: 8px 10px;
+}
+.floating-sample .fs-paper {
+  background: var(--paper);
+  color: var(--paper-ink);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 17px;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .08);
+}
+.floating-sample .fs-foot {
+  height: 36px;
+  padding: 0 10px;
+  background: rgba(16, 19, 26, .60);
+  border-top: 1px solid rgba(255, 255, 255, .08);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.floating-sample .fs-foot .dock-btn { height: 24px; font-size: 11px; border-radius: 6px; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
+  <defs>
+    <path id="pin-glyph" d="m9 4 1-1 11 11-1 1-3-1-5 4-1 3-8-8 3-1 4-5zm-2 13-5 5"/>
+    <path id="close-glyph" d="M5 5l14 14M19 5 5 19"/>
+    <path id="translate-glyph" d="M4 5h10M9 3v2m-3 0c0 4 2.5 7 6.5 9M11.5 5c-.8 3.6-3.2 6.8-7 9m9.5 6 4-10 4 10m-6.6-3h5.2"/>
+  </defs>
+</svg>
+
+<main class="stage" aria-label="Capso OCR side dock states">
+  <div class="plate">
+    <header class="plate-head">
+      <div>
+        <div class="kicker">CAPSO &nbsp;/&nbsp; MACOS &nbsp;/&nbsp; OCR</div>
+        <h1>OCR Side Dock states</h1>
+      </div>
+      <span class="plate-meta">320 px dark glass dock · Non-ready &amp; detached states</span>
+    </header>
+
+    <div class="states-grid">
+      <!-- 1. Recognizing -->
+      <section class="spec-col">
+        <div class="col-head">
+          <h2>Recognizing</h2>
+          <small>Source box frozen on left</small>
+        </div>
+        <aside class="side-dock" aria-label="OCR side dock recognizing state">
+          <header class="dock-head">
+            <div class="dock-title-stack">
+              <h3>Recognized Text</h3>
+              <span class="state-pill blue">Scanning…</span>
+            </div>
+            <div class="dock-controls">
+              <button type="button" class="icon-btn" aria-label="Pin as floating panel" disabled>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#pin-glyph"/></svg>
+              </button>
+              <button type="button" class="floating-close" aria-label="Close">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><use href="#close-glyph"/></svg>
+              </button>
+            </div>
+          </header>
+
+          <div class="dock-body" role="status">
+            <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke-linecap="round" stroke-width="3.6" aria-hidden="true">
+              <path transform="rotate(0 16 16)" stroke="#ffffff" d="M16 3v5.5"/>
+              <path transform="rotate(45 16 16)" stroke="rgba(255,255,255,.22)" d="M16 3v5.5"/>
+              <path transform="rotate(90 16 16)" stroke="rgba(255,255,255,.32)" d="M16 3v5.5"/>
+              <path transform="rotate(135 16 16)" stroke="rgba(255,255,255,.42)" d="M16 3v5.5"/>
+              <path transform="rotate(180 16 16)" stroke="rgba(255,255,255,.52)" d="M16 3v5.5"/>
+              <path transform="rotate(225 16 16)" stroke="rgba(255,255,255,.64)" d="M16 3v5.5"/>
+              <path transform="rotate(270 16 16)" stroke="rgba(255,255,255,.76)" d="M16 3v5.5"/>
+              <path transform="rotate(315 16 16)" stroke="rgba(255,255,255,.88)" d="M16 3v5.5"/>
+            </svg>
+            <div class="status-title">Recognizing text…</div>
+            <p class="status-sub">Your capture selection remains frozen on the left while Vision scans the region.</p>
+            <button type="button" class="btn-cancel">Cancel</button>
+          </div>
+
+          <footer class="dock-foot">
+            <button type="button" class="dock-btn secondary" disabled>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4da3ff" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><use href="#translate-glyph"/></svg>
+              <span>Translate</span>
+              <kbd class="kbd-chip">⌘T</kbd>
+            </button>
+            <button type="button" class="dock-btn primary" disabled>
+              <kbd class="kbd-chip">⌘↩</kbd>
+              <span>Copy</span>
+            </button>
+          </footer>
+        </aside>
+      </section>
+
+      <!-- 2. Empty -->
+      <section class="spec-col">
+        <div class="col-head">
+          <h2>Empty</h2>
+          <small>Copy &amp; Translate disabled</small>
+        </div>
+        <aside class="side-dock" aria-label="OCR side dock empty state">
+          <header class="dock-head">
+            <div class="dock-title-stack">
+              <h3>Recognized Text</h3>
+              <span class="state-pill">0 regions</span>
+            </div>
+            <div class="dock-controls">
+              <button type="button" class="icon-btn" aria-label="Pin as floating panel" disabled>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#pin-glyph"/></svg>
+              </button>
+              <button type="button" class="floating-close" aria-label="Close">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><use href="#close-glyph"/></svg>
+              </button>
+            </div>
+          </header>
+
+          <div class="dock-body" role="status">
+            <svg width="38" height="38" viewBox="0 0 36 36" fill="none" stroke="#7d8594" stroke-width="2.6" stroke-linecap="round" aria-hidden="true">
+              <path d="M2 10V7Q2 2 7 2h4m14 0h4q5 0 5 5v3M2 26v3q0 5 5 5h4m14 0h4q5 0 5-5v-3"/>
+              <path stroke-width="2.3" d="M10 11h16m-16 7h16m-16 7h10"/>
+            </svg>
+            <div class="status-title">No text detected</div>
+            <p class="status-sub">Adjust the frozen selection box or re-capture a clearer region to scan again.</p>
+          </div>
+
+          <footer class="dock-foot">
+            <button type="button" class="dock-btn secondary" disabled>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4da3ff" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><use href="#translate-glyph"/></svg>
+              <span>Translate</span>
+              <kbd class="kbd-chip">⌘T</kbd>
+            </button>
+            <button type="button" class="dock-btn primary" disabled>
+              <kbd class="kbd-chip">⌘↩</kbd>
+              <span>Copy</span>
+            </button>
+          </footer>
+        </aside>
+      </section>
+
+      <!-- 3. Failed -->
+      <section class="spec-col">
+        <div class="col-head">
+          <h2>Failed</h2>
+          <small>Inline error &amp; Retry</small>
+        </div>
+        <aside class="side-dock" aria-label="OCR side dock failed state">
+          <header class="dock-head">
+            <div class="dock-title-stack">
+              <h3>Recognized Text</h3>
+              <span class="state-pill amber">Recognition failed</span>
+            </div>
+            <div class="dock-controls">
+              <button type="button" class="icon-btn" aria-label="Pin as floating panel" disabled>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#pin-glyph"/></svg>
+              </button>
+              <button type="button" class="floating-close" aria-label="Close">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><use href="#close-glyph"/></svg>
+              </button>
+            </div>
+          </header>
+
+          <div class="dock-body" role="alert">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#ff9400" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3 2 21h20ZM12 9v5m0 3.2v.2"/>
+            </svg>
+            <div class="error-scroll">
+              OCR could not read this image. The Vision text recognition request returned an unexpected processing error for the captured bitmap. Retry in place or capture a clearer region.
+            </div>
+            <button type="button" class="btn-retry">Retry</button>
+          </div>
+
+          <footer class="dock-foot">
+            <button type="button" class="dock-btn secondary" disabled>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4da3ff" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><use href="#translate-glyph"/></svg>
+              <span>Translate</span>
+              <kbd class="kbd-chip">⌘T</kbd>
+            </button>
+            <button type="button" class="dock-btn primary" disabled>
+              <kbd class="kbd-chip">⌘↩</kbd>
+              <span>Copy</span>
+            </button>
+          </footer>
+        </aside>
+      </section>
+    </div>
+
+    <!-- Compact Footer Sample: Detached / Pinned Standalone Floating Panel -->
+    <section class="detached-strip" aria-label="Detached and pinned OCR floating panel">
+      <div class="detached-info">
+        <div class="tag-row">
+          <span class="tag-chip">DETACHED / PINNED</span>
+          <span class="tag-chip neutral">Pin button or Quick Access</span>
+          <span class="tag-chip neutral">Min height 380 px</span>
+        </div>
+        <h2>Standalone floating panel after detaching from capture</h2>
+        <p>Clicking <strong>Pin</strong> on the OCR side dock detaches the same dark glass panel into an independent floating window so you can dismiss the capture overlay and keep editing, translating, or copying text across apps. Invoking OCR from Quick Access opens directly in this floating form.</p>
+      </div>
+
+      <div class="detached-vignette">
+        <div class="floating-sample" aria-label="Pinned floating OCR panel preview">
+          <div class="fs-head">
+            <strong>Recognized Text</strong>
+            <span class="pin-badge">Pinned</span>
+            <span class="flex"></span>
+            <button type="button" class="icon-btn pinned" style="width:22px;height:22px;border-radius:6px" aria-label="Pinned">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="rgba(10,132,255,.28)" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><use href="#pin-glyph"/></svg>
+            </button>
+            <button type="button" class="floating-close" style="width:20px;height:20px" aria-label="Close">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><use href="#close-glyph"/></svg>
+            </button>
+          </div>
+          <div class="fs-body">
+            <div class="fs-paper">City Photo Walk<br>Saturday, July 18 · 9:30 AM – 11:00 AM<br>Meet at the north entrance.</div>
+          </div>
+          <div class="fs-foot">
+            <button type="button" class="dock-btn secondary">Translate <kbd class="kbd-chip">⌘T</kbd></button>
+            <button type="button" class="dock-btn primary"><kbd class="kbd-chip">⌘↩</kbd> Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+</body>
+</html>
