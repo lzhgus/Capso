@@ -5,8 +5,6 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Observation
-import os
-import Synchronization
 import VideoToolbox
 import enum SharedKit.RecordingResolution
 import enum SharedKit.VideoCodec
@@ -729,23 +727,20 @@ public enum RecordingVideoGeometry {
 /// - H.264 / HEVC (H.265) video with hardware support fallback
 /// - AAC 48kHz 256kbps with quality + strategy keys
 /// - startSession deferred to first frame PTS
-/// - Paused time is cut out by PTS via `PauseTimeline` (or manual pause offset compensation)
+/// - Paused time is cut out by PTS via `PauseTimeline`
 final class RecordingWriter: @unchecked Sendable {
-    typealias ClockProvider = @Sendable () -> CMTime
-
     static let hevcBitrateFactor: Float = 0.65
     static let systemAudioTrackTitle = "System Audio"
     static let microphoneTrackTitle = "Microphone"
 
     /// Narrow lock protecting lightweight control/state flags (`active`, `sessionStarted`,
-    /// pause PTS offsets, and writer references). Never held across `AVAssetWriterInput.append`
-    /// or `retimeSampleBuffer` / `createCleanAudioBuffer` so `@MainActor` `pause()`/`resume()`/
-    /// `deactivate()`/`hasWrittenFrames` never stall behind VideoToolbox encode or fragment flushes.
+    /// `pauseTimeline`, and writer references). Never held across `AVAssetWriterInput.append`
+    /// or `createCleanAudioBuffer` so `@MainActor` `deactivate()`/`hasWrittenFrames`
+    /// never stall behind VideoToolbox encode or fragment flushes.
     private let stateLock = NSLock()
     /// Serializes `AVAssetWriterInput.append`, `setup`, `finalize` (`markAsFinished`), and `reset`.
     /// Lock ordering invariant: whenever both locks are acquired, always acquire `appendLock` first.
     private let appendLock = NSLock()
-    private let clock: ClockProvider
     private var assetWriter: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var sysAudioInput: AVAssetWriterInput?
@@ -754,27 +749,22 @@ final class RecordingWriter: @unchecked Sendable {
     private var active = false
     private var _written = false
     private var _activeCodec: VideoCodec = .h264
-    private var pauseTimeline: PauseTimeline?
+    private var pauseTimeline = PauseTimeline()
     private var onFirstVideoFrame: (@Sendable (TimeInterval) -> Void)?
     private var firstVideoPTS: CMTime?
 
-    // Pause / Resume PTS compensation state
+    // Protected by `stateLock` (written under `appendLock` + `stateLock`):
     private var sessionStartPTS: CMTime = .invalid
     // Protected exclusively by `appendLock`:
     private var writtenFlag = false
     private var lastWrittenVideoPTS: CMTime = .invalid
     private var lastWrittenSysAudioPTS: CMTime = .invalid
     private var lastWrittenMicAudioPTS: CMTime = .invalid
-    private var accumulatedPauseOffset: CMTime = .zero
-    private var pauseStartTime: CMTime = .invalid
 
-    init(clock: @escaping ClockProvider = { CMClockGetTime(CMClockGetHostTimeClock()) }) {
-        self.clock = clock
-    }
+    init() {}
 
     var hasWrittenFrames: Bool { stateLock.withLock { _written } }
     var activeCodec: VideoCodec { stateLock.withLock { _activeCodec } }
-    var currentPauseOffset: CMTime { stateLock.withLock { accumulatedPauseOffset } }
     var error: Error? {
         stateLock.withLock {
             assetWriter?.status == .failed ? assetWriter?.error : nil
@@ -841,7 +831,7 @@ final class RecordingWriter: @unchecked Sendable {
         videoWidth: Int,
         videoHeight: Int,
         hevcSupported: Bool = VideoCodec.hevc.isHardwareSupported,
-        pauseTimeline: PauseTimeline? = nil,
+        pauseTimeline: PauseTimeline = PauseTimeline(),
         onFirstVideoFrame: (@Sendable (TimeInterval) -> Void)? = nil
     ) throws {
         appendLock.lock(); defer { appendLock.unlock() }
@@ -913,13 +903,11 @@ final class RecordingWriter: @unchecked Sendable {
         writtenFlag = false
         firstVideoPTS = nil
         onFirstVideoFrame = nil
-        pauseTimeline = nil
+        pauseTimeline = PauseTimeline()
         sessionStartPTS = .invalid
         lastWrittenVideoPTS = .invalid
         lastWrittenSysAudioPTS = .invalid
         lastWrittenMicAudioPTS = .invalid
-        accumulatedPauseOffset = .zero
-        pauseStartTime = .invalid
         sysAudioLogCount = 0
         micAudioLogCount = 0
     }
@@ -933,37 +921,6 @@ final class RecordingWriter: @unchecked Sendable {
     func deactivate() {
         stateLock.withLock {
             active = false
-            pauseStartTime = .invalid
-        }
-    }
-
-    func pause() {
-        stateLock.withLock {
-            guard active else { return }
-            active = false
-            if sessionStarted {
-                let now = clock()
-                pauseStartTime = (now.isValid && !now.isIndefinite) ? now : .invalid
-            } else {
-                pauseStartTime = .invalid
-            }
-        }
-    }
-
-    func resume() {
-        stateLock.withLock {
-            guard !active else { return }
-            if sessionStarted, pauseStartTime.isValid, !pauseStartTime.isIndefinite {
-                let pauseDuration = CMTimeSubtract(clock(), pauseStartTime)
-                if pauseDuration.isValid,
-                   !pauseDuration.isIndefinite,
-                   CMTimeCompare(pauseDuration, .zero) > 0 {
-                    accumulatedPauseOffset = CMTimeAdd(accumulatedPauseOffset, pauseDuration)
-                    capsoLog("Resume PTS offset += \(pauseDuration.seconds)s (total \(accumulatedPauseOffset.seconds)s)")
-                }
-            }
-            pauseStartTime = .invalid
-            active = true
         }
     }
 
@@ -974,12 +931,11 @@ final class RecordingWriter: @unchecked Sendable {
                 videoInput: AVAssetWriterInput,
                 sessionStarted: Bool,
                 sessionStartPTS: CMTime,
-                pauseOffset: CMTime,
-                pauseTimeline: PauseTimeline?,
+                pauseTimeline: PauseTimeline,
                 onFirstVideoFrame: (@Sendable (TimeInterval) -> Void)?
             )? = stateLock.withLock {
                 guard active, let w = assetWriter, let vi = videoInput else { return nil }
-                return (w, vi, sessionStarted, sessionStartPTS, accumulatedPauseOffset, pauseTimeline, onFirstVideoFrame)
+                return (w, vi, sessionStarted, sessionStartPTS, pauseTimeline, onFirstVideoFrame)
             }
             guard let snapshot else { return nil }
             let w = snapshot.writer
@@ -989,50 +945,23 @@ final class RecordingWriter: @unchecked Sendable {
             let rawPTS = CMSampleBufferGetPresentationTimeStamp(buf)
             guard rawPTS.isValid, !rawPTS.isIndefinite else { return nil }
 
-            let adjustedPTS: CMTime
+            guard let adjustedPTS = snapshot.pauseTimeline.adjustedTime(for: rawPTS),
+                  adjustedPTS.isValid, !adjustedPTS.isIndefinite else { return nil }
+            if snapshot.sessionStarted {
+                if snapshot.sessionStartPTS.isValid, CMTimeCompare(adjustedPTS, snapshot.sessionStartPTS) < 0 {
+                    return nil
+                }
+                if lastWrittenVideoPTS.isValid, CMTimeCompare(adjustedPTS, lastWrittenVideoPTS) <= 0 {
+                    return nil
+                }
+            }
+            // Skip CMSampleBufferCreateCopyWithNewTiming when no pause offset shifted PTS.
             let bufferToWrite: CMSampleBuffer
-            if let timeline = snapshot.pauseTimeline {
-                guard let adjusted = timeline.adjustedTime(for: rawPTS),
-                      adjusted.isValid, !adjusted.isIndefinite else { return nil }
-                if snapshot.sessionStarted {
-                    if snapshot.sessionStartPTS.isValid, CMTimeCompare(adjusted, snapshot.sessionStartPTS) < 0 {
-                        return nil
-                    }
-                    if lastWrittenVideoPTS.isValid, CMTimeCompare(adjusted, lastWrittenVideoPTS) <= 0 {
-                        return nil
-                    }
-                }
-                // Skip CMSampleBufferCreateCopyWithNewTiming when no pause offset shifted PTS.
-                if CMTimeCompare(adjusted, rawPTS) == 0 {
-                    bufferToWrite = buf
-                } else {
-                    guard let retimed = Self.copy(buf, presentationTime: adjusted) else { return nil }
-                    bufferToWrite = retimed
-                }
-                adjustedPTS = adjusted
+            if CMTimeCompare(adjustedPTS, rawPTS) == 0 {
+                bufferToWrite = buf
             } else {
-                let adjusted = CMTimeSubtract(rawPTS, snapshot.pauseOffset)
-                guard adjusted.isValid, !adjusted.isIndefinite else { return nil }
-                if snapshot.sessionStarted {
-                    if snapshot.sessionStartPTS.isValid, CMTimeCompare(adjusted, snapshot.sessionStartPTS) < 0 {
-                        capsoLog("Dropping video frame before session start: \(adjusted.seconds)s < \(snapshot.sessionStartPTS.seconds)s")
-                        return nil
-                    }
-                    if lastWrittenVideoPTS.isValid, CMTimeCompare(adjusted, lastWrittenVideoPTS) <= 0 {
-                        capsoLog("Dropping non-monotonic video frame: \(adjusted.seconds)s <= \(lastWrittenVideoPTS.seconds)s")
-                        return nil
-                    }
-                }
-                if CMTimeCompare(snapshot.pauseOffset, .zero) != 0 {
-                    guard let retimed = Self.retimeSampleBuffer(buf, subtracting: snapshot.pauseOffset) else {
-                        capsoLog("Failed to retime video sample buffer")
-                        return nil
-                    }
-                    bufferToWrite = retimed
-                } else {
-                    bufferToWrite = buf
-                }
-                adjustedPTS = adjusted
+                guard let retimed = Self.copy(buf, presentationTime: adjustedPTS) else { return nil }
+                bufferToWrite = retimed
             }
 
             let startedNow: Bool
@@ -1123,449 +1052,50 @@ final class RecordingWriter: @unchecked Sendable {
         label: String,
         logCount: inout Int
     ) {
-        // Drop audio while paused or before video starts the session.
+        // Drop audio before video starts the session or when the writer is inactive.
         let snapshot: (
             writer: AVAssetWriter,
             audioInput: AVAssetWriterInput,
             sessionStartPTS: CMTime,
-            pauseOffset: CMTime,
-            pauseTimeline: PauseTimeline?
+            pauseTimeline: PauseTimeline
         )? = stateLock.withLock {
             guard active, sessionStarted,
                   let w = assetWriter,
                   let ai = isMicrophone ? micAudioInput : sysAudioInput else { return nil }
-            return (w, ai, sessionStartPTS, accumulatedPauseOffset, pauseTimeline)
+            return (w, ai, sessionStartPTS, pauseTimeline)
         }
         guard let snapshot else { return }
         let w = snapshot.writer
         let ai = snapshot.audioInput
         guard w.status == .writing else { return }
 
-        if let timeline = snapshot.pauseTimeline {
-            guard let formatDesc = CMSampleBufferGetFormatDescription(buf),
-                  let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)?.pointee,
-                  asbd.mSampleRate > 0 else { return }
-            let sampleCount = CMSampleBufferGetNumSamples(buf)
-            if logCount == 0 {
-                capsoLog("\(label) audio: rate=\(asbd.mSampleRate) ch=\(asbd.mChannelsPerFrame) flags=\(asbd.mFormatFlags) samples=\(sampleCount)")
-            }
-            timeline.forEachAudioSegment(
-                pts: CMSampleBufferGetPresentationTimeStamp(buf),
-                duration: CMTime(value: CMTimeValue(sampleCount), timescale: CMTimeScale(asbd.mSampleRate)),
-                sampleCount: sampleCount
-            ) { segment in
-                if snapshot.sessionStartPTS.isValid, CMTimeCompare(segment.presentationTime, snapshot.sessionStartPTS) < 0 {
-                    return
-                }
-                if lastWrittenPTS.isValid, CMTimeCompare(segment.presentationTime, lastWrittenPTS) <= 0 {
-                    return
-                }
-                guard ai.isReadyForMoreMediaData,
-                      let clean = Self.createCleanAudioBuffer(buf, segment: segment, formatDesc: formatDesc, asbd: asbd)
-                else { return }
-                if ai.append(clean) {
-                    lastWrittenPTS = segment.presentationTime
-                    if logCount == 0 { capsoLog("\(label) append OK"); logCount += 1 }
-                } else if logCount < 3 {
-                    capsoLog("\(label) append FAILED: \(String(describing: w.error))"); logCount += 1
-                }
-            }
-            return
+        guard let formatDesc = CMSampleBufferGetFormatDescription(buf),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)?.pointee,
+              asbd.mSampleRate > 0 else { return }
+        let sampleCount = CMSampleBufferGetNumSamples(buf)
+        if logCount == 0 {
+            capsoLog("\(label) audio: rate=\(asbd.mSampleRate) ch=\(asbd.mChannelsPerFrame) flags=\(asbd.mFormatFlags) samples=\(sampleCount)")
         }
-
-        guard ai.isReadyForMoreMediaData else { return }
-
-        let rawPTS = CMSampleBufferGetPresentationTimeStamp(buf)
-        guard rawPTS.isValid, !rawPTS.isIndefinite else { return }
-
-        let adjustedPTS = CMTimeSubtract(rawPTS, snapshot.pauseOffset)
-        guard adjustedPTS.isValid, !adjustedPTS.isIndefinite else { return }
-
-        if snapshot.sessionStartPTS.isValid, CMTimeCompare(adjustedPTS, snapshot.sessionStartPTS) < 0 {
-            return
-        }
-        if lastWrittenPTS.isValid, CMTimeCompare(adjustedPTS, lastWrittenPTS) <= 0 {
-            return
-        }
-
-        let formatLabel = logCount == 0 ? label : nil
-        guard let bufferToWrite = Self.createCleanAudioBuffer(
-            buf,
-            presentationTimeStamp: adjustedPTS,
-            logFormatAs: formatLabel
-        ) else { return }
-
-        if ai.append(bufferToWrite) {
-            lastWrittenPTS = adjustedPTS
-            guard logCount == 0 else { return }
-            capsoLog("\(label) audio append OK")
-        } else {
-            guard logCount < 3 else { return }
-            capsoLog("\(label) audio append FAILED: \(String(describing: w.error))")
-        }
-        logCount += 1
-    }
-
-    /// Creates a copy of `sampleBuffer` with every timing entry's PTS (and valid DTS)
-    /// shifted backward by `offset` using `CMSampleBufferCreateCopyWithNewTiming`.
-    static func retimeSampleBuffer(_ sampleBuffer: CMSampleBuffer, subtracting offset: CMTime) -> CMSampleBuffer? {
-        guard offset.isValid, !offset.isIndefinite else { return nil }
-        guard CMTimeCompare(offset, .zero) != 0 else { return sampleBuffer }
-
-        var timingCount: CMItemCount = 0
-        guard CMSampleBufferGetSampleTimingInfoArray(
-            sampleBuffer,
-            entryCount: 0,
-            arrayToFill: nil,
-            entriesNeededOut: &timingCount
-        ) == noErr, timingCount > 0 else {
-            return nil
-        }
-
-        // Stack fast path for the common single-frame video buffer (zero heap allocation).
-        if timingCount == 1 {
-            var timing = CMSampleTimingInfo()
-            guard CMSampleBufferGetSampleTimingInfo(sampleBuffer, at: 0, timingInfoOut: &timing) == noErr else {
-                return nil
+        snapshot.pauseTimeline.forEachAudioSegment(
+            pts: CMSampleBufferGetPresentationTimeStamp(buf),
+            duration: CMTime(value: CMTimeValue(sampleCount), timescale: CMTimeScale(asbd.mSampleRate)),
+            sampleCount: sampleCount
+        ) { segment in
+            if snapshot.sessionStartPTS.isValid, CMTimeCompare(segment.presentationTime, snapshot.sessionStartPTS) < 0 {
+                return
             }
-            if timing.presentationTimeStamp.isValid, !timing.presentationTimeStamp.isIndefinite {
-                timing.presentationTimeStamp = CMTimeSubtract(timing.presentationTimeStamp, offset)
+            if lastWrittenPTS.isValid, CMTimeCompare(segment.presentationTime, lastWrittenPTS) <= 0 {
+                return
             }
-            if timing.decodeTimeStamp.isValid, !timing.decodeTimeStamp.isIndefinite {
-                timing.decodeTimeStamp = CMTimeSubtract(timing.decodeTimeStamp, offset)
+            guard ai.isReadyForMoreMediaData,
+                  let clean = Self.createCleanAudioBuffer(buf, segment: segment, formatDesc: formatDesc, asbd: asbd)
+            else { return }
+            if ai.append(clean) {
+                lastWrittenPTS = segment.presentationTime
+                if logCount == 0 { capsoLog("\(label) append OK"); logCount += 1 }
+            } else if logCount < 3 {
+                capsoLog("\(label) append FAILED: \(String(describing: w.error))"); logCount += 1
             }
-            var retimed: CMSampleBuffer?
-            let status = CMSampleBufferCreateCopyWithNewTiming(
-                allocator: kCFAllocatorDefault,
-                sampleBuffer: sampleBuffer,
-                sampleTimingEntryCount: 1,
-                sampleTimingArray: &timing,
-                sampleBufferOut: &retimed
-            )
-            guard status == noErr else { return nil }
-            return retimed
-        }
-
-        var timings = Array(repeating: CMSampleTimingInfo(), count: timingCount)
-        guard CMSampleBufferGetSampleTimingInfoArray(
-            sampleBuffer,
-            entryCount: timingCount,
-            arrayToFill: &timings,
-            entriesNeededOut: &timingCount
-        ) == noErr else {
-            return nil
-        }
-
-        for index in 0..<timings.count {
-            if timings[index].presentationTimeStamp.isValid, !timings[index].presentationTimeStamp.isIndefinite {
-                timings[index].presentationTimeStamp = CMTimeSubtract(timings[index].presentationTimeStamp, offset)
-            }
-            if timings[index].decodeTimeStamp.isValid, !timings[index].decodeTimeStamp.isIndefinite {
-                timings[index].decodeTimeStamp = CMTimeSubtract(timings[index].decodeTimeStamp, offset)
-            }
-        }
-
-        var retimed: CMSampleBuffer?
-        let status = CMSampleBufferCreateCopyWithNewTiming(
-            allocator: kCFAllocatorDefault,
-            sampleBuffer: sampleBuffer,
-            sampleTimingEntryCount: timings.count,
-            sampleTimingArray: &timings,
-            sampleBufferOut: &retimed
-        )
-        guard status == noErr else { return nil }
-        return retimed
-    }
-
-    /// Bounded, unfair-lock-protected reusable backing-buffer pool for 48 kHz audio `CMBlockBuffer`s.
-    ///
-    /// Uses one page-aligned custom `CFAllocator` per power-of-2 size bucket (`customBlockSource: nil`)
-    /// so backing pointers stay naturally page/cacheline-aligned with zero inline header overhead,
-    /// zero per-chunk `malloc`/`free` churn, and strict CoreMedia ownership lifetimes.
-    final class AudioBlockBufferPool: @unchecked Sendable {
-        static let shared = AudioBlockBufferPool()
-
-        /// Power-of-2 bucket sizes covering typical 48 kHz mono/stereo chunks (4 KB .. 64 KB).
-        static let bucketSizes: [Int] = [4_096, 8_192, 16_384, 32_768, 65_536]
-        static let maxPoolableBytes = 65_536
-
-        private final class BucketContext: @unchecked Sendable {
-            let core: PoolCore
-            /// `0..<bucketSizes.count` for pooled buckets, `-1` for oversized non-pooled blocks.
-            let bucketIndex: Int
-
-            init(core: PoolCore, bucketIndex: Int) {
-                self.core = core
-                self.bucketIndex = bucketIndex
-            }
-        }
-
-        private final class PoolCore: @unchecked Sendable {
-            private let lockPtr: UnsafeMutablePointer<os_unfair_lock_s>
-            private let maxSlotsPerBucket: Int
-            private let maxTotalPooledBytes: Int
-            private let bucketStorage: UnsafeMutablePointer<UnsafeMutableRawPointer?>
-            private var bucketCounts: (Int, Int, Int, Int, Int) = (0, 0, 0, 0, 0)
-            private var pooledBytes = 0
-            private var hits = 0
-            private var misses = 0
-            private var inFlightCount = 0
-            private var oversizedCount = 0
-            var onDeinitForTesting: (@Sendable () -> Void)?
-
-            init(maxSlotsPerBucket: Int, maxTotalPooledBytes: Int) {
-                self.maxSlotsPerBucket = maxSlotsPerBucket
-                self.maxTotalPooledBytes = maxTotalPooledBytes
-                self.lockPtr = UnsafeMutablePointer<os_unfair_lock_s>.allocate(capacity: 1)
-                self.lockPtr.initialize(to: os_unfair_lock_s())
-                let totalSlots = AudioBlockBufferPool.bucketSizes.count * maxSlotsPerBucket
-                self.bucketStorage = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: totalSlots)
-                self.bucketStorage.initialize(repeating: nil, count: totalSlots)
-            }
-
-            deinit {
-                os_unfair_lock_lock(lockPtr)
-                let totalSlots = AudioBlockBufferPool.bucketSizes.count * maxSlotsPerBucket
-                for idx in 0..<AudioBlockBufferPool.bucketSizes.count {
-                    let count = bucketCount(idx)
-                    let base = idx * maxSlotsPerBucket
-                    for j in 0..<count {
-                        if let raw = bucketStorage[base + j] {
-                            free(raw)
-                            bucketStorage[base + j] = nil
-                        }
-                    }
-                    setBucketCount(idx, 0)
-                }
-                pooledBytes = 0
-                os_unfair_lock_unlock(lockPtr)
-
-                bucketStorage.deinitialize(count: totalSlots)
-                bucketStorage.deallocate()
-                lockPtr.deinitialize(count: 1)
-                lockPtr.deallocate()
-                onDeinitForTesting?()
-            }
-
-            @inline(__always)
-            private func bucketCount(_ index: Int) -> Int {
-                switch index {
-                case 0: return bucketCounts.0
-                case 1: return bucketCounts.1
-                case 2: return bucketCounts.2
-                case 3: return bucketCounts.3
-                default: return bucketCounts.4
-                }
-            }
-
-            @inline(__always)
-            private func setBucketCount(_ index: Int, _ value: Int) {
-                switch index {
-                case 0: bucketCounts.0 = value
-                case 1: bucketCounts.1 = value
-                case 2: bucketCounts.2 = value
-                case 3: bucketCounts.3 = value
-                default: bucketCounts.4 = value
-                }
-            }
-
-            @inline(__always)
-            static func bucketIndex(for size: Int) -> Int? {
-                if size <= 4_096 { return 0 }
-                if size <= 8_192 { return 1 }
-                if size <= 16_384 { return 2 }
-                if size <= 32_768 { return 3 }
-                if size <= 65_536 { return 4 }
-                return nil
-            }
-
-            var stats: (hits: Int, misses: Int, inFlightCount: Int, pooledCount: Int, pooledBytes: Int, oversizedCount: Int) {
-                os_unfair_lock_lock(lockPtr)
-                let count = bucketCounts.0 + bucketCounts.1 + bucketCounts.2 + bucketCounts.3 + bucketCounts.4
-                let result = (hits, misses, inFlightCount, count, pooledBytes, oversizedCount)
-                os_unfair_lock_unlock(lockPtr)
-                return result
-            }
-
-            func drain() {
-                var toFree: [UnsafeMutableRawPointer] = []
-                os_unfair_lock_lock(lockPtr)
-                for idx in 0..<AudioBlockBufferPool.bucketSizes.count {
-                    let count = bucketCount(idx)
-                    let base = idx * maxSlotsPerBucket
-                    for j in 0..<count {
-                        if let raw = bucketStorage[base + j] {
-                            toFree.append(raw)
-                            bucketStorage[base + j] = nil
-                        }
-                    }
-                    setBucketCount(idx, 0)
-                }
-                pooledBytes = 0
-                os_unfair_lock_unlock(lockPtr)
-                for ptr in toFree {
-                    free(ptr)
-                }
-            }
-
-            @inline(__always)
-            func acquire(dataLength: Int) -> (pointer: UnsafeMutableRawPointer, capacity: Int, bucketIndex: Int)? {
-                if let bucketIdx = Self.bucketIndex(for: dataLength) {
-                    let capacity = AudioBlockBufferPool.bucketSizes[bucketIdx]
-                    os_unfair_lock_lock(lockPtr)
-                    inFlightCount &+= 1
-                    let count = bucketCount(bucketIdx)
-                    if count > 0 {
-                        let newCount = count - 1
-                        let slotIdx = bucketIdx * maxSlotsPerBucket + newCount
-                        let ptr = bucketStorage[slotIdx]!
-                        bucketStorage[slotIdx] = nil
-                        setBucketCount(bucketIdx, newCount)
-                        pooledBytes -= capacity
-                        hits &+= 1
-                        os_unfair_lock_unlock(lockPtr)
-                        return (ptr, capacity, bucketIdx)
-                    }
-                    misses &+= 1
-                    os_unfair_lock_unlock(lockPtr)
-
-                    guard let allocated = malloc(capacity) else {
-                        os_unfair_lock_lock(lockPtr)
-                        inFlightCount -= 1
-                        os_unfair_lock_unlock(lockPtr)
-                        return nil
-                    }
-                    return (allocated, capacity, bucketIdx)
-                }
-
-                os_unfair_lock_lock(lockPtr)
-                inFlightCount &+= 1
-                oversizedCount &+= 1
-                os_unfair_lock_unlock(lockPtr)
-                guard let allocated = malloc(dataLength) else {
-                    os_unfair_lock_lock(lockPtr)
-                    inFlightCount -= 1
-                    os_unfair_lock_unlock(lockPtr)
-                    return nil
-                }
-                return (allocated, dataLength, -1)
-            }
-
-            @inline(__always)
-            func recycle(pointer: UnsafeMutableRawPointer, bucketIndex: Int) {
-                var shouldFree = true
-                os_unfair_lock_lock(lockPtr)
-                inFlightCount -= 1
-                if bucketIndex >= 0 {
-                    let capacity = AudioBlockBufferPool.bucketSizes[bucketIndex]
-                    let count = bucketCount(bucketIndex)
-                    if count < maxSlotsPerBucket && pooledBytes + capacity <= maxTotalPooledBytes {
-                        bucketStorage[bucketIndex * maxSlotsPerBucket + count] = pointer
-                        setBucketCount(bucketIndex, count + 1)
-                        pooledBytes += capacity
-                        shouldFree = false
-                    }
-                }
-                os_unfair_lock_unlock(lockPtr)
-
-                if shouldFree {
-                    free(pointer)
-                }
-            }
-        }
-
-        private let core: PoolCore
-        private let bucketAllocators: [CFAllocator]
-        private let oversizedAllocator: CFAllocator
-
-        private static func makeBucketAllocator(core: PoolCore, bucketIndex: Int) -> CFAllocator {
-            let ctxObj = BucketContext(core: core, bucketIndex: bucketIndex)
-            return withExtendedLifetime(ctxObj) {
-                var context = CFAllocatorContext(
-                    version: 0,
-                    info: Unmanaged.passUnretained(ctxObj).toOpaque(),
-                    retain: { info in
-                        guard let info else { return nil }
-                        _ = Unmanaged<BucketContext>.fromOpaque(info).retain()
-                        return UnsafeRawPointer(info)
-                    },
-                    release: { info in
-                        guard let info else { return }
-                        Unmanaged<BucketContext>.fromOpaque(info).release()
-                    },
-                    copyDescription: nil,
-                    // Strictly a deallocator for pre-allocated fixed-bucket `memoryBlock`s:
-                    // reject any direct `CFAllocatorAllocate` so arbitrary-sized blocks can
-                    // never be recycled into a bucket or underflow `inFlightCount`.
-                    allocate: { _, _, _ in nil },
-                    reallocate: nil,
-                    deallocate: { ptr, info in
-                        guard let ptr else { return }
-                        guard let info else {
-                            free(ptr)
-                            return
-                        }
-                        let ctx = Unmanaged<BucketContext>.fromOpaque(info).takeUnretainedValue()
-                        ctx.core.recycle(pointer: ptr, bucketIndex: ctx.bucketIndex)
-                    },
-                    preferredSize: nil
-                )
-                return CFAllocatorCreate(kCFAllocatorDefault, &context).takeRetainedValue()
-            }
-        }
-
-        init(
-            maxSlotsPerBucket: Int = 16,
-            maxTotalPooledBytes: Int = 512 * 1024,
-            onCoreDeinitForTesting: (@Sendable () -> Void)? = nil
-        ) {
-            let slots = max(1, maxSlotsPerBucket)
-            let maxBytes = max(Self.bucketSizes[0], maxTotalPooledBytes)
-            let core = PoolCore(maxSlotsPerBucket: slots, maxTotalPooledBytes: maxBytes)
-            core.onDeinitForTesting = onCoreDeinitForTesting
-            self.core = core
-            self.bucketAllocators = (0..<Self.bucketSizes.count).map {
-                Self.makeBucketAllocator(core: core, bucketIndex: $0)
-            }
-            self.oversizedAllocator = Self.makeBucketAllocator(core: core, bucketIndex: -1)
-        }
-
-        var stats: (hits: Int, misses: Int, inFlightCount: Int, pooledCount: Int, pooledBytes: Int, oversizedCount: Int) {
-            core.stats
-        }
-
-        internal var bucketAllocatorsForTesting: [CFAllocator] { bucketAllocators }
-
-        func drain() {
-            core.drain()
-        }
-
-        func makeBlockBuffer(dataLength: Int) -> (blockBuffer: CMBlockBuffer, pointer: UnsafeMutablePointer<CChar>)? {
-            guard dataLength > 0, let (ptr, capacity, bucketIdx) = core.acquire(dataLength: dataLength) else {
-                return nil
-            }
-
-            let allocator = bucketIdx >= 0 ? bucketAllocators[bucketIdx] : oversizedAllocator
-            var block: CMBlockBuffer?
-            let status = CMBlockBufferCreateWithMemoryBlock(
-                allocator: kCFAllocatorDefault,
-                memoryBlock: ptr,
-                blockLength: capacity,
-                blockAllocator: allocator,
-                customBlockSource: nil,
-                offsetToData: 0,
-                dataLength: dataLength,
-                flags: 0,
-                blockBufferOut: &block
-            )
-
-            guard status == noErr, let block else {
-                // CoreMedia did not take ownership on failure: recycle/free immediately.
-                core.recycle(pointer: ptr, bucketIndex: bucketIdx)
-                return nil
-            }
-
-            return (block, ptr.assumingMemoryBound(to: CChar.self))
         }
     }
 
@@ -1575,8 +1105,7 @@ final class RecordingWriter: @unchecked Sendable {
         _ buf: CMSampleBuffer,
         segment: PauseTimeline.AudioSegment,
         formatDesc: CMFormatDescription,
-        asbd: AudioStreamBasicDescription,
-        pool: AudioBlockBufferPool = .shared
+        asbd: AudioStreamBasicDescription
     ) -> CMSampleBuffer? {
         guard let source = CMSampleBufferGetDataBuffer(buf) else { return nil }
 
@@ -1590,10 +1119,26 @@ final class RecordingWriter: @unchecked Sendable {
         let planeLength = segment.sampleRange.count * bytesPerFrame
         guard segment.sampleRange.upperBound * bytesPerFrame <= sourceStride else { return nil }
         let totalCopyBytes = planeLength * planes
+        guard totalCopyBytes > 0 else { return nil }
 
-        guard let (block, destination) = pool.makeBlockBuffer(dataLength: totalCopyBytes) else {
-            return nil
-        }
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: totalCopyBytes,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: totalCopyBytes,
+            flags: kCMBlockBufferAssureMemoryNowFlag,
+            blockBufferOut: &block
+        ) == noErr, let block else { return nil }
+
+        var destination: UnsafeMutablePointer<CChar>?
+        guard CMBlockBufferGetDataPointer(
+            block, atOffset: 0, lengthAtOffsetOut: nil,
+            totalLengthOut: nil, dataPointerOut: &destination
+        ) == noErr, let destination else { return nil }
 
         // Fast path: direct `memcpy` when source CMBlockBuffer is contiguous in memory.
         var srcLengthAtOffset = 0
@@ -1645,86 +1190,6 @@ final class RecordingWriter: @unchecked Sendable {
         return result
     }
 
-    /// Creates a clean CMSampleBuffer from SCStream / AVCapture audio data by deep-copying
-    /// the raw PCM bytes into a new contiguous CMBlockBuffer, preserving the original format
-    /// description and per-sample duration while writing `presentationTimeStamp` directly.
-    static func createCleanAudioBuffer(
-        _ buf: CMSampleBuffer,
-        presentationTimeStamp: CMTime? = nil,
-        logFormatAs label: String? = nil,
-        pool: AudioBlockBufferPool = .shared
-    ) -> CMSampleBuffer? {
-        guard let formatDesc = CMSampleBufferGetFormatDescription(buf),
-              let srcASBD = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc) else { return nil }
-
-        let numSamples = CMSampleBufferGetNumSamples(buf)
-        guard numSamples > 0 else { return nil }
-
-        guard let dataBuffer = CMSampleBufferGetDataBuffer(buf) else { return nil }
-        let dataLength = CMBlockBufferGetDataLength(dataBuffer)
-        guard dataLength > 0 else { return nil }
-
-        guard let (nb, dstPtr) = pool.makeBlockBuffer(dataLength: dataLength) else {
-            return nil
-        }
-
-        var srcLengthAtOffset = 0
-        var srcPointer: UnsafeMutablePointer<CChar>?
-        if CMBlockBufferGetDataPointer(
-            dataBuffer, atOffset: 0, lengthAtOffsetOut: &srcLengthAtOffset,
-            totalLengthOut: nil, dataPointerOut: &srcPointer
-        ) == noErr, let srcPointer, srcLengthAtOffset >= dataLength {
-            memcpy(dstPtr, srcPointer, dataLength)
-        } else {
-            guard CMBlockBufferCopyDataBytes(
-                dataBuffer, atOffset: 0, dataLength: dataLength, destination: dstPtr
-            ) == noErr else { return nil }
-        }
-
-        let pts = presentationTimeStamp ?? CMSampleBufferGetPresentationTimeStamp(buf)
-        var srcTiming = CMSampleTimingInfo()
-        let perSampleDuration: CMTime
-        if CMSampleBufferGetSampleTimingInfo(buf, at: 0, timingInfoOut: &srcTiming) == noErr,
-           srcTiming.duration.isValid, !srcTiming.duration.isIndefinite,
-           CMTimeCompare(srcTiming.duration, .zero) > 0 {
-            perSampleDuration = srcTiming.duration
-        } else {
-            perSampleDuration = CMTime(value: 1, timescale: CMTimeScale(max(srcASBD.pointee.mSampleRate, 1)))
-        }
-        var timing = CMSampleTimingInfo(
-            duration: perSampleDuration,
-            presentationTimeStamp: pts,
-            decodeTimeStamp: .invalid
-        )
-        var newSampleBuf: CMSampleBuffer?
-        guard CMSampleBufferCreate(
-            allocator: nil, dataBuffer: nb, dataReady: true,
-            makeDataReadyCallback: nil, refcon: nil,
-            formatDescription: formatDesc,
-            sampleCount: numSamples,
-            sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-            sampleSizeEntryCount: 0, sampleSizeArray: nil,
-            sampleBufferOut: &newSampleBuf
-        ) == noErr else { return nil }
-
-        if let label {
-            let a = srcASBD.pointee
-            capsoLog(
-                "\(label) audio: rate=\(a.mSampleRate) ch=\(a.mChannelsPerFrame) flags=\(a.mFormatFlags) " +
-                "samples=\(numSamples) bps=\(a.mBitsPerChannel / 8)"
-            )
-        }
-        return newSampleBuf
-    }
-
-    private static func makeTrackTitleMetadataItem(_ title: String) -> AVMetadataItem {
-        let item = AVMutableMetadataItem()
-        item.identifier = .commonIdentifierTitle
-        item.value = title as NSString
-        item.extendedLanguageTag = "und"
-        return (item.copy() as? AVMetadataItem) ?? item
-    }
-
     private struct Refs { let w: AVAssetWriter?; let v: AVAssetWriterInput?; let sa: AVAssetWriterInput?; let ma: AVAssetWriterInput? }
     private func refs() -> Refs {
         stateLock.withLock {
@@ -1735,7 +1200,6 @@ final class RecordingWriter: @unchecked Sendable {
     func finalize() async {
         stateLock.withLock {
             active = false
-            pauseStartTime = .invalid
         }
         // Acquire `appendLock` so any in-flight `appendVideo`/`appendAudio` finishes before
         // calling `markAsFinished()` on the inputs.
@@ -1763,17 +1227,8 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     var onSystemAudio: ((CMSampleBuffer) -> Void)?
     var onMicAudio: ((CMSampleBuffer) -> Void)?
     var onStreamStopped: (@Sendable (Error) -> Void)?
-    private let pausedFlag = Atomic<Bool>(false)
     private var sysAudioCount = 0
     private var micAudioCount = 0
-
-    func setPaused(_ paused: Bool) {
-        pausedFlag.store(paused, ordering: .releasing)
-    }
-
-    var isPaused: Bool {
-        pausedFlag.load(ordering: .acquiring)
-    }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         capsoLog("SCStream error: \(error)")
@@ -1808,7 +1263,7 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     }
 
     func stream(_ s: SCStream, didOutputSampleBuffer buf: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard !pausedFlag.load(ordering: .acquiring), buf.isValid else { return }
+        guard buf.isValid else { return }
         switch type {
         case .screen:
             guard Self.isCompleteVideoFrame(buf) else { return }

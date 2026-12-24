@@ -7,47 +7,33 @@ enum ShareSigning {
     private static let weekdayBytes: [UInt8] = Array("SunMonTueWedThuFriSat".utf8)
     private static let monthBytes: [UInt8] = Array("JanFebMarAprMayJunJulAugSepOctNovDec".utf8)
 
-    static func hmacSHA1(key: String, message: String) -> Data {
+    private static func withHMACSHA1<T>(
+        key: String,
+        message: String,
+        _ transform: (HMAC<Insecure.SHA1>.MAC) -> T
+    ) -> T {
         var keyStr = key
         var msgStr = message
         return keyStr.withUTF8 { keyBuf in
             msgStr.withUTF8 { msgBuf in
-                let signature = HMAC<Insecure.SHA1>.authenticationCode(
-                    for: msgBuf,
-                    using: SymmetricKey(data: keyBuf)
-                )
-                return Data(signature)
+                transform(HMAC<Insecure.SHA1>.authenticationCode(for: msgBuf, using: SymmetricKey(data: keyBuf)))
             }
         }
+    }
+
+    static func hmacSHA1(key: String, message: String) -> Data {
+        withHMACSHA1(key: key, message: message) { Data($0) }
     }
 
     static func hmacSHA1Hex(key: String, message: String) -> String {
-        var keyStr = key
-        var msgStr = message
-        return keyStr.withUTF8 { keyBuf in
-            msgStr.withUTF8 { msgBuf in
-                let signature = HMAC<Insecure.SHA1>.authenticationCode(
-                    for: msgBuf,
-                    using: SymmetricKey(data: keyBuf)
-                )
-                return hex(signature)
-            }
-        }
+        withHMACSHA1(key: key, message: message) { hex($0) }
     }
 
     static func hmacSHA1Base64(key: String, message: String) -> String {
-        var keyStr = key
-        var msgStr = message
-        return keyStr.withUTF8 { keyBuf in
-            msgStr.withUTF8 { msgBuf in
-                let signature = HMAC<Insecure.SHA1>.authenticationCode(
-                    for: msgBuf,
-                    using: SymmetricKey(data: keyBuf)
-                )
-                return signature.withUnsafeBytes { raw in
-                    Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: raw.baseAddress!), count: raw.count, deallocator: .none)
-                        .base64EncodedString()
-                }
+        withHMACSHA1(key: key, message: message) { signature in
+            signature.withUnsafeBytes { raw in
+                Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: raw.baseAddress!), count: raw.count, deallocator: .none)
+                    .base64EncodedString()
             }
         }
     }
@@ -61,23 +47,6 @@ enum ShareSigning {
 
     static func hex<B: ContiguousBytes>(_ bytes: B) -> String {
         bytes.withUnsafeBytes { raw in
-            let count = raw.count
-            guard count > 0, let src = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
-                return ""
-            }
-            return String(unsafeUninitializedCapacity: count * 2) { dst in
-                for i in 0..<count {
-                    let byte = src[i]
-                    dst[i &* 2] = hexDigits[Int(byte >> 4)]
-                    dst[i &* 2 &+ 1] = hexDigits[Int(byte & 0x0F)]
-                }
-                return count * 2
-            }
-        }
-    }
-
-    static func hex(_ data: Data) -> String {
-        data.withUnsafeBytes { raw in
             let count = raw.count
             guard count > 0, let src = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
                 return ""

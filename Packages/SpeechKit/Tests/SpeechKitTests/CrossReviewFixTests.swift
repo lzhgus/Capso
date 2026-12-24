@@ -4,6 +4,7 @@ import AVFoundation
 import EditorKit
 import Foundation
 import os
+import SharedKit
 import Testing
 @testable import SpeechKit
 
@@ -145,7 +146,7 @@ struct SpeechCrossReviewFixTests {
         ])
         defer { try? FileManager.default.removeItem(at: wavURL) }
 
-        let executor = SpeechPCMExecutor(maxConcurrentOperations: 2)
+        let executor = BoundedBlockingExecutor(maxConcurrentOperations: 2)
         let pcmReadCount = OSAllocatedUnfairLock(initialState: 0)
         let analyzer = AcousticEditAnalyzer(
             pcmExecutor: executor,
@@ -180,11 +181,11 @@ struct SpeechCrossReviewFixTests {
         #expect(result.candidates.contains { $0.kind == .repeatedTake })
     }
 
-    // MARK: - SPEC-6: Bounded SpeechPCMExecutor & Cancellation Propagation
+    // MARK: - SPEC-6: Bounded BoundedBlockingExecutor & Cancellation Propagation
 
-    @Test("SpeechPCMExecutor enforces concurrency cap of 2 and cancels queued waiters cleanly", .timeLimit(.minutes(1)))
+    @Test("BoundedBlockingExecutor enforces concurrency cap of 2 and cancels queued waiters cleanly", .timeLimit(.minutes(1)))
     func speechPCMExecutorEnforcesConcurrencyLimitAndCancelsQueued() async throws {
-        let executor = SpeechPCMExecutor(maxConcurrentOperations: 2)
+        let executor = BoundedBlockingExecutor(maxConcurrentOperations: 2)
         let running = OSAllocatedUnfairLock(initialState: 0)
         let maxObserved = OSAllocatedUnfairLock(initialState: 0)
         let enteredSem = DispatchSemaphore(value: 0)
@@ -284,7 +285,7 @@ struct SpeechCrossReviewFixTests {
         ])
         defer { try? FileManager.default.removeItem(at: wavURL) }
 
-        let executor = SpeechPCMExecutor(maxConcurrentOperations: 2)
+        let executor = BoundedBlockingExecutor(maxConcurrentOperations: 2)
 
         // 1. Run 4 concurrent real WAV operations across both analyzer and extractor -> peak <= 2.
         let resultsCount = try await withThrowingTaskGroup(of: Int.self) { group in
@@ -296,10 +297,9 @@ struct SpeechCrossReviewFixTests {
                     }
                 } else {
                     group.addTask {
-                        let extracted = try await AVAudioTrackExtractor(pcmExecutor: executor)
-                            .extractMono16kAudio(from: wavURL, selection: .microphone)
-                        defer { try? FileManager.default.removeItem(at: extracted) }
-                        return 1
+                        let decode = try await AVAudioTrackExtractor(pcmExecutor: executor)
+                            .streamMono16kAudio(from: wavURL, selection: .microphone, captureEnvelope: true) { _ in }
+                        return decode.envelopeDBFS.count
                     }
                 }
             }
@@ -333,7 +333,7 @@ struct SpeechCrossReviewFixTests {
         )
 
         let extractTask = Task {
-            try await extractor.extractMono16kAudio(from: wavURL, selection: .microphone)
+            try await extractor.streamMono16kAudio(from: wavURL, selection: .microphone, captureEnvelope: true) { _ in }
         }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             DispatchQueue.global().async {
@@ -345,8 +345,7 @@ struct SpeechCrossReviewFixTests {
         releaseSem.signal()
 
         do {
-            let url = try await extractTask.value
-            try? FileManager.default.removeItem(at: url)
+            _ = try await extractTask.value
             Issue.record("Expected SpeechTranscriptionError.cancelled")
         } catch let error as SpeechTranscriptionError {
             #expect(error == .cancelled)

@@ -1,5 +1,8 @@
 import AVFoundation
 import EditorKit
+import ExportKit
+import Observation
+import os
 import XCTest
 @testable import Capso
 
@@ -331,7 +334,392 @@ final class EditorUndoRedoTests: XCTestCase {
         XCTAssertEqual(EditorCoordinator.fallbackAudioLabel(index: 2, count: 3), "Audio Track 3")
     }
 
+    func testUndoAfterAsyncOrientationLoadPreservesCorrectedVideoDimensions() async throws {
+        // 160x120 coded track rotated 90° -> oriented display size 120x160.
+        let rotatedTransform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 120, ty: 0)
+        let source = try await makeRotatedVideo(width: 160, height: 120, transform: rotatedTransform)
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let coordinator = EditorCoordinator(
+            project: RecordingProject(
+                sourceVideoURL: source,
+                showsCursor: false,
+                videoDuration: 1,
+                videoSize: CGSize(width: 160, height: 120),
+                recordingAreaSize: CGSize(width: 160, height: 120),
+                backgroundStyle: BackgroundStyle(enabled: true, padding: 12)
+            ),
+            outputFormat: .mp4
+        )
+        defer { coordinator.closeEditor() }
+
+        // Perform an edit immediately BEFORE async orientation resolution completes.
+        coordinator.mutateProject { $0.backgroundStyle.padding = 44 }
+
+        // Wait for startTimelineMediaLoad to resolve preferredTransform and update dimensions.
+        for _ in 0..<500 where coordinator.project.videoSize != CGSize(width: 120, height: 160) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(coordinator.project.videoSize, CGSize(width: 120, height: 160))
+        XCTAssertEqual(coordinator.project.recordingAreaSize, CGSize(width: 120, height: 160))
+
+        // Undoing the pre-orientation edit must restore padding=12 while keeping 120x160 dimensions.
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.backgroundStyle.padding, 12)
+        XCTAssertEqual(coordinator.project.videoSize, CGSize(width: 120, height: 160))
+        XCTAssertEqual(coordinator.project.recordingAreaSize, CGSize(width: 120, height: 160))
+
+        // Redoing must likewise preserve the oriented dimensions.
+        coordinator.redo()
+        XCTAssertEqual(coordinator.project.backgroundStyle.padding, 44)
+        XCTAssertEqual(coordinator.project.videoSize, CGSize(width: 120, height: 160))
+        XCTAssertEqual(coordinator.project.recordingAreaSize, CGSize(width: 120, height: 160))
+    }
+
+    func testEditorCoordinatorSlicesIsolateObservationsAcrossAllSixDomainsAndUndoRedo() {
+        let project = RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "/nonexistent.mov"),
+            videoDuration: 120,
+            videoSize: CGSize(width: 1920, height: 1080),
+            recordingAreaSize: CGSize(width: 1920, height: 1080),
+            backgroundStyle: BackgroundStyle(enabled: true, padding: 16),
+            subtitleCues: [
+                SubtitleCue(startTime: 0, endTime: 2, primaryText: "Initial cue", secondaryText: "初始")
+            ],
+            audioTracks: [
+                AudioTrackMix(id: 0, label: "System Audio"),
+                AudioTrackMix(id: 1, label: "Microphone"),
+            ]
+        )
+
+        struct Counts: Sendable {
+            var canvas = 0
+            var rootBackgroundEnabled = 0
+            var timeline = 0
+            var audio = 0
+            var caption = 0
+            var playback = 0
+            var cursor = 0
+            var total: Int { canvas + timeline + audio + caption + playback + cursor }
+        }
+
+        func observeAll(
+            on coordinator: EditorCoordinator,
+            into counter: OSAllocatedUnfairLock<Counts>,
+            mutate: () -> Void
+        ) {
+            withObservationTracking { _ = coordinator.canvasSlice.backgroundStyle.padding } onChange: {
+                counter.withLock { $0.canvas += 1 }
+            }
+            withObservationTracking { _ = coordinator.canvasSlice.backgroundEnabled } onChange: {
+                counter.withLock { $0.rootBackgroundEnabled += 1 }
+            }
+            withObservationTracking {
+                _ = coordinator.timelineSlice.markers.count + coordinator.timelineSlice.trimRegions.count
+            } onChange: {
+                counter.withLock { $0.timeline += 1 }
+            }
+            withObservationTracking { _ = coordinator.audioSlice.audioMix.systemVolume } onChange: {
+                counter.withLock { $0.audio += 1 }
+            }
+            withObservationTracking { _ = coordinator.captionSlice.subtitleCues.first?.primaryText } onChange: {
+                counter.withLock { $0.caption += 1 }
+            }
+            withObservationTracking {
+                _ = coordinator.playbackSlice.duration + coordinator.playbackSlice.currentTime
+            } onChange: {
+                counter.withLock { $0.playback += 1 }
+            }
+            withObservationTracking { _ = coordinator.cursorSlice.cursorScale } onChange: {
+                counter.withLock { $0.cursor += 1 }
+            }
+            mutate()
+        }
+
+        let ticks = 10
+
+        // 1. Canvas padding drag: only canvasSlice invalidates; root backgroundEnabled + 5 other slices stay silent.
+        do {
+            let coordinator = EditorCoordinator(project: project, outputFormat: .mp4)
+            defer { coordinator.closeEditor() }
+            let counter = OSAllocatedUnfairLock(initialState: Counts())
+            for step in 1...ticks {
+                observeAll(on: coordinator, into: counter) {
+                    coordinator.project.backgroundStyle.padding = Double(20 + step)
+                }
+            }
+            let c = counter.withLock { $0 }
+            XCTAssertEqual(c.canvas, ticks)
+            XCTAssertEqual(c.rootBackgroundEnabled, 0)
+            XCTAssertEqual(c.total, ticks)
+        }
+
+        // 2. Timeline marker edits: only timelineSlice invalidates.
+        do {
+            let coordinator = EditorCoordinator(project: project, outputFormat: .mp4)
+            defer { coordinator.closeEditor() }
+            let counter = OSAllocatedUnfairLock(initialState: Counts())
+            for step in 1...ticks {
+                observeAll(on: coordinator, into: counter) {
+                    coordinator.project.markers.append(RecordingMarker(time: Double(step), label: "M\(step)"))
+                }
+            }
+            let c = counter.withLock { $0 }
+            XCTAssertEqual(c.timeline, ticks)
+            XCTAssertEqual(c.total, ticks)
+        }
+
+        // 3. Audio volume edits: only audioSlice invalidates.
+        do {
+            let coordinator = EditorCoordinator(project: project, outputFormat: .mp4)
+            defer { coordinator.closeEditor() }
+            let counter = OSAllocatedUnfairLock(initialState: Counts())
+            for step in 1...ticks {
+                observeAll(on: coordinator, into: counter) {
+                    coordinator.project.audioMix.systemVolume = Double(step) / Double(ticks)
+                }
+            }
+            let c = counter.withLock { $0 }
+            XCTAssertEqual(c.audio, ticks)
+            XCTAssertEqual(c.total, ticks)
+        }
+
+        // 4. Caption / subtitle edits: only captionSlice invalidates.
+        do {
+            let coordinator = EditorCoordinator(project: project, outputFormat: .mp4)
+            defer { coordinator.closeEditor() }
+            let counter = OSAllocatedUnfairLock(initialState: Counts())
+            for step in 1...ticks {
+                observeAll(on: coordinator, into: counter) {
+                    coordinator.project.subtitleCues[0].primaryText = "Line \(step)"
+                }
+            }
+            let c = counter.withLock { $0 }
+            XCTAssertEqual(c.caption, ticks)
+            XCTAssertEqual(c.total, ticks)
+        }
+
+        // 5. Playback scrub: only playbackSlice invalidates.
+        do {
+            let coordinator = EditorCoordinator(project: project, outputFormat: .mp4)
+            defer { coordinator.closeEditor() }
+            let counter = OSAllocatedUnfairLock(initialState: Counts())
+            for step in 1...ticks {
+                observeAll(on: coordinator, into: counter) {
+                    coordinator.playbackSlice.currentTime = Double(step) * 0.5
+                }
+            }
+            let c = counter.withLock { $0 }
+            XCTAssertEqual(c.playback, ticks)
+            XCTAssertEqual(c.total, ticks)
+        }
+
+        // 6. Cursor scale edits: only cursorSlice invalidates.
+        do {
+            let coordinator = EditorCoordinator(project: project, outputFormat: .mp4)
+            defer { coordinator.closeEditor() }
+            let counter = OSAllocatedUnfairLock(initialState: Counts())
+            for step in 1...ticks {
+                observeAll(on: coordinator, into: counter) {
+                    coordinator.project.cursorScale = 1.0 + Double(step) * 0.05
+                }
+            }
+            let c = counter.withLock { $0 }
+            XCTAssertEqual(c.cursor, ticks)
+            XCTAssertEqual(c.total, ticks)
+        }
+
+        // 7. Undo & Redo of a canvas edit invalidates ONLY canvasSlice (zero cross-domain leaks).
+        do {
+            let coordinator = EditorCoordinator(project: project, outputFormat: .mp4)
+            defer { coordinator.closeEditor() }
+            coordinator.mutateProject { $0.backgroundStyle.padding = 77 }
+
+            let undoCounter = OSAllocatedUnfairLock(initialState: Counts())
+            observeAll(on: coordinator, into: undoCounter) {
+                coordinator.undo()
+            }
+            let u = undoCounter.withLock { $0 }
+            XCTAssertEqual(u.canvas, 1)
+            XCTAssertEqual(u.rootBackgroundEnabled, 0)
+            XCTAssertEqual(u.total, 1)
+
+            let redoCounter = OSAllocatedUnfairLock(initialState: Counts())
+            observeAll(on: coordinator, into: redoCounter) {
+                coordinator.redo()
+            }
+            let r = redoCounter.withLock { $0 }
+            XCTAssertEqual(r.canvas, 1)
+            XCTAssertEqual(r.rootBackgroundEnabled, 0)
+            XCTAssertEqual(r.total, 1)
+        }
+    }
+
     // MARK: - Helpers
+
+    private func makeRotatedVideo(
+        width: Int,
+        height: Int,
+        transform: CGAffineTransform
+    ) async throws -> URL {
+        let movie = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-undo-rot-\(UUID().uuidString).mov")
+        let writer = try AVAssetWriter(outputURL: movie, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+        ])
+        input.transform = transform
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+            ]
+        )
+        writer.add(input)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &pb)
+        let buffer = try XCTUnwrap(pb)
+        for frame in 0..<4 {
+            while !input.isReadyForMoreMediaData {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            XCTAssertTrue(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 30)))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed)
+        return movie
+    }
+
+    func testTimelineDragUndoGroupCommitsCleanlyBeforeSubsequentEdit() throws {
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+
+        coordinator.addZoomSegment(at: 5)
+        let id = try XCTUnwrap(coordinator.selectedEffectSegmentID)
+
+        // Simulate a timeline drag using `.timelineDrag` owner without leaking an open gesture transaction.
+        coordinator.beginUndoGroup(owner: .timelineDrag)
+        for start in stride(from: 6.0, through: 15.0, by: 3.0) {
+            coordinator.moveEffectSegment(id: id, to: start)
+        }
+        coordinator.commitUndoGroup(owner: .timelineDrag)
+
+        // A subsequent discrete edit must be its own undo step rather than merging into the drag.
+        coordinator.setZoomLevel(id: id, level: 2.5)
+        XCTAssertEqual(coordinator.project.effectSegments.first?.startTime, 15)
+        if case .zoom(let payload) = coordinator.project.effectSegments.first?.payload {
+            XCTAssertEqual(payload.zoomLevel, 2.5)
+        } else {
+            XCTFail("Expected zoom segment")
+        }
+
+        // First undo reverts only the zoom level change, leaving the dragged position intact.
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.effectSegments.first?.startTime, 15)
+        if case .zoom(let payload) = coordinator.project.effectSegments.first?.payload {
+            XCTAssertEqual(payload.zoomLevel, 1.5)
+        } else {
+            XCTFail("Expected zoom segment")
+        }
+
+        // Second undo reverts the entire timeline drag in a single step back to 5s.
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.effectSegments.first?.startTime, 5)
+    }
+
+    func testStaleExportCallbacksAreIgnoredAfterReplacementOrCancellation() async {
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+
+        var handledCount = 0
+        var targetCount = 0
+        var waitingContinuation: CheckedContinuation<Void, Never>?
+        let onHandled: @MainActor () -> Void = {
+            handledCount += 1
+            if let continuation = waitingContinuation, handledCount >= targetCount {
+                waitingContinuation = nil
+                continuation.resume()
+            }
+        }
+
+        func waitForTotalCallbacks(_ expectedTotal: Int) async {
+            if handledCount >= expectedTotal { return }
+            targetCount = expectedTotal
+            await withCheckedContinuation { continuation in
+                if handledCount >= expectedTotal {
+                    continuation.resume()
+                } else {
+                    waitingContinuation = continuation
+                }
+            }
+        }
+
+        let sessionA = coordinator.beginExportCallbackSession()
+        let callbacksA = coordinator.makeExportCallbacks(sessionToken: sessionA, onCallbackHandled: onHandled)
+
+        callbacksA.progress(0.4)
+        callbacksA.status(ExportStatus(stage: .encoding, fractionCompleted: 0.45))
+        await waitForTotalCallbacks(2)
+        XCTAssertEqual(coordinator.exportProgress, 0.45, accuracy: 1e-6)
+        XCTAssertEqual(coordinator.exportStatusMessage, ExportStage.encoding.userDescription)
+
+        // Start replacement export session B; stale callbacks from A must be ignored.
+        let sessionB = coordinator.beginExportCallbackSession()
+        let callbacksB = coordinator.makeExportCallbacks(sessionToken: sessionB, onCallbackHandled: onHandled)
+        callbacksB.progress(0.1)
+        callbacksB.status(ExportStatus(stage: .preparing, fractionCompleted: 0.1))
+        callbacksA.progress(0.95)
+        callbacksA.status(ExportStatus(stage: .finalizing, fractionCompleted: 0.99))
+        await waitForTotalCallbacks(6)
+
+        XCTAssertEqual(coordinator.exportProgress, 0.1, accuracy: 1e-6)
+        XCTAssertEqual(coordinator.exportStatusMessage, ExportStage.preparing.userDescription)
+
+        // Cancelling invalidates session B as well.
+        coordinator.cancelExport()
+        callbacksB.progress(0.8)
+        callbacksB.status(ExportStatus(stage: .finalizing, fractionCompleted: 0.9))
+        await waitForTotalCallbacks(8)
+
+        XCTAssertEqual(coordinator.exportProgress, 0.1, accuracy: 1e-6)
+        XCTAssertEqual(coordinator.exportStatusMessage, ExportStage.preparing.userDescription)
+    }
+
+    func testMovedSegmentRangeClampsMalformedReversedRangesAtBothBoundaries() throws {
+        // Malformed reversed range (start > end) at the lower boundary (newStart < 0).
+        let atStart = try XCTUnwrap(
+            EditorCoordinator.movedSegmentRange(
+                start: 10,
+                end: 4,
+                to: -5,
+                bounds: (lower: 0, upper: 60)
+            )
+        )
+        XCTAssertEqual(atStart.start, 0, accuracy: 1e-9)
+        XCTAssertEqual(atStart.end, 0, accuracy: 1e-9)
+        XCTAssertGreaterThanOrEqual(atStart.end, atStart.start)
+
+        // Malformed reversed range at the upper boundary (newStart > upper).
+        let atEnd = try XCTUnwrap(
+            EditorCoordinator.movedSegmentRange(
+                start: 10,
+                end: 4,
+                to: 75,
+                bounds: (lower: 0, upper: 60)
+            )
+        )
+        XCTAssertEqual(atEnd.start, 60, accuracy: 1e-9)
+        XCTAssertEqual(atEnd.end, 60, accuracy: 1e-9)
+        XCTAssertGreaterThanOrEqual(atEnd.end, atEnd.start)
+    }
 
     private func playerVolumes(_ coordinator: EditorCoordinator) throws -> [Float] {
         try XCTUnwrap(coordinator.playerItem.audioMix).inputParameters.map { parameters in

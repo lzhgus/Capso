@@ -32,6 +32,10 @@ public extension ShareDestination {
     }
 
     func validateConfig(networkPolicy: NetworkPolicy) async throws {
+        try await validateConfig(networkPolicy: networkPolicy, session: ShareHTTP.defaultSession)
+    }
+
+    internal func validateConfig(networkPolicy: NetworkPolicy, session: URLSession) async throws {
         guard !networkPolicy.isOffline else {
             throw ShareError.offline
         }
@@ -45,7 +49,7 @@ public extension ShareDestination {
 
         var request = URLRequest(url: publicURL)
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        let (data, response) = try await ShareHTTP.defaultSession.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             try? await delete(key: testKey)
             throw ShareError.publicAccessUnreachable

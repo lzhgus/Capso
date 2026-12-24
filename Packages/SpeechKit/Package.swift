@@ -8,17 +8,18 @@ let package = Package(
         .library(name: "SpeechKit", targets: ["SpeechKit"]),
     ],
     dependencies: [
+        .package(path: "../SharedKit"),
         .package(path: "../EditorKit"),
         .package(path: "../TranslationKit"),
     ],
     targets: [
         .target(
             name: "SpeechKit",
-            dependencies: ["EditorKit", "TranslationKit"]
+            dependencies: ["SharedKit", "EditorKit", "TranslationKit"]
         ),
         .testTarget(
             name: "SpeechKitTests",
-            dependencies: ["SpeechKit", "EditorKit", "TranslationKit"]
+            dependencies: ["SpeechKit", "SharedKit", "EditorKit", "TranslationKit"]
         ),
     ]
 )

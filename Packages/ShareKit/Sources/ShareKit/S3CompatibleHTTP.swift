@@ -12,9 +12,10 @@ import SharedKit
 /// - Amazon virtual-hosted vs custom path-style endpoints (scheme preserved)
 /// - R2 path-style on `<accountId>.r2.cloudflarestorage.com` with region `auto`
 ///
-/// Uploads open the file once via `ManagedFileDescriptor`, hash it in chunks using a single
-/// reused L2-resident POSIX read buffer, and stream the PUT body directly from that descriptor
-/// so recordings are neither re-opened (TOCTOU-free) nor held as one `Data` buffer.
+/// Uploads open the file once non-blockingly via POSIX `open(O_NONBLOCK | O_CLOEXEC)` + `fstat`
+/// (TOCTOU-free, rejecting FIFOs/non-regular files). Ranges <= 16 MiB are read once via `pread`
+/// (total concurrent RAM capped at 32 MiB); larger ranges spill through a 256 KiB chunked temp
+/// slice so memory stays O(1). All signed requests enforce a 64 KiB response cap and reject redirects.
 enum S3CompatibleHTTP {
     static let emptyPayloadHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     static let unsignedPayloadHash = "UNSIGNED-PAYLOAD"
@@ -48,15 +49,11 @@ enum S3CompatibleHTTP {
 
     /// Amazon S3 virtual-hosted addressing, or path-style for a custom endpoint.
     static func amazonS3Target(bucket: String, objectKey: String, region: String, endpoint: String?) -> Target {
-        let encodedKey = ShareConfig.encodeObjectKey(objectKey)
-        if let endpoint, let parsed = parseEndpoint(endpoint) {
-            let canonicalURI = "\(parsed.pathPrefix)/\(bucket)/\(encodedKey)"
-            return Target(scheme: parsed.scheme, host: parsed.host, canonicalURI: canonicalURI)
-        }
-        return Target(
-            scheme: "https",
-            host: "\(bucket).s3.\(region).amazonaws.com",
-            canonicalURI: "/\(encodedKey)"
+        amazonS3Target(
+            bucket: bucket,
+            objectKey: objectKey,
+            region: region,
+            parsedEndpoint: endpoint.flatMap(parseEndpoint)
         )
     }
 
@@ -107,21 +104,12 @@ enum S3CompatibleHTTP {
             throw ShareError.unknown("UNSIGNED-PAYLOAD is only permitted over HTTPS endpoints")
         }
 
-        let managedFD = try ManagedFileDescriptor(file: file)
-        let fileSize: Int
-        do {
-            fileSize = try managedFD.regularFileSize()
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch let error as ShareError {
-            throw error
-        } catch {
-            throw ShareError.unknown("Couldn't read file for upload: \(error.localizedDescription)")
-        }
+        let (fd, fileSize) = try openRegularFile(file)
+        defer { Darwin.close(fd) }
 
         if fileSize >= options.multipartThresholdBytes && fileSize > 0 {
             try await putObjectMultipart(
-                managedFD: managedFD,
+                fd: fd,
                 fileSize: fileSize,
                 target: target,
                 region: region,
@@ -134,54 +122,25 @@ enum S3CompatibleHTTP {
             return
         }
 
-        let payloadHash: String
-        let contentLength: Int
-        if options.unsignedPayloadOverHTTPS {
-            payloadHash = unsignedPayloadHash
-            contentLength = fileSize
-        } else {
-            do {
-                payloadHash = try sha256FileRange(fd: managedFD.rawValue, offset: 0, length: fileSize)
-                contentLength = fileSize
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch let error as ShareError {
-                throw error
-            } catch {
-                throw ShareError.unknown("Couldn't read file for upload: \(error.localizedDescription)")
-            }
-        }
-
-        try Task.checkCancellation()
-        let request = try signedPutRequest(
-            target: target,
-            region: region,
-            accessKeyId: accessKeyId,
-            secretAccessKey: secretAccessKey,
-            payloadHash: payloadHash,
-            contentLength: contentLength,
-            contentType: contentType
-        )
-
-        do {
-            // Stream directly from the already-opened ManagedFileDescriptor to avoid TOCTOU
-            // path re-opening between fstat/SHA-256 hashing and the HTTP PUT body transfer.
-            let (body, response) = try await streamUploadPart(
-                request: request,
-                managedFD: managedFD,
+        try await performTransport {
+            let (body, response) = try await uploadFileRange(
+                fd: fd,
                 offset: 0,
                 length: fileSize,
+                unsignedPayload: options.unsignedPayloadOverHTTPS,
                 session: session
-            )
+            ) { payloadHash, contentLength in
+                try signedPutRequest(
+                    target: target,
+                    region: region,
+                    accessKeyId: accessKeyId,
+                    secretAccessKey: secretAccessKey,
+                    payloadHash: payloadHash,
+                    contentLength: contentLength,
+                    contentType: contentType
+                )
+            }
             try validate(response: response, body: body)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch let urlError as URLError where urlError.code == .cancelled {
-            throw CancellationError()
-        } catch let error as ShareError {
-            throw error
-        } catch {
-            throw ShareError.network(underlying: error.localizedDescription)
         }
     }
 
@@ -203,17 +162,24 @@ enum S3CompatibleHTTP {
             accessKeyId: accessKeyId,
             secretAccessKey: secretAccessKey
         )
-        do {
-            let (body, response) = try await session.data(for: request)
+        try await performTransport {
+            let (body, response) = try await executeData(request: request, session: session)
             try validate(response: response, body: body)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch let urlError as URLError where urlError.code == .cancelled {
-            throw CancellationError()
-        } catch let error as ShareError {
-            throw error
+        }
+    }
+
+    static func mapTransportError(_ error: Error) -> Error {
+        if error is CancellationError { return CancellationError() }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return CancellationError() }
+        if let shareError = error as? ShareError { return shareError }
+        return ShareError.network(underlying: error.localizedDescription)
+    }
+
+    static func performTransport<T>(_ operation: () async throws -> T) async throws -> T {
+        do {
+            return try await operation()
         } catch {
-            throw ShareError.network(underlying: error.localizedDescription)
+            throw mapTransportError(error)
         }
     }
 
@@ -283,7 +249,12 @@ enum S3CompatibleHTTP {
         )
     }
 
-    static func mapS3ErrorCode(_ code: String, message: String?, rawText: String) -> ShareError {
+    static func mapS3ErrorCode(
+        _ code: String,
+        message: String?,
+        rawText: String,
+        hasExtraDetails: Bool = false
+    ) -> ShareError {
         switch code {
         case "InvalidAccessKeyId", "SignatureDoesNotMatch", "AccessDenied", "InvalidToken":
             return .invalidCredentials
@@ -292,15 +263,31 @@ enum S3CompatibleHTTP {
         case "NoSuchBucket":
             return .unknown("Bucket not found — verify the bucket name in Cloud Share settings")
         default:
-            let detail = (message?.isEmpty == false) ? message! : rawText
-            return .unknown("\(code): \(detail)")
+            if hasExtraDetails, !rawText.isEmpty {
+                return .unknown("\(code): \(rawText)")
+            }
+            if let message, !message.isEmpty {
+                return .unknown("\(code): \(message)")
+            }
+            return .unknown("\(code): \(rawText)")
         }
     }
 
     static func mapResponseError(statusCode: Int, body: Data) -> ShareError {
         let text = String(data: body, encoding: .utf8) ?? ""
+        if !body.isEmpty {
+            let (parsedOK, parsed) = S3XMLResponseParser.parse(body)
+            if parsedOK, parsed.sawErrorElement, let code = parsed.errorCode {
+                return mapS3ErrorCode(
+                    code,
+                    message: parsed.errorMessage,
+                    rawText: text,
+                    hasExtraDetails: parsed.hasExtraErrorElements
+                )
+            }
+        }
         if let code = xmlTag(text, "Code") {
-            return mapS3ErrorCode(code, message: xmlTag(text, "Message"), rawText: text)
+            return mapS3ErrorCode(code, message: xmlTagRaw(text, "Message"), rawText: text)
         }
 
         switch statusCode {
@@ -548,9 +535,8 @@ enum S3CompatibleHTTP {
         }
     }
 
-    /// Chunked file digest used by `putObject` — must match `SHA256(Data(contentsOf:))`.
-    /// Uses POSIX `open`/`read` with a single reused 256 KiB L2-cache-friendly buffer
-    /// and sequential read-ahead, eliminating per-chunk 1 MiB `Data` heap allocations.
+    /// Chunked file digest helper — must match `SHA256(Data(contentsOf:))`.
+    /// Uses POSIX `open`/`read` with a single reused 512 KiB buffer and sequential read-ahead.
     static func sha256File(_ file: URL) throws -> (hash: String, size: Int) {
         try Task.checkCancellation()
         let fd = file.withUnsafeFileSystemRepresentation { path -> Int32 in
@@ -600,14 +586,20 @@ enum S3CompatibleHTTP {
         return ShareSigning.hex(SHA256.hash(data: data))
     }
 
-    static func xmlTag(_ xml: String, _ tag: String) -> String? {
+    static func xmlTagRaw(_ xml: String, _ tag: String) -> String? {
         guard let start = xml.range(of: "<\(tag)>"),
               let end = xml.range(of: "</\(tag)>"),
               start.upperBound <= end.lowerBound else {
             return nil
         }
         let value = String(xml[start.upperBound..<end.lowerBound])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? nil : value
+    }
+
+    static func xmlTag(_ xml: String, _ tag: String) -> String? {
+        xmlTagRaw(xml, tag).flatMap {
+            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
     }
 }

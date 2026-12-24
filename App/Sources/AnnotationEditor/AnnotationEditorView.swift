@@ -27,6 +27,8 @@ struct AnnotationEditorView: View {
     let onCancel: () -> Void
     /// Internal test seam allowing tests to invoke `applyPreset(_:)` directly.
     var onRegisterPresetApplier: ((@escaping (AnnotationStylePreset) -> Void) -> Void)? = nil
+    /// Internal test seam exposing the created session without retaining it.
+    var onSessionCreated: ((AnnotationToolSession) -> Void)? = nil
     /// Shows only the toolbar, with the Pixelate options, so the window can measure
     /// the width they need whatever tool it opens with.
     var measuresRedactionToolbar = false
@@ -36,7 +38,7 @@ struct AnnotationEditorView: View {
     /// Annotations live in this image's coordinate space.
     @State private var sourceImage: CGImage
     @State private var cachedDragFallbackImage: NSImage
-    @State private var cachedPresets: [AnnotationStylePreset]
+    @State private var session: AnnotationToolSession
 
     init(
         sourceImage: CGImage,
@@ -60,7 +62,8 @@ struct AnnotationEditorView: View {
         onDragStarted: @escaping () -> Void,
         onDragEnded: @escaping () -> Void,
         onCancel: @escaping () -> Void,
-        onRegisterPresetApplier: ((@escaping (AnnotationStylePreset) -> Void) -> Void)? = nil
+        onRegisterPresetApplier: ((@escaping (AnnotationStylePreset) -> Void) -> Void)? = nil,
+        onSessionCreated: ((AnnotationToolSession) -> Void)? = nil
     ) {
         self.document = document
         self.autoRedactor = autoRedactor
@@ -81,26 +84,23 @@ struct AnnotationEditorView: View {
         self.onDragEnded = onDragEnded
         self.onCancel = onCancel
         self.onRegisterPresetApplier = onRegisterPresetApplier
+        self.onSessionCreated = onSessionCreated
         self._sourceImage = State(initialValue: sourceImage)
         self._cachedDragFallbackImage = State(
             initialValue: NSImage(size: NSSize(width: 1, height: 1))
         )
-        let savedPresetsData = UserDefaults.standard.data(forKey: "annotationStylePresets") ?? Data()
-        self._cachedPresets = State(initialValue: AnnotationStylePreset.decodeList(savedPresetsData))
-        self._activeCropRect = State(initialValue: document.cropRect)
-        self._exportController = State(initialValue: exportController ?? AnnotationExportController())
-
-        let initialTool = InlineAnnotationStyleDefaults.persistedTool()
-        self._lineWidth = State(initialValue: InlineAnnotationStyleDefaults.persistedLineWidth(for: initialTool))
-        self._strokePattern = State(initialValue: InlineAnnotationStyleDefaults.persistedStrokePattern())
-
         let initialBeautify = BeautifySettings.saved()
-        self._beautifySettings = State(initialValue: initialBeautify)
         let seededZoom = initialZoomScale ?? Self.defaultInitialZoomScale(
             imageSize: CGSize(width: sourceImage.width, height: sourceImage.height),
             cropRect: document.cropRect,
             beautifySettings: initialBeautify
         )
+        let toolSession = AnnotationToolSession(document: document, sourceImage: sourceImage)
+        toolSession.zoomScale = seededZoom
+        self._session = State(initialValue: toolSession)
+        self._activeCropRect = State(initialValue: document.cropRect)
+        self._exportController = State(initialValue: exportController ?? AnnotationExportController())
+        self._beautifySettings = State(initialValue: initialBeautify)
         self._zoomScale = State(initialValue: seededZoom)
     }
 
@@ -135,62 +135,19 @@ struct AnnotationEditorView: View {
         )
     }
 
-    // MARK: - Persisted tool preferences (issue #75)
-    // Tool / color / filled / per-tool sizes survive across editor sessions
-    // via UserDefaults. `lineWidth` itself is session-local because its
-    // meaning changes with the active tool; it is synced on every change into
-    // the correct per-tool store below.
-    @AppStorage("annotationLastTool") private var currentTool: AnnotationTool = .arrow
-    @AppStorage("annotationLastColor") private var currentColor: AnnotationColor = .red
-    @AppStorage("annotationFilled") private var filled: Bool = false
-    @AppStorage("annotationShapeWidth") private var savedLineWidth: Double = 3
-    @AppStorage("annotationBlockSize") private var savedBlockSize: Double = 12
-    @AppStorage("annotationCounterSize") private var savedCounterSize: Double = 20
-    @AppStorage("annotationHighlighterWidth") private var savedHighlighterWidth: Double = 20
-    @AppStorage("annotationRedactionMode") private var redactionMode: RedactionMode = .pixelate
-    @AppStorage(AnnotationToolbarLoupeMagnificationControl.storageKey) private var savedLoupeMagnification = Double(LoupeObject.defaultMagnification)
-    @AppStorage("annotationStrokePattern") private var savedStrokePattern: StrokePattern = .solid
-    @AppStorage("annotationArrowHead") private var arrowHead: ArrowHeadStyle = .standard
-    @AppStorage("annotationTextFillEnabled") private var textFillEnabled: Bool = false
-    @AppStorage("annotationTextOutlineEnabled") private var textOutlineEnabled: Bool = false
-    @AppStorage("annotationTextStrokeEnabled") private var textStrokeEnabled: Bool = true
-    /// Preserved font size for the Text tool. Swapped in/out of `lineWidth`
-    /// as the user toggles tools — same pattern as savedBlockSize etc.
-    @AppStorage("annotationTextFontSize") private var savedTextFontSize: Double = 48
-    @AppStorage("annotationStylePresets") private var presetsData = Data()
-    /// Width to load when a preset switches tools, instead of that tool's last width.
-    @State private var pendingPresetWidth: CGFloat?
-
-    @State private var lineWidth: CGFloat
-    @State private var strokePattern: StrokePattern
-    /// True while an inline text editor is active. Lets the toolbar show
-    /// the font-size slider even when the tool is `.select` (happens when
-    /// re-editing via double-click).
-    @State private var isEditingText = false
     @State private var isUploading = false
     @State private var beautifySettings: BeautifySettings
     @State private var beautifyPersistence = BeautifyStylePersistenceDebouncer()
     @State private var showBeautifyPanel = false
-    /// Monotonic edit version for export staleness guards and canvas expansion recalculation.
-    @State private var editRevision = 0
-    /// Monotonic counter for genuine external full-canvas redraws (e.g. Undo/Redo).
-    @State private var externalRedrawRevision = 0
-    /// Targeted local invalidations for external style/selection edits.
-    @State private var localInvalidation: AnnotationLocalInvalidation?
-    @State private var invalidationMailbox = AnnotationInvalidationMailbox()
-    @State private var isAdjustingSizeSlider = false
     @State private var zoomScale: CGFloat
     @State private var canvasViewportSize: CGSize = .zero
     @State private var isCropMode = false
     @State private var outputSize: CGSize?
-    @State private var commitEditingTrigger = 0
     @State private var dragController = AnnotationDragController()
     @State private var liquidGlassBackdropCache: LiquidGlassBackdropCache?
     @State private var liquidGlassSourceVersion = 0
     @State private var activeCropRect: CGRect?
     @State private var exportController: AnnotationExportController
-    /// On-demand, cancellable OCR text-line loader for smart highlighter snapping.
-    @State private var ocrLoader = HighlighterTextRegionLoader()
 
     @State private var autoBalanceCache = AutoBalanceCache()
 
@@ -234,20 +191,15 @@ struct AnnotationEditorView: View {
         let outputSize: CGSize?
     }
 
-    private struct ExportEditRevision: Equatable {
-        let sourceImageID: ObjectIdentifier
-        let objectIDs: [ObjectID]
-        let canUndo: Bool
-        let canRedo: Bool
+    private struct EditorExportExtra: Equatable {
         let cropRect: CGRect?
-        let editRevision: Int
         let beautifySettings: BeautifySettings
         let outputSize: CGSize?
     }
 
     /// The image, grown to hold annotations drawn past its edges. A crop turns growing off.
     private var canvasRect: CGRect {
-        _ = editRevision
+        _ = session.editRevision
         let imageSize = CGSize(width: sourceImage.width, height: sourceImage.height)
         guard document.cropRect == nil else { return CGRect(origin: .zero, size: imageSize) }
         return AnnotationRenderer.canvasRect(imageSize: imageSize, objects: document.objects)
@@ -287,62 +239,6 @@ struct AnnotationEditorView: View {
 
     private var previewContentSize: CGSize {
         previewLayout(for: visibleRect(for: canvasRect)).canvasSize
-    }
-
-    private var currentStyle: AnnotationKit.StrokeStyle {
-        AnnotationKit.StrokeStyle(
-            color: currentColor,
-            lineWidth: lineWidth,
-            opacity: currentTool == .highlighter ? 0.35 : 1.0,
-            filled: filled,
-            pattern: strokePattern,
-            arrowHead: arrowHead
-        )
-    }
-
-    /// Font size currently pushed to the canvas. When the slider is in
-    /// font-size mode (text tool active OR mid-edit), the live slider value
-    /// wins so dragging it updates the editor in real time. Otherwise we
-    /// fall back to the preserved value from the last text session.
-    private var effectiveTextFontSize: CGFloat {
-        (currentTool == .text || isEditingText) ? lineWidth : CGFloat(savedTextFontSize)
-    }
-
-    private var textFillColor: AnnotationColor? {
-        textFillEnabled ? .black : nil
-    }
-
-    private var textOutlineColor: AnnotationColor? {
-        textOutlineEnabled ? .white : nil
-    }
-
-    private var textGlyphStrokeColor: AnnotationColor? {
-        textStrokeEnabled ? .white : nil
-    }
-
-    /// Preserved width for the given tool. Bridges between the `Double`
-    /// UserDefaults stores and the canvas's `CGFloat` slider value.
-    private func savedWidth(for tool: AnnotationTool) -> CGFloat {
-        switch tool {
-        case .pixelate: return CGFloat(savedBlockSize)
-        case .counter: return CGFloat(savedCounterSize)
-        case .highlighter: return CGFloat(savedHighlighterWidth)
-        case .text: return CGFloat(savedTextFontSize)
-        default: return CGFloat(savedLineWidth)
-        }
-    }
-
-    /// Persist the current slider value into the store that owns the given
-    /// tool. Called on every slider change so a dragged-then-closed editor
-    /// still saves the user's choice.
-    private func persistWidth(_ width: CGFloat, for tool: AnnotationTool) {
-        switch tool {
-        case .pixelate: savedBlockSize = Double(width)
-        case .counter: savedCounterSize = Double(width)
-        case .highlighter: savedHighlighterWidth = Double(width)
-        case .text: savedTextFontSize = Double(width)
-        default: savedLineWidth = Double(width)
-        }
     }
 
     private var liquidGlassCropRect: CGRect? {
@@ -408,7 +304,9 @@ struct AnnotationEditorView: View {
                 editorContent
             }
         }
-        .background(escapeKeyHandler)
+        .background(AnnotationEscapeKeyHandler {
+            session.handleEscape(isCropMode: isCropMode) { isCropMode = false }
+        })
         .background(saveAsKeyHandler)
         .background(
             AnnotationWindowAccessor { window in
@@ -424,36 +322,39 @@ struct AnnotationEditorView: View {
         .onAppear {
             exportController.markActive()
             dragController.markActive()
-            ocrLoader.markActive()
-            onRegisterPresetApplier?(applyPreset)
+            session.zoomScale = zoomScale
+            session.ocrLoader.markActive()
+            onSessionCreated?(session)
+            onRegisterPresetApplier? { [weak session] in session?.applyPreset($0) }
+        }
+        .onChange(of: zoomScale) { _, newZoom in
+            session.zoomScale = newZoom
+        }
+        .onChange(of: session.editRevision) { _, _ in
+            if activeCropRect != document.cropRect {
+                activeCropRect = document.cropRect
+            }
+            invalidateDragCache()
+        }
+        .onChange(of: session.isEditingText) { _, isEditing in
+            if !isEditing {
+                invalidateDragCache()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
             if exportController.handleWindowWillClose(notification.object as? NSWindow) {
                 flushPendingBeautifyChanges()
-                ocrLoader.cancel()
+                session.stopObservingDefaults()
+                session.ocrLoader.cancel()
                 dragController.close()
             }
         }
         .onDisappear {
             exportController.cancel()
-            persistWidth(lineWidth, for: currentTool)
+            session.handleDisappear()
             flushPendingBeautifyChanges()
-            ocrLoader.cancel()
             dragController.close()
         }
-    }
-
-    /// A zero-size button is the same key-equivalent mechanism the toolbar's
-    /// Close button used to use, so Esc keeps working without focus. Unlike
-    /// that button, this one never closes the editor — see
-    /// `AnnotationEscapePolicy` for the full precedence.
-    private var escapeKeyHandler: some View {
-        Button(action: handleEscape) { EmptyView() }
-            .buttonStyle(.plain)
-            .frame(width: 0, height: 0)
-            .opacity(0)
-            .accessibilityHidden(true)
-            .keyboardShortcut(.escape, modifiers: [])
     }
 
     private var saveAsKeyHandler: some View {
@@ -463,57 +364,6 @@ struct AnnotationEditorView: View {
             .opacity(0)
             .accessibilityHidden(true)
             .keyboardShortcut("s", modifiers: [.command, .shift])
-    }
-
-    private func handleEscape() {
-        switch AnnotationEscapePolicy.action(
-            isEditingText: isEditingText,
-            isCropMode: isCropMode,
-            currentTool: currentTool,
-            hasSelection: document.selectedObjectID != nil
-        ) {
-        case .commitTextEditing:
-            commitEditingTrigger += 1
-        case .exitCropMode:
-            isCropMode = false
-        case .switchToSelectTool:
-            switchToSelectTool()
-        case .clearSelection:
-            clearSelectionLocally()
-        case .none:
-            break
-        }
-    }
-
-    private func clearSelectionLocally() {
-        let previousDynamicBounds = document.selectedObject.map {
-            AnnotationCanvasNSView.interactiveBounds(
-                for: $0,
-                isSelected: true,
-                zoomScale: zoomScale
-            )
-        }
-        document.clearSelection()
-        guard let previousDynamicBounds else { return }
-        emitLocalInvalidation(dynamicPrevious: previousDynamicBounds)
-    }
-
-    private func emitLocalInvalidation(
-        staticPrevious: CGRect? = nil,
-        staticCurrent: CGRect? = nil,
-        dynamicPrevious: CGRect? = nil,
-        dynamicCurrent: CGRect? = nil,
-        requiresFullStaticCanvas: Bool = false,
-        requiresFullDynamicCanvas: Bool = false
-    ) {
-        localInvalidation = invalidationMailbox.enqueue(
-            staticPrevious: staticPrevious,
-            staticCurrent: staticCurrent,
-            dynamicPrevious: dynamicPrevious,
-            dynamicCurrent: dynamicCurrent,
-            requiresFullStaticCanvas: requiresFullStaticCanvas,
-            requiresFullDynamicCanvas: requiresFullDynamicCanvas
-        )
     }
 
     private var cropEditor: some View {
@@ -539,8 +389,9 @@ struct AnnotationEditorView: View {
     private static let canvasBackground = Color(white: 0.12)
 
     private var editorContent: some View {
-        VStack(spacing: 0) {
-            toolbar(currentTool: $currentTool, redactionMode: $redactionMode)
+        @Bindable var bindableSession = session
+        return VStack(spacing: 0) {
+            toolbar(currentTool: $bindableSession.currentTool, redactionMode: $bindableSession.style.redactionMode)
                 .background(Self.canvasBackground)
                 .disabled(exportController.isInteractionLocked)
 
@@ -557,8 +408,8 @@ struct AnnotationEditorView: View {
                 .disabled(exportController.isInteractionLocked)
         }
         .annotationToolShortcuts(
-            currentTool: $currentTool,
-            isEnabled: !isEditingText && !exportController.isInteractionLocked
+            currentTool: $bindableSession.currentTool,
+            isEnabled: !session.isEditingText && !exportController.isInteractionLocked
         )
     }
 
@@ -566,6 +417,7 @@ struct AnnotationEditorView: View {
         currentTool: Binding<AnnotationTool>,
         redactionMode: Binding<RedactionMode>
     ) -> some View {
+        @Bindable var bindableSession = session
         let extract: (() -> Void)? = beginOCR.map { begin in
             {
                 guard !exportController.isInteractionLocked, !exportController.isClosed else { return }
@@ -574,33 +426,25 @@ struct AnnotationEditorView: View {
         }
         return AnnotationToolbar(
             currentTool: currentTool,
-            currentColor: $currentColor,
-            lineWidth: $lineWidth,
-            strokePattern: $strokePattern,
-            arrowHead: $arrowHead,
-            filled: $filled,
-            textFillEnabled: $textFillEnabled,
-            textOutlineEnabled: $textOutlineEnabled,
-            textStrokeEnabled: $textStrokeEnabled,
+            currentColor: $bindableSession.style.color,
+            lineWidth: $bindableSession.sliderValue,
+            strokePattern: $bindableSession.style.strokePattern,
+            arrowHead: $bindableSession.style.arrowHead,
+            filled: $bindableSession.style.filled,
+            textFillEnabled: $bindableSession.style.textFillEnabled,
+            textOutlineEnabled: $bindableSession.style.textOutlineEnabled,
+            textStrokeEnabled: $bindableSession.style.textStrokeEnabled,
             redactionMode: redactionMode,
-            loupeMagnification: loupeMagnification,
-            showsLoupeMagnification: AnnotationToolbarChrome.showsLoupeMagnification(
-                for: currentTool.wrappedValue, selectedObject: document.selectedObject
-            ),
+            loupeMagnification: session.loupeMagnificationBinding,
+            showsLoupeMagnification: session.showsLoupeMagnification(for: currentTool.wrappedValue),
             isAutoRedacting: autoRedactor.isRunning,
             onAutoRedact: autoRedact,
             showBeautifyPanel: $showBeautifyPanel,
-            isEditingText: isEditingText,
+            isEditingText: session.isEditingText,
             canUndo: document.canUndo,
             canRedo: document.canRedo,
-            onUndo: {
-                document.undo()
-                handleExternalDocumentMutation()
-            },
-            onRedo: {
-                document.redo()
-                handleExternalDocumentMutation()
-            },
+            onUndo: { session.undo() },
+            onRedo: { session.redo() },
             onSave: { save() },
             onCopy: { copy() },
             onPin: { pin() },
@@ -612,8 +456,8 @@ struct AnnotationEditorView: View {
             onPrepareDrag: prepareDragIfNeeded,
             onDragStarted: handleDragStarted,
             onDragEnded: handleDragEnded,
-            isDragDisabled: isEditingText,
-            onSizeSliderEditingChanged: handleSizeSliderEditingChanged,
+            isDragDisabled: session.isEditingText,
+            onSizeSliderEditingChanged: { session.handleSizeSliderEditingChanged($0) },
             onCancel: {
                 flushPendingBeautifyChanges()
                 onCancel()
@@ -623,10 +467,10 @@ struct AnnotationEditorView: View {
                 autoRedactor.cancel()
                 isCropMode = true
             },
-            presets: presets,
-            onApplyPreset: applyPreset,
-            onSavePreset: saveCurrentStyleAsPreset,
-            onRemovePreset: removePreset
+            presets: session.presets,
+            onApplyPreset: { session.applyPreset($0) },
+            onSavePreset: { session.saveCurrentStyleAsPreset() },
+            onRemovePreset: { session.removePreset($0) }
         )
     }
 
@@ -654,23 +498,11 @@ struct AnnotationEditorView: View {
             .background(Self.canvasBackground)
             .onAppear {
                 canvasViewportSize = geo.size
-                handleCanvasAppear(size: geo.size)
+                fitToWindow(availableSize: geo.size)
+                session.handleAppear()
             }
             .onChange(of: geo.size) { _, newSize in
                 canvasViewportSize = newSize
-            }
-            .onChange(of: currentTool, handleToolChange)
-            .onChange(of: currentColor) { _, _ in updateSelectedStyle() }
-            .onChange(of: lineWidth, handleLineWidthChange)
-            .onChange(of: strokePattern, handleStrokePatternChange)
-            .onChange(of: arrowHead) { _, _ in updateSelectedStyle() }
-            .onChange(of: filled) { _, _ in updateSelectedStyle() }
-            .onChange(of: textFillEnabled) { _, _ in updateSelectedStyle() }
-            .onChange(of: textOutlineEnabled) { _, _ in updateSelectedStyle() }
-            .onChange(of: textStrokeEnabled) { _, _ in updateSelectedStyle() }
-            .onChange(of: redactionMode) { _, _ in updateSelectedStyle() }
-            .onChange(of: presetsData) { _, newData in
-                cachedPresets = AnnotationStylePreset.decodeList(newData)
             }
         }
     }
@@ -705,29 +537,11 @@ struct AnnotationEditorView: View {
         let cropOffsetX = (resolvedCanvasRect.minX - resolvedVisibleRect.minX) * zoomScale
         let cropOffsetY = (resolvedCanvasRect.minY - resolvedVisibleRect.minY) * zoomScale
         return AnnotationCanvasView(
-            document: document,
+            session: session,
             sourceImage: sourceImage,
-            currentTool: currentTool,
-            currentStyle: currentStyle,
-            redactionMode: redactionMode,
-            loupeMagnification: CGFloat(savedLoupeMagnification),
-            textFontSize: effectiveTextFontSize,
-            textFillColor: textFillColor,
-            textOutlineColor: textOutlineColor,
-            textGlyphStrokeColor: textGlyphStrokeColor,
             zoomScale: zoomScale,
             canvasOrigin: resolvedCanvasRect.origin,
-            refreshTrigger: externalRedrawRevision,
-            textRegions: ocrLoader.textRegions,
-            commitEditingTrigger: commitEditingTrigger,
-            isInteractionDisabled: exportController.isInteractionLocked,
-            onDocumentChanged: handleDocumentChanged,
-            onSwitchToSelect: switchToSelectTool,
-            onTextEditingStarted: handleTextEditingStarted,
-            onTextEditingEnded: handleTextEditingEnded,
-            localInvalidation: localInvalidation,
-            invalidationMailbox: invalidationMailbox,
-            isAdjustingStyle: isAdjustingSizeSlider
+            isInteractionDisabled: exportController.isInteractionLocked
         )
         .frame(width: resolvedCanvasRect.width * zoomScale, height: resolvedCanvasRect.height * zoomScale)
         .offset(x: cropOffsetX, y: cropOffsetY)
@@ -842,165 +656,26 @@ struct AnnotationEditorView: View {
             sourceImage = newImage
             liquidGlassBackdropCache = nil
             liquidGlassSourceVersion += 1
-            ocrLoader.bindSourceImage(newImage)
             document.replaceImage(size: CGSize(width: newImage.width, height: newImage.height))
             document.setCropRect(newRect)
+            session.updateSourceImage(newImage)
         } else {
             document.setCropRect(newRect)
         }
         activeCropRect = document.cropRect
         outputSize = newOutputSize
         isCropMode = false
-        editRevision += 1
-        invalidateDragCache()
-        if newImage != nil {
-            ocrLoader.loadIfNeeded(for: sourceImage, tool: currentTool)
-        }
-    }
-
-    private func handleCanvasAppear(size: CGSize) {
-        canvasViewportSize = size
-        fitToWindow(availableSize: size)
-        let targetWidth = savedWidth(for: currentTool)
-        if lineWidth != targetWidth {
-            lineWidth = targetWidth
-        }
-        if strokePattern != savedStrokePattern {
-            strokePattern = savedStrokePattern
-        }
-        ocrLoader.markActive()
-        ocrLoader.loadIfNeeded(for: sourceImage, tool: currentTool)
-    }
-
-    private func handleToolChange(oldTool: AnnotationTool, newTool: AnnotationTool) {
-        clearSelectionLocally()
-        persistWidth(lineWidth, for: oldTool)
-        lineWidth = pendingPresetWidth ?? savedWidth(for: newTool)
-        pendingPresetWidth = nil
-        ocrLoader.loadIfNeeded(for: sourceImage, tool: newTool)
-    }
-
-    private var presets: [AnnotationStylePreset] { cachedPresets }
-
-    private func saveCurrentStyleAsPreset() {
-        let preset = AnnotationStylePreset(
-            tool: currentTool.rawValue, color: currentColor, lineWidth: Double(lineWidth), filled: filled,
-            pattern: strokePattern, arrowHead: arrowHead,
-            textFill: textFillEnabled, textOutline: textOutlineEnabled, textStroke: textStrokeEnabled
-        )
-        let others = cachedPresets.filter { var p = $0; p.id = preset.id; return p != preset }
-        let updated = others + [preset]
-        cachedPresets = updated
-        presetsData = AnnotationStylePreset.encodeList(updated)
-    }
-
-    private func applyPreset(_ preset: AnnotationStylePreset) {
-        // Switching tools deselects anyway; doing it first keeps a selection from being half restyled
-        // while still emitting the dynamic-layer invalidation for the deselected chrome.
-        if preset.annotationTool != currentTool { clearSelectionLocally() }
-        currentColor = preset.color
-        filled = preset.filled
-        strokePattern = preset.pattern
-        arrowHead = preset.arrowHead
-        textFillEnabled = preset.textFill
-        textOutlineEnabled = preset.textOutline
-        textStrokeEnabled = preset.textStroke
-        if preset.annotationTool == currentTool {
-            lineWidth = CGFloat(preset.lineWidth)
-        } else {
-            pendingPresetWidth = CGFloat(preset.lineWidth)
-            currentTool = preset.annotationTool
-        }
-    }
-
-    private func removePreset(_ preset: AnnotationStylePreset) {
-        let updated = cachedPresets.filter { $0.id != preset.id }
-        cachedPresets = updated
-        presetsData = AnnotationStylePreset.encodeList(updated)
-    }
-
-    private func handleLineWidthChange(oldValue: CGFloat, newValue: CGFloat) {
-        updateSelectedStyle()
-        if !isAdjustingSizeSlider {
-            persistWidth(newValue, for: currentTool)
-        }
-    }
-
-    private func handleStrokePatternChange(oldValue: StrokePattern, newValue: StrokePattern) {
-        savedStrokePattern = newValue
-        updateSelectedStyle()
-    }
-
-
-    private func handleDocumentChanged() {
-        if activeCropRect != document.cropRect {
-            activeCropRect = document.cropRect
-        }
-        // Canvas-internal edits already invalidated their exact local dirty rects;
-        // bump only `editRevision` (not `externalRedrawRevision`) so `updateNSView`
-        // does not trigger a redundant full-canvas redraw.
-        editRevision += 1
-        invalidateDragCache()
-    }
-
-    private func handleExternalDocumentMutation() {
-        if activeCropRect != document.cropRect {
-            activeCropRect = document.cropRect
-        }
-        editRevision += 1
-        externalRedrawRevision += 1
-        invalidateDragCache()
-    }
-
-    private func handleSizeSliderEditingChanged(_ isEditing: Bool) {
-        isAdjustingSizeSlider = isEditing
-        if !isEditing {
-            persistWidth(lineWidth, for: currentTool)
-            if let pixelate = document.selectedObject as? PixelateObject {
-                let bounds = AnnotationCanvasNSView.renderBounds(for: pixelate)
-                emitLocalInvalidation(staticPrevious: bounds, staticCurrent: bounds)
-                PixelateObject.prewarmInteractiveCache(
-                    for: sourceImage,
-                    blockSize: pixelate.blockSize,
-                    mode: pixelate.mode
-                )
-            }
-        }
+        session.handleDocumentChanged()
     }
 
     private func autoRedact() {
         autoRedactor.run(
             image: { sourceImage },
             document: document,
-            mode: redactionMode,
-            style: currentStyle,
-            onAdded: handleExternalDocumentMutation
+            mode: session.style.redactionMode,
+            style: session.currentStyle,
+            onAdded: { session.handleExternalDocumentMutation() }
         )
-    }
-    private func switchToSelectTool() {
-        clearSelectionLocally()
-        currentTool = .select
-    }
-
-    private func handleTextEditingStarted(
-        fontSize: CGFloat,
-        hasFill: Bool,
-        hasOutline: Bool,
-        hasStroke: Bool
-    ) {
-        isEditingText = true
-        textFillEnabled = hasFill
-        textOutlineEnabled = hasOutline
-        textStrokeEnabled = hasStroke
-        if lineWidth != fontSize {
-            lineWidth = fontSize
-        }
-    }
-
-    private func handleTextEditingEnded() {
-        isEditingText = false
-        savedTextFontSize = Double(lineWidth)
-        invalidateDragCache()
     }
 
     private func refitToCurrentWindow() {
@@ -1035,64 +710,6 @@ struct AnnotationEditorView: View {
 
     private func zoomOut() {
         zoomScale = CanvasZoom.clampScale(zoomScale / 1.25, min: 0.1, max: 4.0)
-    }
-
-    /// Shows the selected loupe's own magnification; choosing one also sets it for new loupes.
-    private var loupeMagnification: Binding<CGFloat> {
-        Binding(
-            get: { (document.selectedObject as? LoupeObject)?.magnification ?? CGFloat(savedLoupeMagnification) },
-            set: { newValue in
-                savedLoupeMagnification = Double(newValue)
-                guard let loupe = document.selectedObject as? LoupeObject else { return }
-                let oldBounds = AnnotationCanvasNSView.renderBounds(for: loupe)
-                loupe.magnification = newValue
-                let newBounds = AnnotationCanvasNSView.renderBounds(for: loupe)
-                editRevision += 1
-                emitLocalInvalidation(staticPrevious: oldBounds, staticCurrent: newBounds)
-                invalidateDragCache()
-            }
-        )
-    }
-
-    /// Update the selected object's style when color/lineWidth/filled changes
-    private func updateSelectedStyle() {
-        if let obj = document.selectedObject {
-            let oldStaticBounds = AnnotationCanvasNSView.renderBounds(for: obj)
-            let oldDynamicBounds = AnnotationCanvasNSView.interactiveBounds(
-                for: obj,
-                isSelected: true,
-                zoomScale: zoomScale
-            )
-            if let pixelate = obj as? PixelateObject {
-                pixelate.blockSize = lineWidth
-                pixelate.mode = redactionMode
-                pixelate.style = currentStyle
-            } else if let counter = obj as? CounterObject {
-                counter.radius = lineWidth
-                counter.style = AnnotationKit.StrokeStyle(color: currentColor, lineWidth: lineWidth, filled: filled)
-            } else if let text = obj as? TextObject {
-                text.fillColor = textFillColor
-                text.outlineColor = textOutlineColor
-                text.glyphStrokeColor = textGlyphStrokeColor
-                text.style = currentStyle
-            } else {
-                obj.style = currentStyle
-            }
-            let newStaticBounds = AnnotationCanvasNSView.renderBounds(for: obj)
-            let newDynamicBounds = AnnotationCanvasNSView.interactiveBounds(
-                for: obj,
-                isSelected: true,
-                zoomScale: zoomScale
-            )
-            editRevision += 1
-            emitLocalInvalidation(
-                staticPrevious: oldStaticBounds,
-                staticCurrent: newStaticBounds,
-                dynamicPrevious: oldDynamicBounds,
-                dynamicCurrent: newDynamicBounds
-            )
-            invalidateDragCache()
-        }
     }
 
     private func makeRenderSnapshot() -> RenderSnapshot {
@@ -1138,7 +755,7 @@ struct AnnotationEditorView: View {
     }
 
     private func prepareDragIfNeeded() {
-        guard !isEditingText else { return }
+        guard !session.isEditingText else { return }
         flushPendingBeautifyChanges()
         dragController.prepareIfNeeded(
             makeSnapshot: { makeRenderSnapshot() },
@@ -1166,16 +783,16 @@ struct AnnotationEditorView: View {
         dragController.invalidate()
     }
 
-    private func currentExportEditRevision() -> ExportEditRevision {
-        ExportEditRevision(
-            sourceImageID: ObjectIdentifier(sourceImage),
-            objectIDs: document.objects.map(\.id),
-            canUndo: document.canUndo,
-            canRedo: document.canRedo,
-            cropRect: document.cropRect,
-            editRevision: editRevision,
-            beautifySettings: beautifySettings,
-            outputSize: outputSize
+    private func currentExportEditRevision() -> AnnotationExportEditRevision<EditorExportExtra> {
+        AnnotationExportEditRevision(
+            sourceImage: sourceImage,
+            document: document,
+            editRevision: session.editRevision,
+            extra: EditorExportExtra(
+                cropRect: document.cropRect,
+                beautifySettings: beautifySettings,
+                outputSize: outputSize
+            )
         )
     }
 
@@ -1183,7 +800,7 @@ struct AnnotationEditorView: View {
         exportController.export(
             beforeCommit: {
                 flushPendingBeautifyChanges()
-                commitEditingTrigger += 1
+                session.commitEditingTrigger += 1
             },
             makeSnapshot: { makeRenderSnapshot() },
             captureEditGuard: {
@@ -1222,7 +839,7 @@ struct AnnotationEditorView: View {
         guard !isUploading else { return }
         isUploading = true
         flushPendingBeautifyChanges()
-        commitEditingTrigger += 1
+        session.commitEditingTrigger += 1
         DispatchQueue.main.async {
             let snapshot = makeRenderSnapshot()
             Task {
@@ -1235,7 +852,7 @@ struct AnnotationEditorView: View {
                 }
                 let uploaded = await onUpload(rendered)
                 isUploading = false
-                guard uploaded, !exportController.isInteractionLocked, !isEditingText, !isCropMode,
+                guard uploaded, !exportController.isInteractionLocked, !session.isEditingText, !isCropMode,
                       // A shape being drawn joins the document only on mouse up.
                       NSEvent.pressedMouseButtons == 0 else { return }
                 let latestSnapshot = makeRenderSnapshot()
@@ -1243,7 +860,7 @@ struct AnnotationEditorView: View {
                 let latestRendered = await Task.detached(priority: .userInitiated) {
                     Self.renderOutputImage(from: latestSnapshot)
                 }.value
-                guard !isEditingText, !isCropMode,
+                guard !session.isEditingText, !isCropMode,
                       NSEvent.pressedMouseButtons == 0,
                       currentExportEditRevision() == latestRevision,
                       latestRendered?.hasSamePixels(as: rendered) == true else { return }
@@ -1256,6 +873,27 @@ struct AnnotationEditorView: View {
 struct AnnotationRenderSnapshot: Sendable {
     let sourceImage: CGImage
     let objects: [any AnnotationObject]
+}
+
+/// Shared edit-version token used by all 3 annotation hosts to discard stale
+/// async renders if the document or host parameters changed mid-flight.
+struct AnnotationExportEditRevision<Extra: Equatable>: Equatable {
+    let sourceImageID: ObjectIdentifier
+    let objectIDs: [ObjectID]
+    let canUndo: Bool
+    let canRedo: Bool
+    let editRevision: Int
+    let extra: Extra
+
+    @MainActor
+    init(sourceImage: CGImage, document: AnnotationDocument, editRevision: Int, extra: Extra) {
+        self.sourceImageID = ObjectIdentifier(sourceImage)
+        self.objectIDs = document.objects.map(\.id)
+        self.canUndo = document.canUndo
+        self.canRedo = document.canRedo
+        self.editRevision = editRevision
+        self.extra = extra
+    }
 }
 
 @MainActor

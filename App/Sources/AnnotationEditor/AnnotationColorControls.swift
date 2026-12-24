@@ -107,10 +107,14 @@ struct AnnotationColorControls: View {
         }
     }
 
-    private func copyCurrentHex() {
+    static func copyHex(_ color: AnnotationColor) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(currentColor.hexRGB, forType: .string)
+        pasteboard.setString(color.hexRGB, forType: .string)
+    }
+
+    private func copyCurrentHex() {
+        Self.copyHex(currentColor)
     }
 
     private func readableGlyphColor(for color: NSColor) -> Color {

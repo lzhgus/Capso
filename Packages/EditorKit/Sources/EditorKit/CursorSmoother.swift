@@ -110,7 +110,7 @@ public struct SortedCursorTelemetry: Sendable {
 /// `CursorSmoother` can:
 /// - Look up raw (unsmoothed) cursor positions at arbitrary times via binary search + lerp.
 /// - Build a `SmoothedCursorTimeline` whose positions lag the raw cursor in a physically
-///   plausible way — using `Spring2D` for independent X/Y spring simulation.
+///   plausible way — using `SpringSimulator.TransitionMatrix` for independent X/Y spring simulation.
 public final class CursorSmoother: Sendable {
 
     // MARK: - Stored properties
@@ -200,7 +200,7 @@ public final class CursorSmoother: Sendable {
     private static let cancellationCheckStride = 512
 
     /// Precomputes a `SmoothedCursorTimeline` by stepping through the recording at `1/fps`
-    /// intervals and feeding the raw position as the target into a `Spring2D` simulator,
+    /// intervals and feeding the raw position as the target into an analytical 2D spring step,
     /// periodically polling `isCancelled` (defaults to `Task.isCancelled`) and throwing
     /// `CancellationError` promptly.
     ///
@@ -216,6 +216,40 @@ public final class CursorSmoother: Sendable {
         return timeline
     }
 
+    private struct MonotonicEventSampler {
+        let events: [CursorEvent]
+        var cursor: Int = 0
+
+        @inline(__always)
+        mutating func position(at time: TimeInterval) -> (x: Double, y: Double) {
+            guard !events.isEmpty else { return (0, 0) }
+            if events.count == 1 || time <= events[0].timestamp {
+                return (events[0].x, events[0].y)
+            }
+            let lastIndex = events.count - 1
+            if time >= events[lastIndex].timestamp {
+                return (events[lastIndex].x, events[lastIndex].y)
+            }
+            if events[cursor].timestamp > time {
+                cursor = 0
+            }
+            while cursor + 1 < lastIndex && events[cursor + 1].timestamp <= time {
+                cursor += 1
+            }
+            let before = events[cursor]
+            let after = events[cursor + 1]
+            let span = after.timestamp - before.timestamp
+            guard span > 0, span <= CursorSmoother.maxInterpolationGap else {
+                return (before.x, before.y)
+            }
+            let t = (time - before.timestamp) / span
+            return (
+                before.x + t * (after.x - before.x),
+                before.y + t * (after.y - before.y)
+            )
+        }
+    }
+
     private func buildSmoothedTimelineInternal(
         fps: Double,
         duration: TimeInterval,
@@ -228,124 +262,31 @@ public final class CursorSmoother: Sendable {
 
         var xs = [Double](repeating: 0, count: count)
         var ys = [Double](repeating: 0, count: count)
+        var sampler = MonotonicEventSampler(events: events)
+        let strideSize = Self.cancellationCheckStride
 
-        let events = self.events
-        var eventCursor = 0
-
-        @inline(__always)
-        func monotonicRawPosition(at time: TimeInterval) -> (x: Double, y: Double) {
-            guard !events.isEmpty else { return (0, 0) }
-            if events.count == 1 || time <= events[0].timestamp {
-                return (events[0].x, events[0].y)
+        let sampled: Bool = xs.withUnsafeMutableBufferPointer { xBuf in
+            ys.withUnsafeMutableBufferPointer { yBuf in
+                var chunkStart = 0
+                while chunkStart < count {
+                    if isCancelled() { return false }
+                    let chunkEnd = min(chunkStart + strideSize, count)
+                    for i in chunkStart..<chunkEnd {
+                        let raw = sampler.position(at: Double(i) * dt)
+                        xBuf[i] = raw.x
+                        yBuf[i] = raw.y
+                    }
+                    chunkStart = chunkEnd
+                }
+                return true
             }
-            let lastIndex = events.count - 1
-            if time >= events[lastIndex].timestamp {
-                return (events[lastIndex].x, events[lastIndex].y)
-            }
-            while eventCursor + 1 < lastIndex && events[eventCursor + 1].timestamp <= time {
-                eventCursor += 1
-            }
-            let before = events[eventCursor]
-            let after = events[eventCursor + 1]
-            let span = after.timestamp - before.timestamp
-            guard span > 0, span <= Self.maxInterpolationGap else {
-                return (before.x, before.y)
-            }
-            let t = (time - before.timestamp) / span
-            return (
-                before.x + t * (after.x - before.x),
-                before.y + t * (after.y - before.y)
-            )
         }
+        guard sampled else { return nil }
 
         if config.enabled {
-            let m = SpringSimulator.TransitionMatrix(
-                stiffness: config.stiffness,
-                damping: config.damping,
-                mass: config.mass,
-                deltaTime: dt
-            )
-            let c00 = m.c00, c01 = m.c01, c10 = m.c10, c11 = m.c11
-            let strideSize = Self.cancellationCheckStride
-
-            // Seed the spring at the first raw position so we don't start from (0,0).
-            let seed = monotonicRawPosition(at: 0)
-            var pos = SIMD2<Double>(seed.x, seed.y)
-            var vel = SIMD2<Double>.zero
-
-            let completedForward: Bool = xs.withUnsafeMutableBufferPointer { xBuf in
-                ys.withUnsafeMutableBufferPointer { yBuf in
-                    var chunkStart = 0
-                    while chunkStart < count {
-                        if isCancelled() { return false }
-                        let chunkEnd = min(chunkStart + strideSize, count)
-                        for i in chunkStart..<chunkEnd {
-                            let t = Double(i) * dt
-                            let raw = monotonicRawPosition(at: t)
-                            let target = SIMD2<Double>(raw.x, raw.y)
-                            let disp = pos - target
-                            let nextPos = target + c00 * disp + c01 * vel
-                            vel = c10 * disp + c11 * vel
-                            pos = nextPos
-                            xBuf[i] = pos.x
-                            yBuf[i] = pos.y
-                        }
-                        chunkStart = chunkEnd
-                    }
-                    return true
-                }
+            guard applyZeroPhaseSpring(xs: &xs, ys: &ys, dt: dt, isCancelled: isCancelled) else {
+                return nil
             }
-            guard completedForward else { return nil }
-
-            // Run the same spring backwards over the result. The two passes'
-            // delays cancel, so the smoothed cursor no longer trails the real one.
-            pos = SIMD2<Double>(xs[count - 1], ys[count - 1])
-            vel = .zero
-
-            let completedBackward: Bool = xs.withUnsafeMutableBufferPointer { xBuf in
-                ys.withUnsafeMutableBufferPointer { yBuf in
-                    var chunkEnd = count
-                    while chunkEnd > 0 {
-                        if isCancelled() { return false }
-                        let chunkStart = max(0, chunkEnd - strideSize)
-                        var i = chunkEnd - 1
-                        while i >= chunkStart {
-                            let target = SIMD2<Double>(xBuf[i], yBuf[i])
-                            let disp = pos - target
-                            let nextPos = target + c00 * disp + c01 * vel
-                            vel = c10 * disp + c11 * vel
-                            pos = nextPos
-                            xBuf[i] = pos.x
-                            yBuf[i] = pos.y
-                            i -= 1
-                        }
-                        chunkEnd = chunkStart
-                    }
-                    return true
-                }
-            }
-            guard completedBackward else { return nil }
-        } else {
-            // Smoothing disabled: copy raw positions verbatim.
-            let strideSize = Self.cancellationCheckStride
-            let completed: Bool = xs.withUnsafeMutableBufferPointer { xBuf in
-                ys.withUnsafeMutableBufferPointer { yBuf in
-                    var chunkStart = 0
-                    while chunkStart < count {
-                        if isCancelled() { return false }
-                        let chunkEnd = min(chunkStart + strideSize, count)
-                        for i in chunkStart..<chunkEnd {
-                            let t = Double(i) * dt
-                            let raw = monotonicRawPosition(at: t)
-                            xBuf[i] = raw.x
-                            yBuf[i] = raw.y
-                        }
-                        chunkStart = chunkEnd
-                    }
-                    return true
-                }
-            }
-            guard completed else { return nil }
         }
 
         if isCancelled() { return nil }
@@ -431,38 +372,7 @@ public final class CursorSmoother: Sendable {
         var smoothedRanges: [SmoothedRange] = []
         smoothedRanges.reserveCapacity(validRanges.count)
 
-        let events = self.events
-        var eventCursor = 0
-
-        @inline(__always)
-        func monotonicRawPosition(at time: TimeInterval) -> (x: Double, y: Double) {
-            guard !events.isEmpty else { return (0, 0) }
-            if events.count == 1 || time <= events[0].timestamp {
-                return (events[0].x, events[0].y)
-            }
-            let lastIndex = events.count - 1
-            if time >= events[lastIndex].timestamp {
-                return (events[lastIndex].x, events[lastIndex].y)
-            }
-            if events[eventCursor].timestamp > time {
-                // Rewind only if ranges overlap or start earlier than previous cursor.
-                eventCursor = 0
-            }
-            while eventCursor + 1 < lastIndex && events[eventCursor + 1].timestamp <= time {
-                eventCursor += 1
-            }
-            let before = events[eventCursor]
-            let after = events[eventCursor + 1]
-            let span = after.timestamp - before.timestamp
-            guard span > 0, span <= Self.maxInterpolationGap else {
-                return (before.x, before.y)
-            }
-            let t = (time - before.timestamp) / span
-            return (
-                before.x + t * (after.x - before.x),
-                before.y + t * (after.y - before.y)
-            )
-        }
+        var sampler = MonotonicEventSampler(events: events)
 
         for range in validRanges {
             if isCancelled() { return nil }
@@ -474,7 +384,7 @@ public final class CursorSmoother: Sendable {
             for i in 0..<rangeCount {
                 if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return nil }
                 let srcT = min(range.end, range.start + Double(i) * dt)
-                let raw = monotonicRawPosition(at: srcT)
+                let raw = sampler.position(at: srcT)
                 rXs[i] = raw.x
                 rYs[i] = raw.y
             }

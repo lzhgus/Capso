@@ -1,5 +1,4 @@
 import CoreGraphics
-import CoreVideo
 import Foundation
 import os
 
@@ -223,7 +222,7 @@ public enum CaptureMagnifier {
 
 /// Session-scoped zero-copy pixel sampler for magnifier/eyedropper sessions.
 ///
-/// Constructed once per frozen `CGImage` or live `CVPixelBuffer`, eliminating per-hover
+/// Constructed once per frozen `CGImage`, eliminating per-hover
 /// `CGImage.cropping(to:)` and `CGContext.draw` overhead for sRGB and Display P3 images
 /// while preserving exact sRGB color conversion and unpremultiplication.
 public final class CaptureMagnifierSampler: @unchecked Sendable {
@@ -250,14 +249,6 @@ public final class CaptureMagnifierSampler: @unchecked Sendable {
             bytesPerRow: Int,
             layout: PixelLayout,
             transform: ColorTransform
-        )
-        case directPixelBuffer(
-            buffer: CVPixelBuffer,
-            transform: ColorTransform
-        )
-        case pixelBufferFallback(
-            buffer: CVPixelBuffer,
-            colorSpace: CGColorSpace
         )
         case cgImageFallback(image: CGImage)
     }
@@ -338,34 +329,6 @@ public final class CaptureMagnifierSampler: @unchecked Sendable {
         }
     }
 
-    /// Creates a session-scoped zero-copy sampler directly over a 32BGRA `CVPixelBuffer`.
-    public init?(pixelBuffer: CVPixelBuffer, colorSpace: CGColorSpace? = nil) {
-        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
-            return nil
-        }
-        let w = CVPixelBufferGetWidth(pixelBuffer)
-        let h = CVPixelBufferGetHeight(pixelBuffer)
-        guard w > 0, h > 0 else { return nil }
-
-        let resolvedSpace: CGColorSpace
-        if let colorSpace {
-            resolvedSpace = colorSpace
-        } else if let attachment = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferCGColorSpaceKey, nil),
-                  CFGetTypeID(attachment) == CGColorSpace.typeID {
-            resolvedSpace = (attachment as! CGColorSpace)
-        } else {
-            resolvedSpace = Self.sRGBColorSpace
-        }
-
-        self.width = w
-        self.height = h
-        if let transform = Self.colorTransform(for: resolvedSpace) {
-            self.backing = .directPixelBuffer(buffer: pixelBuffer, transform: transform)
-        } else {
-            self.backing = .pixelBufferFallback(buffer: pixelBuffer, colorSpace: resolvedSpace)
-        }
-    }
-
     /// Reads one pixel at top-left coordinate `(x, y)` as sRGB without copying the image.
     @inline(__always)
     public func samplePixel(x: Int, y: Int) -> MagnifierPixelSample? {
@@ -379,23 +342,6 @@ public final class CaptureMagnifierSampler: @unchecked Sendable {
                 layout: layout,
                 transform: transform
             )
-        case .directPixelBuffer(let buffer, let transform):
-            guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
-                return nil
-            }
-            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-            guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else {
-                return nil
-            }
-            let bpr = CVPixelBufferGetBytesPerRow(buffer)
-            return Self.readPixel(
-                ptr: base,
-                offset: y * bpr + x * 4,
-                layout: .bgra(premultiplied: true),
-                transform: transform
-            )
-        case .pixelBufferFallback(let buffer, let colorSpace):
-            return samplePixelBufferViaFallback(buffer: buffer, colorSpace: colorSpace, x: x, y: y)
         case .cgImageFallback(let image):
             return sampleViaFallback(image: image, x: x, y: y)
         }
@@ -405,52 +351,6 @@ public final class CaptureMagnifierSampler: @unchecked Sendable {
     @inline(__always)
     public func sample(x: Int, y: Int) -> MagnifierPixelSample? {
         samplePixel(x: x, y: y)
-    }
-
-    private func samplePixelBufferViaFallback(
-        buffer: CVPixelBuffer,
-        colorSpace: CGColorSpace,
-        x: Int,
-        y: Int
-    ) -> MagnifierPixelSample? {
-        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
-            return nil
-        }
-        let pixelBytes: [UInt8]?
-        if let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) {
-            let bpr = CVPixelBufferGetBytesPerRow(buffer)
-            let offset = y * bpr + x * 4
-            pixelBytes = [base[offset], base[offset + 1], base[offset + 2], base[offset + 3]]
-        } else {
-            pixelBytes = nil
-        }
-        CVPixelBufferUnlockBaseAddress(buffer, .readOnly)
-
-        guard let bytes = pixelBytes,
-              let cfData = CFDataCreate(nil, bytes, 4),
-              let provider = CGDataProvider(data: cfData) else {
-            return nil
-        }
-        let effectiveSpace = colorSpace.numberOfComponents == 3 ? colorSpace : Self.sRGBColorSpace
-        let bitmapInfo = CGBitmapInfo(
-            rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        )
-        guard let pixelImage = CGImage(
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: 4,
-            space: effectiveSpace,
-            bitmapInfo: bitmapInfo,
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: false,
-            intent: .defaultIntent
-        ) else {
-            return nil
-        }
-        return drawSinglePixelThroughFallback(pixelImage)
     }
 
     private func sampleViaFallback(image: CGImage, x: Int, y: Int) -> MagnifierPixelSample? {

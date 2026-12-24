@@ -205,6 +205,25 @@ struct AcousticEditAnalyzerTests {
         #expect(fillers.map(\.startTime) == [0.35, 0.6, 1.3, 1.6, 1.9, 2.7, 3.0])
     }
 
+    @Test("token normalization preserves U+200B zero-width space boundaries instead of stripping them")
+    func zeroWidthSpaceIsNotTreatedAsWhitespace() {
+        let words: [TranscriptWord] = [
+            TranscriptWord(text: "\u{200B}um\u{200B}", startTime: 0.0, endTime: 0.3),
+            TranscriptWord(text: "  UM, ", startTime: 0.4, endTime: 0.7),
+        ]
+
+        let analyzer = AcousticEditAnalyzer()
+        let result = analyzer.analyze(
+            envelopeDBFS: [Float](repeating: -12, count: 100),
+            frameDuration: 0.01,
+            words: words
+        )
+
+        let fillers = result.candidates.filter { $0.kind == .fillerWord }
+        #expect(fillers.count == 1)
+        #expect(fillers.first?.transcriptExcerpt == "  UM, ")
+    }
+
     @Test("detects adjacent repeated English and Chinese takes including filler-bridged restarts")
     func detectsRepeatedTakes() {
         let words: [TranscriptWord] = [

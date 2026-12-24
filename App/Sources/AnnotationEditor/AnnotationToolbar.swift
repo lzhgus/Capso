@@ -215,23 +215,12 @@ struct AnnotationToolbar: View {
     }
 
     private var undoGroup: some View {
-        HStack(spacing: 4) {
-            AnnotationToolbarIconButton(
-                systemName: "arrow.uturn.backward",
-                help: "Undo",
-                isEnabled: canUndo,
-                action: onUndo
-            )
-            .keyboardShortcut("z", modifiers: .command)
-
-            AnnotationToolbarIconButton(
-                systemName: "arrow.uturn.forward",
-                help: "Redo",
-                isEnabled: canRedo,
-                action: onRedo
-            )
-            .keyboardShortcut("z", modifiers: [.command, .shift])
-        }
+        AnnotationToolbarUndoRedoGroup(
+            canUndo: canUndo,
+            canRedo: canRedo,
+            onUndo: onUndo,
+            onRedo: onRedo
+        )
     }
 
     private var actionGroup: some View {
@@ -293,39 +282,11 @@ struct AnnotationToolbar: View {
         .accessibilityLabel("Drag Edited Image")
     }
 
-    @ViewBuilder
     private var copyActionButton: some View {
-        let button = AnnotationToolbarIconButton(
-            systemName: "doc.on.doc",
-            help: "Copy Image and Close (⌘C · ⏎ · ⌘⇧C)",
+        AnnotationToolbarCopyActionButton(
+            isEditingText: isEditingText,
             action: onCopy
         )
-        .keyboardShortcut("c", modifiers: [.command, .shift])
-        if isEditingText {
-            // Leave ⌘C and Return to the text field being edited.
-            button
-        } else {
-            button.background {
-                ZStack {
-                    hiddenCopyShortcut(.return, modifiers: [])
-                    // Plain ⌘C only reaches here when the canvas declined it,
-                    // i.e. no annotation object is selected (issue #236/#237).
-                    hiddenCopyShortcut(KeyEquivalent("c"), modifiers: .command)
-                }
-            }
-        }
-    }
-
-    private func hiddenCopyShortcut(
-        _ key: KeyEquivalent,
-        modifiers: EventModifiers
-    ) -> some View {
-        Button(action: onCopy) { EmptyView() }
-            .keyboardShortcut(key, modifiers: modifiers)
-            .buttonStyle(.plain)
-            .frame(width: 0, height: 0)
-            .opacity(0)
-            .accessibilityHidden(true)
     }
 }
 

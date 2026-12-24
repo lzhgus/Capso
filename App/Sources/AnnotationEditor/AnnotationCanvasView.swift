@@ -137,9 +137,16 @@ final class HighlighterTextRegionLoader {
 
     typealias Recognizer = @Sendable (CGImage) async throws -> [CGRect]
 
-    private(set) var textRegions: [CGRect] = []
+    private(set) var textRegions: [CGRect] = [] {
+        didSet {
+            if textRegions != oldValue {
+                onRegionsChanged?(textRegions)
+            }
+        }
+    }
     private(set) var state: LoadState = .idle
     private(set) var sourceVersion: Int = 0
+    @ObservationIgnored var onRegionsChanged: (([CGRect]) -> Void)?
 
     @ObservationIgnored private let recognizer: Recognizer
     /// Strong reference to the active source `CGImage` (cleared on `cancel()`)
@@ -159,7 +166,7 @@ final class HighlighterTextRegionLoader {
         self.recognizer = recognizer
     }
 
-    private static let defaultRecognizer: Recognizer = { image in
+    static let defaultRecognizer: Recognizer = { image in
         let regions = try await OCRProcessFallback.recognize(
             image: image,
             level: .fast,
@@ -532,5 +539,55 @@ struct AnnotationCanvasView: NSViewRepresentable {
                 NotificationCenter.default.removeObserver(defaultsObserver)
             }
         }
+    }
+}
+
+extension AnnotationCanvasView {
+    @MainActor
+    init(
+        session: AnnotationToolSession,
+        sourceImage: CGImage,
+        zoomScale: CGFloat,
+        canvasOrigin: CGPoint = .zero,
+        isInteractionDisabled: Bool = false,
+        usesTransparentBackdrop: Bool = false,
+        onMagnify: ((CGFloat, CGPoint) -> Void)? = nil,
+        onScroll: ((CanvasScrollEvent) -> Void)? = nil
+    ) {
+        self.init(
+            document: session.document,
+            sourceImage: sourceImage,
+            currentTool: session.currentTool,
+            currentStyle: session.currentStyle,
+            redactionMode: session.style.redactionMode,
+            loupeMagnification: session.style.loupeMagnification,
+            textFontSize: session.effectiveTextFontSize,
+            textFillColor: session.style.textFillColor,
+            textOutlineColor: session.style.textOutlineColor,
+            textGlyphStrokeColor: session.style.textGlyphStrokeColor,
+            zoomScale: zoomScale,
+            canvasOrigin: canvasOrigin,
+            refreshTrigger: session.externalRedrawRevision,
+            textRegions: session.ocrLoader.textRegions,
+            commitEditingTrigger: session.commitEditingTrigger,
+            isInteractionDisabled: isInteractionDisabled,
+            usesTransparentBackdrop: usesTransparentBackdrop,
+            onDocumentChanged: { session.handleDocumentChanged() },
+            onSwitchToSelect: { session.switchToSelectTool() },
+            onTextEditingStarted: { fontSize, hasFill, hasOutline, hasStroke in
+                session.handleTextEditingStarted(
+                    fontSize: fontSize,
+                    hasFill: hasFill,
+                    hasOutline: hasOutline,
+                    hasStroke: hasStroke
+                )
+            },
+            onTextEditingEnded: { session.handleTextEditingEnded() },
+            onMagnify: onMagnify,
+            onScroll: onScroll,
+            localInvalidation: session.localInvalidation,
+            invalidationMailbox: session.invalidationMailbox,
+            isAdjustingStyle: session.isAdjustingSizeSlider
+        )
     }
 }

@@ -25,104 +25,88 @@ struct SubtitlePanelView: EditorInspectorStyling {
     // MARK: - On-Device Speech Transcription
 
     private var transcriptionSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionLabel("On-Device Transcription")
-
-            settingCard {
-                inspectorPicker(Text(coordinator.recordingText("Language"))) {
-                    Picker("", selection: $coordinator.transcriptionLocaleID) {
-                        ForEach(LocalSpeechTranscriber.speechLocaleOptions) { item in
-                            Text(coordinator.recordingText(item.name)).tag(item.id)
-                        }
-                    }
+        inspectorCardSection("On-Device Transcription") {
+            settingPickerRow(Text(coordinator.recordingText("Language")), selection: $coordinator.transcriptionLocaleID) {
+                ForEach(LocalSpeechTranscriber.speechLocaleOptions) { item in
+                    Text(coordinator.recordingText(item.name)).tag(item.id)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-
-                cardDivider
-
-                inspectorPicker(Text(coordinator.recordingText("Audio Source"))) {
-                    Picker("", selection: $coordinator.transcriptionSource) {
-                        ForEach(SpeechTranscriptionSource.allCases) { src in
-                            Text(coordinator.recordingText(src.displayName)).tag(src)
-                        }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-
-                cardDivider
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Button {
-                        coordinator.startTranscription()
-                    } label: {
-                        HStack {
-                            if coordinator.isTranscribing {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Image(systemName: "waveform.and.magnifyingglass")
-                            }
-                            Text(coordinator.recordingText(coordinator.isTranscribing ? "Transcribing…" : "Transcribe Speech"))
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(coordinator.isTranscribing)
-
-                    if let error = coordinator.transcriptionError {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(error)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.orange)
-                            if coordinator.transcriptionNeedsPermissionSettings {
-                                Button {
-                                    coordinator.openSpeechRecognitionSettings()
-                                } label: {
-                                    Label(coordinator.recordingText("Open Speech Recognition Settings"), systemImage: "gearshape")
-                                        .font(.system(size: 10.5, weight: .medium))
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
             }
+
+            cardDivider
+
+            settingPickerRow(Text(coordinator.recordingText("Audio Source")), selection: $coordinator.transcriptionSource) {
+                ForEach(SpeechTranscriptionSource.allCases) { src in
+                    Text(coordinator.recordingText(src.displayName)).tag(src)
+                }
+            }
+
+            cardDivider
+
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    coordinator.startTranscription()
+                } label: {
+                    HStack {
+                        if coordinator.isTranscribing {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "waveform.and.magnifyingglass")
+                        }
+                        Text(coordinator.recordingText(coordinator.isTranscribing ? "Transcribing…" : "Transcribe Speech"))
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(coordinator.isTranscribing)
+
+                if let error = coordinator.transcriptionError {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(error)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.orange)
+                        if coordinator.transcriptionNeedsPermissionSettings {
+                            Button {
+                                coordinator.openSpeechRecognitionSettings()
+                            } label: {
+                                Label(coordinator.recordingText("Open Speech Recognition Settings"), systemImage: "gearshape")
+                                    .font(.system(size: 10.5, weight: .medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
     }
 
     // MARK: - Acoustic Smart Cut
 
     private var smartCutSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionLabel("Smart Cut")
+        inspectorCardSection("Smart Cut") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(coordinator.recordingText("Detect long pauses, breaths, and filler words to trim in one click."))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
 
-            settingCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(coordinator.recordingText("Detect long pauses, breaths, and filler words to trim in one click."))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-
-                    Button {
-                        coordinator.showingAcousticTrimSheet = true
-                        coordinator.startAcousticAnalysis()
-                    } label: {
-                        Label(coordinator.recordingText("Review Pauses & Fillers…"), systemImage: "scissors.badge.ellipsis")
-                            .font(.system(size: 12, weight: .medium))
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                Button {
+                    coordinator.showingAcousticTrimSheet = true
+                    coordinator.startAcousticAnalysis()
+                } label: {
+                    Label(coordinator.recordingText("Review Pauses & Fillers…"), systemImage: "scissors.badge.ellipsis")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
     }
 
@@ -130,72 +114,54 @@ struct SubtitlePanelView: EditorInspectorStyling {
 
     private var bilingualSection: some View {
         let captions = coordinator.captionSlice
-        return VStack(alignment: .leading, spacing: 8) {
-            sectionLabel("Bilingual Subtitles")
+        return inspectorCardSection("Bilingual Subtitles") {
+            inspectorToggleRow(
+                Text(coordinator.recordingText("Show Bilingual")),
+                subtitle: Text(coordinator.recordingText("Zero-config macOS offline translation.")),
+                isOn: coordinator.undoableBinding(
+                    reading: captions,
+                    \.subtitleStyle.showBilingual,
+                    writing: \.subtitleStyle.showBilingual
+                )
+            )
 
-            settingCard {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(coordinator.recordingText("Show Bilingual"))
-                            .font(.system(size: 12.5))
-                        Text(coordinator.recordingText("Zero-config macOS offline translation."))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
-                    }
-                    Spacer()
-                    Toggle("", isOn: coordinator.undoableBinding(
-                        reading: captions,
-                        \.subtitleStyle.showBilingual,
-                        writing: \.subtitleStyle.showBilingual
-                    ))
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
+            cardDivider
+
+            settingPickerRow(Text("Target Language"), selection: $coordinator.translationTargetLanguage, width: 140) {
+                ForEach(Self.translationLanguages, id: \.code) { lang in
+                    Text(lang.name).tag(lang.code)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-
-                cardDivider
-
-                inspectorPicker(Text("Target Language"), width: 140) {
-                    Picker("", selection: $coordinator.translationTargetLanguage) {
-                        ForEach(Self.translationLanguages, id: \.code) { lang in
-                            Text(lang.name).tag(lang.code)
-                        }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-
-                cardDivider
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Button {
-                        coordinator.startTranslation()
-                    } label: {
-                        HStack {
-                            if captions.isTranslatingSubtitles {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "translate")
-                            }
-                            Text(coordinator.recordingText(captions.isTranslatingSubtitles ? "Translating…" : "Translate Cues"))
-                                .font(.system(size: 12, weight: .medium))
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(captions.isTranslatingSubtitles || captions.subtitleCues.isEmpty)
-
-                    if let error = captions.translationError {
-                        Text(error)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.orange)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
             }
+
+            cardDivider
+
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    coordinator.startTranslation()
+                } label: {
+                    HStack {
+                        if captions.isTranslatingSubtitles {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "translate")
+                        }
+                        Text(coordinator.recordingText(captions.isTranslatingSubtitles ? "Translating…" : "Translate Cues"))
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(captions.isTranslatingSubtitles || captions.subtitleCues.isEmpty)
+
+                if let error = captions.translationError {
+                    Text(error)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.orange)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
         }
     }
 
@@ -203,43 +169,39 @@ struct SubtitlePanelView: EditorInspectorStyling {
 
     private var srtSection: some View {
         let captions = coordinator.captionSlice
-        return VStack(alignment: .leading, spacing: 8) {
-            sectionLabel("SRT Subtitles")
-
-            settingCard {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Button {
-                            importSRTPanel()
-                        } label: {
-                            Label(coordinator.recordingText("Import .srt"), systemImage: "square.and.arrow.down")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button {
-                            exportSRTPanel()
-                        } label: {
-                            Label(coordinator.recordingText("Export .srt"), systemImage: "square.and.arrow.up")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(captions.subtitleCues.isEmpty)
+        return inspectorCardSection("SRT Subtitles") {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Button {
+                        importSRTPanel()
+                    } label: {
+                        Label(coordinator.recordingText("Import .srt"), systemImage: "square.and.arrow.down")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
 
-                    if let msg = srtStatusMessage {
-                        Text(msg)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+                    Button {
+                        exportSRTPanel()
+                    } label: {
+                        Label(coordinator.recordingText("Export .srt"), systemImage: "square.and.arrow.up")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(captions.subtitleCues.isEmpty)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+
+                if let msg = srtStatusMessage {
+                    Text(msg)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
     }
 
@@ -248,104 +210,73 @@ struct SubtitlePanelView: EditorInspectorStyling {
     private var styleSection: some View {
         let captions = coordinator.captionSlice
         let style = captions.subtitleStyle
-        return VStack(alignment: .leading, spacing: 8) {
-            sectionLabel("Caption Style")
+        return inspectorCardSection("Caption Style") {
+            inspectorToggleRow(
+                Text(coordinator.recordingText("Burn / Preview Captions")),
+                isOn: coordinator.undoableBinding(
+                    reading: captions,
+                    \.subtitleStyle.enabled,
+                    writing: \.subtitleStyle.enabled
+                ),
+                wrapsTitle: coordinator.ownsSourceFile
+            )
 
-            settingCard {
-                HStack {
-                    Text(coordinator.recordingText("Burn / Preview Captions"))
-                        .font(.system(size: 12.5))
-                        .fixedSize(horizontal: false, vertical: coordinator.ownsSourceFile)
-                    Spacer()
-                    Toggle("", isOn: coordinator.undoableBinding(
+            if style.enabled {
+                cardDivider
+
+                settingPickerRow(
+                    Text("Position"),
+                    selection: coordinator.undoableBinding(
                         reading: captions,
-                        \.subtitleStyle.enabled,
-                        writing: \.subtitleStyle.enabled
-                    ))
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
+                        \.subtitleStyle.position,
+                        writing: \.subtitleStyle.position
+                    ),
+                    width: 150,
+                    style: .segmented
+                ) {
+                    Text(coordinator.recordingText("Top")).tag(SubtitlePosition.top)
+                    Text("Center").tag(SubtitlePosition.center)
+                    Text(coordinator.recordingText("Bottom")).tag(SubtitlePosition.bottom)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
 
-                if style.enabled {
-                    cardDivider
+                cardDivider
 
-                    inspectorPicker(Text("Position"), width: 150, style: .segmented) {
-                        Picker("", selection: coordinator.undoableBinding(
-                            reading: captions,
-                            \.subtitleStyle.position,
-                            writing: \.subtitleStyle.position
-                        )) {
-                            Text(coordinator.recordingText("Top")).tag(SubtitlePosition.top)
-                            Text("Center").tag(SubtitlePosition.center)
-                            Text(coordinator.recordingText("Bottom")).tag(SubtitlePosition.bottom)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                inspectorSliderRow(
+                    Text("Font Size"),
+                    valueText: Text("\(Int(style.fontSize)) pt"),
+                    value: coordinator.coalescedUndoBinding(
+                        reading: captions,
+                        \.subtitleStyle.fontSize,
+                        writing: \.subtitleStyle.fontSize
+                    ),
+                    range: 18...72,
+                    step: 2,
+                    readoutWeight: .regular
+                )
 
-                    cardDivider
+                cardDivider
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Font Size")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text("\(Int(style.fontSize)) pt")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.tertiary)
-                        }
-                        Slider(
-                            value: coordinator.coalescedUndoBinding(
-                                reading: captions,
-                                \.subtitleStyle.fontSize,
-                                writing: \.subtitleStyle.fontSize
-                            ),
-                            in: 18...72,
-                            step: 2,
-                            onEditingChanged: coordinator.handleUndoableSliderEditingChanged
-                        )
-                            .controlSize(.small)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                inspectorToggleRow(
+                    Text(coordinator.recordingText("Backdrop Pill")),
+                    isOn: coordinator.undoableBinding(
+                        reading: captions,
+                        \.subtitleStyle.backgroundEnabled,
+                        writing: \.subtitleStyle.backgroundEnabled
+                    ),
+                    verticalPadding: 8
+                )
 
-                    cardDivider
+                cardDivider
 
-                    HStack {
-                        Text(coordinator.recordingText("Backdrop Pill"))
-                            .font(.system(size: 12.5))
-                        Spacer()
-                        Toggle("", isOn: coordinator.undoableBinding(
-                            reading: captions,
-                            \.subtitleStyle.backgroundEnabled,
-                            writing: \.subtitleStyle.backgroundEnabled
-                        ))
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-
-                    cardDivider
-
-                    HStack {
-                        Text(coordinator.recordingText("Drop Shadow"))
-                            .font(.system(size: 12.5))
-                        Spacer()
-                        Toggle("", isOn: coordinator.undoableBinding(
-                            reading: captions,
-                            \.subtitleStyle.shadowEnabled,
-                            writing: \.subtitleStyle.shadowEnabled
-                        ))
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                }
+                inspectorToggleRow(
+                    Text(coordinator.recordingText("Drop Shadow")),
+                    isOn: coordinator.undoableBinding(
+                        reading: captions,
+                        \.subtitleStyle.shadowEnabled,
+                        writing: \.subtitleStyle.shadowEnabled
+                    ),
+                    verticalPadding: 8
+                )
             }
         }
     }

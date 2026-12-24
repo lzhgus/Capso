@@ -203,10 +203,10 @@ public actor AudioAnalysisStore {
         }
     }
 
-    private struct SingleFlightTable<Key: Hashable, Value: Sendable> {
+    private final class SingleFlightStore<Key: Hashable, Value: Sendable> {
         var entries: [Key: SingleFlightEntry<Value>] = [:]
 
-        mutating func cancelAll() {
+        func cancelAll() {
             let all = Array(entries.values)
             entries.removeAll()
             for entry in all {
@@ -218,7 +218,7 @@ public actor AudioAnalysisStore {
             }
         }
 
-        mutating func unregisterWaiter(key: Key, waiterID: UUID) {
+        func unregisterWaiter(key: Key, waiterID: UUID) {
             guard let entry = entries[key] else { return }
             guard let continuation = entry.removeWaiter(waiterID) else { return }
             if entry.activeWaiterIDs.isEmpty {
@@ -230,7 +230,7 @@ public actor AudioAnalysisStore {
             continuation.resume(throwing: CancellationError())
         }
 
-        mutating func complete(
+        func complete(
             key: Key,
             entryID: UUID,
             result: Result<Value, Error>
@@ -268,10 +268,10 @@ public actor AudioAnalysisStore {
     private var normalizationPlanCache: [NormalizationPlanKey: AudioNormalizationPlan] = [:]
 
     // Single-flight registries
-    private var inFlightMetadata = SingleFlightTable<AssetKey, TrackMetadata?>()
-    private var inFlightMicEnvelope = SingleFlightTable<MicEnvelopeKey, MicEnvelope?>()
-    private var inFlightLoudness = SingleFlightTable<LoudnessMeasurementKey, AudioMixHelper.PreMixLoudnessMeasurement>()
-    private var inFlightNormalizationPlan = SingleFlightTable<NormalizationPlanKey, AudioNormalizationPlan>()
+    private let inFlightMetadata = SingleFlightStore<AssetKey, TrackMetadata?>()
+    private let inFlightMicEnvelope = SingleFlightStore<MicEnvelopeKey, MicEnvelope?>()
+    private let inFlightLoudness = SingleFlightStore<LoudnessMeasurementKey, AudioMixHelper.PreMixLoudnessMeasurement>()
+    private let inFlightNormalizationPlan = SingleFlightStore<NormalizationPlanKey, AudioNormalizationPlan>()
 
     // Bounded reader concurrency semaphore
     private var activeReaders: Int = 0
@@ -431,84 +431,134 @@ public actor AudioAnalysisStore {
         return SendableAudioMixResult(audioMix: mix)
     }
 
-    // MARK: - Level 1: Track Roles & Duration
+    // MARK: - Generic Single-Flight Coordinator
 
-    private func loadMetadata(asset: AVAsset, assetKey: AssetKey) async throws -> TrackMetadata? {
-        if let cached = metadataCache[assetKey] {
-            return cached
+    private func runSingleFlight<Key: Hashable & Sendable, Value: Sendable>(
+        key: Key,
+        store: SingleFlightStore<Key, Value>,
+        requiresReaderPermit: Bool,
+        cached: () -> Value?,
+        onStart: () -> Void,
+        makeWork: () -> (@Sendable () async throws -> Value),
+        storeCached: @escaping @Sendable (isolated AudioAnalysisStore, Value) -> Void
+    ) async throws -> Value {
+        if let hit = cached() {
+            return hit
         }
         try Task.checkCancellation()
 
         let waiterID = UUID()
-        let assetBox = SendableAssetBox(asset: asset)
+        let storeBox = UncheckedSendableBox(store)
+
         return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<TrackMetadata?, Error>) in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Value, Error>) in
                 if Task.isCancelled {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                if let cached = metadataCache[assetKey] {
-                    continuation.resume(returning: cached)
+                if let hit = cached() {
+                    continuation.resume(returning: hit)
                     return
                 }
-                let entry: SingleFlightEntry<TrackMetadata?>
-                if let existing = inFlightMetadata.entries[assetKey] {
+                let entry: SingleFlightEntry<Value>
+                if let existing = store.entries[key] {
                     entry = existing
                 } else {
-                    metadataLoadCount += 1
+                    onStart()
                     let entryID = UUID()
                     let generation = cacheGeneration
-                    let task = Task<TrackMetadata?, Error> { [weak self] in
-                        let result: Result<TrackMetadata?, Error>
+                    let work = makeWork()
+                    let task = Task<Value, Error> { [weak self] in
+                        let result: Result<Value, Error>
                         do {
-                            try Task.checkCancellation()
-                            let tracks = try await assetBox.asset.loadTracks(withMediaType: .audio)
-                            try Task.checkCancellation()
-                            if tracks.isEmpty {
-                                result = .success(nil)
+                            if requiresReaderPermit {
+                                guard let self else { throw CancellationError() }
+                                try await self.acquireReaderPermit()
+                                do {
+                                    try Task.checkCancellation()
+                                    let value = try await work()
+                                    await self.releaseReaderPermit()
+                                    result = .success(value)
+                                } catch {
+                                    await self.releaseReaderPermit()
+                                    throw error
+                                }
                             } else {
-                                let durationSeconds = (try? await assetBox.asset.load(.duration).seconds) ?? 0
-                                let totalDuration = (durationSeconds.isFinite && durationSeconds > 0) ? durationSeconds : nil
-                                let roles = await AudioMixHelper.resolveTrackRoles(for: tracks)
                                 try Task.checkCancellation()
-                                result = .success(TrackMetadata(tracks: tracks, roles: roles, totalDuration: totalDuration))
+                                result = .success(try await work())
                             }
                         } catch {
                             result = .failure(error)
                         }
-                        await self?.completeMetadata(
-                            key: assetKey,
+                        await self?.completeSingleFlight(
+                            key: key,
                             entryID: entryID,
                             generation: generation,
-                            result: result
+                            storeBox: storeBox,
+                            result: result,
+                            storeCached: storeCached
                         )
                         return try result.get()
                     }
                     let created = SingleFlightEntry(id: entryID, task: task)
-                    inFlightMetadata.entries[assetKey] = created
+                    store.entries[key] = created
                     entry = created
                 }
                 entry.addWaiter(waiterID, continuation: continuation)
             }
         } onCancel: {
-            Task { await self.cancelMetadataWaiter(key: assetKey, waiterID: waiterID) }
+            Task { await self.cancelSingleFlightWaiter(key: key, waiterID: waiterID, storeBox: storeBox) }
         }
     }
 
-    private func cancelMetadataWaiter(key: AssetKey, waiterID: UUID) {
-        inFlightMetadata.unregisterWaiter(key: key, waiterID: waiterID)
+    private func cancelSingleFlightWaiter<Key: Hashable, Value: Sendable>(
+        key: Key,
+        waiterID: UUID,
+        storeBox: UncheckedSendableBox<SingleFlightStore<Key, Value>>
+    ) {
+        storeBox.value.unregisterWaiter(key: key, waiterID: waiterID)
     }
 
-    private func completeMetadata(
-        key: AssetKey,
+    private func completeSingleFlight<Key: Hashable, Value: Sendable>(
+        key: Key,
         entryID: UUID,
         generation: UInt64,
-        result: Result<TrackMetadata?, Error>
+        storeBox: UncheckedSendableBox<SingleFlightStore<Key, Value>>,
+        result: Result<Value, Error>,
+        storeCached: @Sendable (isolated AudioAnalysisStore, Value) -> Void
     ) {
-        let completed = inFlightMetadata.complete(key: key, entryID: entryID, result: result)
-        if completed, generation == cacheGeneration, case .success(let metadata) = result, let metadata {
-            metadataCache[key] = metadata
+        let completed = storeBox.value.complete(key: key, entryID: entryID, result: result)
+        if completed, generation == cacheGeneration, case .success(let value) = result {
+            storeCached(self, value)
         }
+    }
+
+    // MARK: - Level 1: Track Roles & Duration
+
+    private func loadMetadata(asset: AVAsset, assetKey: AssetKey) async throws -> TrackMetadata? {
+        let assetBox = SendableAssetBox(asset: asset)
+        return try await runSingleFlight(
+            key: assetKey,
+            store: inFlightMetadata,
+            requiresReaderPermit: false,
+            cached: { metadataCache[assetKey].map { Optional($0) } },
+            onStart: { metadataLoadCount += 1 },
+            makeWork: {
+                {
+                    let tracks = try await assetBox.asset.loadTracks(withMediaType: .audio)
+                    try Task.checkCancellation()
+                    guard !tracks.isEmpty else { return nil }
+                    let durationSeconds = (try? await assetBox.asset.load(.duration).seconds) ?? 0
+                    let totalDuration = (durationSeconds.isFinite && durationSeconds > 0) ? durationSeconds : nil
+                    let roles = await AudioMixHelper.resolveTrackRoles(for: tracks)
+                    try Task.checkCancellation()
+                    return TrackMetadata(tracks: tracks, roles: roles, totalDuration: totalDuration)
+                }
+            },
+            storeCached: { store, metadata in
+                if let metadata { store.metadataCache[assetKey] = metadata }
+            }
+        )
     }
 
     // MARK: - Level 2 & 3: Microphone Envelope & Ducking Ramps
@@ -584,77 +634,35 @@ public actor AudioAnalysisStore {
         totalDuration: TimeInterval?,
         key: MicEnvelopeKey
     ) async throws -> MicEnvelope? {
-        if let cached = micEnvelopeCache[key] {
-            return cached
-        }
-        try Task.checkCancellation()
-
-        let waiterID = UUID()
         let assetBox = SendableAssetBox(asset: asset)
         let trackBox = SendableTrackBox(track: micTrack)
         let analyzer = self.mediaAnalyzer
         let onMicSampleBufferRead = self.onMicSampleBufferRead
+        let bucketCount = key.bucketCount
 
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<MicEnvelope?, Error>) in
-                if Task.isCancelled {
-                    continuation.resume(throwing: CancellationError())
-                    return
+        return try await runSingleFlight(
+            key: key,
+            store: inFlightMicEnvelope,
+            requiresReaderPermit: true,
+            cached: { micEnvelopeCache[key].map { Optional($0) } },
+            onStart: { micEnvelopeExtractionCount += 1 },
+            makeWork: {
+                {
+                    try await Self.computeMicEnvelope(
+                        assetBox: assetBox,
+                        trackBox: trackBox,
+                        micIndex: micIndex,
+                        totalDuration: totalDuration,
+                        bucketCount: bucketCount,
+                        analyzer: analyzer,
+                        onSampleBufferRead: onMicSampleBufferRead
+                    )
                 }
-                if let cached = micEnvelopeCache[key] {
-                    continuation.resume(returning: cached)
-                    return
-                }
-                let entry: SingleFlightEntry<MicEnvelope?>
-                if let existing = inFlightMicEnvelope.entries[key] {
-                    entry = existing
-                } else {
-                    micEnvelopeExtractionCount += 1
-                    let entryID = UUID()
-                    let generation = cacheGeneration
-                    let bucketCount = key.bucketCount
-                    let task = Task<MicEnvelope?, Error> { [weak self] in
-                        guard let self else { throw CancellationError() }
-                        let result: Result<MicEnvelope?, Error>
-                        do {
-                            try await self.acquireReaderPermit()
-                            do {
-                                try Task.checkCancellation()
-                                let envelope = try await Self.computeMicEnvelope(
-                                    assetBox: assetBox,
-                                    trackBox: trackBox,
-                                    micIndex: micIndex,
-                                    totalDuration: totalDuration,
-                                    bucketCount: bucketCount,
-                                    analyzer: analyzer,
-                                    onSampleBufferRead: onMicSampleBufferRead
-                                )
-                                await self.releaseReaderPermit()
-                                result = .success(envelope)
-                            } catch {
-                                await self.releaseReaderPermit()
-                                throw error
-                            }
-                        } catch {
-                            result = .failure(error)
-                        }
-                        await self.completeMicEnvelope(
-                            key: key,
-                            entryID: entryID,
-                            generation: generation,
-                            result: result
-                        )
-                        return try result.get()
-                    }
-                    let created = SingleFlightEntry(id: entryID, task: task)
-                    inFlightMicEnvelope.entries[key] = created
-                    entry = created
-                }
-                entry.addWaiter(waiterID, continuation: continuation)
+            },
+            storeCached: { store, envelope in
+                if let envelope { store.micEnvelopeCache[key] = envelope }
             }
-        } onCancel: {
-            Task { await self.cancelMicEnvelopeWaiter(key: key, waiterID: waiterID) }
-        }
+        )
     }
 
     private nonisolated static func computeMicEnvelope(
@@ -717,22 +725,6 @@ public actor AudioAnalysisStore {
         return MicEnvelope(buckets: buckets, duration: resolvedDuration)
     }
 
-    private func cancelMicEnvelopeWaiter(key: MicEnvelopeKey, waiterID: UUID) {
-        inFlightMicEnvelope.unregisterWaiter(key: key, waiterID: waiterID)
-    }
-
-    private func completeMicEnvelope(
-        key: MicEnvelopeKey,
-        entryID: UUID,
-        generation: UInt64,
-        result: Result<MicEnvelope?, Error>
-    ) {
-        let completed = inFlightMicEnvelope.complete(key: key, entryID: entryID, result: result)
-        if completed, generation == cacheGeneration, case .success(let envelope) = result, let envelope {
-            micEnvelopeCache[key] = envelope
-        }
-    }
-
     // MARK: - Level 4: Pre-Mix Loudness (RMS & Peak)
 
     private func resolvePreMixLoudness(
@@ -751,106 +743,47 @@ public actor AudioAnalysisStore {
             duckingEnabled: settings.duckingEnabled,
             ramps: duckingRamps.map(QuantizedRampKey.init)
         )
-
-        if let cached = loudnessCache[loudnessKey] {
-            return cached
-        }
-        try Task.checkCancellation()
-
-        let waiterID = UUID()
         let onLoudnessSampleBufferRead = self.onLoudnessSampleBufferRead
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation {
-                (continuation: CheckedContinuation<AudioMixHelper.PreMixLoudnessMeasurement, Error>) in
-                if Task.isCancelled {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                if let cached = loudnessCache[loudnessKey] {
-                    continuation.resume(returning: cached)
-                    return
-                }
-                let entry: SingleFlightEntry<AudioMixHelper.PreMixLoudnessMeasurement>
-                if let existing = inFlightLoudness.entries[loudnessKey] {
-                    entry = existing
-                } else {
-                    loudnessMeasurementCount += 1
-                    let entryID = UUID()
-                    let generation = cacheGeneration
-                    let prelim = AudioMixHelper.buildAudioMix(
-                        for: metadata.tracks,
-                        trackRoles: metadata.roles,
-                        settings: settings,
-                        duckingRamps: duckingRamps,
-                        loudnessGainDB: nil,
-                        totalDuration: metadata.totalDuration,
-                        applyPostMixGainTap: false
-                    )
-                    let context = SendableMixContext(
-                        asset: asset,
-                        tracks: metadata.tracks,
-                        audioMix: prelim.audioMix,
-                        preGain: prelim.postMixGain
-                    )
-                    let task = Task<AudioMixHelper.PreMixLoudnessMeasurement, Error> { [weak self] in
-                        guard let self else { throw CancellationError() }
-                        let result: Result<AudioMixHelper.PreMixLoudnessMeasurement, Error>
-                        do {
-                            try await self.acquireReaderPermit()
-                            do {
-                                try Task.checkCancellation()
-                                let measured = try await Self.runDetachedCancellable { flag in
-                                    try AudioMixHelper.measurePreMixLoudness(
-                                        asset: context.asset,
-                                        audioTracks: context.tracks,
-                                        audioMix: context.audioMix,
-                                        preGain: context.preGain,
-                                        cancellationFlag: flag,
-                                        onSampleBufferRead: onLoudnessSampleBufferRead
-                                    )
-                                }
-                                await self.releaseReaderPermit()
-                                result = .success(measured)
-                            } catch {
-                                await self.releaseReaderPermit()
-                                throw error
-                            }
-                        } catch {
-                            result = .failure(error)
-                        }
-                        await self.completeLoudness(
-                            key: loudnessKey,
-                            entryID: entryID,
-                            generation: generation,
-                            result: result
+
+        return try await runSingleFlight(
+            key: loudnessKey,
+            store: inFlightLoudness,
+            requiresReaderPermit: true,
+            cached: { loudnessCache[loudnessKey] },
+            onStart: { loudnessMeasurementCount += 1 },
+            makeWork: {
+                let prelim = AudioMixHelper.buildAudioMix(
+                    for: metadata.tracks,
+                    trackRoles: metadata.roles,
+                    settings: settings,
+                    duckingRamps: duckingRamps,
+                    loudnessGainDB: nil,
+                    totalDuration: metadata.totalDuration,
+                    applyPostMixGainTap: false
+                )
+                let context = SendableMixContext(
+                    asset: asset,
+                    tracks: metadata.tracks,
+                    audioMix: prelim.audioMix,
+                    preGain: prelim.postMixGain
+                )
+                return {
+                    try await Self.runDetachedCancellable { flag in
+                        try AudioMixHelper.measurePreMixLoudness(
+                            asset: context.asset,
+                            audioTracks: context.tracks,
+                            audioMix: context.audioMix,
+                            preGain: context.preGain,
+                            cancellationFlag: flag,
+                            onSampleBufferRead: onLoudnessSampleBufferRead
                         )
-                        return try result.get()
                     }
-                    let created = SingleFlightEntry(id: entryID, task: task)
-                    inFlightLoudness.entries[loudnessKey] = created
-                    entry = created
                 }
-                entry.addWaiter(waiterID, continuation: continuation)
+            },
+            storeCached: { store, measurement in
+                store.loudnessCache[loudnessKey] = measurement
             }
-        } onCancel: {
-            Task { await self.cancelLoudnessWaiter(key: loudnessKey, waiterID: waiterID) }
-        }
-    }
-
-    private func cancelLoudnessWaiter(key: LoudnessMeasurementKey, waiterID: UUID) {
-        inFlightLoudness.unregisterWaiter(key: key, waiterID: waiterID)
-    }
-
-    private func completeLoudness(
-        key: LoudnessMeasurementKey,
-        entryID: UUID,
-        generation: UInt64,
-        result: Result<AudioMixHelper.PreMixLoudnessMeasurement, Error>
-    ) {
-        let completed = inFlightLoudness.complete(key: key, entryID: entryID, result: result)
-        if completed, generation == cacheGeneration, case .success(let measurement) = result {
-            loudnessCache[key] = measurement
-        }
+        )
     }
 
     // MARK: - Level 5: Cached Single-Flight AudioNormalizationPlan (Export Handoff)
@@ -989,83 +922,26 @@ public actor AudioAnalysisStore {
             keptRanges: keptRanges,
             timeRange: timeRange
         )
-        if let cached = normalizationPlanCache[key] {
-            return cached
-        }
-
-        let waiterID = UUID()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<AudioNormalizationPlan, Error>) in
-                if Task.isCancelled {
-                    continuation.resume(throwing: CancellationError())
-                    return
+        return try await runSingleFlight(
+            key: key,
+            store: inFlightNormalizationPlan,
+            requiresReaderPermit: true,
+            cached: { normalizationPlanCache[key] },
+            onStart: { normalizationPlanCount += 1 },
+            makeWork: {
+                {
+                    try await AudioNormalizer.analyze(
+                        asset: assetBox.asset,
+                        audioTracks: audioTracks,
+                        keptRanges: keptRanges,
+                        timeRange: timeRange
+                    )
                 }
-                if let cached = normalizationPlanCache[key] {
-                    continuation.resume(returning: cached)
-                    return
-                }
-                let entry: SingleFlightEntry<AudioNormalizationPlan>
-                if let existing = inFlightNormalizationPlan.entries[key] {
-                    entry = existing
-                } else {
-                    normalizationPlanCount += 1
-                    let entryID = UUID()
-                    let generation = cacheGeneration
-                    let task = Task<AudioNormalizationPlan, Error> { [weak self] in
-                        guard let self else { throw CancellationError() }
-                        let result: Result<AudioNormalizationPlan, Error>
-                        do {
-                            try await self.acquireReaderPermit()
-                            do {
-                                try Task.checkCancellation()
-                                let plan = try await AudioNormalizer.analyze(
-                                    asset: assetBox.asset,
-                                    audioTracks: audioTracks,
-                                    keptRanges: keptRanges,
-                                    timeRange: timeRange
-                                )
-                                await self.releaseReaderPermit()
-                                result = .success(plan)
-                            } catch {
-                                await self.releaseReaderPermit()
-                                throw error
-                            }
-                        } catch {
-                            result = .failure(error)
-                        }
-                        await self.completeNormalizationPlan(
-                            key: key,
-                            entryID: entryID,
-                            generation: generation,
-                            result: result
-                        )
-                        return try result.get()
-                    }
-                    let created = SingleFlightEntry(id: entryID, task: task)
-                    inFlightNormalizationPlan.entries[key] = created
-                    entry = created
-                }
-                entry.addWaiter(waiterID, continuation: continuation)
+            },
+            storeCached: { store, plan in
+                store.normalizationPlanCache[key] = plan
             }
-        } onCancel: {
-            Task { await self.cancelNormalizationPlanWaiter(key: key, waiterID: waiterID) }
-        }
-    }
-
-    private func cancelNormalizationPlanWaiter(key: NormalizationPlanKey, waiterID: UUID) {
-        inFlightNormalizationPlan.unregisterWaiter(key: key, waiterID: waiterID)
-    }
-
-    private func completeNormalizationPlan(
-        key: NormalizationPlanKey,
-        entryID: UUID,
-        generation: UInt64,
-        result: Result<AudioNormalizationPlan, Error>
-    ) {
-        let completed = inFlightNormalizationPlan.complete(key: key, entryID: entryID, result: result)
-        if completed, generation == cacheGeneration, case .success(let plan) = result {
-            normalizationPlanCache[key] = plan
-        }
+        )
     }
 
     // MARK: - Reader Concurrency Limiter
@@ -1122,9 +998,9 @@ public actor AudioAnalysisStore {
     /// Runs a synchronous blocking PCM operation on the bounded dedicated GCD audio executor
     /// (avoiding Swift cooperative thread-pool starvation) with full task cancellation propagation.
     private nonisolated static func runDetachedCancellable<T: Sendable>(
-        _ operation: @escaping @Sendable (ExportCancellationFlag) throws -> T
+        _ operation: @escaping @Sendable (BlockingCancellationFlag) throws -> T
     ) async throws -> T {
-        try await ExportBlockingExecutor.audio.run(operation)
+        try await BoundedBlockingExecutor.exportAudio.run(operation)
     }
 
     private nonisolated static func quantizedMilli(_ value: Double, fallback: Double) -> Int {

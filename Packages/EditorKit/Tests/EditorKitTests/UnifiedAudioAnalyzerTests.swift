@@ -51,7 +51,16 @@ struct UnifiedAudioAnalyzerTests {
             channels: channels
         )
 
-        let expectedWaveform = try await AudioWaveformExtractor.extract(from: movie.url, bucketCount: 50)
+        let expectedWaveform = try await UnifiedAudioAnalyzer.analyze(
+            url: movie.url,
+            options: UnifiedAudioAnalysisOptions(
+                waveformBucketCount: 50,
+                includeWaveform: true,
+                includeNormalization: false,
+                includeSilence: false,
+                includeRMSEnvelope: false
+            )
+        ).waveform
         let expectedPlan = try await AudioNormalizer.analyze(url: movie.url)
         let expectedSilences = try await SilenceDetector.detectSilences(in: movie.url)
 
@@ -97,7 +106,16 @@ struct UnifiedAudioAnalyzerTests {
 
         // Mute track 1 -> track 0 has silence in [1.5, 4.0]
         let trackMix = mix([1.0, 0.0])
-        let expectedWaveform = try await AudioWaveformExtractor.extract(from: movie.url, bucketCount: 55)
+        let expectedWaveform = try await UnifiedAudioAnalyzer.analyze(
+            url: movie.url,
+            options: UnifiedAudioAnalysisOptions(
+                waveformBucketCount: 55,
+                includeWaveform: true,
+                includeNormalization: false,
+                includeSilence: false,
+                includeRMSEnvelope: false
+            )
+        ).waveform
         let expectedPlan = try await AudioNormalizer.analyze(url: movie.url, audioTracks: trackMix)
         let expectedSilences = try await SilenceDetector.detectSilences(in: movie.url, audioTracks: trackMix)
 
@@ -535,7 +553,16 @@ struct UnifiedAudioAnalyzerTests {
         let beforeStart = clock.now
         var beforeChecksum: Double = 0
         for _ in 0..<iterations {
-            let wf = try await AudioWaveformExtractor.extract(from: url, bucketCount: 240)
+            let wf = try await UnifiedAudioAnalyzer.analyze(
+                url: url,
+                options: UnifiedAudioAnalysisOptions(
+                    waveformBucketCount: 240,
+                    includeWaveform: true,
+                    includeNormalization: false,
+                    includeSilence: false,
+                    includeRMSEnvelope: false
+                )
+            ).waveform
             let norm = try await AudioNormalizer.analyze(url: url)
             let sil = try await SilenceDetector.detectSilences(in: url)
             let env = try await UnifiedAudioAnalyzer.analyze(

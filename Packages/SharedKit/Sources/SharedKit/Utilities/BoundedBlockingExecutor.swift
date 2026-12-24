@@ -1,46 +1,58 @@
-// Packages/SpeechKit/Sources/SpeechKit/SpeechPCMExecutor.swift
+// Packages/SharedKit/Sources/SharedKit/Utilities/BoundedBlockingExecutor.swift
 
 import Foundation
 import os
 
-/// Thread-safe cancellation token passed into synchronous PCM worker closures executing on
-/// a dedicated GCD queue so Swift `Task` cancellation interrupts `AVAssetReader` loops promptly.
-final class SpeechCancellationFlag: @unchecked Sendable {
+/// Thread-safe cancellation token passed into synchronous blocking worker closures executing on
+/// a dedicated GCD queue so Swift `Task` cancellation interrupts long C/Obj-C loops (such as
+/// `AVAssetReader`, CoreImage, or ImageIO) promptly without relying on `Task.isCancelled` off-task.
+public final class BlockingCancellationFlag: @unchecked Sendable {
     private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
-    var isCancelled: Bool {
+    public init() {}
+
+    public var isCancelled: Bool {
         cancelled.withLock { $0 }
     }
 
-    func cancel() {
+    public func cancel() {
         cancelled.withLock { $0 = true }
     }
 
-    func checkCancellation() throws {
+    public func checkCancellation() throws {
         if isCancelled {
             throw CancellationError()
         }
     }
 }
 
-/// Process-wide bounded background executor for synchronous `AVAssetReader` PCM loops in `SpeechKit`.
+/// Bounded background GCD executor for synchronous blocking C/Obj-C work (such as `AVAssetReader`
+/// PCM/video loops, CoreImage rendering, and ImageIO finalization).
 ///
-/// Prevents long synchronous PCM decoding loops from blocking Swift's cooperative thread pool
-/// and caps concurrent readers across multiple editor windows (default limit: 2) with full
-/// cancellation propagation for both queued and active operations.
-actor SpeechPCMExecutor {
-    struct Stats: Sendable, Equatable {
-        let activeOperations: Int
-        let peakConcurrentOperations: Int
-        let totalExecutedOperations: Int
+/// Prevents long synchronous operations from starving Swift's fixed-size cooperative thread pool
+/// while capping concurrent CPU/memory usage and propagating Swift `Task` cancellation cleanly
+/// to both queued waiters (without leaking permits) and active operations.
+public actor BoundedBlockingExecutor {
+    public struct Stats: Sendable, Equatable {
+        public let activeOperations: Int
+        public let peakConcurrentOperations: Int
+        public let totalExecutedOperations: Int
+
+        public init(
+            activeOperations: Int,
+            peakConcurrentOperations: Int,
+            totalExecutedOperations: Int
+        ) {
+            self.activeOperations = activeOperations
+            self.peakConcurrentOperations = peakConcurrentOperations
+            self.totalExecutedOperations = totalExecutedOperations
+        }
     }
 
     private struct Waiter {
         let id: UUID
         let continuation: CheckedContinuation<Void, Error>
     }
-
-    static let shared = SpeechPCMExecutor(maxConcurrentOperations: 2)
 
     private let maxConcurrentOperations: Int
     private let workerQueue: DispatchQueue
@@ -49,19 +61,20 @@ actor SpeechPCMExecutor {
     private var totalExecutedOperations: Int = 0
     private var waiters: [Waiter] = []
 
-    init(
+    public init(
         maxConcurrentOperations: Int = 2,
-        queueLabel: String = "com.capso.speechkit.pcm.executor"
+        queueLabel: String = "com.capso.sharedkit.blocking.executor",
+        qos: DispatchQoS = .userInitiated
     ) {
         self.maxConcurrentOperations = max(1, maxConcurrentOperations)
         self.workerQueue = DispatchQueue(
             label: queueLabel,
-            qos: .userInitiated,
+            qos: qos,
             attributes: .concurrent
         )
     }
 
-    func stats() -> Stats {
+    public func stats() -> Stats {
         Stats(
             activeOperations: activeOperations,
             peakConcurrentOperations: peakConcurrentOperations,
@@ -69,13 +82,13 @@ actor SpeechPCMExecutor {
         )
     }
 
-    func run<T: Sendable>(
-        _ operation: @escaping @Sendable (SpeechCancellationFlag) throws -> T
+    public func run<T: Sendable>(
+        _ operation: @escaping @Sendable (BlockingCancellationFlag) throws -> T
     ) async throws -> T {
         try Task.checkCancellation()
         try await acquirePermit()
 
-        let flag = SpeechCancellationFlag()
+        let flag = BlockingCancellationFlag()
         let queue = workerQueue
         do {
             let value = try await withTaskCancellationHandler {

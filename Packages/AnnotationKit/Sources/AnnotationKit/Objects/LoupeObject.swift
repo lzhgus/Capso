@@ -1,6 +1,5 @@
 // Packages/AnnotationKit/Sources/AnnotationKit/Objects/LoupeObject.swift
 import CoreGraphics
-import CoreImage
 import Foundation
 import os
 import Synchronization
@@ -19,7 +18,6 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
     private static let shadowColor = CGColor(gray: 0, alpha: 0.45)
     private static let glassFillColor = CGColor(gray: 0.14, alpha: 1)
     private static let innerRingColor = CGColor(gray: 1, alpha: 0.5)
-    private static let whiteCIColor = CIColor(red: 1, green: 1, blue: 1, alpha: 1)
 
     private struct GlassSpriteKey: Hashable {
         let radiusQuarterPx: Int
@@ -29,7 +27,6 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
     private struct GlassSprite: @unchecked Sendable {
         let key: GlassSpriteKey
         let image: CGImage
-        let ciImage: CIImage
         let pad: CGFloat
     }
 
@@ -44,7 +41,6 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
     private struct RingSprite: @unchecked Sendable {
         let key: RingSpriteKey
         let image: CGImage
-        let ciImage: CIImage
         let pad: CGFloat
     }
 
@@ -174,89 +170,10 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
         drawRing(in: ctx)
     }
 
-    // MARK: - GPU Core Image Compositing
-
-    /// Composites this loupe entirely on the GPU using hardware-accelerated scaling,
-    /// anti-aliased circular masking, and cached glass/ring sprite textures.
-    /// Both `base` and `sample` use Core Image bottom-left coordinates mapped to
-    /// `canvasRect` (where top-left image point `(x, y)` maps to CI `(x - canvasRect.minX, canvasRect.maxY - y)`).
-    public func compositeCIImage(
-        over base: CIImage,
-        sample: CIImage,
-        canvasRect: CGRect,
-        scale: CGFloat = 1.0
-    ) -> CIImage {
-        let ciCenter = CGPoint(
-            x: center.x - canvasRect.minX,
-            y: canvasRect.maxY - center.y
-        )
-        let ciCircle = CGRect(
-            x: ciCenter.x - radius,
-            y: ciCenter.y - radius,
-            width: radius * 2,
-            height: radius * 2
-        )
-
-        var result = base
-
-        // 1. Glass shadow + dark base fill (cached sprite, or uncached clamped-resolution fallback).
-        if let glass = Self.glassSpriteForCI(radius: radius, scale: scale) {
-            let glassRect = ciCircle.insetBy(dx: -glass.pad, dy: -glass.pad)
-            let sx = glassRect.width / max(1, glass.ciImage.extent.width)
-            let sy = glassRect.height / max(1, glass.ciImage.extent.height)
-            let positionedGlass = glass.ciImage
-                .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
-                .transformed(by: CGAffineTransform(translationX: glassRect.minX, y: glassRect.minY))
-            result = positionedGlass.composited(over: result)
-        }
-
-        // 2. GPU-magnified circular sample around `ciCenter`.
-        let scaleAroundCenter = CGAffineTransform(translationX: ciCenter.x, y: ciCenter.y)
-            .scaledBy(x: magnification, y: magnification)
-            .translatedBy(x: -ciCenter.x, y: -ciCenter.y)
-        let magnified = sample
-            .transformed(by: scaleAroundCenter)
-            .cropped(to: ciCircle.insetBy(dx: -2, dy: -2))
-
-        if let circleMask = CIFilter(
-            name: "CIRoundedRectangleGenerator",
-            parameters: [
-                "inputExtent": CIVector(cgRect: ciCircle),
-                "inputRadius": radius,
-                "inputColor": Self.whiteCIColor,
-            ]
-        )?.outputImage {
-            let maskedMagnified = CIFilter(
-                name: "CISourceInCompositing",
-                parameters: [
-                    kCIInputImageKey: magnified,
-                    kCIInputBackgroundImageKey: circleMask,
-                ]
-            )?.outputImage ?? magnified.cropped(to: ciCircle)
-            result = maskedMagnified.composited(over: result)
-        }
-
-        // 3. Crisp inner + colored outer ring (cached sprite, or uncached clamped-resolution fallback).
-        if let ring = Self.ringSpriteForCI(radius: radius, style: style, scale: scale) {
-            let ringRect = ciCircle.insetBy(dx: -ring.pad, dy: -ring.pad)
-            let sx = ringRect.width / max(1, ring.ciImage.extent.width)
-            let sy = ringRect.height / max(1, ring.ciImage.extent.height)
-            let positionedRing = ring.ciImage
-                .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
-                .transformed(by: CGAffineTransform(translationX: ringRect.minX, y: ringRect.minY))
-            result = positionedRing.composited(over: result)
-        }
-
-        return result.cropped(to: base.extent)
-    }
-
-    private static let maxUncachedSpritePixelSpan = 2048
-
     private static func rasterizeGlassSprite(
         radius: CGFloat,
-        scale: CGFloat,
-        maxPixelSpan: Int? = nil
-    ) -> (image: CGImage, ciImage: CIImage, pad: CGFloat)? {
+        scale: CGFloat
+    ) -> (image: CGImage, pad: CGFloat)? {
         guard radius > 0, radius.isFinite else { return nil }
         // Shadow blur is 10 user-space units (10 * scale device pixels); 24 units clears >99.9% of Gaussian tail.
         let pad: CGFloat = 24
@@ -264,10 +181,7 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
         guard logicalSpan > 0, logicalSpan.isFinite else { return nil }
 
         let safeScale = (scale.isFinite && scale > 0) ? scale : 1.0
-        var pixelSpan = max(1, Int((logicalSpan * safeScale).rounded(.up)))
-        if let maxPixelSpan, pixelSpan > maxPixelSpan {
-            pixelSpan = maxPixelSpan
-        }
+        let pixelSpan = max(1, Int((logicalSpan * safeScale).rounded(.up)))
         guard let spriteCtx = CGContext(
             data: nil,
             width: pixelSpan,
@@ -284,25 +198,21 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
         spriteCtx.setFillColor(Self.glassFillColor)
         spriteCtx.fillEllipse(in: CGRect(x: pad, y: pad, width: radius * 2, height: radius * 2))
         guard let image = spriteCtx.makeImage() else { return nil }
-        return (image, CIImage(cgImage: image), pad)
+        return (image, pad)
     }
 
     private static func rasterizeRingSprite(
         radius: CGFloat,
         style: StrokeStyle,
-        scale: CGFloat,
-        maxPixelSpan: Int? = nil
-    ) -> (image: CGImage, ciImage: CIImage, pad: CGFloat)? {
+        scale: CGFloat
+    ) -> (image: CGImage, pad: CGFloat)? {
         guard radius > 0, radius.isFinite else { return nil }
         let pad: CGFloat = ceil(style.lineWidth * 0.5) + 3
         let logicalSpan = (radius + pad) * 2
         guard logicalSpan > 0, logicalSpan.isFinite else { return nil }
 
         let safeScale = (scale.isFinite && scale > 0) ? scale : 1.0
-        var pixelSpan = max(1, Int((logicalSpan * safeScale).rounded(.up)))
-        if let maxPixelSpan, pixelSpan > maxPixelSpan {
-            pixelSpan = maxPixelSpan
-        }
+        let pixelSpan = max(1, Int((logicalSpan * safeScale).rounded(.up)))
         guard let spriteCtx = CGContext(
             data: nil,
             width: pixelSpan,
@@ -325,42 +235,7 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
         spriteCtx.setLineWidth(style.lineWidth)
         spriteCtx.strokeEllipse(in: localCircle)
         guard let image = spriteCtx.makeImage() else { return nil }
-        return (image, CIImage(cgImage: image), pad)
-    }
-
-    private static func glassSpriteForCI(radius: CGFloat, scale: CGFloat) -> (ciImage: CIImage, pad: CGFloat)? {
-        if let cached = cachedGlassSprite(radius: radius, scale: scale) {
-            return (cached.ciImage, cached.pad)
-        }
-        let clampedScale = max(0.25, min(scale.isFinite ? scale : 1.0, 4.0))
-        guard let uncached = rasterizeGlassSprite(
-            radius: radius,
-            scale: clampedScale,
-            maxPixelSpan: maxUncachedSpritePixelSpan
-        ) else {
-            return nil
-        }
-        return (uncached.ciImage, uncached.pad)
-    }
-
-    private static func ringSpriteForCI(
-        radius: CGFloat,
-        style: StrokeStyle,
-        scale: CGFloat
-    ) -> (ciImage: CIImage, pad: CGFloat)? {
-        if let cached = cachedRingSprite(radius: radius, style: style, scale: scale) {
-            return (cached.ciImage, cached.pad)
-        }
-        let clampedScale = max(0.25, min(scale.isFinite ? scale : 1.0, 4.0))
-        guard let uncached = rasterizeRingSprite(
-            radius: radius,
-            style: style,
-            scale: clampedScale,
-            maxPixelSpan: maxUncachedSpritePixelSpan
-        ) else {
-            return nil
-        }
-        return (uncached.ciImage, uncached.pad)
+        return (image, pad)
     }
 
     private static func cachedGlassSprite(radius: CGFloat, scale: CGFloat) -> GlassSprite? {
@@ -378,7 +253,7 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
 
         guard let rendered = rasterizeGlassSprite(radius: radius, scale: scale) else { return nil }
 
-        let sprite = GlassSprite(key: key, image: rendered.image, ciImage: rendered.ciImage, pad: rendered.pad)
+        let sprite = GlassSprite(key: key, image: rendered.image, pad: rendered.pad)
         glassSpriteCache.withLock { entries in
             if entries.count >= maxGlassSpriteCacheEntries {
                 entries.removeFirst()
@@ -406,7 +281,7 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
 
         guard let rendered = rasterizeRingSprite(radius: radius, style: style, scale: scale) else { return nil }
 
-        let sprite = RingSprite(key: key, image: rendered.image, ciImage: rendered.ciImage, pad: rendered.pad)
+        let sprite = RingSprite(key: key, image: rendered.image, pad: rendered.pad)
         ringSpriteCache.withLock { entries in
             if entries.count >= maxRingSpriteCacheEntries {
                 entries.removeFirst()

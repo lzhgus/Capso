@@ -769,32 +769,9 @@ final class AllInOneAnnotationSession: ObservableObject {
         var allowsBeautify: Bool { self == .copy || self == .save || self == .upload }
     }
 
-    typealias HighlighterTextRecognizer = @Sendable (CGImage) async throws -> [CGRect]
+    typealias HighlighterTextRecognizer = HighlighterTextRegionLoader.Recognizer
 
-    static let defaultTextRecognizer: HighlighterTextRecognizer = { image in
-        try await OCRProcessFallback.recognize(
-            image: image,
-            level: .fast,
-            detectURLs: false
-        ).map(\.boundingBox)
-    }
-
-    private enum DefaultsKey {
-        static let lastTool = "annotationLastTool"
-        static let lastColor = "annotationLastColor"
-        static let shapeWidth = "annotationShapeWidth"
-        static let blockSize = "annotationBlockSize"
-        static let counterSize = "annotationCounterSize"
-        static let highlighterWidth = "annotationHighlighterWidth"
-        static let textFontSize = "annotationTextFontSize"
-        static let filled = "annotationFilled"
-        static let strokePattern = "annotationStrokePattern"
-        static let arrowHead = "annotationArrowHead"
-        static let redactionMode = "annotationRedactionMode"
-        static let textFill = "annotationTextFillEnabled"
-        static let textOutline = "annotationTextOutlineEnabled"
-        static let textStroke = "annotationTextStrokeEnabled"
-    }
+    static let defaultTextRecognizer: HighlighterTextRecognizer = HighlighterTextRegionLoader.defaultRecognizer
 
     let canvasGeometry: AllInOneCanvasGeometryState
 
@@ -829,18 +806,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     /// Non-nil activates that annotation tool.
     @Published var activeTool: AnnotationTool?
     @Published var slotSelections: [AllInOneToolSlot: AnnotationTool]
-    @Published var currentColor: AnnotationColor
-    @Published var filled: Bool
-    @Published var textFillEnabled: Bool
-    @Published var textOutlineEnabled: Bool
-    @Published var textStrokeEnabled: Bool
-    @Published var lineWidth: CGFloat
-    @Published var textFontSize: CGFloat
-    @Published var strokePattern: StrokePattern
-    @Published var arrowHead: ArrowHeadStyle
-    @Published var redactionMode: RedactionMode
-    /// Magnification of new loupes.
-    @Published private(set) var savedLoupeMagnification: CGFloat
+    @Published var style: AnnotationStyleState
     @Published var isEditingText = false
     @Published var isUploading = false
     @Published var refreshTrigger = 0
@@ -855,16 +821,23 @@ final class AllInOneAnnotationSession: ObservableObject {
     /// Starts from the global setting; changing it affects this capture only.
     @Published var beautifyEnabled: Bool
 
-    private let settings: AppSettings
-    private let recognizeTextRegions: HighlighterTextRecognizer
-    private var sourceImageVersion: UInt64 = 0
-    private var recognizedTextVersion: UInt64?
-    private var cachedRecognizedRegions: [CGRect] = []
-    private var ocrTask: Task<Void, Never>?
-    private var ocrRequestID: UInt64 = 0
-    private var isInvalidated = false
+    var currentColor: AnnotationColor { get { style.color } set { style.color = newValue } }
+    var filled: Bool { get { style.filled } set { style.filled = newValue } }
+    var textFillEnabled: Bool { get { style.textFillEnabled } set { style.textFillEnabled = newValue } }
+    var textOutlineEnabled: Bool { get { style.textOutlineEnabled } set { style.textOutlineEnabled = newValue } }
+    var textStrokeEnabled: Bool { get { style.textStrokeEnabled } set { style.textStrokeEnabled = newValue } }
+    var lineWidth: CGFloat { get { style.lineWidth } set { style.lineWidth = newValue } }
+    var textFontSize: CGFloat { get { style.textFontSize } set { style.textFontSize = newValue } }
+    var strokePattern: StrokePattern { get { style.strokePattern } set { style.strokePattern = newValue } }
+    var arrowHead: ArrowHeadStyle { get { style.arrowHead } set { style.arrowHead = newValue } }
+    var redactionMode: RedactionMode { get { style.redactionMode } set { style.redactionMode = newValue } }
+    /// Magnification of new loupes.
+    var savedLoupeMagnification: CGFloat { style.loupeMagnification }
 
-    var hasActiveOCRTaskForTesting: Bool { ocrTask != nil }
+    private let settings: AppSettings
+    private let ocrLoader: HighlighterTextRegionLoader
+
+    var hasActiveOCRTaskForTesting: Bool { ocrLoader.hasActiveTask }
 
     var isColorPopoverPresented = false
     var isSizePopoverPresented = false
@@ -970,42 +943,34 @@ final class AllInOneAnnotationSession: ObservableObject {
         self.settings = settings
         self.autoRedactor = AutoRedactor(toastLevel: CaptureAllInOneToolbarWindow.colorPanelLevel, screen: { screen })
         self.beautifyEnabled = settings.autoBeautifyScreenshots
-        self.canvasGeometry = AllInOneCanvasGeometryState(
+        let geometry = AllInOneCanvasGeometryState(
             sourceImage: sourceImage,
             displayScale: displayScale
         )
+        self.canvasGeometry = geometry
         self.actions = actions
-        self.recognizeTextRegions = recognizeTextRegions
+        let loader = HighlighterTextRegionLoader(recognizer: recognizeTextRegions)
+        loader.onRegionsChanged = { [weak geometry] regions in
+            guard let geometry, geometry.textRegions != regions else { return }
+            geometry.textRegions = regions
+        }
+        loader.bindSourceImage(sourceImage)
+        self.ocrLoader = loader
         self.document = AnnotationDocument(imageSize: CGSize(width: sourceImage.width, height: sourceImage.height))
         self.activeTool = initialTool
         self.slotSelections = Self.storedSlotSelections()
-        self.currentColor = Self.storedColor()
-        self.filled = UserDefaults.standard.bool(forKey: DefaultsKey.filled)
-        self.textFillEnabled = UserDefaults.standard.bool(forKey: DefaultsKey.textFill)
-        self.textOutlineEnabled = UserDefaults.standard.bool(forKey: DefaultsKey.textOutline)
-        self.textStrokeEnabled = Self.storedTextStrokeEnabled()
-        self.lineWidth = Self.storedWidth(for: initialTool ?? .rectangle)
-        self.textFontSize = Self.storedTextFontSize()
-        self.strokePattern = Self.storedStrokePattern()
-        self.arrowHead = Self.storedArrowHead()
-        self.redactionMode = Self.storedRedactionMode()
-        self.savedLoupeMagnification = Self.storedLoupeMagnification()
+        self.style = AnnotationStyleState.load(
+            for: initialTool ?? .rectangle,
+            widthFallbacks: .allInOne
+        )
 
         if initialTool == .highlighter {
-            requestHighlighterTextRegionsIfNeeded()
+            loader.loadIfNeeded(for: sourceImage, tool: .highlighter)
         }
     }
 
     var currentStyle: AnnotationKit.StrokeStyle {
-        let styleTool = subbarTool ?? currentTool
-        return AnnotationKit.StrokeStyle(
-            color: currentColor,
-            lineWidth: lineWidth,
-            opacity: styleTool == .highlighter ? 0.35 : 1.0,
-            filled: filled,
-            pattern: strokePattern,
-            arrowHead: arrowHead
-        )
+        style.strokeStyle(for: subbarTool ?? currentTool)
     }
 
     func setSliderValue(_ value: CGFloat) {
@@ -1065,34 +1030,23 @@ final class AllInOneAnnotationSession: ObservableObject {
 
     // MARK: Style Mutators
 
-    func setColor(_ color: AnnotationColor) {
-        currentColor = color
-        UserDefaults.standard.set(color.rawValue, forKey: DefaultsKey.lastColor)
+    private func mutateStyle(_ update: (inout AnnotationStyleState) -> Void) {
+        let old = style
+        update(&style)
+        AnnotationStyleDefaults.saveStyleChanges(from: old, to: style)
         updateSelectedStyle()
     }
 
-    func toggleFilled() {
-        filled.toggle()
-        UserDefaults.standard.set(filled, forKey: DefaultsKey.filled)
-        updateSelectedStyle()
-    }
-
-    func setStrokePattern(_ pattern: StrokePattern) {
-        strokePattern = pattern
-        UserDefaults.standard.set(pattern.rawValue, forKey: DefaultsKey.strokePattern)
-        updateSelectedStyle()
-    }
-
-    func setArrowHead(_ style: ArrowHeadStyle) {
-        arrowHead = style
-        UserDefaults.standard.set(style.rawValue, forKey: DefaultsKey.arrowHead)
-        updateSelectedStyle()
-    }
+    func setColor(_ color: AnnotationColor) { mutateStyle { $0.color = color } }
+    func toggleFilled() { mutateStyle { $0.filled.toggle() } }
+    func setStrokePattern(_ pattern: StrokePattern) { mutateStyle { $0.strokePattern = pattern } }
+    func setArrowHead(_ arrowHead: ArrowHeadStyle) { mutateStyle { $0.arrowHead = arrowHead } }
+    func toggleTextFill() { mutateStyle { $0.textFillEnabled.toggle() } }
+    func toggleTextOutline() { mutateStyle { $0.textOutlineEnabled.toggle() } }
+    func toggleTextStroke() { mutateStyle { $0.textStrokeEnabled.toggle() } }
 
     func setRedactionMode(_ mode: RedactionMode) {
-        redactionMode = mode
-        UserDefaults.standard.set(mode.rawValue, forKey: DefaultsKey.redactionMode)
-        updateSelectedStyle()
+        mutateStyle { $0.redactionMode = mode }
         onRequestToolbarLayout?()
     }
 
@@ -1102,10 +1056,8 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     func setLoupeMagnification(_ magnification: CGFloat) {
-        savedLoupeMagnification = magnification
-        UserDefaults.standard.set(
-            Double(magnification), forKey: AnnotationToolbarLoupeMagnificationControl.storageKey
-        )
+        style.loupeMagnification = magnification
+        AnnotationStyleDefaults.saveLoupeMagnification(magnification)
         guard let loupe = document.selectedObject as? LoupeObject else { return }
         loupe.magnification = magnification
         markChanged()
@@ -1126,24 +1078,6 @@ final class AllInOneAnnotationSession: ObservableObject {
         refreshTrigger += 1
     }
 
-    func toggleTextFill() {
-        textFillEnabled.toggle()
-        UserDefaults.standard.set(textFillEnabled, forKey: DefaultsKey.textFill)
-        updateSelectedStyle()
-    }
-
-    func toggleTextOutline() {
-        textOutlineEnabled.toggle()
-        UserDefaults.standard.set(textOutlineEnabled, forKey: DefaultsKey.textOutline)
-        updateSelectedStyle()
-    }
-
-    func toggleTextStroke() {
-        textStrokeEnabled.toggle()
-        UserDefaults.standard.set(textStrokeEnabled, forKey: DefaultsKey.textStroke)
-        updateSelectedStyle()
-    }
-
     func showElevatedColorPanel() {
         colorPanelController.show(
             initialColor: currentColor.nsColor,
@@ -1156,17 +1090,10 @@ final class AllInOneAnnotationSession: ObservableObject {
     func detachColorPanel(orderOutIfElevated: Bool = false) {
         colorPanelController.detach(orderOutIfElevated: orderOutIfElevated)
     }
-    var textFillColor: AnnotationColor? {
-        textFillEnabled ? .black : nil
-    }
 
-    var textOutlineColor: AnnotationColor? {
-        textOutlineEnabled ? .white : nil
-    }
-
-    var textGlyphStrokeColor: AnnotationColor? {
-        textStrokeEnabled ? .white : nil
-    }
+    var textFillColor: AnnotationColor? { style.textFillColor }
+    var textOutlineColor: AnnotationColor? { style.textOutlineColor }
+    var textGlyphStrokeColor: AnnotationColor? { style.textGlyphStrokeColor }
 
     func displayedTool(for slot: AllInOneToolSlot) -> AnnotationTool {
         slotSelections[slot] ?? slot.defaultTool
@@ -1208,7 +1135,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         showsColorPopover = false
         showsSizePopover = false
         detachColorPanel(orderOutIfElevated: true)
-        cancelTextRecognitionTask()
+        ocrLoader.loadIfNeeded(for: sourceImage, tool: .select)
         activeTool = nil
         onActiveToolChanged?(nil)
         onRequestToolbarLayout?()
@@ -1225,13 +1152,9 @@ final class AllInOneAnnotationSession: ObservableObject {
             UserDefaults.standard.set(newTool.rawValue, forKey: slot.defaultsKey)
         }
         activeTool = newTool
-        lineWidth = Self.storedWidth(for: newTool)
-        UserDefaults.standard.set(newTool.rawValue, forKey: DefaultsKey.lastTool)
-        if newTool == .highlighter {
-            requestHighlighterTextRegionsIfNeeded()
-        } else {
-            cancelTextRecognitionTask()
-        }
+        style.lineWidth = AnnotationStyleDefaults.loadWidth(for: newTool, fallbacks: .allInOne)
+        AnnotationStyleDefaults.saveTool(newTool)
+        ocrLoader.loadIfNeeded(for: sourceImage, tool: newTool)
         onActiveToolChanged?(newTool)
         onRequestToolbarLayout?()
         onRequestCanvasFocus?()
@@ -1239,11 +1162,11 @@ final class AllInOneAnnotationSession: ObservableObject {
 
     func handleTextEditingStarted(fontSize: CGFloat, hasFill: Bool, hasOutline: Bool, hasStroke: Bool) {
         isEditingText = true
-        textFillEnabled = hasFill
-        textOutlineEnabled = hasOutline
-        textStrokeEnabled = hasStroke
-        if textFontSize != fontSize {
-            textFontSize = fontSize
+        style.textFillEnabled = hasFill
+        style.textOutlineEnabled = hasOutline
+        style.textStrokeEnabled = hasStroke
+        if style.textFontSize != fontSize {
+            style.textFontSize = fontSize
         }
         onRequestToolbarLayout?()
     }
@@ -1261,14 +1184,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         isLiveDrag: Bool = false,
         syncedCanvasDirectly: Bool = false
     ) {
-        sourceImageVersion &+= 1
-        cancelTextRecognitionTask()
-        recognizedTextVersion = nil
-        cachedRecognizedRegions = []
-        if !canvasGeometry.textRegions.isEmpty {
-            canvasGeometry.textRegions = []
-        }
-
+        ocrLoader.bindSourceImage(image)
         canvasGeometry.sourceImage = image
         if abs(canvasGeometry.displayScale - displayScale) > 1e-6 {
             canvasGeometry.displayScale = displayScale
@@ -1281,88 +1197,20 @@ final class AllInOneAnnotationSession: ObservableObject {
             canvasGeometry.canvasRefreshTrigger &+= 1
         }
         if !isLiveDrag, activeTool == .highlighter {
-            requestHighlighterTextRegionsIfNeeded()
+            ocrLoader.loadIfNeeded(for: image, tool: .highlighter)
         }
     }
 
     func finishSelectionInteraction() {
         if activeTool == .highlighter {
-            requestHighlighterTextRegionsIfNeeded()
+            ocrLoader.loadIfNeeded(for: sourceImage, tool: .highlighter)
         }
     }
 
-    private func cancelTextRecognitionTask() {
-        ocrRequestID &+= 1
-        ocrTask?.cancel()
-        ocrTask = nil
-    }
-
-    private func requestHighlighterTextRegionsIfNeeded() {
-        guard !isInvalidated, activeTool == .highlighter else { return }
-        if recognizedTextVersion == sourceImageVersion {
-            if canvasGeometry.textRegions != cachedRecognizedRegions {
-                canvasGeometry.textRegions = cachedRecognizedRegions
-            }
-            return
-        }
-        guard ocrTask == nil else { return }
-
-        ocrRequestID &+= 1
-        let requestID = ocrRequestID
-        let targetVersion = sourceImageVersion
-        let image = canvasGeometry.sourceImage
-        let recognize = recognizeTextRegions
-        ocrTask = Task { [weak self] in
-            do {
-                try Task.checkCancellation()
-                let regions = try await recognize(image)
-                guard !Task.isCancelled,
-                      let self,
-                      !self.isInvalidated,
-                      self.ocrRequestID == requestID,
-                      self.sourceImageVersion == targetVersion else {
-                    return
-                }
-                self.ocrTask = nil
-                self.recognizedTextVersion = targetVersion
-                self.cachedRecognizedRegions = regions
-                if self.activeTool == .highlighter {
-                    self.textRegions = regions
-                }
-            } catch {
-                guard let self,
-                      self.ocrRequestID == requestID,
-                      self.sourceImageVersion == targetVersion else {
-                    return
-                }
-                self.ocrTask = nil
-            }
-        }
-    }
     func updateSelectedStyle() {
-        if let obj = document.selectedObject {
-            if let pixelate = obj as? PixelateObject {
-                pixelate.blockSize = lineWidth
-                pixelate.mode = redactionMode
-                pixelate.style = currentStyle
-            } else if let counter = obj as? CounterObject {
-                counter.radius = lineWidth
-                counter.style = AnnotationKit.StrokeStyle(
-                    color: currentColor,
-                    lineWidth: lineWidth,
-                    filled: filled
-                )
-            } else if let text = obj as? TextObject {
-                text.fontSize = textFontSize
-                text.fillColor = textFillColor
-                text.outlineColor = textOutlineColor
-                text.glyphStrokeColor = textGlyphStrokeColor
-                text.style = currentStyle
-            } else {
-                obj.style = currentStyle
-            }
-            refreshTrigger += 1
-        }
+        guard let obj = document.selectedObject else { return }
+        style.apply(to: obj, for: subbarTool ?? currentTool, applyTextFontSize: true)
+        refreshTrigger += 1
     }
 
     func markChanged() {
@@ -1371,7 +1219,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         selectedObjectID = currentSelected
 
         if activeTool == .select, let obj = document.selectedObject {
-            syncControls(from: obj)
+            style.sync(from: obj)
         }
         if currentSelected != previousSelected {
             onRequestToolbarLayout?()
@@ -1391,59 +1239,14 @@ final class AllInOneAnnotationSession: ObservableObject {
         )
     }
 
-    private func syncControls(from object: any AnnotationObject) {
-        currentColor = object.style.color
-        filled = object.style.filled
-        strokePattern = object.style.pattern
-        arrowHead = object.style.arrowHead
-
-        if let pixelate = object as? PixelateObject {
-            redactionMode = pixelate.mode
-            lineWidth = pixelate.blockSize
-        } else if let counter = object as? CounterObject {
-            lineWidth = counter.radius
-        } else if let text = object as? TextObject {
-            textFontSize = text.fontSize
-            textFillEnabled = text.fillColor != nil
-            textOutlineEnabled = text.outlineColor != nil
-            textStrokeEnabled = text.glyphStrokeColor != nil
-        } else {
-            lineWidth = object.style.lineWidth
-        }
-    }
-
     static func tool(for object: any AnnotationObject) -> AnnotationTool {
-        switch object {
-        case is RectangleObject: .rectangle
-        case is EllipseObject: .ellipse
-        case is ArrowObject: .arrow
-        case is LineObject: .line
-        case is TextObject: .text
-        case is PixelateObject: .pixelate
-        case is CounterObject: .counter
-        case is SpotlightObject: .spotlight
-        case is LoupeObject: .loupe
-        case let freehand as FreehandObject:
-            freehand.style.opacity < 0.9 ? .highlighter : .freehand
-        default:
-            .rectangle
-        }
+        AnnotationStyleState.tool(for: object)
     }
 
     func invalidate() {
-        isInvalidated = true
         autoRedactor.cancel()
-        cancelTextRecognitionTask()
+        ocrLoader.cancel()
         exportController.invalidate()
-    }
-
-    private struct AllInOneExportEditRevision: Equatable {
-        let sourceImageID: ObjectIdentifier
-        let objectIDs: [ObjectID]
-        let canUndo: Bool
-        let canRedo: Bool
-        let refreshTrigger: Int
-        let beautifyEnabled: Bool
     }
 
     private struct AllInOneRenderSnapshot: Sendable {
@@ -1452,14 +1255,12 @@ final class AllInOneAnnotationSession: ObservableObject {
         let beautifySettings: BeautifySettings?
     }
 
-    private func currentExportEditRevision() -> AllInOneExportEditRevision {
-        AllInOneExportEditRevision(
-            sourceImageID: ObjectIdentifier(sourceImage),
-            objectIDs: document.objects.map(\.id),
-            canUndo: document.canUndo,
-            canRedo: document.canRedo,
-            refreshTrigger: refreshTrigger,
-            beautifyEnabled: beautifyEnabled
+    private func currentExportEditRevision() -> AnnotationExportEditRevision<Bool> {
+        AnnotationExportEditRevision(
+            sourceImage: sourceImage,
+            document: document,
+            editRevision: refreshTrigger,
+            extra: beautifyEnabled
         )
     }
 
@@ -1547,20 +1348,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     func persistWidth(_ width: CGFloat, for tool: AnnotationTool) {
-        switch tool {
-        case .select:
-            return
-        case .pixelate:
-            UserDefaults.standard.set(Double(width), forKey: DefaultsKey.blockSize)
-        case .counter:
-            UserDefaults.standard.set(Double(width), forKey: DefaultsKey.counterSize)
-        case .highlighter:
-            UserDefaults.standard.set(Double(width), forKey: DefaultsKey.highlighterWidth)
-        case .text:
-            UserDefaults.standard.set(Double(width), forKey: DefaultsKey.textFontSize)
-        default:
-            UserDefaults.standard.set(Double(width), forKey: DefaultsKey.shapeWidth)
-        }
+        AnnotationStyleDefaults.saveWidth(width, for: tool, ignoreSelect: true)
     }
 
     private static func storedSlotSelections() -> [AllInOneToolSlot: AnnotationTool] {
@@ -1576,62 +1364,6 @@ final class AllInOneAnnotationSession: ObservableObject {
             }
         }
         return result
-    }
-
-    private static func storedColor() -> AnnotationColor {
-        if let raw = UserDefaults.standard.string(forKey: DefaultsKey.lastColor),
-           let color = AnnotationColor(rawValue: raw) {
-            return color
-        }
-        return .red
-    }
-
-    private static func storedStrokePattern() -> StrokePattern {
-        if let raw = UserDefaults.standard.string(forKey: DefaultsKey.strokePattern),
-           let pattern = StrokePattern(rawValue: raw) {
-            return pattern
-        }
-        return .solid
-    }
-
-    private static func storedArrowHead() -> ArrowHeadStyle {
-        if let raw = UserDefaults.standard.string(forKey: DefaultsKey.arrowHead),
-           let style = ArrowHeadStyle(rawValue: raw) {
-            return style
-        }
-        return .standard
-    }
-    private static func storedRedactionMode() -> RedactionMode {
-        let value = UserDefaults.standard.integer(forKey: DefaultsKey.redactionMode)
-        return RedactionMode(rawValue: value) ?? .pixelate
-    }
-
-    private static func storedLoupeMagnification() -> CGFloat {
-        (UserDefaults.standard.object(forKey: AnnotationToolbarLoupeMagnificationControl.storageKey) as? Double)
-            .map { CGFloat($0) } ?? LoupeObject.defaultMagnification
-    }
-
-    private static func storedTextStrokeEnabled() -> Bool {
-        UserDefaults.standard.object(forKey: DefaultsKey.textStroke) as? Bool ?? true
-    }
-
-    private static func storedTextFontSize() -> CGFloat {
-        CGFloat(UserDefaults.standard.object(forKey: DefaultsKey.textFontSize) as? Double ?? 36)
-    }
-
-    private static func storedWidth(for tool: AnnotationTool) -> CGFloat {
-        switch tool {
-        case .pixelate:
-            return CGFloat(UserDefaults.standard.object(forKey: DefaultsKey.blockSize) as? Double ?? 14)
-        case .counter:
-            return CGFloat(UserDefaults.standard.object(forKey: DefaultsKey.counterSize) as? Double ?? 22)
-        case .highlighter:
-            return CGFloat(UserDefaults.standard.object(forKey: DefaultsKey.highlighterWidth) as? Double ?? 24)
-        case .text:
-            return storedTextFontSize()
-        default:
-            return CGFloat(UserDefaults.standard.object(forKey: DefaultsKey.shapeWidth) as? Double ?? 4)
-        }
     }
 }
 
@@ -2072,18 +1804,7 @@ private struct AllInOneUnifiedToolbarView: View {
                 Button {
                     session.beautifyEnabled.toggle()
                 } label: {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                .fill(session.beautifyEnabled ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.001))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                .stroke(session.beautifyEnabled ? Color.accentColor.opacity(0.75) : Color.clear, lineWidth: 1)
-                        )
+                    mainBarIconFace("sparkles", isActive: session.beautifyEnabled)
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
@@ -2136,14 +1857,7 @@ private struct AllInOneUnifiedToolbarView: View {
                         .padding(3)
                 }
             }
-            .background(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                    .fill(isActive ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.001))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                    .stroke(isActive ? Color.accentColor.opacity(0.75) : Color.clear, lineWidth: 1)
-            )
+            .modifier(ActiveChipChrome(isActive: isActive, cornerRadius: 7.5, inactiveFillOpacity: 0.001, strokeWidth: 1))
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
@@ -2166,7 +1880,7 @@ private struct AllInOneUnifiedToolbarView: View {
     }
 
     private func longCaptureMenu(_ actions: CaptureAllInOneToolbarActions) -> some View {
-        Menu {
+        toolbarMenu(systemName: "arrow.up.and.down.square", help: "Long Capture") {
             Button("Scrolling Capture", systemImage: "arrow.down.to.line.compact") {
                 actions.onLongCapture(.scrolling)
             }
@@ -2174,22 +1888,11 @@ private struct AllInOneUnifiedToolbarView: View {
                 actions.onLongCapture(.subtitles)
             }
             .disabled(!actions.canCaptureSubtitles)
-        } label: {
-            Image(systemName: "arrow.up.and.down.square")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(Color.white.opacity(0.001), in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .focusEffectDisabled()
-        .help("Long Capture")
     }
 
     private func moreActionsMenu(_ actions: CaptureAllInOneToolbarActions) -> some View {
-        Menu {
+        toolbarMenu(systemName: "ellipsis", help: "More actions") {
             Button("Translate", systemImage: "character.bubble") {
                 actions.onImageAction(.translate)
             }
@@ -2223,18 +1926,30 @@ private struct AllInOneUnifiedToolbarView: View {
                     }
                 }
             }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(Color.white.opacity(0.001), in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+        }
+    }
+
+    private func toolbarMenu<Content: View>(
+        systemName: String,
+        help: LocalizedStringKey,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        Menu(content: content) {
+            mainBarIconFace(systemName)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .focusEffectDisabled()
-        .help("More actions")
+        .help(help)
+    }
+
+    private func mainBarIconFace(_ systemName: String, isActive: Bool = false) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 30, height: 30)
+            .modifier(ActiveChipChrome(isActive: isActive, cornerRadius: 7.5, inactiveFillOpacity: 0.001, strokeWidth: 1))
     }
 
     private func compactIconButton(
@@ -2244,11 +1959,7 @@ private struct AllInOneUnifiedToolbarView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(Color.white.opacity(0.001), in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+            mainBarIconFace(systemName)
                 .opacity(isEnabled ? 1 : 0.34)
         }
         .buttonStyle(.plain)
@@ -2327,14 +2038,7 @@ private struct AllInOneUnifiedToolbarView: View {
                     .foregroundStyle(isSelected ? .white : Color.white.opacity(0.72))
                     .padding(.horizontal, 5)
                     .frame(height: 24)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(isSelected ? Color.accentColor.opacity(0.48) : Color.clear)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(isSelected ? Color.accentColor.opacity(0.72) : Color.clear, lineWidth: 0.8)
-                    )
+                    .modifier(ActiveChipChrome(isActive: isSelected, cornerRadius: 6, activeFillOpacity: 0.48, activeStrokeOpacity: 0.72, strokeWidth: 0.8))
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
@@ -2398,14 +2102,7 @@ private struct AllInOneUnifiedToolbarView: View {
                         .fill(.white)
                         .frame(width: dotDiameters[index], height: dotDiameters[index])
                         .frame(width: 22, height: 24)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(isSelected ? Color.accentColor.opacity(0.45) : Color.clear)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(isSelected ? Color.accentColor.opacity(0.75) : Color.clear, lineWidth: 0.8)
-                        )
+                        .modifier(ActiveChipChrome(isActive: isSelected, cornerRadius: 6, strokeWidth: 0.8))
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
@@ -2581,9 +2278,7 @@ private struct AllInOneUnifiedToolbarView: View {
                 }
 
             Button {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(session.currentColor.hexRGB, forType: .string)
+                AnnotationColorControls.copyHex(session.currentColor)
             } label: {
                 Image(systemName: "doc.on.doc")
                     .font(.system(size: 11, weight: .medium))
@@ -2666,14 +2361,7 @@ private struct AllInOneUnifiedToolbarView: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 6)
                 .frame(width: 88, height: 24)
-                .background(
-                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                        .fill(session.filled ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.09))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                        .stroke(session.filled ? Color.accentColor.opacity(0.75) : Color.white.opacity(0.14), lineWidth: 0.7)
-                )
+                .modifier(ActiveChipChrome(isActive: session.filled, cornerRadius: 6.5, inactiveFillOpacity: 0.09, inactiveStrokeOpacity: 0.14, strokeWidth: 0.7))
             }
             .buttonStyle(.plain)
             .focusEffectDisabled()
@@ -2688,18 +2376,13 @@ private struct AllInOneUnifiedToolbarView: View {
             ))
         } else if tool == .arrow || tool == .line {
             HStack(spacing: 4) {
-                AnnotationToolbarSegmentedControl(
-                    options: StrokePattern.allCases,
+                AnnotationToolbarStrokePatternControl(
                     selection: Binding(
                         get: { session.strokePattern },
                         set: { session.setStrokePattern($0) }
                     ),
-                    itemWidth: 26,
-                    help: "Stroke Pattern",
-                    itemHelp: { $0.rawValue.capitalized }
-                ) { pattern in
-                    StrokePatternGlyph(pattern: pattern)
-                }
+                    itemWidth: 26
+                )
 
                 if tool == .arrow {
                     Menu {
@@ -2743,14 +2426,7 @@ private struct AllInOneUnifiedToolbarView: View {
                 .foregroundStyle(isOn ? .white : Color.white.opacity(0.72))
                 .padding(.horizontal, 7)
                 .frame(height: 22)
-                .background(
-                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                        .fill(isOn ? Color.accentColor.opacity(0.48) : Color.clear)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                        .stroke(isOn ? Color.accentColor.opacity(0.72) : Color.clear, lineWidth: 0.7)
-                )
+                .modifier(ActiveChipChrome(isActive: isOn, cornerRadius: 5.5, activeFillOpacity: 0.48, activeStrokeOpacity: 0.72, strokeWidth: 0.7))
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
@@ -2762,5 +2438,26 @@ private struct AllInOneUnifiedToolbarView: View {
             .fill(Color.white.opacity(0.15))
             .frame(width: 1, height: 20)
             .padding(.horizontal, 3)
+    }
+}
+
+private struct ActiveChipChrome: ViewModifier {
+    let isActive: Bool
+    let cornerRadius: CGFloat
+    var activeFillOpacity: Double = 0.45
+    var inactiveFillOpacity: Double = 0
+    var activeStrokeOpacity: Double = 0.75
+    var inactiveStrokeOpacity: Double = 0
+    var strokeWidth: CGFloat = 0.8
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .background(
+                shape.fill(isActive ? Color.accentColor.opacity(activeFillOpacity) : Color.white.opacity(inactiveFillOpacity))
+            )
+            .overlay(
+                shape.stroke(isActive ? Color.accentColor.opacity(activeStrokeOpacity) : Color.white.opacity(inactiveStrokeOpacity), lineWidth: strokeWidth)
+            )
     }
 }

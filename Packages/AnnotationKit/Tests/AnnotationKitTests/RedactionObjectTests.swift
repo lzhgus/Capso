@@ -485,7 +485,7 @@ struct RedactionObjectTests {
         #expect(redaction.cachedRedactedImage != nil)
     }
 
-    @Test("ASTRA2-PKG-7: failed redaction generation fails closed with an opaque solid block in CPU, GPU, loupe, and interactive paths")
+    @Test("ASTRA2-PKG-7: failed redaction generation fails closed with an opaque solid block in CPU, loupe, and interactive paths")
     func redactionFailureFailsClosedAndObscuresSourcePixels() throws {
         // Bright red source so any unredacted pixel leak is immediately visible.
         let source = try makeTestImage(width: 120, height: 120, color: CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
@@ -505,12 +505,12 @@ struct RedactionObjectTests {
             #expect(cpuInterior == RGBA(r: 0, g: 0, b: 0, a: 255))
             #expect(sampleRGBA(cpuRendered, x: 5, y: 5).r > 240)
 
-            // 2. GPU render path + Loupe sampling the redacted region must also fail closed.
+            // 2. Loupe sampling the redacted region must also fail closed.
             let loupe = LoupeObject(center: CGPoint(x: 60, y: 60), radius: 24, magnification: 2)
-            let gpuRendered = try #require(AnnotationRenderer.renderGPU(sourceImage: source, objects: [loupe, redaction]))
-            let gpuInterior = sampleRGBA(gpuRendered, x: 60, y: 60)
-            #expect(gpuInterior.r < 10 && gpuInterior.g < 10 && gpuInterior.b < 10 && gpuInterior.a == 255)
-            #expect(sampleRGBA(gpuRendered, x: 5, y: 5).r > 240)
+            let loupeRendered = try #require(AnnotationRenderer.render(sourceImage: source, objects: [loupe, redaction]))
+            let loupeInterior = sampleRGBA(loupeRendered, x: 60, y: 60)
+            #expect(loupeInterior.r < 10 && loupeInterior.g < 10 && loupeInterior.b < 10 && loupeInterior.a == 255)
+            #expect(sampleRGBA(loupeRendered, x: 5, y: 5).r > 240)
 
             // 3. Interactive drag/resize path must also fail closed.
             let interactiveRendered = try #require(renderFlippedCanvas(

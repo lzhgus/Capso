@@ -1,7 +1,6 @@
 // Packages/CaptureKit/Sources/CaptureKit/Scrolling/ScrollStitcher.swift
 import Accelerate
 import CoreGraphics
-import CoreVideo
 import Foundation
 
 public enum StitchResult: Sendable {
@@ -282,28 +281,6 @@ public final class ScrollStitcher: @unchecked Sendable {
         }
     }
 
-    /// Zero-copy initial frame ingestion directly from a 32BGRA `CVPixelBuffer`
-    /// without allocating an intermediate `CGImage`.
-    public func setInitialFrame(_ pixelBuffer: CVPixelBuffer, colorSpace: CGColorSpace? = nil) {
-        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else { return }
-        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return }
-        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return }
-        let pbWidth = CVPixelBufferGetWidth(pixelBuffer)
-        let pbHeight = CVPixelBufferGetHeight(pixelBuffer)
-        let pbBPR = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        let resolvedColorSpace = Self.resolveColorSpace(for: pixelBuffer, override: colorSpace)
-        lock.withLock {
-            setInitialRawBGRALocked(
-                srcBase: base,
-                width: pbWidth,
-                height: pbHeight,
-                srcBytesPerRow: pbBPR,
-                colorSpace: resolvedColorSpace
-            )
-        }
-    }
-
     /// Excludes the bottom `height` rows of every frame from the stitched body.
     func setFooterHeight(_ height: Int) {
         lock.withLock {
@@ -323,37 +300,6 @@ public final class ScrollStitcher: @unchecked Sendable {
 
             previewBodyHeight = min(previewBodyHeight, scaledPreviewRows(for: bodyHeight))
             cachedPreviewImage = nil
-        }
-    }
-
-    /// Zero-copy stitch directly from a 32BGRA `CVPixelBuffer`, avoiding any
-    /// intermediate `CGImage` allocation or `CGContext` draw.
-    public func stitch(newFrame pixelBuffer: CVPixelBuffer, detectedOffset: Int) -> StitchResult {
-        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
-            return .alignmentFailed
-        }
-        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else {
-            return .alignmentFailed
-        }
-        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else {
-            return .alignmentFailed
-        }
-        let pbWidth = CVPixelBufferGetWidth(pixelBuffer)
-        let pbHeight = CVPixelBufferGetHeight(pixelBuffer)
-        let pbBPR = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        return lock.withLock {
-            let resolvedColorSpace: CGColorSpace = (bodyBytes != nil)
-                ? colorSpace
-                : Self.resolveColorSpace(for: pixelBuffer, override: nil)
-            return stitchRawBGRALocked(
-                srcBase: base,
-                frameWidth: pbWidth,
-                frameHeight: pbHeight,
-                srcBytesPerRow: pbBPR,
-                colorSpace: resolvedColorSpace,
-                detectedOffset: detectedOffset
-            )
         }
     }
 
@@ -649,23 +595,6 @@ public final class ScrollStitcher: @unchecked Sendable {
                 )
             }
         }
-    }
-
-    private static func resolveColorSpace(
-        for pixelBuffer: CVPixelBuffer,
-        override: CGColorSpace?
-    ) -> CGColorSpace {
-        if let override, override.model == .rgb {
-            return override
-        }
-        if let attachment = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferCGColorSpaceKey, nil),
-           CFGetTypeID(attachment) == CGColorSpace.typeID {
-            let cs = attachment as! CGColorSpace
-            if cs.model == .rgb {
-                return cs
-            }
-        }
-        return CGColorSpaceCreateDeviceRGB()
     }
 
     private func ensureFooterCapacityLocked(rows requiredRows: Int) -> Bool {

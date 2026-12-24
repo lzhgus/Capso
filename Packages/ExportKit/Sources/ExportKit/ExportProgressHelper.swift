@@ -6,6 +6,21 @@ import Foundation
 import SharedKit
 import VideoToolbox
 
+extension BoundedBlockingExecutor {
+    /// Dedicated executor for synchronous audio PCM analysis (`AudioAnalysisStore`, `AudioMixHelper`)
+    /// so live editor ducking/loudness previews never queue behind long GIF/MP4 exports.
+    static let exportAudio = BoundedBlockingExecutor(
+        maxConcurrentOperations: 2,
+        queueLabel: "com.capso.exportkit.audio.executor"
+    )
+
+    /// Dedicated executor for synchronous video/GIF decode, CoreImage rendering, and ImageIO finalize.
+    static let exportMedia = BoundedBlockingExecutor(
+        maxConcurrentOperations: 2,
+        queueLabel: "com.capso.exportkit.media.executor"
+    )
+}
+
 /// Thread-safe, monotonically non-decreasing progress & status reporter shared
 /// across all export pipelines (`AVAssetExportSession`, `AVAssetReader`/`Writer`, GIF, M4A).
 final class ExportProgressTracker: @unchecked Sendable {
@@ -112,28 +127,49 @@ final class LockedSlot<Value: Sendable>: @unchecked Sendable {
     }
 }
 
-/// Safely stages export output to a unique sibling temporary file in the destination's
-/// parent directory and atomically commits it into place only after export finalization.
+/// Safely stages export output in a hidden sibling folder (or lone sibling file when
+/// initialized directly) in the destination's parent directory and atomically commits it into
+/// place only after export finalization.
 ///
-/// This prevents exporters from deleting an existing destination (including overwriting
-/// an imported local source video when `destination == source`) before reading finishes,
-/// and leaves any pre-existing destination intact if export fails or is cancelled.
+/// Using a hidden sibling folder for `prepare(for:fallbackExtension:)` ensures that any
+/// `.sb-*` or ImageIO/AVFoundation scratch files created next to the output are wiped cleanly
+/// on failure, cancellation, or completion, while leaving any pre-existing destination intact.
 public struct ExportStagingFile: Sendable {
     public let destination: URL
     public let stagingURL: URL
+    private let stagingDirectory: URL?
 
     static func prepare(
         for destination: URL,
         fallbackExtension: String? = nil
     ) throws -> ExportStagingFile {
+        let fm = FileManager.default
         let parentDir = destination.deletingLastPathComponent()
+        let folder = parentDir.appendingPathComponent(
+            ".capso-export-\(UUID().uuidString)",
+            isDirectory: true
+        )
         do {
-            try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
         } catch {
             throw ExportError.exportSessionFailed("Could not prepare export directory: \(error.localizedDescription)")
         }
 
-        return ExportStagingFile(destination: destination, fallbackExtension: fallbackExtension)
+        let rawExt = destination.pathExtension
+        let ext = rawExt.isEmpty ? (fallbackExtension ?? "tmp") : rawExt
+        let fileURL = folder.appendingPathComponent("export.\(ext)")
+        return ExportStagingFile(
+            destination: destination,
+            stagingURL: fileURL,
+            stagingDirectory: folder
+        )
+    }
+
+    private init(destination: URL, stagingURL: URL, stagingDirectory: URL?) {
+        self.destination = destination
+        self.stagingURL = stagingURL
+        self.stagingDirectory = stagingDirectory
     }
 
     /// Reserve a unique sibling path when the encoder already prepares its output directory.
@@ -144,7 +180,8 @@ public struct ExportStagingFile: Sendable {
         let fileName = ext.isEmpty
             ? ".capso-export-\(UUID().uuidString)"
             : ".capso-export-\(UUID().uuidString).\(ext)"
-        stagingURL = destination.deletingLastPathComponent().appendingPathComponent(fileName)
+        self.stagingURL = destination.deletingLastPathComponent().appendingPathComponent(fileName)
+        self.stagingDirectory = nil
     }
 
     /// Atomically commits `stagingURL` to `destination` via `replaceItemAt` when
@@ -163,9 +200,10 @@ public struct ExportStagingFile: Sendable {
         }
     }
 
-    /// Removes only the temporary staging file, never `destination`.
+    /// Removes the temporary staging folder (including any `.sb-*` scratch files) or lone
+    /// staging file, never `destination`.
     public func cleanup() {
-        try? FileManager.default.removeItem(at: stagingURL)
+        try? FileManager.default.removeItem(at: stagingDirectory ?? stagingURL)
     }
 }
 
@@ -244,12 +282,15 @@ enum VideoCodecSettings {
 
     /// Resolves the requested codec to an encoder available on this machine,
     /// falling back safely from `.hevc` to `.h264` if HEVC is unavailable.
-    static func resolvedCodec(for requested: VideoCodec) -> VideoCodec {
+    static func resolvedCodec(
+        for requested: VideoCodec,
+        hevcEncoderAvailable: () -> Bool = isHEVCEncoderAvailable
+    ) -> VideoCodec {
         switch requested {
         case .h264:
             return .h264
         case .hevc:
-            return isHEVCEncoderAvailable() ? .hevc : .h264
+            return hevcEncoderAvailable() ? .hevc : .h264
         }
     }
 
@@ -285,6 +326,17 @@ enum VideoCodecSettings {
     static func orientedSize(naturalSize: CGSize, preferredTransform: CGAffineTransform) -> CGSize {
         let transformed = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform)
         return CGSize(width: abs(transformed.width), height: abs(transformed.height))
+    }
+
+    /// Returns true if `transform` is effectively the identity transform within floating-point tolerance.
+    static func isIdentityTransform(_ transform: CGAffineTransform) -> Bool {
+        let eps: CGFloat = 1e-4
+        return abs(transform.a - 1) <= eps
+            && abs(transform.b) <= eps
+            && abs(transform.c) <= eps
+            && abs(transform.d - 1) <= eps
+            && abs(transform.tx) <= eps
+            && abs(transform.ty) <= eps
     }
 
     static func videoOutputSettings(
@@ -392,6 +444,70 @@ enum VideoCodecSettings {
             return subType == kCMVideoCodecType_H264
         case .hevc:
             return subType == kCMVideoCodecType_HEVC || subType == kCMVideoCodecType_HEVCWithAlpha
+        }
+    }
+}
+
+/// The properties of a recording's video track shared across MP4, Cut, Compositor, and GIF exporters.
+struct SourceVideo {
+    let track: AVAssetTrack
+    let naturalSize: CGSize
+    let preferredTransform: CGAffineTransform
+    /// The average frame rate, which can be low for a recording of a mostly still screen.
+    let fps: Double
+    /// The rate at which the video's closest frames follow each other, for rendering at an
+    /// even rate without dropping movement.
+    let steadyFPS: Double
+    let formatDescription: CMFormatDescription?
+
+    static func load(from asset: AVAsset) async throws -> SourceVideo {
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+            throw ExportError.frameExtractionFailed
+        }
+        let (naturalSize, transform, rate, minFrameDuration, formats) = try await track.load(
+            .naturalSize, .preferredTransform, .nominalFrameRate, .minFrameDuration, .formatDescriptions
+        )
+        let fps = rate > 0 ? Double(rate) : 30
+        let peakFPS = minFrameDuration.seconds > 0 ? 1 / minFrameDuration.seconds : fps
+        return SourceVideo(
+            track: track,
+            naturalSize: naturalSize,
+            preferredTransform: transform,
+            fps: fps,
+            // Capped, as uneven timing can bring two frames arbitrarily close.
+            steadyFPS: max(fps, min(60, peakFPS)),
+            formatDescription: formats.first
+        )
+    }
+
+    var mediaSubType: CMVideoCodecType? {
+        formatDescription.map { CMFormatDescriptionGetMediaSubType($0) }
+    }
+
+    /// Size as displayed, after `preferredTransform`.
+    var displaySize: CGSize {
+        let rect = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform)
+        return CGSize(width: abs(rect.width), height: abs(rect.height))
+    }
+
+    /// Writer inputs take pre-rotation dimensions plus a transform, whose translation
+    /// has to shrink along with the frame.
+    func encodingGeometry(forDisplaySize target: CGSize) -> (size: CGSize, transform: CGAffineTransform) {
+        let display = displaySize
+        var transform = preferredTransform
+        transform.tx *= target.width / display.width
+        transform.ty *= target.height / display.height
+        let isQuarterTurn = abs(transform.a) < 0.01 && abs(transform.d) < 0.01
+        let size = isQuarterTurn ? CGSize(width: target.height, height: target.width) : target
+        return (size, transform)
+    }
+}
+
+extension VideoCodec {
+    var mediaSubType: CMVideoCodecType {
+        switch self {
+        case .h264: kCMVideoCodecType_H264
+        case .hevc: kCMVideoCodecType_HEVC
         }
     }
 }

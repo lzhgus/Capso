@@ -35,35 +35,54 @@ public enum AudioGainLimiter {
         let count = samples.count
         guard count > 0 else { return }
 
-        let gainVec = SIMD4<Float>(repeating: gain)
-        let kneeVec = SIMD4<Float>(repeating: kneeStartLinear)
+        var multiplier = gain
+        let vCount = vDSP_Length(count)
+        vDSP_vsmul(base, 1, &multiplier, base, 1, vCount)
+
+        // Pure-vDSP fast path: if max(|x_i|) <= knee AND sum(x_i^2) is finite, then every sample
+        // is guaranteed finite and strictly within the linear region [-knee, +knee].
+        var maxMag: Float = 0
+        var sumSq: Float = 0
+        vDSP_maxmgv(base, 1, &maxMag, vCount)
+        vDSP_svesq(base, 1, &sumSq, vCount)
+        if maxMag <= kneeStartLinear && sumSq.isFinite {
+            return
+        }
+
+        let knee = kneeStartLinear
+        let ceiling = ceilingLinear
+        let headroom = ceiling - knee
+        let kneeVec = SIMD4<Float>(repeating: knee)
+
+        @inline(__always)
+        func limitScaled(_ x: Float) -> Float {
+            guard x.isFinite else { return 0 }
+            let mag = abs(x)
+            guard mag > knee else { return x }
+            let limited = knee + headroom * tanhf((mag - knee) / headroom)
+            return copysignf(min(limited, ceiling), x)
+        }
+
         var i = 0
         let simdEnd = count & ~3
-
-        // SIMD4 linear-region fast path: in IEEE 754, NaN .<= kneeVec and Inf .<= kneeVec
-        // are both false, so `all(abs(x) .<= kneeVec)` simultaneously proves all 4 lanes are
-        // finite AND strictly below the soft-knee threshold (0 `tanhf` calls).
         while i < simdEnd {
             let v = SIMD4<Float>(base[i], base[i + 1], base[i + 2], base[i + 3])
-            let x = v * gainVec
-            let mag = abs(x)
-            if all(mag .<= kneeVec) {
-                base[i] = x[0]
-                base[i + 1] = x[1]
-                base[i + 2] = x[2]
-                base[i + 3] = x[3]
-            } else {
-                base[i] = processSample(base[i], gain: gain)
-                base[i + 1] = processSample(base[i + 1], gain: gain)
-                base[i + 2] = processSample(base[i + 2], gain: gain)
-                base[i + 3] = processSample(base[i + 3], gain: gain)
+            // `abs(v) .<= kneeVec` is false for NaN, ±Inf, and |v| > knee.
+            if !all(abs(v) .<= kneeVec) {
+                base[i] = limitScaled(v[0])
+                base[i + 1] = limitScaled(v[1])
+                base[i + 2] = limitScaled(v[2])
+                base[i + 3] = limitScaled(v[3])
             }
-            i += 4
+            i &+= 4
         }
 
         while i < count {
-            base[i] = processSample(base[i], gain: gain)
-            i += 1
+            let x = base[i]
+            if !(abs(x) <= knee) {
+                base[i] = limitScaled(x)
+            }
+            i &+= 1
         }
     }
 }

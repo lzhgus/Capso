@@ -351,10 +351,6 @@ final class CaptureOverlayView: NSView {
     private var cachedMagnifierBackdropScale: CGFloat = 0
     private var magnifierTextWidthByLength: [Int: CGFloat] = [:]
 
-    // O(1) spatial grid window hit-test index (rebuilt on candidate/display change)
-    private var availableWindowIndex = WindowHitTestIndex()
-    private var snapCandidateIndex = WindowHitTestIndex()
-
     private(set) var presetBadgeRenderCount = 0
     private(set) var bottomHintBadgeRenderCount = 0
     private(set) var dimensionLabelRenderCount = 0
@@ -477,7 +473,6 @@ final class CaptureOverlayView: NSView {
         cachedScreenObjectID = nil
         cachedDisplayID = nil
         cachedVisibleScreenRect = nil
-        rebuildWindowHitTestIndices()
     }
 
     func resetSelection() {
@@ -504,7 +499,6 @@ final class CaptureOverlayView: NSView {
     func setWindowSnapCandidates(_ windows: [WindowInfo], animated: Bool = false) {
         let previousHoveredID = hoveredWindowID
         windowSnapCandidates = windows
-        snapCandidateIndex = WindowHitTestIndex(windows: windows, displayBounds: currentScreenDisplayBoundsForIndex())
         // The list can arrive asynchronously with the pointer already resting
         // somewhere: resolve the hover immediately so the highlight shows up
         // without requiring a mouse move.
@@ -610,10 +604,8 @@ final class CaptureOverlayView: NSView {
         switch mode {
         case .windowSelection(let windows):
             self.availableWindows = windows
-            self.availableWindowIndex = WindowHitTestIndex(windows: windows, displayBounds: currentScreenDisplayBoundsForIndex())
         case .area:
             self.availableWindows = []
-            self.availableWindowIndex = WindowHitTestIndex()
         }
         syncLayers()
     }
@@ -2557,29 +2549,9 @@ final class CaptureOverlayView: NSView {
 
     // MARK: - Window Hit Testing
 
-    private func currentScreenDisplayBoundsForIndex() -> CGRect? {
-        guard let screen = window?.screen else { return nil }
-        return currentDisplayBounds(for: screen)
-    }
-
-    private func rebuildWindowHitTestIndices() {
-        let displayBounds = currentScreenDisplayBoundsForIndex()
-        if !availableWindows.isEmpty {
-            availableWindowIndex = WindowHitTestIndex(windows: availableWindows, displayBounds: displayBounds)
-        }
-        if !windowSnapCandidates.isEmpty {
-            snapCandidateIndex = WindowHitTestIndex(windows: windowSnapCandidates, displayBounds: displayBounds)
-        }
-    }
-
-    private var activeHitTestIndex: WindowHitTestIndex {
-        if case .windowSelection = mode { return availableWindowIndex }
-        return snapCandidateIndex
-    }
-
-    /// Find which window contains the given screen-coordinate point in O(1) via spatial grid.
+    /// Find the topmost window in front-to-back z-order containing `screenPoint`.
     private func windowUnderCursor(at screenPoint: CGPoint) -> WindowInfo? {
-        activeHitTestIndex.window(at: screenPoint)
+        hitTestWindows.first { $0.frame.contains(screenPoint) }
     }
 
     /// Windows that participate in hit testing for the current mode: the
@@ -2590,7 +2562,7 @@ final class CaptureOverlayView: NSView {
     }
 
     func windowInfo(for id: CGWindowID) -> WindowInfo? {
-        activeHitTestIndex.windowInfo(for: id)
+        hitTestWindows.first { $0.id == id }
     }
 
     private func windowAtViewPoint(_ point: NSPoint) -> WindowInfo? {
@@ -3234,157 +3206,5 @@ final class CaptureOverlayView: NSView {
 private extension MagnifierPixelSample {
     var color: NSColor {
         NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
-    }
-}
-
-/// Flat CSR 16×16 display-scoped spatial grid for cache-friendly O(1) front-to-back window hit testing.
-private struct WindowHitTestIndex {
-    private static let gridCols = 16
-    private static let gridRows = 16
-
-    private let allWindows: [WindowInfo]
-    private let frames: [CGRect]
-    private let windowsByID: [CGWindowID: WindowInfo]
-    private let gridMinX: CGFloat
-    private let gridMinY: CGFloat
-    private let gridMaxX: CGFloat
-    private let gridMaxY: CGFloat
-    private let invCellWidth: CGFloat
-    private let invCellHeight: CGFloat
-    private let cellOffsets: [Int32]
-    private let cellEntries: [Int32]
-    private let hasGrid: Bool
-
-    init() {
-        self.allWindows = []
-        self.frames = []
-        self.windowsByID = [:]
-        self.gridMinX = 0
-        self.gridMinY = 0
-        self.gridMaxX = 0
-        self.gridMaxY = 0
-        self.invCellWidth = 0
-        self.invCellHeight = 0
-        self.cellOffsets = []
-        self.cellEntries = []
-        self.hasGrid = false
-    }
-
-    init(windows: [WindowInfo], displayBounds: CGRect?) {
-        self.allWindows = windows
-        var flatFrames: [CGRect] = []
-        flatFrames.reserveCapacity(windows.count)
-        var byID: [CGWindowID: WindowInfo] = [:]
-        byID.reserveCapacity(windows.count)
-        for w in windows {
-            flatFrames.append(w.frame)
-            byID[w.id] = w
-        }
-        self.frames = flatFrames
-        self.windowsByID = byID
-
-        guard let bounds = displayBounds, bounds.width > 0, bounds.height > 0, !windows.isEmpty else {
-            self.gridMinX = 0
-            self.gridMinY = 0
-            self.gridMaxX = 0
-            self.gridMaxY = 0
-            self.invCellWidth = 0
-            self.invCellHeight = 0
-            self.cellOffsets = []
-            self.cellEntries = []
-            self.hasGrid = false
-            return
-        }
-
-        let cols = Self.gridCols
-        let rows = Self.gridRows
-        let cellCount = cols * rows
-        let invW = CGFloat(cols) / bounds.width
-        let invH = CGFloat(rows) / bounds.height
-
-        // Pass 1: count entries per cell
-        var counts = Array(repeating: Int32(0), count: cellCount)
-        var ranges: [(index: Int32, minCol: Int, maxCol: Int, minRow: Int, maxRow: Int)] = []
-        ranges.reserveCapacity(windows.count)
-        for (index, frame) in flatFrames.enumerated() {
-            let clipped = frame.intersection(bounds)
-            guard !clipped.isNull, !clipped.isEmpty else { continue }
-            let minCol = max(0, min(cols - 1, Int((clipped.minX - bounds.minX) * invW)))
-            let maxCol = max(0, min(cols - 1, Int((clipped.maxX - bounds.minX) * invW)))
-            let minRow = max(0, min(rows - 1, Int((clipped.minY - bounds.minY) * invH)))
-            let maxRow = max(0, min(rows - 1, Int((clipped.maxY - bounds.minY) * invH)))
-            ranges.append((Int32(index), minCol, maxCol, minRow, maxRow))
-            for row in minRow...maxRow {
-                let rowOffset = row * cols
-                for col in minCol...maxCol {
-                    counts[rowOffset + col] &+= 1
-                }
-            }
-        }
-
-        // Prefix sums -> CSR offsets
-        var offsets = Array(repeating: Int32(0), count: cellCount + 1)
-        var total: Int32 = 0
-        for i in 0..<cellCount {
-            offsets[i] = total
-            total &+= counts[i]
-        }
-        offsets[cellCount] = total
-
-        // Pass 2: scatter window indices in exact front-to-back z-order
-        var entries = Array(repeating: Int32(0), count: Int(total))
-        var cursor = offsets
-        for item in ranges {
-            for row in item.minRow...item.maxRow {
-                let rowOffset = row * cols
-                for col in item.minCol...item.maxCol {
-                    let cell = rowOffset + col
-                    let pos = Int(cursor[cell])
-                    entries[pos] = item.index
-                    cursor[cell] &+= 1
-                }
-            }
-        }
-
-        self.gridMinX = bounds.minX
-        self.gridMinY = bounds.minY
-        self.gridMaxX = bounds.maxX
-        self.gridMaxY = bounds.maxY
-        self.invCellWidth = invW
-        self.invCellHeight = invH
-        self.cellOffsets = offsets
-        self.cellEntries = entries
-        self.hasGrid = true
-    }
-
-    func window(at screenPoint: CGPoint) -> WindowInfo? {
-        let px = screenPoint.x
-        let py = screenPoint.y
-        if hasGrid && px >= gridMinX && px < gridMaxX && py >= gridMinY && py < gridMaxY {
-            let col = min(Self.gridCols - 1, Int((px - gridMinX) * invCellWidth))
-            let row = min(Self.gridRows - 1, Int((py - gridMinY) * invCellHeight))
-            let cell = row * Self.gridCols + col
-            let start = Int(cellOffsets[cell])
-            let end = Int(cellOffsets[cell + 1])
-            var i = start
-            while i < end {
-                let idx = Int(cellEntries[i])
-                if frames[idx].contains(screenPoint) {
-                    return allWindows[idx]
-                }
-                i &+= 1
-            }
-            return nil
-        }
-        for i in 0..<frames.count {
-            if frames[i].contains(screenPoint) {
-                return allWindows[i]
-            }
-        }
-        return nil
-    }
-
-    func windowInfo(for id: CGWindowID) -> WindowInfo? {
-        windowsByID[id]
     }
 }

@@ -199,4 +199,40 @@ struct SRTCodecTests {
         #expect(abs(parsed[1].startTime - 3.0) < 1e-6)
         #expect(abs(parsed[1].endTime - 4.5) < 1e-6)
     }
+
+    @Test("normalizes embedded CRLF and lone CR in primary and secondary text for both LF and CRLF outputs")
+    func embeddedCRLFAndCRNormalization() {
+        let cues = [
+            SubtitleCue(
+                startTime: 1.0,
+                endTime: 3.0,
+                primaryText: "Line 1\r\nLine 2\rLine 3",
+                secondaryText: "译文一\r\n译文二\r译文三"
+            ),
+        ]
+
+        // LF output must contain zero CR bytes (0x0D) and preserve all line breaks cleanly.
+        let lfSRT = SRTCodec.serialize(
+            cues,
+            options: SRTExportOptions(mode: .bilingualStacked, lineEnding: "\n")
+        )
+        #expect(!lfSRT.utf8.contains(0x0D))
+        #expect(lfSRT == "1\n00:00:01,000 --> 00:00:03,000\nLine 1\nLine 2\nLine 3\n译文一\n译文二\n译文三\n")
+
+        // CRLF output must normalize every line break to CRLF without doubled CR (\r\r\n).
+        let crlfSRT = SRTCodec.serialize(
+            cues,
+            options: SRTExportOptions(mode: .bilingualStacked, lineEnding: "\r\n")
+        )
+        #expect(!crlfSRT.contains("\r\r\n"))
+        #expect(crlfSRT == "1\r\n00:00:01,000 --> 00:00:03,000\r\nLine 1\r\nLine 2\r\nLine 3\r\n译文一\r\n译文二\r\n译文三\r\n")
+
+        // Parsing both outputs yields identical cues.
+        let parsedLF = SRTCodec.parse(lfSRT, options: SRTImportOptions(parseBilingualLines: false))
+        let parsedCRLF = SRTCodec.parse(crlfSRT, options: SRTImportOptions(parseBilingualLines: false))
+        #expect(parsedLF.count == 1)
+        #expect(parsedCRLF.count == 1)
+        #expect(parsedLF[0].primaryText == "Line 1\nLine 2\nLine 3\n译文一\n译文二\n译文三")
+        #expect(parsedCRLF[0].primaryText == parsedLF[0].primaryText)
+    }
 }

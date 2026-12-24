@@ -78,4 +78,34 @@ final class EditorTimeFormatTests: XCTestCase {
         XCTAssertEqual(coordinator.formatTime(59.99), "1:00.0")
         XCTAssertEqual(coordinator.formatTime(75.3), "1:15.3")
     }
+
+    func testFormatTimeHandlesNonFiniteNegativeHoursAnd64BitValuesWithoutTruncating() {
+        let owned = makeCoordinator()
+        XCTAssertEqual(owned.formatTime(-5), "0:00.0")
+        XCTAssertEqual(owned.formatTime(.nan), "0:00.0")
+        XCTAssertEqual(owned.formatTime(.infinity), "0:00.0")
+        XCTAssertEqual(owned.formatTime(-.infinity), "0:00.0")
+        XCTAssertEqual(owned.formatTime(3665.2), "1:01:05.2")
+
+        // > 32-bit hours value must not truncate via %d.
+        let threeBillionHours = 3_000_000_000.0 * 3600.0
+        XCTAssertEqual(owned.formatTime(threeBillionHours), "3000000000:00:00.0")
+
+        // Extreme finite Double clamps cleanly without trapping.
+        XCTAssertFalse(owned.formatTime(.greatestFiniteMagnitude).isEmpty)
+
+        // Imported video (ownsSourceFile == false) formats >= 60m as total minutes without truncating 64-bit mins.
+        let imported = EditorCoordinator(
+            project: RecordingProject(
+                sourceVideoURL: URL(fileURLWithPath: "/nonexistent.mov"),
+                videoDuration: 7200,
+                videoSize: CGSize(width: 160, height: 120),
+                recordingAreaSize: CGSize(width: 160, height: 120),
+                ownsSourceFile: false
+            ),
+            outputFormat: .mp4
+        )
+        XCTAssertEqual(imported.formatTime(3665.2), "61:05.2")
+        XCTAssertEqual(imported.formatTime(3_000_000_000.0 * 60.0), "3000000000:00.0")
+    }
 }

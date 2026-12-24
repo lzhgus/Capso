@@ -275,48 +275,107 @@ struct EffectsTrackView: View {
 
     // MARK: - Effect Segment View
 
-    private func effectSegmentView(_ segment: RecordingEffectSegment, trackWidth: Double) -> some View {
-        let startX = timeToX(segment.startTime, in: trackWidth)
-        let endX = timeToX(segment.endTime, in: trackWidth)
-        let width = max(26, endX - startX)
-        let isSelected = coordinator.selectedEffectSegmentID == segment.id
-        let color = segment.kind.accentColor
+    private func segmentChip<LabelContent: View>(
+        startTime: TimeInterval,
+        endTime: TimeInterval,
+        minWidth: Double,
+        color: Color,
+        fillOpacity: Double,
+        selectedStrokeOpacity: Double,
+        isSelected: Bool,
+        trackWidth: Double,
+        @ViewBuilder label: () -> LabelContent,
+        @ViewBuilder leadingHandle: () -> some View,
+        @ViewBuilder trailingHandle: () -> some View
+    ) -> some View {
+        let startX = timeToX(startTime, in: trackWidth)
+        let endX = timeToX(endTime, in: trackWidth)
+        let width = max(minWidth, endX - startX)
 
         return ZStack {
             RoundedRectangle(cornerRadius: 4)
-                .fill(color.opacity(isSelected ? 0.85 : 0.60))
+                .fill(color.opacity(fillOpacity))
                 .overlay(
                     RoundedRectangle(cornerRadius: 4)
                         .strokeBorder(
-                            isSelected ? Color.white.opacity(0.82) : Color.white.opacity(0.2),
+                            isSelected ? Color.white.opacity(selectedStrokeOpacity) : Color.white.opacity(0.2),
                             lineWidth: isSelected ? 1.2 : 0.5
                         )
                 )
 
-            HStack(spacing: 4) {
-                Image(systemName: icon(for: segment))
-                    .font(.system(size: 8.5, weight: .semibold))
-                Text(label(for: segment))
-                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .lineLimit(1)
-                if case .speed(let payload) = segment.payload, payload.muteAudio {
-                    Image(systemName: "speaker.slash.fill")
-                        .font(.system(size: 8, weight: .semibold))
-                }
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, handleWidth + 2)
-            .allowsHitTesting(false)
+            label()
+                .foregroundStyle(.white)
+                .padding(.horizontal, handleWidth + 2)
+                .allowsHitTesting(false)
 
             HStack {
-                resizeHandle(segment: segment, edge: .leading, trackWidth: trackWidth)
+                leadingHandle()
                 Spacer()
-                resizeHandle(segment: segment, edge: .trailing, trackWidth: trackWidth)
+                trailingHandle()
             }
         }
         .frame(width: width, height: laneHeight - 4)
         .offset(x: startX)
-        .gesture(dragToMoveGesture(segment: segment, trackWidth: trackWidth))
+    }
+
+    private func effectSegmentView(_ segment: RecordingEffectSegment, trackWidth: Double) -> some View {
+        let isSelected = coordinator.selectedEffectSegmentID == segment.id
+        return segmentChip(
+            startTime: segment.startTime,
+            endTime: segment.endTime,
+            minWidth: 26,
+            color: segment.kind.accentColor,
+            fillOpacity: isSelected ? 0.85 : 0.60,
+            selectedStrokeOpacity: 0.82,
+            isSelected: isSelected,
+            trackWidth: trackWidth,
+            label: {
+                HStack(spacing: 4) {
+                    Image(systemName: icon(for: segment))
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text(label(for: segment))
+                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                    if case .speed(let payload) = segment.payload, payload.muteAudio {
+                        Image(systemName: "speaker.slash.fill")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                }
+            },
+            leadingHandle: {
+                segmentResizeHandle(
+                    id: segment.id,
+                    startTime: segment.startTime,
+                    endTime: segment.endTime,
+                    isSelected: isSelected,
+                    edge: .leading,
+                    trackWidth: trackWidth,
+                    onResize: { coordinator.resizeEffectSegment(id: segment.id, newStart: $0) }
+                )
+            },
+            trailingHandle: {
+                segmentResizeHandle(
+                    id: segment.id,
+                    startTime: segment.startTime,
+                    endTime: segment.endTime,
+                    isSelected: isSelected,
+                    edge: .trailing,
+                    trackWidth: trackWidth,
+                    onResize: { coordinator.resizeEffectSegment(id: segment.id, newEnd: $0) }
+                )
+            }
+        )
+        .gesture(
+            segmentMoveGesture(
+                id: segment.id,
+                startTime: segment.startTime,
+                endTime: segment.endTime,
+                isCurrentlySelected: { coordinator.selectedEffectSegmentID == segment.id },
+                trackWidth: trackWidth,
+                select: { coordinator.selectEffect(segment.id) },
+                onMove: { coordinator.moveEffectSegment(id: segment.id, to: $0) }
+            )
+        )
         .onTapGesture {
             coordinator.selectEffect(segment.id)
         }
@@ -339,42 +398,65 @@ struct EffectsTrackView: View {
     // MARK: - Cut / Speed / Freeze Segment Views
 
     private func cutSegmentView(_ cut: TrimRegion, trackWidth: Double) -> some View {
-        let startX = timeToX(cut.startTime, in: trackWidth)
-        let endX = timeToX(cut.endTime, in: trackWidth)
-        let width = max(24, endX - startX)
         let isSelected = coordinator.selectedCutRegionID == cut.id
-
-        return ZStack {
-            RoundedRectangle(cornerRadius: 4)
-                .fill(Color.orange.opacity(isSelected ? 0.88 : 0.64))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4)
-                        .strokeBorder(
-                            isSelected ? Color.white.opacity(0.8) : Color.white.opacity(0.2),
-                            lineWidth: isSelected ? 1.2 : 0.5
-                        )
+        return segmentChip(
+            startTime: cut.startTime,
+            endTime: cut.endTime,
+            minWidth: 24,
+            color: .orange,
+            fillOpacity: isSelected ? 0.88 : 0.64,
+            selectedStrokeOpacity: 0.8,
+            isSelected: isSelected,
+            trackWidth: trackWidth,
+            label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "scissors")
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text(coordinator.recordingText("%.1fs", cut.duration))
+                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                }
+            },
+            leadingHandle: {
+                segmentResizeHandle(
+                    id: cut.id,
+                    startTime: cut.startTime,
+                    endTime: cut.endTime,
+                    isSelected: isSelected,
+                    edge: .leading,
+                    trackWidth: trackWidth,
+                    onResize: { coordinator.resizeCutRegion(id: cut.id, newStart: $0, exact: false) },
+                    onResizeEnd: { coordinator.resizeCutRegion(id: cut.id, newStart: $0, exact: true) }
                 )
-
-            HStack(spacing: 4) {
-                Image(systemName: "scissors")
-                    .font(.system(size: 8.5, weight: .semibold))
-                Text(coordinator.recordingText("%.1fs", cut.duration))
-                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .lineLimit(1)
+            },
+            trailingHandle: {
+                segmentResizeHandle(
+                    id: cut.id,
+                    startTime: cut.startTime,
+                    endTime: cut.endTime,
+                    isSelected: isSelected,
+                    edge: .trailing,
+                    trackWidth: trackWidth,
+                    onResize: { coordinator.resizeCutRegion(id: cut.id, newEnd: $0, exact: false) },
+                    onResizeEnd: { coordinator.resizeCutRegion(id: cut.id, newEnd: $0, exact: true) }
+                )
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, handleWidth + 2)
-            .allowsHitTesting(false)
-
-            HStack {
-                cutResizeHandle(cut: cut, edge: .leading, trackWidth: trackWidth)
-                Spacer()
-                cutResizeHandle(cut: cut, edge: .trailing, trackWidth: trackWidth)
-            }
-        }
-        .frame(width: width, height: laneHeight - 4)
-        .offset(x: startX)
-        .gesture(cutDragGesture(cut: cut, trackWidth: trackWidth))
+        )
+        .gesture(
+            segmentMoveGesture(
+                id: cut.id,
+                startTime: cut.startTime,
+                endTime: cut.endTime,
+                isCurrentlySelected: { coordinator.selectedCutRegionID == cut.id },
+                trackWidth: trackWidth,
+                select: { coordinator.selectCut(cut.id) },
+                onMove: { coordinator.moveCutRegion(id: cut.id, to: $0, exact: false) },
+                onMoveEnd: {
+                    coordinator.moveCutRegion(id: cut.id, to: $0, exact: true)
+                    coordinator.commitExactSeekIfNeeded()
+                }
+            )
+        )
         .onTapGesture {
             coordinator.selectCut(cut.id)
         }
@@ -384,42 +466,59 @@ struct EffectsTrackView: View {
     }
 
     private func speedSegmentView(_ speed: SpeedSegment, trackWidth: Double) -> some View {
-        let startX = timeToX(speed.startTime, in: trackWidth)
-        let endX = timeToX(speed.endTime, in: trackWidth)
-        let width = max(28, endX - startX)
         let isSelected = coordinator.selectedSpeedSegmentID == speed.id
-
-        return ZStack {
-            RoundedRectangle(cornerRadius: 4)
-                .fill(Color.cyan.opacity(isSelected ? 0.85 : 0.60))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4)
-                        .strokeBorder(
-                            isSelected ? Color.white.opacity(0.85) : Color.white.opacity(0.2),
-                            lineWidth: isSelected ? 1.2 : 0.5
-                        )
+        return segmentChip(
+            startTime: speed.startTime,
+            endTime: speed.endTime,
+            minWidth: 28,
+            color: .cyan,
+            fillOpacity: isSelected ? 0.85 : 0.60,
+            selectedStrokeOpacity: 0.85,
+            isSelected: isSelected,
+            trackWidth: trackWidth,
+            label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "gauge.with.needle")
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text(coordinator.effectMultiplier(speed.rate, importedFormat: "%.2gx"))
+                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                }
+            },
+            leadingHandle: {
+                segmentResizeHandle(
+                    id: speed.id,
+                    startTime: speed.startTime,
+                    endTime: speed.endTime,
+                    isSelected: isSelected,
+                    edge: .leading,
+                    trackWidth: trackWidth,
+                    onResize: { coordinator.resizeSpeedSegment(id: speed.id, newStart: $0) }
                 )
-
-            HStack(spacing: 3) {
-                Image(systemName: "gauge.with.needle")
-                    .font(.system(size: 8.5, weight: .semibold))
-                Text(coordinator.effectMultiplier(speed.rate, importedFormat: "%.2gx"))
-                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .lineLimit(1)
+            },
+            trailingHandle: {
+                segmentResizeHandle(
+                    id: speed.id,
+                    startTime: speed.startTime,
+                    endTime: speed.endTime,
+                    isSelected: isSelected,
+                    edge: .trailing,
+                    trackWidth: trackWidth,
+                    onResize: { coordinator.resizeSpeedSegment(id: speed.id, newEnd: $0) }
+                )
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, handleWidth + 2)
-            .allowsHitTesting(false)
-
-            HStack {
-                speedResizeHandle(speed: speed, edge: .leading, trackWidth: trackWidth)
-                Spacer()
-                speedResizeHandle(speed: speed, edge: .trailing, trackWidth: trackWidth)
-            }
-        }
-        .frame(width: width, height: laneHeight - 4)
-        .offset(x: startX)
-        .gesture(speedDragGesture(speed: speed, trackWidth: trackWidth))
+        )
+        .gesture(
+            segmentMoveGesture(
+                id: speed.id,
+                startTime: speed.startTime,
+                endTime: speed.endTime,
+                isCurrentlySelected: { coordinator.selectedSpeedSegmentID == speed.id },
+                trackWidth: trackWidth,
+                select: { coordinator.selectSpeed(speed.id) },
+                onMove: { coordinator.moveSpeedSegment(id: speed.id, to: $0) }
+            )
+        )
         .onTapGesture {
             coordinator.selectSpeed(speed.id)
         }
@@ -499,62 +598,55 @@ struct EffectsTrackView: View {
     // MARK: - Subtitle Cue Segment View
 
     private func subtitleCueView(_ cue: SubtitleCue, trackWidth: Double) -> some View {
-        let startX = timeToX(cue.startTime, in: trackWidth)
-        let endX = timeToX(cue.endTime, in: trackWidth)
-        let width = max(24, endX - startX)
         let isSelected = coordinator.selectedSubtitleCueID == cue.id
-
-        return ZStack {
-            RoundedRectangle(cornerRadius: 4)
-                .fill(Color.green.opacity(isSelected ? 0.80 : 0.52))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4)
-                        .strokeBorder(
-                            isSelected ? Color.white.opacity(0.85) : Color.white.opacity(0.2),
-                            lineWidth: isSelected ? 1.2 : 0.5
-                        )
+        return segmentChip(
+            startTime: cue.startTime,
+            endTime: cue.endTime,
+            minWidth: 24,
+            color: .green,
+            fillOpacity: isSelected ? 0.80 : 0.52,
+            selectedStrokeOpacity: 0.85,
+            isSelected: isSelected,
+            trackWidth: trackWidth,
+            label: {
+                Text(cue.primaryText)
+                    .font(.system(size: 9, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            },
+            leadingHandle: {
+                segmentResizeHandle(
+                    id: cue.id,
+                    startTime: cue.startTime,
+                    endTime: cue.endTime,
+                    isSelected: isSelected,
+                    edge: .leading,
+                    trackWidth: trackWidth,
+                    onResize: { coordinator.resizeSubtitleCue(id: cue.id, newStart: $0) }
                 )
-
-            Text(cue.primaryText)
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.horizontal, handleWidth + 2)
-                .allowsHitTesting(false)
-
-            HStack {
-                subtitleResizeHandle(cue: cue, edge: .leading, trackWidth: trackWidth)
-                Spacer()
-                subtitleResizeHandle(cue: cue, edge: .trailing, trackWidth: trackWidth)
+            },
+            trailingHandle: {
+                segmentResizeHandle(
+                    id: cue.id,
+                    startTime: cue.startTime,
+                    endTime: cue.endTime,
+                    isSelected: isSelected,
+                    edge: .trailing,
+                    trackWidth: trackWidth,
+                    onResize: { coordinator.resizeSubtitleCue(id: cue.id, newEnd: $0) }
+                )
             }
-        }
-        .frame(width: width, height: laneHeight - 4)
-        .offset(x: startX)
+        )
         .gesture(
-            DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.timelineCoordinateSpace))
-                .onChanged { value in
-                    if activeDrag == nil {
-                        coordinator.beginUndoGroup(owner: .timelineDrag)
-                    }
-                    if coordinator.selectedSubtitleCueID != cue.id {
-                        coordinator.selectSubtitleCue(cue.id)
-                    }
-                    let state = dragState(id: cue.id, action: .move, startTime: cue.startTime, endTime: cue.endTime)
-                    let proposed = state.startTime + timeDelta(for: value.translation.width, in: trackWidth)
-                    let snapped = coordinator.snapMovingSegmentStart(
-                        proposed,
-                        segmentDuration: state.endTime - state.startTime,
-                        trackWidth: trackWidth,
-                        excludingID: cue.id
-                    )
-                    coordinator.moveSubtitleCue(id: cue.id, to: snapped)
-                }
-                .onEnded { _ in
-                    activeDrag = nil
-                    coordinator.clearSnapGuide()
-                    coordinator.commitUndoGroup(owner: .timelineDrag)
-                }
+            segmentMoveGesture(
+                id: cue.id,
+                startTime: cue.startTime,
+                endTime: cue.endTime,
+                isCurrentlySelected: { coordinator.selectedSubtitleCueID == cue.id },
+                trackWidth: trackWidth,
+                select: { coordinator.selectSubtitleCue(cue.id) },
+                onMove: { coordinator.moveSubtitleCue(id: cue.id, to: $0) }
+            )
         )
         .onTapGesture {
             coordinator.selectSubtitleCue(cue.id)
@@ -569,8 +661,17 @@ struct EffectsTrackView: View {
 
     // MARK: - Resize & Move Gestures (with 6pt Snapping & Undo Coalescing)
 
-    private func cutResizeHandle(cut: TrimRegion, edge: HorizontalEdge, trackWidth: Double) -> some View {
-        resizeHandleChrome(isSelected: coordinator.selectedCutRegionID == cut.id)
+    private func segmentResizeHandle(
+        id: UUID,
+        startTime: TimeInterval,
+        endTime: TimeInterval,
+        isSelected: Bool,
+        edge: HorizontalEdge,
+        trackWidth: Double,
+        onResize: @escaping (TimeInterval) -> Void,
+        onResizeEnd: ((TimeInterval) -> Void)? = nil
+    ) -> some View {
+        resizeHandleChrome(isSelected: isSelected)
             .frame(width: handleWidth, height: laneHeight - 4)
             .contentShape(Rectangle())
             .highPriorityGesture(
@@ -578,26 +679,18 @@ struct EffectsTrackView: View {
                     .onChanged { value in
                         if activeDrag == nil { coordinator.beginUndoGroup(owner: .timelineDrag) }
                         let action: TimelineDragAction = edge == .leading ? .resizeLeading : .resizeTrailing
-                        let state = dragState(id: cut.id, action: action, startTime: cut.startTime, endTime: cut.endTime)
+                        let state = dragState(id: id, action: action, startTime: startTime, endTime: endTime)
                         let delta = timeDelta(for: value.translation.width, in: trackWidth)
-                        if edge == .leading {
-                            let snapped = coordinator.snapTime(state.startTime + delta, trackWidth: trackWidth, excludingID: cut.id)
-                            coordinator.resizeCutRegion(id: cut.id, newStart: snapped, exact: false)
-                        } else {
-                            let snapped = coordinator.snapTime(state.endTime + delta, trackWidth: trackWidth, excludingID: cut.id)
-                            coordinator.resizeCutRegion(id: cut.id, newEnd: snapped, exact: false)
-                        }
+                        let anchor = edge == .leading ? state.startTime : state.endTime
+                        let snapped = coordinator.snapTime(anchor + delta, trackWidth: trackWidth, excludingID: id)
+                        onResize(snapped)
                     }
                     .onEnded { value in
-                        if let state = activeDrag, state.id == cut.id {
+                        if let onResizeEnd, let state = activeDrag, state.id == id {
                             let delta = timeDelta(for: value.translation.width, in: trackWidth)
-                            if edge == .leading {
-                                let snapped = coordinator.snapTime(state.startTime + delta, trackWidth: trackWidth, excludingID: cut.id)
-                                coordinator.resizeCutRegion(id: cut.id, newStart: snapped, exact: true)
-                            } else {
-                                let snapped = coordinator.snapTime(state.endTime + delta, trackWidth: trackWidth, excludingID: cut.id)
-                                coordinator.resizeCutRegion(id: cut.id, newEnd: snapped, exact: true)
-                            }
+                            let anchor = edge == .leading ? state.startTime : state.endTime
+                            let snapped = coordinator.snapTime(anchor + delta, trackWidth: trackWidth, excludingID: id)
+                            onResizeEnd(snapped)
                         }
                         activeDrag = nil
                         coordinator.clearSnapGuide()
@@ -609,177 +702,41 @@ struct EffectsTrackView: View {
             }
     }
 
-    private func cutDragGesture(cut: TrimRegion, trackWidth: Double) -> some Gesture {
+    private func segmentMoveGesture(
+        id: UUID,
+        startTime: TimeInterval,
+        endTime: TimeInterval,
+        isCurrentlySelected: @escaping () -> Bool,
+        trackWidth: Double,
+        select: @escaping () -> Void,
+        onMove: @escaping (TimeInterval) -> Void,
+        onMoveEnd: ((TimeInterval) -> Void)? = nil
+    ) -> some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.timelineCoordinateSpace))
             .onChanged { value in
                 if activeDrag == nil { coordinator.beginUndoGroup(owner: .timelineDrag) }
-                if coordinator.selectedCutRegionID != cut.id {
-                    coordinator.selectCut(cut.id)
-                }
-                let state = dragState(id: cut.id, action: .move, startTime: cut.startTime, endTime: cut.endTime)
+                if !isCurrentlySelected() { select() }
+                let state = dragState(id: id, action: .move, startTime: startTime, endTime: endTime)
                 let proposed = state.startTime + timeDelta(for: value.translation.width, in: trackWidth)
                 let snapped = coordinator.snapMovingSegmentStart(
                     proposed,
                     segmentDuration: state.endTime - state.startTime,
                     trackWidth: trackWidth,
-                    excludingID: cut.id
+                    excludingID: id
                 )
-                coordinator.moveCutRegion(id: cut.id, to: snapped, exact: false)
+                onMove(snapped)
             }
             .onEnded { value in
-                if let state = activeDrag, state.id == cut.id, state.action == .move {
+                if let onMoveEnd, let state = activeDrag, state.id == id, state.action == .move {
                     let proposed = state.startTime + timeDelta(for: value.translation.width, in: trackWidth)
                     let snapped = coordinator.snapMovingSegmentStart(
                         proposed,
                         segmentDuration: state.endTime - state.startTime,
                         trackWidth: trackWidth,
-                        excludingID: cut.id
+                        excludingID: id
                     )
-                    coordinator.moveCutRegion(id: cut.id, to: snapped, exact: true)
+                    onMoveEnd(snapped)
                 }
-                coordinator.commitExactSeekIfNeeded()
-                coordinator.clearSnapGuide()
-                activeDrag = nil
-                coordinator.commitUndoGroup(owner: .timelineDrag)
-            }
-    }
-
-    private func speedResizeHandle(speed: SpeedSegment, edge: HorizontalEdge, trackWidth: Double) -> some View {
-        resizeHandleChrome(isSelected: coordinator.selectedSpeedSegmentID == speed.id)
-            .frame(width: handleWidth, height: laneHeight - 4)
-            .contentShape(Rectangle())
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.timelineCoordinateSpace))
-                    .onChanged { value in
-                        if activeDrag == nil { coordinator.beginUndoGroup(owner: .timelineDrag) }
-                        let action: TimelineDragAction = edge == .leading ? .resizeLeading : .resizeTrailing
-                        let state = dragState(id: speed.id, action: action, startTime: speed.startTime, endTime: speed.endTime)
-                        let delta = timeDelta(for: value.translation.width, in: trackWidth)
-                        if edge == .leading {
-                            let snapped = coordinator.snapTime(state.startTime + delta, trackWidth: trackWidth, excludingID: speed.id)
-                            coordinator.resizeSpeedSegment(id: speed.id, newStart: snapped)
-                        } else {
-                            let snapped = coordinator.snapTime(state.endTime + delta, trackWidth: trackWidth, excludingID: speed.id)
-                            coordinator.resizeSpeedSegment(id: speed.id, newEnd: snapped)
-                        }
-                    }
-                    .onEnded { _ in
-                        activeDrag = nil
-                        coordinator.clearSnapGuide()
-                        coordinator.commitUndoGroup(owner: .timelineDrag)
-                    }
-            )
-            .onHover { hovering in
-                if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-            }
-    }
-
-    private func speedDragGesture(speed: SpeedSegment, trackWidth: Double) -> some Gesture {
-        DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.timelineCoordinateSpace))
-            .onChanged { value in
-                if activeDrag == nil { coordinator.beginUndoGroup(owner: .timelineDrag) }
-                if coordinator.selectedSpeedSegmentID != speed.id {
-                    coordinator.selectSpeed(speed.id)
-                }
-                let state = dragState(id: speed.id, action: .move, startTime: speed.startTime, endTime: speed.endTime)
-                let proposed = state.startTime + timeDelta(for: value.translation.width, in: trackWidth)
-                let snapped = coordinator.snapMovingSegmentStart(
-                    proposed,
-                    segmentDuration: state.endTime - state.startTime,
-                    trackWidth: trackWidth,
-                    excludingID: speed.id
-                )
-                coordinator.moveSpeedSegment(id: speed.id, to: snapped)
-            }
-            .onEnded { _ in
-                activeDrag = nil
-                coordinator.clearSnapGuide()
-                coordinator.commitUndoGroup(owner: .timelineDrag)
-            }
-    }
-
-    private func subtitleResizeHandle(cue: SubtitleCue, edge: HorizontalEdge, trackWidth: Double) -> some View {
-        resizeHandleChrome(isSelected: coordinator.selectedSubtitleCueID == cue.id)
-            .frame(width: handleWidth, height: laneHeight - 4)
-            .contentShape(Rectangle())
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.timelineCoordinateSpace))
-                    .onChanged { value in
-                        if activeDrag == nil { coordinator.beginUndoGroup(owner: .timelineDrag) }
-                        let action: TimelineDragAction = edge == .leading ? .resizeLeading : .resizeTrailing
-                        let state = dragState(id: cue.id, action: action, startTime: cue.startTime, endTime: cue.endTime)
-                        let delta = timeDelta(for: value.translation.width, in: trackWidth)
-                        if edge == .leading {
-                            let snapped = coordinator.snapTime(state.startTime + delta, trackWidth: trackWidth, excludingID: cue.id)
-                            coordinator.resizeSubtitleCue(id: cue.id, newStart: snapped)
-                        } else {
-                            let snapped = coordinator.snapTime(state.endTime + delta, trackWidth: trackWidth, excludingID: cue.id)
-                            coordinator.resizeSubtitleCue(id: cue.id, newEnd: snapped)
-                        }
-                    }
-                    .onEnded { _ in
-                        activeDrag = nil
-                        coordinator.clearSnapGuide()
-                        coordinator.commitUndoGroup(owner: .timelineDrag)
-                    }
-            )
-            .onHover { hovering in
-                if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-            }
-    }
-
-    private func resizeHandle(
-        segment: RecordingEffectSegment,
-        edge: HorizontalEdge,
-        trackWidth: Double
-    ) -> some View {
-        resizeHandleChrome(isSelected: coordinator.selectedEffectSegmentID == segment.id)
-            .frame(width: handleWidth, height: laneHeight - 4)
-            .contentShape(Rectangle())
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.timelineCoordinateSpace))
-                    .onChanged { value in
-                        if activeDrag == nil { coordinator.beginUndoGroup(owner: .timelineDrag) }
-                        let action: TimelineDragAction = edge == .leading ? .resizeLeading : .resizeTrailing
-                        let state = dragState(id: segment.id, action: action, startTime: segment.startTime, endTime: segment.endTime)
-                        let delta = timeDelta(for: value.translation.width, in: trackWidth)
-                        if edge == .leading {
-                            let snapped = coordinator.snapTime(state.startTime + delta, trackWidth: trackWidth, excludingID: segment.id)
-                            coordinator.resizeEffectSegment(id: segment.id, newStart: snapped)
-                        } else {
-                            let snapped = coordinator.snapTime(state.endTime + delta, trackWidth: trackWidth, excludingID: segment.id)
-                            coordinator.resizeEffectSegment(id: segment.id, newEnd: snapped)
-                        }
-                    }
-                    .onEnded { _ in
-                        activeDrag = nil
-                        coordinator.clearSnapGuide()
-                        coordinator.commitUndoGroup(owner: .timelineDrag)
-                    }
-            )
-            .onHover { hovering in
-                if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-            }
-    }
-
-    private func dragToMoveGesture(segment: RecordingEffectSegment, trackWidth: Double) -> some Gesture {
-        DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.timelineCoordinateSpace))
-            .onChanged { value in
-                if activeDrag == nil { coordinator.beginUndoGroup(owner: .timelineDrag) }
-                if coordinator.selectedEffectSegmentID != segment.id {
-                    coordinator.selectEffect(segment.id)
-                }
-                let state = dragState(id: segment.id, action: .move, startTime: segment.startTime, endTime: segment.endTime)
-                let proposed = state.startTime + timeDelta(for: value.translation.width, in: trackWidth)
-                let snapped = coordinator.snapMovingSegmentStart(
-                    proposed,
-                    segmentDuration: state.endTime - state.startTime,
-                    trackWidth: trackWidth,
-                    excludingID: segment.id
-                )
-                coordinator.moveEffectSegment(id: segment.id, to: snapped)
-            }
-            .onEnded { _ in
                 activeDrag = nil
                 coordinator.clearSnapGuide()
                 coordinator.commitUndoGroup(owner: .timelineDrag)
@@ -801,19 +758,14 @@ struct EffectsTrackView: View {
             .padding(.vertical, 1)
     }
 
-    private func endDrag() {
-        activeDrag = nil
-        coordinator.endEditTransaction()
-    }
-
-    /// Also opens the drag's undo transaction.
+    /// Returns the active drag baseline for `id`/`action` without disturbing the caller's
+    /// `.timelineDrag` undo group owner.
     private func dragState(
         id: UUID,
         action: TimelineDragAction,
         startTime: TimeInterval,
         endTime: TimeInterval
     ) -> TimelineDragState {
-        coordinator.beginEditTransaction()
         if let activeDrag, activeDrag.id == id, activeDrag.action == action {
             return activeDrag
         }
@@ -864,15 +816,6 @@ struct EffectsTrackView: View {
         case .speed(let payload):
             payload.formattedRate
         }
-    }
-
-    /// Short segments are drawn wider than they last, without leaving the track.
-    private func capsuleSpan(
-        from start: TimeInterval, to end: TimeInterval, in trackWidth: Double
-    ) -> (x: Double, width: Double) {
-        let startX = timeToX(start, in: trackWidth)
-        let width = max(28, timeToX(end, in: trackWidth) - startX)
-        return (max(0, min(startX, trackWidth - width)), width)
     }
 
     private func timeToX(_ time: TimeInterval, in width: Double) -> Double {

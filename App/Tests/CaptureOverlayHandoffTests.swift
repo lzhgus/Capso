@@ -853,4 +853,141 @@ final class CaptureOverlayHandoffTests: XCTestCase {
         let imageStillAlive = weakImage != nil
         XCTAssertFalse(imageStillAlive, "CaptureCoordinator must not retain the last captured CGImage")
     }
+
+    // MARK: - Share error humanization contract (Rule 3)
+
+    func testHumanizeShareErrorPreservesVerbatimUnknownAndExactWording() {
+        let verbatimDiagnostic = "HTTP 502 %@ %1$d 100% failed\nline two: " + String(repeating: "x", count: 240)
+        XCTAssertEqual(
+            CaptureCoordinator.humanizeShareError(.unknown(verbatimDiagnostic)),
+            verbatimDiagnostic,
+            ".unknown(detail) must return external diagnostics verbatim without localization prefix or format interpolation"
+        )
+        XCTAssertEqual(
+            CaptureCoordinator.humanizeShareError(.notConfigured),
+            String(localized: "Cloud Share is not configured.")
+        )
+        XCTAssertEqual(
+            CaptureCoordinator.humanizeShareError(.invalidCredentials),
+            String(localized: "Cloud credentials are invalid.")
+        )
+        XCTAssertEqual(
+            CaptureCoordinator.humanizeShareError(.quotaExceeded),
+            String(localized: "Cloud quota exceeded.")
+        )
+        XCTAssertEqual(
+            CaptureCoordinator.humanizeShareError(.publicAccessUnreachable),
+            String(localized: "Upload OK but public URL unreachable.")
+        )
+        XCTAssertEqual(
+            CaptureCoordinator.humanizeShareError(.offline),
+            String(localized: "Cloud Share is disabled in Offline Mode.")
+        )
+        XCTAssertEqual(
+            CaptureCoordinator.humanizeShareError(.network(underlying: "timeout %@ 50%")),
+            String(localized: "Network error: \("timeout %@ 50%")")
+        )
+        XCTAssertEqual(
+            CaptureCoordinator.humanizeShareError(.invalidURLPrefix(reason: "missing https %@")),
+            String(localized: "Invalid URL prefix: \("missing https %@")")
+        )
+    }
+
+    // MARK: - Constrained drag & pixel alignment edge cases
+
+    func testConstrainedDragEndUsesControllingAxisFor16By9PresetAndPreservesShiftAxisDirections() throws {
+        let (settings, suiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        settings.capturePresetsEnabled = true
+        let ratio16x9 = try XCTUnwrap(
+            settings.visiblePresetChoices.first {
+                guard let ratio = $0.preset.ratio else { return false }
+                return abs(ratio - (16.0 / 9.0)) < 1e-6
+            }
+        )
+        settings.capturePresetChoice = ratio16x9
+
+        let ratioView = makeAreaOverlayView(settings: settings)
+        // Larger horizontal delta controls: dx=160 >= dy=120 -> width=160, height=160/(16/9)=90.
+        ratioView.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: NSPoint(x: 100, y: 100)))
+        ratioView.mouseDragged(with: try makeMouseEvent(.leftMouseDragged, at: NSPoint(x: 260, y: 220)))
+        XCTAssertEqual(ratioView.selectionRect, CGRect(x: 100, y: 100, width: 160, height: 90))
+
+        // Larger vertical delta controls: dy=180 > dx=80 -> height=180, width=180*(16/9)=320.
+        ratioView.mouseDragged(with: try makeMouseEvent(.leftMouseDragged, at: NSPoint(x: 180, y: 280)))
+        XCTAssertEqual(ratioView.selectionRect, CGRect(x: 100, y: 100, width: 320, height: 180))
+
+        // Horizontal Shift drag (dy == 0) expands upward (+constrainedH) and clamps at bounds.maxY.
+        settings.capturePresetChoice = .freeform
+        let freeformView = makeAreaOverlayView(settings: settings)
+        freeformView.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: NSPoint(x: 100, y: 560)))
+        freeformView.mouseDragged(with: try makeMouseEvent(
+            .leftMouseDragged,
+            at: NSPoint(x: 300, y: 560),
+            modifierFlags: .shift
+        ))
+        XCTAssertEqual(freeformView.selectionRect, CGRect(x: 100, y: 560, width: 40, height: 40))
+
+        // Vertical Shift drag (dx == 0) expands right (+constrainedW) and clamps at bounds.maxX.
+        freeformView.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: NSPoint(x: 760, y: 100)))
+        freeformView.mouseDragged(with: try makeMouseEvent(
+            .leftMouseDragged,
+            at: NSPoint(x: 760, y: 300),
+            modifierFlags: .shift
+        ))
+        XCTAssertEqual(freeformView.selectionRect, CGRect(x: 760, y: 100, width: 40, height: 40))
+    }
+
+    func testSelectionRectCollapsesSubpixelZeroAxisAndDisplayEdgeOverflowDrags() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+
+        // Subpixel rect (< half a backing pixel at 2x) collapses to zero width/height.
+        let subpixel = CaptureOverlayView.pixelAlignedRect(
+            CGRect(x: 100.0, y: 100.0, width: 0.2, height: 0.2),
+            scale: 2.0,
+            clampedTo: bounds
+        )
+        XCTAssertEqual(subpixel, CGRect(x: 100, y: 100, width: 0, height: 0))
+
+        // Display-edge overflow rect outside bounds collapses to zero on the clamped edge.
+        let leftOverflow = CaptureOverlayView.pixelAlignedRect(
+            CGRect(x: -50, y: 200, width: 50, height: 50),
+            scale: 2.0,
+            clampedTo: bounds
+        )
+        XCTAssertEqual(leftOverflow, CGRect(x: 0, y: 200, width: 0, height: 50))
+
+        let rightOverflow = CaptureOverlayView.pixelAlignedRect(
+            CGRect(x: 800, y: 200, width: 50, height: 50),
+            scale: 2.0,
+            clampedTo: bounds
+        )
+        XCTAssertEqual(rightOverflow, CGRect(x: 800, y: 200, width: 0, height: 50))
+
+        let (settings, suiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let view = makeAreaOverlayView(settings: settings)
+        let scale = max(view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0, 1.0)
+
+        // Live subpixel drag collapses to zero size.
+        view.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: NSPoint(x: 100.0, y: 100.0)))
+        view.mouseDragged(with: try makeMouseEvent(.leftMouseDragged, at: NSPoint(x: 100.1, y: 100.1)))
+        XCTAssertEqual(view.selectionRect.width, 0)
+        XCTAssertEqual(view.selectionRect.height, 0)
+
+        // Live zero-axis horizontal drag preserves zero height while aligning Y to backing pixels.
+        view.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: NSPoint(x: 100.0, y: 120.2)))
+        view.mouseDragged(with: try makeMouseEvent(.leftMouseDragged, at: NSPoint(x: 250.0, y: 120.2)))
+        let zeroHeight = view.selectionRect
+        XCTAssertEqual(zeroHeight.width, 150)
+        XCTAssertEqual(zeroHeight.height, 0)
+        assertPixelAligned(zeroHeight, scale: scale)
+
+        // Live drag starting on the left display edge extending negative collapses to zero width at x = 0.
+        view.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: NSPoint(x: 0, y: 200)))
+        view.mouseDragged(with: try makeMouseEvent(.leftMouseDragged, at: NSPoint(x: -50, y: 250)))
+        XCTAssertEqual(view.selectionRect, CGRect(x: 0, y: 200, width: 0, height: 50))
+    }
 }

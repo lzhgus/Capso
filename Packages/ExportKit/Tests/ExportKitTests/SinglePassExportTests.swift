@@ -1,7 +1,9 @@
 import AVFoundation
 import CoreImage
+import EffectsKit
 import Foundation
 import ImageIO
+import os
 import SharedKit
 import Testing
 
@@ -651,10 +653,15 @@ struct SinglePassExportTests {
         defer { [source, folder].forEach { try? FileManager.default.removeItem(at: $0) } }
         try existing?.write(to: dest, atomically: true, encoding: .utf8)
 
-        let (started, signal) = AsyncStream.makeStream(of: Void.self)
+        let (started, signal) = AsyncStream.makeStream(of: Double.self)
         let project = project(source: source, duration: 20)
         let task = Task {
-            let progress: @Sendable (Double) -> Void = { _ in signal.yield() }
+            defer { signal.finish() }
+            let progress: @Sendable (Double) -> Void = { fraction in
+                if fraction > 0.10 && fraction < 0.95 {
+                    signal.yield(fraction)
+                }
+            }
             switch format {
             case .mp4:
                 return try await CompositorExporter.export(
@@ -670,7 +677,13 @@ struct SinglePassExportTests {
                 preconditionFailure("Expected video format")
             }
         }
-        for await _ in started { break }
+        var sawProcessingProgress = false
+        for await fraction in started {
+            #expect(fraction > 0.10 && fraction < 0.95)
+            sawProcessingProgress = true
+            break
+        }
+        #expect(sawProcessingProgress, "Expected actual encoding/compositing progress (> 0.10) before cancelling")
         task.cancel()
 
         do {
@@ -700,5 +713,439 @@ struct SinglePassExportTests {
         #expect(try Data(contentsOf: dest) != Data("original".utf8))
         let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         #expect(files == [dest.lastPathComponent], "\(files)")
+    }
+
+    @Test("ExportStagingFile.prepare cleans up sibling .sb-* scratch files on commit and failure")
+    func stagingFolderCleansUpScratchFiles() throws {
+        let folder = temporaryURL("staging-dir")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        // 1. Commit path: sibling .sb-* scratch file next to stagingURL is removed by cleanup().
+        let destCommit = folder.appendingPathComponent("final.mp4")
+        do {
+            let staging = try ExportStagingFile.prepare(for: destCommit, fallbackExtension: "mp4")
+            defer { staging.cleanup() }
+            try Data("video".utf8).write(to: staging.stagingURL)
+            let scratch = staging.stagingURL.deletingLastPathComponent()
+                .appendingPathComponent(".sb-12345-scratch")
+            try Data("scratch".utf8).write(to: scratch)
+            try staging.commit()
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["final.mp4"])
+        #expect(try String(contentsOf: destCommit, encoding: .utf8) == "video")
+
+        // 2. Failure / abort path: destination stays untouched and hidden staging folder + .sb-* vanish.
+        let destAbort = folder.appendingPathComponent("existing.mp4")
+        try "original".write(to: destAbort, atomically: true, encoding: .utf8)
+        do {
+            let staging = try ExportStagingFile.prepare(for: destAbort, fallbackExtension: "mp4")
+            defer { staging.cleanup() }
+            try Data("partial".utf8).write(to: staging.stagingURL)
+            let scratch = staging.stagingURL.deletingLastPathComponent()
+                .appendingPathComponent(".sb-99999-scratch")
+            try Data("scratch".utf8).write(to: scratch)
+        }
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+        #expect(remaining == ["existing.mp4", "final.mp4"], "\(remaining)")
+        #expect(try String(contentsOf: destAbort, encoding: .utf8) == "original")
+    }
+
+    @Test(
+        "Cancelling inside finalizing (0.97) callback leaves existing destination untouched on direct Metal paths",
+        arguments: [false, true]
+    )
+    func cancellationAtFinalizingPreservesDestination(useForkPipeline: Bool) async throws {
+        let source = try await DualAudioFixture.make(audioTrackCount: 1, durationSeconds: 1)
+        let folder = temporaryURL("finalizing-cancel-dir")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let dest = folder.appendingPathComponent("export.mp4")
+        defer { [source, folder].forEach { try? FileManager.default.removeItem(at: $0) } }
+        try "original".write(to: dest, atomically: true, encoding: .utf8)
+
+        var proj = project(source: source, duration: 1, trims: [], background: false)
+        if useForkPipeline {
+            proj.cropRect = NormalizedRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+        }
+
+        let taskBox = OSAllocatedUnfairLock<Task<URL, Error>?>(initialState: nil)
+        let cancelledAtFinalizing = OSAllocatedUnfairLock(initialState: false)
+        let exportTask = Task<URL, Error> {
+            try await CompositorExporter.export(
+                source: source,
+                project: proj,
+                cursorTimeline: nil,
+                zoomInterpolator: nil,
+                destination: dest,
+                quality: .maximum,
+                status: { exportStatus in
+                    if exportStatus.stage == .finalizing && exportStatus.fractionCompleted >= 0.97 {
+                        cancelledAtFinalizing.withLock { $0 = true }
+                        taskBox.withLock { $0 }?.cancel()
+                    }
+                }
+            )
+        }
+        taskBox.withLock { $0 = exportTask }
+
+        do {
+            _ = try await exportTask.value
+            Issue.record("Expected ExportError.cancelled when cancelled at finalizing callback")
+        } catch ExportError.cancelled {
+            // Expected
+        }
+        #expect(cancelledAtFinalizing.withLock { $0 } == true)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["export.mp4"])
+        #expect(try String(contentsOf: dest, encoding: .utf8) == "original")
+    }
+
+    @Test("Mid-encoding cancellation on mixed-audio reader/writer path preserves existing destination and cleans scratch files")
+    func midEncodingMixedAudioCancellationPreservesDestination() async throws {
+        let source = try await DualAudioFixture.make(audioTrackCount: 2, durationSeconds: 20)
+        let folder = temporaryURL("mixed-cancel-dir")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let dest = folder.appendingPathComponent("export.mp4")
+        defer { [source, folder].forEach { try? FileManager.default.removeItem(at: $0) } }
+        try "original".write(to: dest, atomically: true, encoding: .utf8)
+
+        let mix = [
+            AudioTrackMix(id: 0, label: "System Audio", volume: 0.8),
+            AudioTrackMix(id: 1, label: "Microphone", volume: 0.6),
+        ]
+        let (encodingStarted, signal) = AsyncStream.makeStream(of: Double.self)
+        let task = Task {
+            defer { signal.finish() }
+            return try await MP4Exporter.export(
+                source: source,
+                quality: .maximum,
+                codec: .h264,
+                destination: dest,
+                audioMix: mix,
+                progress: { fraction in
+                    if fraction > 0.10 && fraction < 0.95 {
+                        signal.yield(fraction)
+                    }
+                }
+            )
+        }
+
+        var sawIntermediateProgress = false
+        for await fraction in encodingStarted {
+            #expect(fraction > 0.10 && fraction < 0.95)
+            sawIntermediateProgress = true
+            break
+        }
+        #expect(sawIntermediateProgress, "Expected actual encoding progress (> 0.10) before cancelling")
+        task.cancel()
+
+        do {
+            _ = try await task.value
+            Issue.record("Expected mixed-audio MP4 export to throw ExportError.cancelled")
+        } catch ExportError.cancelled {
+            // Expected
+        }
+        #expect(sawIntermediateProgress)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["export.mp4"])
+        #expect(try String(contentsOf: dest, encoding: .utf8) == "original")
+    }
+
+    @Test("Sparse recording with frames at 0s and 5s still renders a subtitle strictly between 1s and 2s")
+    func sparseRecordingRendersSubtitleBetweenSourceFrames() async throws {
+        let size = CGSize(width: 320, height: 240)
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 0,
+            durationSeconds: 5,
+            width: Int(size.width),
+            height: Int(size.height),
+            frameTimes: [0.0, 5.0]
+        ) { _ in (0, 0, 0) }
+        let dest = temporaryURL()
+        defer { [source, dest].forEach { try? FileManager.default.removeItem(at: $0) } }
+
+        var proj = RecordingProject(
+            sourceVideoURL: source,
+            showsCursor: false,
+            videoDuration: 5,
+            videoSize: size,
+            recordingAreaSize: size,
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        proj.subtitleStyle.enabled = true
+        proj.subtitleCues = [
+            SubtitleCue(startTime: 1.0, endTime: 2.0, primaryText: "VISIBLE SUBTITLE"),
+        ]
+
+        _ = try await CompositorExporter.export(
+            source: source,
+            project: proj,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            destination: dest,
+            quality: .maximum
+        )
+
+        func brightPixelCount(at time: Double) async throws -> Int {
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: dest))
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            let image = try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
+            var pixels = [UInt8](repeating: 0, count: image.width * image.height)
+            let context = try #require(CGContext(
+                data: &pixels,
+                width: image.width,
+                height: image.height,
+                bitsPerComponent: 8,
+                bytesPerRow: image.width,
+                space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return pixels.count { $0 > 120 }
+        }
+
+        let before = try await brightPixelCount(at: 0.2)
+        let during = try await brightPixelCount(at: 1.5)
+        let after = try await brightPixelCount(at: 3.5)
+        #expect(during > before + 50, "Expected subtitle pixels at 1.5s; before=\(before), during=\(during), after=\(after)")
+        #expect(during > after + 50, "Expected subtitle pixels to clear by 3.5s; before=\(before), during=\(during), after=\(after)")
+    }
+
+    @Test("HEVC source requested as HEVC stays compressed passthrough even when HEVC encoder is unavailable")
+    func hevcSourcePassesThroughWhenHEVCEncoderUnavailable() async throws {
+        // Produce an authentic HEVC source clip first (1600x900 so .web triggers downscale re-encode).
+        let h264Source = try await DualAudioFixture.make(
+            audioTrackCount: 1,
+            durationSeconds: 0.5,
+            width: 1600,
+            height: 900
+        ) { _ in (0, 0, 1) }
+        let hevcSource = temporaryURL()
+        let passthroughTrackMixDest = temporaryURL()
+        let passthroughSettingsDest = temporaryURL()
+        let fallbackReencodeDest = temporaryURL()
+        defer {
+            [h264Source, hevcSource, passthroughTrackMixDest, passthroughSettingsDest, fallbackReencodeDest]
+                .forEach { try? FileManager.default.removeItem(at: $0) }
+        }
+
+        _ = try await MP4Exporter.export(
+            source: h264Source,
+            quality: .maximum,
+            codec: .hevc,
+            destination: hevcSource
+        )
+        #expect(try await inspect(hevcSource).codec == kCMVideoCodecType_HEVC)
+
+        func compressedVideoSamples(of url: URL) async throws -> [Data] {
+            let asset = AVURLAsset(url: url)
+            let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            reader.add(output)
+            #expect(reader.startReading())
+            var packets: [Data] = []
+            while let sample = output.copyNextSampleBuffer() {
+                if let block = CMSampleBufferGetDataBuffer(sample) {
+                    packets.append(try block.dataBytes())
+                }
+            }
+            return packets
+        }
+
+        let sourcePackets = try await compressedVideoSamples(of: hevcSource)
+        #expect(!sourcePackets.isEmpty)
+
+        // 1. Track-mix overload: unchanged HEVC -> HEVC must stay compressed passthrough even with no HEVC encoder.
+        _ = try await MP4Exporter.export(
+            source: hevcSource,
+            quality: .maximum,
+            codec: .hevc,
+            destination: passthroughTrackMixDest,
+            hevcEncoderAvailable: { false }
+        )
+        #expect(try await inspect(passthroughTrackMixDest).codec == kCMVideoCodecType_HEVC)
+        #expect(try await compressedVideoSamples(of: passthroughTrackMixDest) == sourcePackets)
+
+        // 2. AudioMixSettings overload: unchanged HEVC -> HEVC must also stay compressed passthrough.
+        _ = try await MP4Exporter.export(
+            source: hevcSource,
+            quality: .maximum,
+            destination: passthroughSettingsDest,
+            codec: .hevc,
+            audioMix: .default,
+            hevcEncoderAvailable: { false }
+        )
+        #expect(try await inspect(passthroughSettingsDest).codec == kCMVideoCodecType_HEVC)
+        #expect(try await compressedVideoSamples(of: passthroughSettingsDest) == sourcePackets)
+
+        // 3. Re-encode needed (.web downscale) with unavailable HEVC encoder safely falls back to H.264.
+        _ = try await MP4Exporter.export(
+            source: hevcSource,
+            quality: .web,
+            codec: .hevc,
+            destination: fallbackReencodeDest,
+            hevcEncoderAvailable: { false }
+        )
+        #expect(try await inspect(fallbackReencodeDest).codec == kCMVideoCodecType_H264)
+    }
+
+    @Test("Click ripple radius resolution is consistent across standard and fork compositing paths")
+    func clickRippleRadiusUnifiedAcrossStandardAndForkPaths() async throws {
+        let size = CGSize(width: 240, height: 240)
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 0,
+            durationSeconds: 0.5,
+            width: Int(size.width),
+            height: Int(size.height)
+        ) { _ in (1, 1, 1) }
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let timeline = SmoothedCursorTimeline(
+            xs: [0.5, 0.5],
+            ys: [0.5, 0.5],
+            sampleInterval: 0.5,
+            duration: 0.5
+        )
+        let cursorEvents = [
+            CursorEvent(timestamp: 0.0, x: 0.5, y: 0.5, type: .move, shape: .arrow),
+            CursorEvent(timestamp: 0.1, x: 0.5, y: 0.5, type: .leftClick, shape: .arrow),
+        ]
+        // Tiny 2x2 transparent cursor image isolates the click ripple disc cleanly.
+        let transparentCursor = SendableCIImage(
+            CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: 0))
+                .cropped(to: CGRect(x: 0, y: 0, width: 24, height: 24))
+        )
+
+        func nonWhiteRipplePixels(radius: Double, useForkPath: Bool) async throws -> Int {
+            let dest = temporaryURL()
+            defer { try? FileManager.default.removeItem(at: dest) }
+            var proj = RecordingProject(
+                sourceVideoURL: source,
+                showsCursor: true,
+                videoDuration: 0.5,
+                videoSize: size,
+                recordingAreaSize: size,
+                backgroundStyle: BackgroundStyle(enabled: false)
+            )
+            if useForkPath {
+                proj.cropRect = NormalizedRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+            }
+            var styleConfig = CursorStyleConfig.default
+            styleConfig.clickRippleEnabled = true
+            styleConfig.clickRippleRadius = radius
+            styleConfig.clickRippleColor = CodableColor(red: 1.0, green: 0.0, blue: 0.0, alpha: 1.0)
+            styleConfig.clickRippleIntensity = 0.9
+            let provider = CursorOverlayProvider(events: cursorEvents, styleConfig: styleConfig)
+
+            _ = try await CompositorExporter.export(
+                source: source,
+                project: proj,
+                cursorTimeline: timeline,
+                zoomInterpolator: nil,
+                cursorImage: transparentCursor,
+                cursorOverlayProvider: provider,
+                destination: dest,
+                quality: .maximum
+            )
+
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: dest))
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            // Sample mid-ripple (0.2s = 0.1s after leftDown at 0.1s).
+            let image = try await generator.image(at: CMTime(seconds: 0.2, preferredTimescale: 600)).image
+            var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            let context = try #require(CGContext(
+                data: &bytes,
+                width: image.width,
+                height: image.height,
+                bitsPerComponent: 8,
+                bytesPerRow: image.width * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            var tinted = 0
+            for idx in stride(from: 0, to: bytes.count, by: 4) {
+                if bytes[idx + 1] < 245 || bytes[idx + 2] < 245 {
+                    tinted += 1
+                }
+            }
+            return tinted
+        }
+
+        // Explicit positive radius (60pt vs 12pt) must be honored on BOTH standard and fork paths.
+        let stdSmall = try await nonWhiteRipplePixels(radius: 12.0, useForkPath: false)
+        let stdLarge = try await nonWhiteRipplePixels(radius: 60.0, useForkPath: false)
+        let forkSmall = try await nonWhiteRipplePixels(radius: 12.0, useForkPath: true)
+        let forkLarge = try await nonWhiteRipplePixels(radius: 60.0, useForkPath: true)
+
+        #expect(stdLarge > stdSmall * 2, "Standard path must honor explicit clickRippleRadius (small=\(stdSmall), large=\(stdLarge))")
+        #expect(forkLarge > forkSmall * 2, "Fork path must honor explicit clickRippleRadius (small=\(forkSmall), large=\(forkLarge))")
+        #expect(abs(stdLarge - forkLarge) <= max(200, forkLarge / 10), "Standard (\(stdLarge)) and fork (\(forkLarge)) explicit ripples must match")
+
+        // Automatic radius (<= 0) must also produce matching ripple coverage across both paths.
+        let stdAuto = try await nonWhiteRipplePixels(radius: 0.0, useForkPath: false)
+        let forkAuto = try await nonWhiteRipplePixels(radius: 0.0, useForkPath: true)
+        #expect(stdAuto > 50 && forkAuto > 50, "Auto ripple must render on both paths (std=\(stdAuto), fork=\(forkAuto))")
+        #expect(abs(stdAuto - forkAuto) <= max(150, forkAuto / 10), "Standard (\(stdAuto)) and fork (\(forkAuto)) auto ripples must match")
+    }
+
+    @Test("AssetReaderWriterDrainer interrupts a continuously ready lane before EOF when cancelled")
+    func drainerInterruptsContinuouslyReadyLaneBeforeEOF() async throws {
+        // 20s @ 30fps = 600 compressed video samples; passthrough writer input stays continuously ready.
+        let source = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 20)
+        let dest = temporaryURL()
+        defer { [source, dest].forEach { try? FileManager.default.removeItem(at: $0) } }
+
+        let asset = AVURLAsset(url: source)
+        let videoTrack = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let formats = try await videoTrack.load(.formatDescriptions)
+        let reader = try AVAssetReader(asset: asset)
+        let writer = try AVAssetWriter(outputURL: dest, fileType: .mp4)
+
+        let output = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: nil)
+        let input = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: nil,
+            sourceFormatHint: formats.first
+        )
+        input.expectsMediaDataInRealTime = false
+        reader.add(output)
+        writer.add(input)
+        #expect(reader.startReading())
+        #expect(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+
+        let tracker = ExportProgressTracker(progress: nil, status: nil)
+        let appendedCount = OSAllocatedUnfairLock(initialState: 0)
+        let taskBox = OSAllocatedUnfairLock<Task<Void, Error>?>(initialState: nil)
+
+        let drainTask = Task<Void, Error> {
+            try await AssetReaderWriterDrainer.drain(
+                reader: reader,
+                writer: writer,
+                videoPair: (output, input),
+                totalDuration: 20.0,
+                tracker: tracker,
+                queueLabel: "test.drainer.sync.cancel",
+                onSampleAppended: { count in
+                    appendedCount.withLock { $0 = count }
+                    if count == 3 {
+                        taskBox.withLock { $0 }?.cancel()
+                    }
+                }
+            )
+        }
+        taskBox.withLock { $0 = drainTask }
+
+        do {
+            try await drainTask.value
+            Issue.record("Expected AssetReaderWriterDrainer.drain to throw ExportError.cancelled")
+        } catch ExportError.cancelled {
+            // Expected
+        }
+
+        let processed = appendedCount.withLock { $0 }
+        #expect(processed >= 3 && processed < 50, "Expected synchronous cancellation well before 600-frame EOF, processed \(processed) samples")
     }
 }

@@ -4,23 +4,15 @@
 import EditorKit
 import Foundation
 import os
+import SharedKit
 import Testing
 @testable import SpeechKit
 
-private struct MockStreamingSpeechEngine: SpeechRecognitionEngine, StreamingSpeechRecognitionEngine {
+private struct MockStreamingSpeechEngine: StreamingSpeechRecognitionEngine {
     let words: [TranscriptWord]
     let formattedText: String
     let receivedFrames = OSAllocatedUnfairLock(initialState: 0)
     let bufferCount = OSAllocatedUnfairLock(initialState: 0)
-
-    func recognize(
-        audioFileURL: URL,
-        options: SpeechTranscriptionOptions,
-        progress: (@Sendable (Double) -> Void)?
-    ) async throws -> SpeechRecognitionOutput {
-        Issue.record("Legacy file-based recognize(audioFileURL:) should not be called when streaming is supported")
-        return SpeechRecognitionOutput(words: words, formattedText: formattedText)
-    }
 
     func recognize(
         stream: @escaping @Sendable (@escaping @Sendable (AVAudioPCMBuffer) -> Void) async throws -> StreamingPCMDecodeResult,
@@ -165,7 +157,7 @@ struct UnifiedStreamingSpeechTests {
                 .filter { $0.hasPrefix("capso-speech-") && $0.hasSuffix(".wav") } ?? []
         )
 
-        let executor = SpeechPCMExecutor(maxConcurrentOperations: 2)
+        let executor = BoundedBlockingExecutor(maxConcurrentOperations: 2)
         let extractor = AVAudioTrackExtractor(pcmExecutor: executor)
         let words = [
             TranscriptWord(text: "um", startTime: 0.05, endTime: 0.25),
@@ -246,8 +238,8 @@ struct UnifiedStreamingSpeechTests {
         #expect(abs(silenceCuts[0].endTime - 1.72) < 0.08)
     }
 
-    @Test("Benchmark BEFORE (WAV extract + readback + 2nd decode for acoustics) vs AFTER (1-pass streaming + envelope) on 30s AAC")
-    func benchmarkLegacyTwoPassWithDiskWAVVsUnifiedStreaming() async throws {
+    @Test("Benchmark 1-pass streaming + envelope + acoustic analysis on 30s AAC")
+    func benchmarkUnifiedStreaming() async throws {
         let m4aURL = try await Self.makeAACFixture(duration: 30.0)
         defer { try? FileManager.default.removeItem(at: m4aURL) }
 
@@ -259,29 +251,8 @@ struct UnifiedStreamingSpeechTests {
 
         let iterations = 3
         let clock = ContinuousClock()
-
-        // BEFORE: extract temp 16-bit WAV to disk + read back PCM (simulating SFSpeechURLRecognitionRequest) + delete + 2nd AVAssetReader pass for AcousticEditAnalyzer
-        let beforeStart = clock.now
-        var beforeFrames = 0
-        for _ in 0..<iterations {
-            let wavURL = try await extractor.extractMono16kAudio(from: m4aURL, selection: .microphone)
-            defer { try? FileManager.default.removeItem(at: wavURL) }
-            let readFile = try AVAudioFile(forReading: wavURL)
-            let chunk = AVAudioPCMBuffer(pcmFormat: readFile.processingFormat, frameCapacity: 8192)!
-            while readFile.framePosition < readFile.length {
-                try readFile.read(into: chunk)
-                if chunk.frameLength == 0 { break }
-                beforeFrames &+= Int(chunk.frameLength)
-            }
-            let acoustic = try await analyzer.analyze(mediaURL: m4aURL)
-            beforeFrames &+= acoustic.envelopeDBFS.count
-        }
-        let beforeElapsed = clock.now - beforeStart
-        let beforeMs = (Double(beforeElapsed.components.seconds) * 1000.0 + Double(beforeElapsed.components.attoseconds) / 1e15) / Double(iterations)
-
-        // AFTER: 1-pass streaming AVAudioPCMBuffer + simultaneous 10ms vDSP RMS envelope + pure acoustic analysis (zero temp WAV I/O, zero 2nd decode)
-        let afterStart = clock.now
-        var afterFrames = 0
+        let start = clock.now
+        var totalFrames = 0
         for _ in 0..<iterations {
             let streamed = OSAllocatedUnfairLock(initialState: 0)
             let decodeResult = try await extractor.streamMono16kAudio(
@@ -292,15 +263,12 @@ struct UnifiedStreamingSpeechTests {
                 streamed.withLock { $0 &+= Int(buf.frameLength) }
             }
             let acoustic = analyzer.analyze(decodeResult: decodeResult)
-            afterFrames &+= streamed.withLock { $0 } &+ acoustic.envelopeDBFS.count
+            totalFrames &+= streamed.withLock { $0 } &+ acoustic.envelopeDBFS.count
         }
-        let afterElapsed = clock.now - afterStart
-        let afterMs = (Double(afterElapsed.components.seconds) * 1000.0 + Double(afterElapsed.components.attoseconds) / 1e15) / Double(iterations)
-
-        let speedup = beforeMs / max(afterMs, 0.001)
-        print(String(format: "[BENCH][SpeechKit][UnifiedStream] 30s AAC (PCM stream + 10ms envelope + acoustic): BEFORE(WAV disk + 2-pass)=%.2f ms vs AFTER(1-pass stream)=%.2f ms (%.2fx speedup)", beforeMs, afterMs, speedup))
-        #expect(beforeFrames > 0 && afterFrames > 0)
-        #expect(afterMs < beforeMs)
+        let elapsed = clock.now - start
+        let avgMs = (Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15) / Double(iterations)
+        print(String(format: "[BENCH][SpeechKit][UnifiedStream] 30s AAC (1-pass stream + 10ms envelope + acoustic): %.2f ms", avgMs))
+        #expect(totalFrames > 0)
     }
 
     // MARK: - Delayed-Start Track & Acoustic Fallback Regression Tests
@@ -496,16 +464,8 @@ struct UnifiedStreamingSpeechTests {
         }
     }
 
-    private struct EmptyEnvelopeStreamingEngine: SpeechRecognitionEngine, StreamingSpeechRecognitionEngine {
+    private struct EmptyEnvelopeStreamingEngine: StreamingSpeechRecognitionEngine {
         let words: [TranscriptWord]
-
-        func recognize(
-            audioFileURL: URL,
-            options: SpeechTranscriptionOptions,
-            progress: (@Sendable (Double) -> Void)?
-        ) async throws -> SpeechRecognitionOutput {
-            SpeechRecognitionOutput(words: words, formattedText: "")
-        }
 
         func recognize(
             stream: @escaping @Sendable (@escaping @Sendable (AVAudioPCMBuffer) -> Void) async throws -> StreamingPCMDecodeResult,

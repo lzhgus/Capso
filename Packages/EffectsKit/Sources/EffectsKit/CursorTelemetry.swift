@@ -261,19 +261,16 @@ public final class CursorTelemetry: @unchecked Sendable {
     // MARK: - Init
 
     /// Creates a new telemetry recorder for the given recording area.
-    public init(
+    public convenience init(
         recordingRect: CGRect,
         moveThrottleInterval: TimeInterval = CursorTelemetry.defaultMoveThrottleInterval
     ) {
-        self.recordingRect = recordingRect
-        self.rectMinX = Double(recordingRect.minX)
-        self.rectMaxX = Double(recordingRect.maxX)
-        self.rectMinY = Double(recordingRect.minY)
-        self.rectMaxY = Double(recordingRect.maxY)
-        self.invWidth = recordingRect.width > 0 ? 1.0 / Double(recordingRect.width) : 0
-        self.invHeight = recordingRect.height > 0 ? 1.0 / Double(recordingRect.height) : 0
-        self.moveThrottleInterval = max(0, moveThrottleInterval)
-        self.fallbackHooks = nil
+        self.init(
+            recordingRect: recordingRect,
+            moveThrottleInterval: moveThrottleInterval,
+            fallbackHooks: nil,
+            initialStartTime: 0
+        )
     }
 
     init(
@@ -618,7 +615,7 @@ public final class CursorTelemetry: @unchecked Sendable {
 
         let userInfo = Unmanaged.passRetained(self).toOpaque()
 
-        guard let tap = makeEventTap(mask, userInfo) else {
+        func failTapSetup(_ reason: String) {
             let shouldActivateFallback: Bool = stateLock.withLock {
                 isStarting = false
                 isTapActive = false
@@ -627,26 +624,20 @@ public final class CursorTelemetry: @unchecked Sendable {
             }
             Unmanaged<CursorTelemetry>.fromOpaque(userInfo).release()
             if shouldActivateFallback {
-                Self.debugLog("tapCreate failed; activating on-demand NSEvent fallback")
+                Self.debugLog("\(reason); activating on-demand NSEvent fallback")
                 activateNSEventFallback()
             }
+        }
+
+        guard let tap = makeEventTap(mask, userInfo) else {
+            failTapSetup("tapCreate failed")
             return
         }
 
         guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
             CGEvent.tapEnable(tap: tap, enable: false)
             CFMachPortInvalidate(tap)
-            let shouldActivateFallback: Bool = stateLock.withLock {
-                isStarting = false
-                isTapActive = false
-                tapActiveFlag.store(false, ordering: .releasing)
-                return !isStopped
-            }
-            Unmanaged<CursorTelemetry>.fromOpaque(userInfo).release()
-            if shouldActivateFallback {
-                Self.debugLog("CFMachPortCreateRunLoopSource failed; activating on-demand NSEvent fallback")
-                activateNSEventFallback()
-            }
+            failTapSetup("CFMachPortCreateRunLoopSource failed")
             return
         }
 
