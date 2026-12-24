@@ -14,11 +14,8 @@ import UniformTypeIdentifiers
 /// rather than Capso's normal OCR path.
 enum OCRProcessFallback {
     private static let helperArgument = "--capso-ocr-helper"
+    private static let prewarmArgument = "--capso-ocr-prewarm"
     private static let router = OCRFallbackRouter()
-
-    static var shouldSkipPrewarm: Bool {
-        ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27
-    }
 
     static func recognize(
         image: CGImage,
@@ -45,9 +42,11 @@ enum OCRProcessFallback {
         detectURLs: Bool,
         run: @Sendable (CGImage, [String]?, RecognitionLevel, Bool) async throws -> [TextRegion],
         retry: @escaping @Sendable (CGImage, [String]?, RecognitionLevel, Bool) throws -> [TextRegion] = recognizeInFreshProcess,
-        router: OCRFallbackRouter = OCRFallbackRouter()
+        router: OCRFallbackRouter = OCRFallbackRouter(),
+        waitForHelper: @Sendable () async throws -> Void = { try await OCRPrewarmer.shared.waitForHelper() }
     ) async throws -> [TextRegion] {
-        try await router.recognize(
+        if level == .accurate { try await waitForHelper() }
+        return try await router.recognize(
             automaticLanguages: languages == nil,
             primary: { try await run(image, languages, level, detectURLs) },
             fallback: {
@@ -58,12 +57,48 @@ enum OCRProcessFallback {
         )
     }
 
-    /// Runs before normal Capso startup when this executable was launched by
-    /// `recognizeInFreshProcess`. It intentionally performs only one direct
-    /// Vision request, then exits without creating windows or registering
-    /// shortcuts.
+    static func prewarmInFreshProcess(
+        executableURL: URL? = Bundle.main.executableURL,
+        arguments: [String] = [prewarmArgument],
+        timeout: TimeInterval = 180
+    ) async -> Bool {
+        guard let executableURL else { return false }
+        let process = Process()
+        process.executableURL = executableURL
+        process.arguments = arguments
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+        do {
+            try process.run()
+        } catch {
+            return false
+        }
+
+        let deadline = DispatchTime.now() + timeout
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let timedOut = exited.wait(timeout: deadline) == .timedOut
+                if timedOut && process.isRunning {
+                    process.terminate()
+                    if exited.wait(timeout: .now() + 0.5) == .timedOut && process.isRunning {
+                        kill(process.processIdentifier, SIGKILL)
+                        _ = exited.wait(timeout: .now() + 1)
+                    }
+                }
+                continuation.resume(returning: !timedOut
+                    && process.terminationReason == .exit && process.terminationStatus == 0)
+            }
+        }
+    }
+
     static func runHelperIfRequested() -> Bool {
         let arguments = CommandLine.arguments
+        if arguments.count == 2, arguments[1] == prewarmArgument {
+            Task.detached(priority: .utility) {
+                exit(await TextRecognizer.prewarm() ? 0 : 1)
+            }
+            dispatchMain()
+        }
         guard arguments.count == 6, arguments[1] == helperArgument,
               let inputURL = URL(string: arguments[2]),
               let outputURL = URL(string: arguments[3]),

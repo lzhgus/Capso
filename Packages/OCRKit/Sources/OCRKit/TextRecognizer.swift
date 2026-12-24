@@ -1,6 +1,7 @@
 // Packages/OCRKit/Sources/OCRKit/TextRecognizer.swift
 import Foundation
 import CoreGraphics
+import CoreText
 import os
 import Vision
 
@@ -190,28 +191,37 @@ public enum TextRecognizer {
         }
     }
 
-    /// Prewarm Vision's text-recognition models so the first real OCR request
-    /// doesn't pay the one-time model-loading cost. Runs a throwaway request
-    /// (with the same configuration as a real call) on a blank image.
-    /// Safe to call from a background task at app launch; errors are ignored.
-    public static func prewarm() async {
-        guard let image = makeBlankImage() else { return }
-        _ = try? await recognize(image: image, level: .accurate, detectURLs: false)
+    @discardableResult
+    public static func prewarm() async -> Bool {
+        // English first would make overlapping Chinese requests wait for both models.
+        for sample in ["这是一行用于测试截图文字识别的中文", "The quick brown fox jumps over the lazy dog"] {
+            guard let image = makePrewarmImage(sample),
+                  let regions = try? await recognizeWithVision(
+                      image: image, languages: nil, level: .accurate, detectURLs: false
+                  ),
+                  regions.contains(where: { !$0.text.isEmpty }) else { return false }
+        }
+        return true
     }
 
-    private static func makeBlankImage() -> CGImage? {
-        let size = 64
+    private static func makePrewarmImage(_ text: String) -> CGImage? {
         guard let context = CGContext(
             data: nil,
-            width: size,
-            height: size,
+            width: 700,
+            height: 60,
             bitsPerComponent: 8,
             bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
-        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
+        let font = CTFontCreateWithName("PingFangSC-Regular" as CFString, 26, nil)
+        let line = NSAttributedString(string: text, attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font
+        ])
+        context.textPosition = CGPoint(x: 20, y: 20)
+        CTLineDraw(CTLineCreateWithAttributedString(line), context)
         return context.makeImage()
     }
 

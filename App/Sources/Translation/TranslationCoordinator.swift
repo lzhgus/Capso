@@ -34,6 +34,7 @@ struct TranslationRequestGeneration {
 @Observable
 final class TranslationCoordinator {
     private let settings: AppSettings
+    private let ocrPrewarmer: OCRPrewarmer
     private let networkPolicy: NetworkPolicy
     private var overlayWindows: [CaptureOverlayWindow] = []
     private var onboardingWindow: TranslationOnboardingWindow?
@@ -43,8 +44,9 @@ final class TranslationCoordinator {
     private var translationTask: Task<Void, Never>?
     private var translationGeneration = TranslationRequestGeneration()
 
-    init(settings: AppSettings, networkPolicy: NetworkPolicy = .process) {
+    init(settings: AppSettings, ocrPrewarmer: OCRPrewarmer, networkPolicy: NetworkPolicy = .process) {
         self.settings = settings
+        self.ocrPrewarmer = ocrPrewarmer
         self.networkPolicy = networkPolicy
     }
 
@@ -56,6 +58,7 @@ final class TranslationCoordinator {
 
     func startCaptureAndTranslate() {
         if !settings.translationOnboardingShown {
+            ocrPrewarmer.prewarmForInteraction()
             showOnboarding { [weak self] in self?.beginCaptureFlow() }
         } else {
             beginCaptureFlow()
@@ -94,6 +97,7 @@ final class TranslationCoordinator {
     ///   card back to the primary.
     func translate(image: CGImage, anchorScreen: NSScreen? = nil) {
         if !settings.translationOnboardingShown {
+            ocrPrewarmer.prewarmForInteraction()
             showOnboarding { [weak self] in
                 self?.startImageTranslation(image: image, anchor: nil, anchorScreen: anchorScreen)
             }
@@ -105,6 +109,7 @@ final class TranslationCoordinator {
     // MARK: - Capture flow
 
     private func beginCaptureFlow() {
+        ocrPrewarmer.prewarmForInteraction()
         dismissOverlay()
         for screen in NSScreen.screens {
             let overlay = CaptureOverlayWindow(
