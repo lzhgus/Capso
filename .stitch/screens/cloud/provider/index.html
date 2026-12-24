@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>/cloud/provider</title>
+<style>
+:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --red: #ff3b30; --ink: #1f1f1f; --muted: #727272; --rule: #d8d8d8; --glass: rgba(27,31,39,.83); --frost: rgba(248,249,252,.89); --edge: inset 0 0 0 .5px #ffffff40; --shadow: 0 4px 18px #0004; --font: -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; font: 400 13px/1.24 var(--font); color: var(--ink); }
+* { box-sizing: border-box; }
+body, h1, h2, h3, p, figure, ol, ul, li { margin: 0px; padding: 0px; }
+body { background: rgb(228, 231, 237); }
+.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0px auto; background: rgb(214, 225, 232); }
+@media (min-width: 1440px) and (min-height: 901px) {
+  .stage { height: min(100vh, 1024px); }
+}
+@media (max-width: 1439px) {
+  .stage { zoom: calc(100vw / 1440px); }
+}
+button, input, select, kbd { appearance: none; border: 0px; background: none; margin: 0px; padding: 0px; font: inherit; color: inherit; white-space: nowrap; }
+button { display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
+button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
+svg { display: block; flex: 0 0 auto; }
+.row, .center, .lights, .window-title, .palette, .stack { display: flex; align-items: center; }
+.center { justify-content: center; }
+.flex { flex: 1 1 0%; }
+.tool { position: relative; width: 30px; height: 30px; border-radius: 7.5px; }
+.wallpaper { position: absolute; inset: 0px; background: radial-gradient(at 95% 22%, rgb(157, 189, 201) 0px, transparent 57%), radial-gradient(at 36% 105%, rgb(142, 159, 192) 0px, transparent 56%), linear-gradient(127deg, rgb(48, 68, 101), rgb(97, 124, 147) 52%, rgb(71, 88, 105)); }
+.desktop-menu { position: absolute; left: 0px; right: 0px; top: 0px; background: rgba(244, 248, 253, 0.686); color: rgb(23, 27, 34); height: 28px; display: flex; align-items: center; gap: 22px; padding: 0px 21px; font-size: 13px; backdrop-filter: blur(25px); }
+.desktop-menu svg { margin: 0px -4px; }
+.float-center { position: absolute; left: 50%; top: 51.6%; width: max-content; height: max-content; }
+.scroll-inner::-webkit-scrollbar { width: 6px; }
+.scroll-inner::-webkit-scrollbar-thumb { border-radius: 8px; background: rgba(40, 47, 62, 0.2); }
+.wizard { width: 640px; height: 560px; display: flex; flex-direction: column; border-radius: 15px; background: linear-gradient(rgba(26, 26, 31, 0.98), rgba(15, 15, 20, 0.984)); box-shadow: rgba(255, 255, 255, 0.333) 0px 0.5px inset, rgba(16, 21, 26, 0.6) 0px 0px 0px 0.5px, rgba(10, 20, 41, 0.455) 0px 16px 48px; color: rgb(243, 243, 245); overflow: hidden; }
+.wizard header { padding: 10px 16px; border-bottom: 0.5px solid rgba(255, 255, 255, 0.137); font-weight: 600; color: rgba(255, 255, 255, 0.867); }
+.wizard header .panel-close { width:24px; height:24px; }
+.panel-close { position:relative; padding:0; border:none; color:#fff; border-radius:50%; }
+.panel-close::before { content:""; position:absolute; inset:50% auto auto 50%; width:24px; height:24px; transform:translate(-50%,-50%); border-radius:50%; background:rgb(255 255 255 / 12%); box-shadow:inset 0 0 0 .5px rgb(255 255 255 / 16%); }
+.panel-close:hover::before { background:rgb(255 255 255 / 21%); }
+.panel-close svg { position:relative; }
+.wizard footer { padding: 14px 20px; border-top: 0.5px solid rgba(255, 255, 255, 0.125); color: rgba(255, 255, 255, 0.537); gap: 14px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.wiz-btn { padding: 8px 14px; font-size: 13px; color: white; font-weight: 600; line-height: 16px; border-radius: 7px; background: linear-gradient(rgb(77, 140, 250), rgb(51, 115, 235)); box-shadow: rgba(255, 255, 255, 0.267) 0px 0.5px inset, rgba(0, 0, 0, 0.133) 0px 3px 6px; }
+.wiz-btn.clear { background: none; box-shadow: none; font-weight: 500; color: rgba(255, 255, 255, 0.733); }
+.wiz-dots { gap: 6px; }
+.wiz-dots i { width: 6px; height: 6px; background: rgba(255, 255, 255, 0.18); border-radius: 50%; box-shadow: rgba(255, 255, 255, 0.133) 0px 0px 0px 0.5px inset; }
+.wiz-dots i.now { background: rgb(77, 140, 250); width: 8px; height: 8px; }
+.wiz-body { flex: 1 1 0%; min-height: 0px; padding: 24px; }
+.wiz-body p { font-size: 13px; line-height: 1.38; color: rgba(255, 255, 255, 0.72); }
+.wiz-body h1 { font-size: 22px; letter-spacing: -0.4px; line-height: 1.2; margin: 8px 0px; }
+.wiz-body small, .wiz-body .eyebrow, .cloud-test small { display: block; font-size: 11px; color: rgba(255, 255, 255, 0.55); font-weight: 450; line-height: 1.37; }
+.wiz-body .eyebrow { text-transform: uppercase; letter-spacing: 0.8px; font-weight: 600; }
+.providers { display: grid; gap: 10px; margin-top: 20px; }
+.provider { padding: 10px 14px; gap: 12px; border-radius: 10px; box-shadow: rgba(255, 255, 255, 0.08) 0px 0px 0px 1px inset; background: rgba(255, 255, 255, 0.035); }
+.provider.selected { box-shadow: rgb(77, 140, 250) 0px 0px 0px 1.5px inset; background: rgba(77, 140, 250, 0.1); }
+.provider .logo { height: 44px; width: 44px; border-radius: 8px; background: var(--brand); font-weight: 800; box-shadow: rgba(255, 255, 255, 0.267) 0px 0px 0px 1px inset; font-size: 14px; }
+.provider strong { font-size: 14px; line-height: 20px; }
+.provider em { font: 800 9px system-ui; padding: 3px 6px; border-radius: 6px; color: rgb(145, 220, 167); background: rgba(51, 199, 89, 0.14); margin-left: 10px; }
+.provider .radio { height: 17px; width: 17px; box-shadow: rgba(255, 255, 255, 0.2) 0px 0px 0px 1.5px inset; border-radius: 50%; }
+.provider.selected .radio { background: rgb(77, 140, 250); box-shadow: none; }
+</style>
+</head>
+<body>
+<main class="stage" aria-label="Capso cloud provider">
+<div class="wallpaper"></div><div class="desktop-menu"><b>Capso</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span><span class="flex"></span><span class="center "><img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC"></span><svg class="glyph" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"></path></svg><svg class="glyph" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"></path></svg><span>Sat Jul 18 &nbsp; 9:00 AM</span></div><div class="float-center " style="transform:translate(-50%,-50%) scale(1.39)"><div class="wizard"><header class="row">Cloud Share Setup<span class="flex"></span><button type="button" aria-label="Close" title="Close" class="tool panel-close"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"></path></svg></button></header><div class="wiz-body check-fit"><div class="eyebrow">Step 2 — Provider</div><h1>Choose a storage provider</h1><p>Choose where Capso uploads screenshots. Files stay in your own storage account and Capso copies the public share link.</p><div class="providers"><div class="provider row selected" role="radio" aria-checked="true"><div class="logo center" style="--brand:#f5731a">R2</div><div><strong>Cloudflare R2</strong><em>RECOMMENDED</em><small>10 GB free · $0 egress · S3-compatible</small></div><span class="flex"></span><span class="radio center"><svg class="glyph" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 12 6 6L21 5"></path></svg></span></div><div class="provider row " role="radio" aria-checked="false"><div class="logo center" style="--brand:#9e6633">S3</div><div><strong>Amazon S3</strong><small>AWS buckets and S3-compatible endpoints</small></div><span class="flex"></span><span class="radio center"></span></div><div class="provider row " role="radio" aria-checked="false"><div class="logo center" style="--brand:#408cf2">COS</div><div><strong>Tencent COS</strong><small>Tencent Cloud object storage</small></div><span class="flex"></span><span class="radio center"></span></div><div class="provider row " role="radio" aria-checked="false"><div class="logo center" style="--brand:#f25c2e">OSS</div><div><strong>Aliyun OSS</strong><small>Alibaba Cloud object storage</small></div><span class="flex"></span><span class="radio center"></span></div></div></div><footer class="row"><div class="row wiz-dots"><i class=""></i><i class="now"></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></div>2 of 6<span class="flex"></span><button class="wiz-btn clear" type="button">Back</button><button class="wiz-btn " type="button">Next</button></footer></div></div>
+</main>
+
+</body></html>

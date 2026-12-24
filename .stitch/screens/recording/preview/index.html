@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>/recording/preview</title>
+<style>
+:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --red: #ff3b30; --ink: #1f1f1f; --muted: #727272; --rule: #d8d8d8; --glass: rgba(27,31,39,.83); --frost: rgba(248,249,252,.89); --edge: inset 0 0 0 .5px #ffffff40; --shadow: 0 4px 18px #0004; --font: -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; font: 400 13px/1.24 var(--font); color: var(--ink); }
+* { box-sizing: border-box; }
+body, h1, h2, h3, p, figure, ol, ul, li { margin: 0px; padding: 0px; }
+body { background: rgb(228, 231, 237); }
+.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0px auto; background: rgb(214, 225, 232); }
+@media (min-width: 1440px) and (min-height: 901px) {
+  .stage { height: min(100vh, 1024px); }
+}
+@media (max-width: 1439px) {
+  .stage { zoom: calc(100vw / 1440px); }
+}
+button, input, select, kbd { appearance: none; border: 0px; background: none; margin: 0px; padding: 0px; font: inherit; color: inherit; white-space: nowrap; }
+button { display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
+button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
+svg { display: block; flex: 0 0 auto; }
+.row, .center, .lights, .window-title, .palette, .stack { display: flex; align-items: center; }
+.center { justify-content: center; }
+.flex { flex: 1 1 0%; }
+.frost { background: var(--frost); backdrop-filter: blur(32px) saturate(145%); box-shadow: rgba(255, 255, 255, 0.565) 0px 0px 0px 1px inset, rgba(0, 0, 0, 0.133) 0px 0px 0px 0.5px, rgba(0, 0, 0, 0.2) 0px 10px 35px; }
+.tool { position: relative; width: 30px; height: 30px; border-radius: 7.5px; }
+.primary { background: var(--blue-dark); color: white; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+.native-btn, .field { background: rgb(255, 255, 255); color: rgb(38, 38, 39); border-radius: 5px; border: 0.5px solid rgba(0, 0, 0, 0.133); box-shadow: rgba(0, 0, 0, 0.067) 0px 0.5px 1px; min-height: 22px; padding: 2px 9px; font-size: 12px; font-weight: 450; gap: 5px; }
+.native-btn.blue { background: rgb(0, 122, 255); color: white; border-color: rgba(0, 0, 0, 0.067); }
+.native-btn.plain, .native-btn.link { border: 0px; box-shadow: none; background: none; color: inherit; padding: 0px 2px; }
+.native-btn.link { color: rgb(0, 105, 217); }
+.native-btn.danger { background: var(--red); color: white; }
+.loading-ring { display: inline-block; border-radius: 100%; background: repeating-conic-gradient(from -8deg, rgb(128, 131, 138) 0deg, rgb(128, 131, 138) 20deg, transparent 20deg, transparent 45deg); mask: radial-gradient(transparent 34%, rgb(0, 0, 0) 37%) intersect, conic-gradient(rgb(0, 0, 0), rgba(0, 0, 0, 0.2)); }
+.scroll-inner::-webkit-scrollbar { width: 6px; }
+.scroll-inner::-webkit-scrollbar-thumb { border-radius: 8px; background: rgba(40, 47, 62, 0.2); }
+.plate { height: 100%; padding: 48px 62px 50px; background: linear-gradient(124deg, rgb(232, 238, 243), rgb(247, 248, 250) 54%, rgb(226, 232, 238)); display: flex; flex-direction: column; color: rgb(26, 37, 52); }
+.plate > header { border-bottom: 1px solid rgba(24, 38, 55, 0.14); padding: 0px 0px 22px; display: flex; align-items: end; justify-content: space-between; margin-bottom: 24px; }
+.plate > header > div > div, .plate > header > b { font: 600 12px / 1.5 ui-monospace, Menlo, monospace; color: rgb(86, 110, 132); letter-spacing: 0.08em; }
+.plate > header > b { letter-spacing: 0.025em; font-size: 13px; font-weight: 500; }
+.plate h1 { font-size: 34px; letter-spacing: -1.1px; line-height: 1.1; margin-top: 7px; }
+.sample-grid { display: grid; grid-template-columns: repeat(2, minmax(0px, 1fr)); grid-auto-rows: 1fr; gap: 20px; flex: 1 1 0%; min-height: 0px; }
+.spec { position: relative; display: flex; flex-direction: column; border-radius: 14px; background: rgba(255, 255, 255, 0.6); border: 1px solid rgba(46, 68, 84, 0.1); }
+.spec h2 { padding: 18px 21px 0px; display: flex; justify-content: space-between; font-size: 16px; font-weight: 600; letter-spacing: -0.015em; }
+.spec h2 small { color: rgb(102, 120, 138); font: 500 12px / 1.6 ui-monospace, Menlo, monospace; letter-spacing: 0px; }
+.sample { display: flex; align-items: center; justify-content: center; flex: 1 1 0%; position: relative; min-height: 0px; }
+.round-status { width: 20px; height: 20px; border-radius: 50%; background: rgb(48, 185, 84); color: white; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+.rec-preview .sample-grid { grid-template-columns: repeat(3, minmax(0px, 1fr)); }
+.rec-card { width: 288px; height: 200px; border-radius: 14px; padding: 10px; position: relative; }
+.rc-media { width: 268px; height: 142px; background: black; display: flex; align-items: center; justify-content: center; position: relative; border-radius: 7px; overflow: hidden; color: white; }
+.rc-media .movie { width: 252px; height: auto; }
+.rc-media .play { position: absolute; height: 34px; width: 34px; border-radius: 50%; background: rgba(0, 0, 0, 0.6); }
+.rc-media .rc-detail { position: absolute; inset: 0px; background: rgba(0, 0, 0, 0.667); text-align: center; display: flex; align-items: center; justify-content: center; flex-direction: column; padding: 10px; gap: 6px; font-size: 12px; }
+.rc-media .rc-detail b { font-size: 13px; }
+.rc-bottom { height: 34px; display: flex; align-items: center; gap: 5px; margin-top: 4px; }
+.rc-bottom .tool { width: 29px; height: 28px; border-radius: 6px; }
+.rc-bottom .round-status { width: 15px; height: 15px; }
+.rc-bottom small { color: rgb(117, 121, 132); font-size: 10px; }
+.panel-close { display:inline-flex; align-items:center; justify-content:center; flex:none; width:24px; height:24px; padding:0; border:0; border-radius:50%; background:rgba(248,249,250,.93); color:#363c44; box-shadow:inset 0 0 0 .5px rgb(24 33 50 / 14%), 0 1px 4px rgb(18 27 43 / 14%); }
+.panel-close:hover { background:#fff; color:#15191e; }
+.panel-close:focus-visible { outline:2px solid #007aff; outline-offset:1px; }
+.rec-card .exit { position:absolute; top:17px; right:17px; }
+.rec-card:has(.recovery) { height: auto; min-height: 200px; }
+.failure {position:absolute;top:6px;left:6px;max-width:calc(100% - 46px);max-height:calc(100% - 12px);overflow-y:auto;overflow-wrap:anywhere;word-break:break-word;scrollbar-width:thin;background:rgb(0 0 0 / 80%); color:#fff; font-size:11px; line-height:14px; padding:5px 8px; border-radius:7px;}
+.retry-action {display:inline-flex; align-items:center; justify-content:center; flex:none; background:#007aff; color:#fff; border:0; border-radius:6px; font-size:13px; line-height:16px; font-weight:500; min-height:24px; padding:4px 12px; box-shadow:inset 0 0 0 .5px rgb(0 55 113 / 12%),0 1px 2px rgb(9 40 79 / 9%);}
+.retry-action:hover {background:#006fe6;}
+.retry-action:focus-visible {outline:2px solid #007aff; outline-offset:2px;}
+.retry-action:active {background:#005fc8;}
+@media (prefers-contrast:more) { .retry-action { background:#005fc8; } }
+.recovery {display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; flex:none; width:268px; min-height:34px; gap:6px 5px; font-size:11px; color:#262930; padding:4px 3px;}
+.recovery-status {display:flex; align-items:center; gap:5px; flex:1 1 auto; min-width:0; line-height:14px;}
+.recovery-label {overflow-wrap:anywhere; word-break:break-word;}
+.recovery-actions {display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:5px; margin-left:auto; max-width:100%;}
+.recovery .warning-icon {color:#c76600; flex:none;}
+.recovery button {height:23px; min-height:23px; padding:3px 7px; font-size:11.5px; border-radius:6px; line-height:15px;}
+.recovery .secondary-action {background:rgb(25 33 47 / 7%); color:#262930;}
+.recovery .secondary-action:hover {background:rgb(25 33 47 / 12%);}
+.rec-card .recovery {margin-top:4px;}
+</style>
+</head>
+<body><svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true"><defs><path id="icon-0" d="M6 3 21 12 6 21Z"></path><path id="icon-2" d="M20 12a9 9 0 1 1-8-9m-5 14 1-4L18 3l3 3-10 10zM16 5l3 3"></path><path id="icon-3" d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"></path><path id="icon-4" d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"></path></defs></svg>
+<main class="stage" aria-label="Capso recording preview">
+<div class="plate rec-preview"><header><div><div>CAPSO &nbsp; / &nbsp; MACOS</div><h1>Recording previews</h1></div><b>04 &nbsp; / &nbsp; Recording results</b></header><div class="sample-grid"><section class="spec"><h2>Unsaved<small>288 × 200</small></h2><div class="sample"><div class="rec-card frost"><div class="rc-media"><svg class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
+ <defs><linearGradient id="sky-result0" x2="0" y2="1"><stop stop-color="#215374"></stop><stop offset=".32" stop-color="#89a8b3"></stop><stop offset=".68" stop-color="#efbc99"></stop><stop offset="1" stop-color="#ffdb92"></stop></linearGradient>
+ <linearGradient id="water-result0" x2=".02" y2="1"><stop stop-color="#f1bc88"></stop><stop offset=".34" stop-color="#638b9d"></stop><stop offset="1" stop-color="#123e5a"></stop></linearGradient></defs>
+ <path fill="url(#sky-result0)" d="M0 0h1280v432H0z"></path>
+ <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
+ <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path></g>
+ <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
+ <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
+ <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
+ <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
+ <path fill="url(#water-result0)" d="M0 423h1280v297H0z"></path>
+ <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56M21 640h63M58 433h70M95 446h77M132 459h84M169 472h91M206 485h98M243 498h14M280 511h21M317 524h28M354 537h35M391 550h42M428 563h49M465 576h56M502 589h63M539 602h70M576 615h77M613 628h84M650 641h91M687 434h98M724 447h14M761 460h21M798 473h28M835 486h35M872 499h42M909 512h49M946 525h56M983 538h63"></path>
+ <path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46M734 456h50M764 493h54M794 530h14M723 567h18M753 604h22M783 641h26M813 439h30M742 476h34M772 513h38M802 550h42M731 587h46M761 624h50M791 661h54M720 459h14M750 496h18M780 533h22M709 570h26M739 607h30M769 644h34M799 442h38M728 479h42M758 516h46"></path>
+ <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
+ </svg><div class="play center"><svg class="glyph" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></div></div><div class="rc-bottom"><span class="round-status" style="background:#ff9500">!</span><b>Unsaved</b><span class="flex"></span><small class="mono">00:42 · 8.6 MB</small></div><button type="button" aria-label="Close preview" title="Close preview" class="tool exit panel-close"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"></path></svg></button></div></div></section><section class="spec"><h2>Actions<small>Edit  ·  Copy  ·  Save</small></h2><div class="sample"><div class="rec-card frost"><div class="rc-media"><svg class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
+ <defs><linearGradient id="sky-result1" x2="0" y2="1"><stop stop-color="#215374"></stop><stop offset=".32" stop-color="#89a8b3"></stop><stop offset=".68" stop-color="#efbc99"></stop><stop offset="1" stop-color="#ffdb92"></stop></linearGradient>
+ <linearGradient id="water-result1" x2=".02" y2="1"><stop stop-color="#f1bc88"></stop><stop offset=".34" stop-color="#638b9d"></stop><stop offset="1" stop-color="#123e5a"></stop></linearGradient></defs>
+ <path fill="url(#sky-result1)" d="M0 0h1280v432H0z"></path>
+ <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
+ <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path></g>
+ <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
+ <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
+ <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
+ <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
+ <path fill="url(#water-result1)" d="M0 423h1280v297H0z"></path>
+ <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56M21 640h63M58 433h70M95 446h77M132 459h84M169 472h91M206 485h98M243 498h14M280 511h21M317 524h28M354 537h35M391 550h42M428 563h49M465 576h56M502 589h63M539 602h70M576 615h77M613 628h84M650 641h91M687 434h98M724 447h14M761 460h21M798 473h28M835 486h35M872 499h42M909 512h49M946 525h56M983 538h63"></path>
+ <path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46M734 456h50M764 493h54M794 530h14M723 567h18M753 604h22M783 641h26M813 439h30M742 476h34M772 513h38M802 550h42M731 587h46M761 624h50M791 661h54M720 459h14M750 496h18M780 533h22M709 570h26M739 607h30M769 644h34M799 442h38M728 479h42M758 516h46"></path>
+ <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
+ </svg><div class="play center"><svg class="glyph" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></div></div><div class="rc-bottom"><span class="flex"></span><button type="button" aria-label="Edit" title="Edit" class="tool "><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-2"></use></svg></button><button type="button" aria-label="Copy" title="Copy" class="tool "><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-3"></use></svg></button><button type="button" aria-label="Save" title="Save" class="tool primary"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-4"></use></svg></button></div><button type="button" aria-label="Close preview" title="Close preview" class="tool exit panel-close"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"></path></svg></button></div></div></section><section class="spec"><h2>Playback<small>Space</small></h2><div class="sample"><div class="rec-card frost"><div class="rc-media"><svg class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
+ <defs><linearGradient id="sky-result2" x2="0" y2="1"><stop stop-color="#215374"></stop><stop offset=".32" stop-color="#89a8b3"></stop><stop offset=".68" stop-color="#efbc99"></stop><stop offset="1" stop-color="#ffdb92"></stop></linearGradient>
+ <linearGradient id="water-result2" x2=".02" y2="1"><stop stop-color="#f1bc88"></stop><stop offset=".34" stop-color="#638b9d"></stop><stop offset="1" stop-color="#123e5a"></stop></linearGradient></defs>
+ <path fill="url(#sky-result2)" d="M0 0h1280v432H0z"></path>
+ <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
+ <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path></g>
+ <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
+ <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
+ <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
+ <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
+ <path fill="url(#water-result2)" d="M0 423h1280v297H0z"></path>
+ <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56M21 640h63M58 433h70M95 446h77M132 459h84M169 472h91M206 485h98M243 498h14M280 511h21M317 524h28M354 537h35M391 550h42M428 563h49M465 576h56M502 589h63M539 602h70M576 615h77M613 628h84M650 641h91M687 434h98M724 447h14M761 460h21M798 473h28M835 486h35M872 499h42M909 512h49M946 525h56M983 538h63"></path>
+ <path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46M734 456h50M764 493h54M794 530h14M723 567h18M753 604h22M783 641h26M813 439h30M742 476h34M772 513h38M802 550h42M731 587h46M761 624h50M791 661h54M720 459h14M750 496h18M780 533h22M709 570h26M739 607h30M769 644h34M799 442h38M728 479h42M758 516h46"></path>
+ <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
+ </svg><div class="play center"><svg class="glyph" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14m8-14v14"></path></svg></div></div><div class="rc-bottom"><span class="flex"></span><button type="button" aria-label="Edit" title="Edit" class="tool "><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-2"></use></svg></button><button type="button" aria-label="Copy" title="Copy" class="tool "><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-3"></use></svg></button><button type="button" aria-label="Save" title="Save" class="tool primary"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-4"></use></svg></button></div><button type="button" aria-label="Close preview" title="Close preview" class="tool exit panel-close"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"></path></svg></button></div></div></section><section class="spec"><h2>Saving<small>68%</small></h2><div class="sample"><div class="rec-card frost"><div class="rc-media"><svg class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
+ <defs><linearGradient id="sky-result3" x2="0" y2="1"><stop stop-color="#215374"></stop><stop offset=".32" stop-color="#89a8b3"></stop><stop offset=".68" stop-color="#efbc99"></stop><stop offset="1" stop-color="#ffdb92"></stop></linearGradient>
+ <linearGradient id="water-result3" x2=".02" y2="1"><stop stop-color="#f1bc88"></stop><stop offset=".34" stop-color="#638b9d"></stop><stop offset="1" stop-color="#123e5a"></stop></linearGradient></defs>
+ <path fill="url(#sky-result3)" d="M0 0h1280v432H0z"></path>
+ <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
+ <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path></g>
+ <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
+ <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
+ <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
+ <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
+ <path fill="url(#water-result3)" d="M0 423h1280v297H0z"></path>
+ <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56M21 640h63M58 433h70M95 446h77M132 459h84M169 472h91M206 485h98M243 498h14M280 511h21M317 524h28M354 537h35M391 550h42M428 563h49M465 576h56M502 589h63M539 602h70M576 615h77M613 628h84M650 641h91M687 434h98M724 447h14M761 460h21M798 473h28M835 486h35M872 499h42M909 512h49M946 525h56M983 538h63"></path>
+ <path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46M734 456h50M764 493h54M794 530h14M723 567h18M753 604h22M783 641h26M813 439h30M742 476h34M772 513h38M802 550h42M731 587h46M761 624h50M791 661h54M720 459h14M750 496h18M780 533h22M709 570h26M739 607h30M769 644h34M799 442h38M728 479h42M758 516h46"></path>
+ <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
+ </svg></div><div class="rc-bottom"><i class="loading-ring" style="width:17px;height:17px"></i>Saving…<span class="flex"></span><div style="border-radius:4px;background:linear-gradient(to right,#007aff 68%,#0002 68%);height:4px;width:110px"></div>68%</div></div></div></section><section class="spec"><h2>Save failed<small>Recovery</small></h2><div class="sample"><div class="rec-card frost"><div class="rc-media"><svg class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
+ <defs><linearGradient id="sky-result4" x2="0" y2="1"><stop stop-color="#215374"></stop><stop offset=".32" stop-color="#89a8b3"></stop><stop offset=".68" stop-color="#efbc99"></stop><stop offset="1" stop-color="#ffdb92"></stop></linearGradient>
+ <linearGradient id="water-result4" x2=".02" y2="1"><stop stop-color="#f1bc88"></stop><stop offset=".34" stop-color="#638b9d"></stop><stop offset="1" stop-color="#123e5a"></stop></linearGradient></defs>
+ <path fill="url(#sky-result4)" d="M0 0h1280v432H0z"></path>
+ <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
+ <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path></g>
+ <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
+ <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
+ <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
+ <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
+ <path fill="url(#water-result4)" d="M0 423h1280v297H0z"></path>
+ <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56M21 640h63M58 433h70M95 446h77M132 459h84M169 472h91M206 485h98M243 498h14M280 511h21M317 524h28M354 537h35M391 550h42M428 563h49M465 576h56M502 589h63M539 602h70M576 615h77M613 628h84M650 641h91M687 434h98M724 447h14M761 460h21M798 473h28M835 486h35M872 499h42M909 512h49M946 525h56M983 538h63"></path>
+ <path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46M734 456h50M764 493h54M794 530h14M723 567h18M753 604h22M783 641h26M813 439h30M742 476h34M772 513h38M802 550h42M731 587h46M761 624h50M791 661h54M720 459h14M750 496h18M780 533h22M709 570h26M739 607h30M769 644h34M799 442h38M728 479h42M758 516h46"></path>
+ <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
+ </svg><div class="failure">The selected folder is unavailable.</div></div><div class="recovery" role="alert"><div class="recovery-status"><svg class="glyph warning-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 21h20ZM12 9v5m0 3v.2"></path></svg><span class="recovery-label" data-reason>Save failed</span></div><div class="recovery-actions"><button type="button" class="secondary-action">Save As…</button><button class="retry-action" type="button">Retry</button><button type="button" class="secondary-action">Back</button></div></div><button type="button" aria-label="Close preview" title="Close preview" class="tool exit panel-close"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"></path></svg></button></div></div></section><section class="spec"><h2>Discard<small>Confirmation</small></h2><div class="sample"><div class="rec-card frost"><div class="rc-media"><svg class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
+ <defs><linearGradient id="sky-result5" x2="0" y2="1"><stop stop-color="#215374"></stop><stop offset=".32" stop-color="#89a8b3"></stop><stop offset=".68" stop-color="#efbc99"></stop><stop offset="1" stop-color="#ffdb92"></stop></linearGradient>
+ <linearGradient id="water-result5" x2=".02" y2="1"><stop stop-color="#f1bc88"></stop><stop offset=".34" stop-color="#638b9d"></stop><stop offset="1" stop-color="#123e5a"></stop></linearGradient></defs>
+ <path fill="url(#sky-result5)" d="M0 0h1280v432H0z"></path>
+ <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
+ <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path></g>
+ <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
+ <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
+ <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
+ <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
+ <path fill="url(#water-result5)" d="M0 423h1280v297H0z"></path>
+ <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56M21 640h63M58 433h70M95 446h77M132 459h84M169 472h91M206 485h98M243 498h14M280 511h21M317 524h28M354 537h35M391 550h42M428 563h49M465 576h56M502 589h63M539 602h70M576 615h77M613 628h84M650 641h91M687 434h98M724 447h14M761 460h21M798 473h28M835 486h35M872 499h42M909 512h49M946 525h56M983 538h63"></path>
+ <path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46M734 456h50M764 493h54M794 530h14M723 567h18M753 604h22M783 641h26M813 439h30M742 476h34M772 513h38M802 550h42M731 587h46M761 624h50M791 661h54M720 459h14M750 496h18M780 533h22M709 570h26M739 607h30M769 644h34M799 442h38M728 479h42M758 516h46"></path>
+ <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
+ </svg><div class="rc-detail"><b>Discard unsaved recording?</b>This will delete the original recording.</div></div><div class="rc-bottom"><button class="native-btn danger" type="button">Discard</button><span class="flex"></span><button class="native-btn blue" type="button">Keep</button><button class="native-btn " type="button">Save</button></div></div></div></section></div></div>
+</main>
+
+</body></html>
