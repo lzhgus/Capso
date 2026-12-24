@@ -67,6 +67,7 @@ final class RecordingCoordinator {
     }
 
     private var cameraPiPWindow: CameraPiPWindow?
+    private var excludedCameraPiPWindowID: CGWindowID?
     private var standaloneCameraOverlayTask: Task<Void, Never>?
     private let previewStack: CaptureResultStack
     private var previewSessions: [PreviewSession] = []
@@ -176,6 +177,11 @@ final class RecordingCoordinator {
     var escapeMonitorForTesting: RecordingEscapeMonitor { escapeMonitor }
     var recordingStartupTaskForTesting: Task<Void, Never>? { recordingStartupTask }
     var cameraPiPWindowForTesting: CameraPiPWindow? { cameraPiPWindow }
+
+    func installExcludedCameraPiPForTesting(_ window: CameraPiPWindow) {
+        cameraPiPWindow = window
+        excludedCameraPiPWindowID = window.windowNumber > 0 ? CGWindowID(window.windowNumber) : nil
+    }
     var teleprompterWindowForTesting: TeleprompterWindow? { teleprompterWindow }
     var selectionModeWindowForTesting: RecordingSelectionModeWindow? { selectionModeWindow }
     var selectionBorderWindowForTesting: SelectionBorderWindow? { selectionBorderWindow }
@@ -223,7 +229,7 @@ final class RecordingCoordinator {
 
     /// Whether the floating camera PiP overlay is currently shown.
     var isStandaloneCameraOverlayVisible: Bool {
-        cameraPiPWindow != nil
+        cameraPiPWindow?.isVisible == true
     }
 
     /// Toggles the floating camera PiP overlay on/off from the menu bar.
@@ -235,12 +241,25 @@ final class RecordingCoordinator {
             return
         }
 
-        if cameraPiPWindow != nil {
-            if let toolbarWindow {
-                toolbarWindow.setCameraSelection(enabled: false, deviceID: nil)
+        if let pip = cameraPiPWindow {
+            if pip.isVisible {
+                if let toolbarWindow {
+                    toolbarWindow.setCameraSelection(enabled: false, deviceID: nil)
+                    return
+                }
+                if isExcludedRecordingCameraPiP(pip) {
+                    if pip.presentationModeActive {
+                        pip.exitPresentationMode()
+                    }
+                    pip.orderOut(nil)
+                    return
+                }
+                dismissStandaloneCameraOverlay()
                 return
             }
-            dismissStandaloneCameraOverlay()
+
+            // Re-show the existing excluded PiP window so ScreenCaptureKit keeps excluding its window ID.
+            pip.show()
             return
         }
 
@@ -266,7 +285,7 @@ final class RecordingCoordinator {
                     try await self.cameraManager.requestAccessAndStart()
                 }
                 guard !Task.isCancelled else {
-                    if !self.isRecording {
+                    if self.excludedCameraPiPWindowID == nil {
                         self.cameraManager.stop()
                     }
                     return
@@ -282,11 +301,20 @@ final class RecordingCoordinator {
         }
     }
 
+    private func isExcludedRecordingCameraPiP(_ window: CameraPiPWindow) -> Bool {
+        guard let excludedID = excludedCameraPiPWindowID, window.windowNumber > 0 else {
+            return false
+        }
+        return CGWindowID(window.windowNumber) == excludedID
+    }
+
     private func dismissStandaloneCameraOverlay() {
+        let hasActiveSidecarCameraRecording = excludedCameraPiPWindowID != nil
         cameraPiPWindow?.orderOut(nil)
         cameraPiPWindow?.close()
         cameraPiPWindow = nil
-        if !isRecording {
+        excludedCameraPiPWindowID = nil
+        if !hasActiveSidecarCameraRecording {
             cameraManager.stop()
         }
     }
@@ -1125,6 +1153,11 @@ final class RecordingCoordinator {
                 }
                 if config.cameraVideoURL != nil {
                     excludedWindows.append(self.cameraPiPWindow)
+                    if let pipWindow = self.cameraPiPWindow, pipWindow.windowNumber > 0 {
+                        self.excludedCameraPiPWindowID = CGWindowID(pipWindow.windowNumber)
+                    }
+                } else {
+                    self.excludedCameraPiPWindowID = nil
                 }
                 let excludeIDs = Self.excludedWindowIDs(for: excludedWindows)
                 if let cameraVideoURL = config.cameraVideoURL {
@@ -1162,6 +1195,7 @@ final class RecordingCoordinator {
                     if cameraEnabled {
                         self.cameraPiPWindow?.close()
                         self.cameraPiPWindow = nil
+                        self.excludedCameraPiPWindowID = nil
                         self.cameraManager.stop()
                     }
                 }
@@ -2613,10 +2647,14 @@ final class RecordingCoordinator {
             cameraManager.selectedDeviceID = deviceID
             try? cameraManager.start()
         } else {
-            cameraPiPWindow?.orderOut(nil)
-            cameraPiPWindow?.close()
-            cameraPiPWindow = nil
-            cameraManager.stop()
+            if let pip = cameraPiPWindow, isExcludedRecordingCameraPiP(pip) {
+                if pip.presentationModeActive {
+                    pip.exitPresentationMode()
+                }
+                pip.orderOut(nil)
+            } else {
+                dismissStandaloneCameraOverlay()
+            }
         }
     }
 
@@ -2667,6 +2705,7 @@ final class RecordingCoordinator {
         cameraPiPWindow?.orderOut(nil)
         cameraPiPWindow?.close()
         cameraPiPWindow = nil
+        excludedCameraPiPWindowID = nil
         cameraManager.stop()
     }
 

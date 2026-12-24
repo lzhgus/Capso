@@ -305,7 +305,14 @@ struct AnnotationEditorView: View {
             if measuresRedactionToolbar {
                 toolbar(currentTool: .constant(.pixelate), redactionMode: .constant(.pixelate))
             } else if isCropMode {
-                cropEditor
+                VStack(spacing: 0) {
+                    if closePromptState.isShowingDiscardConfirmation {
+                        discardConfirmationBanner
+                    }
+                    cropEditor
+                        .disabled(closePromptState.isShowingDiscardConfirmation)
+                        .allowsHitTesting(!closePromptState.isShowingDiscardConfirmation)
+                }
             } else {
                 editorContent
             }

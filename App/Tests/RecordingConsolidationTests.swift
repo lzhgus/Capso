@@ -635,4 +635,34 @@ final class RecordingConsolidationTests: XCTestCase {
         XCTAssertNil(EscapeKeyPressSwallower.shared.handle(escUp))
         XCTAssertFalse(EscapeKeyPressSwallower.shared.isSwallowing)
     }
+
+    func testTogglingExcludedCameraPiPOffAndOnDuringRecordingReusesSameWindowID() throws {
+        let suite = "RecordingConsolidationTests.ExcludedPiPReuse.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+
+        let coordinator = RecordingCoordinator(settings: settings)
+        let pip = CameraPiPWindow(cameraManager: CameraManager(), settings: settings)
+        pip.show()
+        defer { pip.close() }
+        let originalWindowNumber = pip.windowNumber
+        XCTAssertGreaterThan(originalWindowNumber, 0)
+
+        coordinator.installExcludedCameraPiPForTesting(pip)
+        XCTAssertTrue(coordinator.isStandaloneCameraOverlayVisible)
+
+        // Toggle OFF hides the excluded PiP without closing or destroying it.
+        coordinator.toggleStandaloneCameraOverlay()
+        XCTAssertFalse(coordinator.isStandaloneCameraOverlayVisible)
+        XCTAssertFalse(pip.isVisible)
+        XCTAssertTrue(coordinator.cameraPiPWindowForTesting === pip)
+
+        // Toggle ON re-shows the exact same excluded PiP instance and CGWindowID.
+        coordinator.toggleStandaloneCameraOverlay()
+        XCTAssertTrue(coordinator.isStandaloneCameraOverlayVisible)
+        XCTAssertTrue(pip.isVisible)
+        XCTAssertTrue(coordinator.cameraPiPWindowForTesting === pip)
+        XCTAssertEqual(pip.windowNumber, originalWindowNumber)
+    }
 }

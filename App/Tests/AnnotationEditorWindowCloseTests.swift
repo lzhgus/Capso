@@ -199,4 +199,67 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
         XCTAssertEqual(closeCount, 0)
         XCTAssertEqual(window.document.objects.count, 1)
     }
+
+    func testDiscardConfirmationBannerRemainsVisibleAndInteractiveWhileCropEditorIsActive() throws {
+        var closeCount = 0
+        let window = try makeWindow(onClose: { closeCount += 1 })
+        defer { window.close() }
+
+        window.document.addObject(ArrowObject(start: .zero, end: CGPoint(x: 10, y: 10)))
+        window.show()
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        // Enter Crop mode via the toolbar's Crop accessibility button.
+        let rootView = try XCTUnwrap(window.contentView)
+        func findButton(in element: AnyObject, matching key: String) -> AnyObject? {
+            let localized = String(localized: String.LocalizationValue(key))
+            if element.accessibilityRole?() == .button {
+                let label = element.accessibilityLabel?() ?? ""
+                let title = element.accessibilityTitle?() ?? ""
+                if label == key || label == localized || title == key || title == localized {
+                    return element
+                }
+            }
+            for child in element.accessibilityChildren?() ?? [] {
+                if let match = findButton(in: child as AnyObject, matching: key) {
+                    return match
+                }
+            }
+            return nil
+        }
+
+        let cropButton = try XCTUnwrap(
+            findButton(in: window, matching: "Crop"),
+            "Expected Crop button in AnnotationEditorWindow toolbar"
+        )
+        XCTAssertTrue(cropButton.accessibilityPerformPress?() == true)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        rootView.layoutSubtreeIfNeeded()
+
+        // Confirm CropEditorView is now active (its "Apply" button is rendered).
+        XCTAssertNotNil(
+            findButton(in: window, matching: "Apply"),
+            "Expected CropEditorView to be active after pressing Crop"
+        )
+
+        // Trigger title-bar close while CropEditorView is active.
+        window.requestClose()
+        XCTAssertTrue(window.closePromptState.isShowingDiscardConfirmation)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        rootView.layoutSubtreeIfNeeded()
+
+        XCTAssertNotNil(
+            findButton(in: window, matching: "Keep Editing"),
+            "Expected Keep Editing button in discard confirmation banner while crop editor is active"
+        )
+        let discardButton = try XCTUnwrap(
+            findButton(in: window, matching: "Discard"),
+            "Expected Discard button in discard confirmation banner while crop editor is active"
+        )
+        XCTAssertEqual(closeCount, 0)
+
+        XCTAssertTrue(discardButton.accessibilityPerformPress?() == true)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        XCTAssertEqual(closeCount, 1)
+    }
 }
