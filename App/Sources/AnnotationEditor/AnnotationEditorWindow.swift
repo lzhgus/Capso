@@ -1,8 +1,36 @@
 // App/Sources/AnnotationEditor/AnnotationEditorWindow.swift
 import AppKit
+import Observation
 import SwiftUI
 import AnnotationKit
 import SharedKit
+
+extension NSWindow {
+    /// Shared shortcut routing for annotation editor windows.
+    /// Returns `true` when the event was handled.
+    func handleAnnotationKeyEquivalent(_ event: NSEvent) -> Bool {
+        if event.isInjectedCopyShortcut {
+            return true
+        }
+        return routeAnnotationClipboardShortcutToCanvas(event) || routeUndoShortcutToTextEditing(event)
+    }
+
+    /// Shared `sendEvent` pre-filter for annotation editor windows. Returns `true`
+    /// when the event was consumed and should not be forwarded to `super.sendEvent`.
+    func handleAnnotationSendEvent(_ event: NSEvent) -> Bool {
+        if event.isInjectedCopyShortcut {
+            return true
+        }
+        return event.type == .keyDown && routeAnnotationClipboardShortcutToCanvas(event)
+    }
+}
+
+/// Non-modal in-window close confirmation state for `AnnotationEditorWindow`.
+@MainActor
+@Observable
+final class AnnotationEditorClosePromptState {
+    var isShowingDiscardConfirmation = false
+}
 
 @MainActor
 final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
@@ -20,10 +48,6 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     private let onCloseCallback: () -> Void
     /// Non-modal in-window discard confirmation banner state.
     let closePromptState = AnnotationEditorClosePromptState()
-    /// Optional injectable confirmation hook for unit tests. When `nil`, dirty
-    /// closes present the non-modal in-window confirmation banner instead of
-    /// blocking the app with `NSAlert.runModal()`.
-    var confirmDiscard: (() -> Bool)? = nil
 
     private static let style: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
     private static let chromeHeight: CGFloat = 110
@@ -208,6 +232,10 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         )
 
         let hostingView = NSHostingView(rootView: view)
+        // AppKit owns this panel's frame and minSize; disabling hostingView
+        // sizingOptions prevents SwiftUI from overriding window bounds or
+        // dragging the panel off-center on a subsequent layout pass.
+        hostingView.sizingOptions = []
         self.contentView = hostingView
         let defaults = UserDefaults.standard
         let widthCacheKey = ToolbarWidthCacheKey(
@@ -259,6 +287,10 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             fitting: fittingSize,
             visibleSize: anchorVisibleFrame.size
         )
+        contentMinSize = NSSize(
+            width: min(480, resolvedContentSize.width),
+            height: min(320, resolvedContentSize.height)
+        )
         preferredFrame = Self.centeredFrame(contentSize: resolvedContentSize, in: anchorVisibleFrame)
         setFrame(preferredFrame, display: false)
         hostingView.layoutSubtreeIfNeeded()
@@ -290,12 +322,6 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     }
 
     private func canCloseOrPromptDiscard() -> Bool {
-        if let confirmDiscard {
-            return AnnotationEditorCloseGuard.shouldClose(
-                hasUnsavedChanges: document.hasUnsavedChanges,
-                confirmDiscard: confirmDiscard
-            )
-        }
         guard document.hasUnsavedChanges else {
             closePromptState.isShowingDiscardConfirmation = false
             return true
@@ -341,11 +367,16 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        handleAnnotationKeyEquivalent(event) || super.performKeyEquivalent(with: event)
+        if closePromptState.isShowingDiscardConfirmation {
+            return super.performKeyEquivalent(with: event)
+        }
+        return handleAnnotationKeyEquivalent(event) || super.performKeyEquivalent(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {
-        guard !handleAnnotationSendEvent(event) else { return }
+        if !closePromptState.isShowingDiscardConfirmation, handleAnnotationSendEvent(event) {
+            return
+        }
         super.sendEvent(event)
     }
 }

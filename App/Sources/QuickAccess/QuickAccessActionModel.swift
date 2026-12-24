@@ -62,42 +62,32 @@ enum QuickAccessMenuAction: String, CaseIterable, Identifiable, Equatable {
         }
     }
 
-    var keyEquivalent: String {
+    private var shortcutSpec: (key: Character, shift: Bool)? {
         switch self {
-        case .copy: "c"
-        case .save, .saveAs: "s"
-        case .upload: "u"
-        case .annotate: "e"
-        case .ocr: "o"
-        case .translate: "t"
-        case .pin: "p"
-        case .showInFinder, .close: ""
+        case .copy: ("c", false)
+        case .save: ("s", false)
+        case .saveAs: ("s", true)
+        case .upload: ("u", false)
+        case .annotate: ("e", false)
+        case .ocr: ("o", true)
+        case .translate: ("t", true)
+        case .pin: ("p", false)
+        case .showInFinder, .close: nil
         }
+    }
+
+    var keyEquivalent: String {
+        shortcutSpec.map { String($0.key) } ?? ""
     }
 
     var nsModifiers: NSEvent.ModifierFlags {
-        switch self {
-        case .copy, .save, .upload, .annotate, .pin:
-            return [.command]
-        case .saveAs, .ocr, .translate:
-            return [.command, .shift]
-        case .showInFinder, .close:
-            return []
-        }
+        guard let spec = shortcutSpec else { return [] }
+        return spec.shift ? [.command, .shift] : [.command]
     }
 
     var swiftUIShortcut: (key: KeyEquivalent, modifiers: EventModifiers)? {
-        switch self {
-        case .copy: ("c", [.command])
-        case .save: ("s", [.command])
-        case .saveAs: ("s", [.command, .shift])
-        case .upload: ("u", [.command])
-        case .annotate: ("e", [.command])
-        case .ocr: ("o", [.command, .shift])
-        case .translate: ("t", [.command, .shift])
-        case .pin: ("p", [.command])
-        case .showInFinder, .close: nil
-        }
+        guard let spec = shortcutSpec else { return nil }
+        return (KeyEquivalent(spec.key), spec.shift ? [.command, .shift] : [.command])
     }
 
     /// Toolbar actions exclude the redundant `.drag` icon button because the
@@ -109,12 +99,15 @@ enum QuickAccessMenuAction: String, CaseIterable, Identifiable, Equatable {
     }
 
     /// Sections rendered by the SwiftUI `⋯` overflow menu.
+    /// `Upload to Cloud` is omitted when it is already shown in the main toolbar
+    /// so the action is not duplicated and `⌘U` is not registered twice.
     static func overflowMenuSections(
         sharingAvailable: Bool,
-        canShowInFinder: Bool
+        canShowInFinder: Bool,
+        includeUpload: Bool = false
     ) -> [[QuickAccessMenuAction]] {
         var delivery: [QuickAccessMenuAction] = [.saveAs]
-        if sharingAvailable {
+        if sharingAvailable && includeUpload {
             delivery.append(.upload)
         }
         var sections: [[QuickAccessMenuAction]] = [

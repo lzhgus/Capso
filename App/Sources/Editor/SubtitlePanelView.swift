@@ -374,8 +374,11 @@ private struct SubtitleCueRowView: View {
                         Image(systemName: "trash")
                             .font(.system(size: 10))
                             .foregroundStyle(.red.opacity(0.8))
+                            .frame(minWidth: 24, minHeight: 24)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .help(coordinator.recordingText("Delete Subtitle"))
                 }
 
                 TextField(

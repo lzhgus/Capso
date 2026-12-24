@@ -27,6 +27,7 @@ struct AnnotationColorControls: View {
     /// Raise this when the controls sit in a window above the system color panel's own level.
     var colorPanelLevel: NSWindow.Level = .floating
 
+    @Environment(\.isEnabled) private var isEnabled
     @State private var sampler: NSColorSampler?
     @State private var hexDraft = ""
     @StateObject private var colorPanel = AnnotationColorPanelController()
@@ -45,6 +46,8 @@ struct AnnotationColorControls: View {
                             Circle()
                                 .fill(currentColor == color ? selectedRingColor.opacity(0.12) : Color.clear)
                         )
+                        .frame(minWidth: 24, minHeight: 24)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(color.localizedDisplayName)
@@ -62,8 +65,8 @@ struct AnnotationColorControls: View {
                         .font(.system(size: max(10, swatchSize - 8), weight: .semibold))
                         .foregroundStyle(readableGlyphColor(for: currentColor.nsColor))
                 }
-                .frame(width: swatchSize + 8, height: swatchSize + 8)
-                .contentShape(Circle())
+                .frame(width: max(24, swatchSize + 8), height: max(24, swatchSize + 8))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .floatingHelp("Custom Color")
@@ -72,8 +75,9 @@ struct AnnotationColorControls: View {
                 Image(systemName: "eyedropper")
                     .font(.system(size: max(12, swatchSize - 6), weight: .medium))
                     .foregroundStyle(Color.primary.opacity(0.88))
-                    .frame(width: swatchSize + 8, height: swatchSize + 8)
+                    .frame(width: max(24, swatchSize + 8), height: max(24, swatchSize + 8))
                     .background(Circle().fill(Color.primary.opacity(0.08)))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .floatingHelp("Pick Color From Screen")
@@ -94,14 +98,16 @@ struct AnnotationColorControls: View {
                     Image(systemName: "doc.on.doc")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .frame(width: 22, height: swatchSize + 8)
+                        .frame(width: 24, height: max(24, swatchSize + 8))
                         .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.06)))
                         .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .floatingHelp("Copy HEX Color")
             }
         }
+        .opacity(isEnabled ? 1 : 0.4)
         .onAppear {
             hexDraft = currentColor.hexRGB
         }

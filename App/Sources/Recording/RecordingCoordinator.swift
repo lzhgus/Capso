@@ -67,6 +67,7 @@ final class RecordingCoordinator {
     }
 
     private var cameraPiPWindow: CameraPiPWindow?
+    private var standaloneCameraOverlayTask: Task<Void, Never>?
     private let previewStack: CaptureResultStack
     private var previewSessions: [PreviewSession] = []
     var recordingPreviewWindow: RecordingPreviewWindow? { previewSessions.last?.window }
@@ -170,12 +171,18 @@ final class RecordingCoordinator {
     var openVideoPanelURLsProvider: (() -> [URL])?
     @ObservationIgnored
     var availableCameraDeviceIDsProviderForTesting: (() -> [String])?
+    @ObservationIgnored
+    var requestCameraAccessAndStartForTesting: (@MainActor () async throws -> Void)?
     var escapeMonitorForTesting: RecordingEscapeMonitor { escapeMonitor }
     var recordingStartupTaskForTesting: Task<Void, Never>? { recordingStartupTask }
+    var cameraPiPWindowForTesting: CameraPiPWindow? { cameraPiPWindow }
     var teleprompterWindowForTesting: TeleprompterWindow? { teleprompterWindow }
+    var selectionModeWindowForTesting: RecordingSelectionModeWindow? { selectionModeWindow }
     var selectionBorderWindowForTesting: SelectionBorderWindow? { selectionBorderWindow }
     var toolbarWindowForTesting: RecordingToolbarWindow? { toolbarWindow }
     var controlsWindowForTesting: RecordingControlsWindow? { controlsWindow }
+    @ObservationIgnored
+    var showNoCameraAvailableAlertForTesting: (@MainActor () -> Void)?
     var cursorTelemetryForTesting: CursorTelemetry? {
         get { cursorTelemetry }
         set { cursorTelemetry = newValue }
@@ -212,6 +219,76 @@ final class RecordingCoordinator {
 
     deinit {
         // RecordingEscapeMonitor cleans up its own tap/monitors in its deinit.
+    }
+
+    /// Whether the floating camera PiP overlay is currently shown.
+    var isStandaloneCameraOverlayVisible: Bool {
+        cameraPiPWindow != nil
+    }
+
+    /// Toggles the floating camera PiP overlay on/off from the menu bar.
+    func toggleStandaloneCameraOverlay() {
+        if let pendingTask = standaloneCameraOverlayTask {
+            pendingTask.cancel()
+            standaloneCameraOverlayTask = nil
+            dismissStandaloneCameraOverlay()
+            return
+        }
+
+        if cameraPiPWindow != nil {
+            if let toolbarWindow {
+                toolbarWindow.setCameraSelection(enabled: false, deviceID: nil)
+                return
+            }
+            dismissStandaloneCameraOverlay()
+            return
+        }
+
+        // Camera-only recording owns the hardware camera session directly via ScreenRecorder.
+        if isRecording, case .cameraOnly = selectedTarget {
+            return
+        }
+
+        if let toolbarWindow {
+            let preferredID = cameraManager.selectedDeviceID
+                ?? CaptureDeviceCatalog.shared.cachedSnapshot()?.cameras.first?.id
+            toolbarWindow.setCameraSelection(enabled: true, deviceID: preferredID)
+            return
+        }
+
+        standaloneCameraOverlayTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.standaloneCameraOverlayTask = nil }
+            do {
+                if let startOverride = self.requestCameraAccessAndStartForTesting {
+                    try await startOverride()
+                } else {
+                    try await self.cameraManager.requestAccessAndStart()
+                }
+                guard !Task.isCancelled else {
+                    if !self.isRecording {
+                        self.cameraManager.stop()
+                    }
+                    return
+                }
+                self.showCameraPiP(standalone: !self.isRecording)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.dismissStandaloneCameraOverlay()
+                if error is CameraError {
+                    self.showCameraPermissionDeniedAlert()
+                }
+            }
+        }
+    }
+
+    private func dismissStandaloneCameraOverlay() {
+        cameraPiPWindow?.orderOut(nil)
+        cameraPiPWindow?.close()
+        cameraPiPWindow = nil
+        if !isRecording {
+            cameraManager.stop()
+        }
     }
 
     // MARK: - Public API
@@ -400,6 +477,7 @@ final class RecordingCoordinator {
             selectFullScreenForRecording()
         case .lastArea:
             if !selectLastRecordingArea() {
+                selectionModeWindow?.setSelectedMode(Self.windowEnumerationFallbackMode(activeMode: activeSelectionMode))
                 NSSound.beep()
             }
         case .cameraOnly:
@@ -410,6 +488,7 @@ final class RecordingCoordinator {
     func selectCameraOnlyForRecording() {
         cancelPendingSelectionTasks()
         let flowToken = selectionFlowToken
+        let fallbackMode = Self.windowEnumerationFallbackMode(activeMode: activeSelectionMode)
         let preferredDeviceID = cameraManager.selectedDeviceID
         let targetScreen = CaptureOverlayWindow.screenUnderPointer ?? NSScreen.main ?? NSScreen.screens.first
 
@@ -417,7 +496,8 @@ final class RecordingCoordinator {
             completeCameraOnlySelection(
                 availableIDs: provider(),
                 preferredDeviceID: preferredDeviceID,
-                targetScreen: targetScreen
+                targetScreen: targetScreen,
+                fallbackMode: fallbackMode
             )
             return
         }
@@ -427,7 +507,8 @@ final class RecordingCoordinator {
             completeCameraOnlySelection(
                 availableIDs: cached.cameras.map(\.id),
                 preferredDeviceID: preferredDeviceID,
-                targetScreen: targetScreen
+                targetScreen: targetScreen,
+                fallbackMode: fallbackMode
             )
             return
         }
@@ -452,7 +533,8 @@ final class RecordingCoordinator {
             self.completeCameraOnlySelection(
                 availableIDs: availableIDs,
                 preferredDeviceID: preferredDeviceID,
-                targetScreen: targetScreen
+                targetScreen: targetScreen,
+                fallbackMode: fallbackMode
             )
         }
     }
@@ -460,7 +542,8 @@ final class RecordingCoordinator {
     private func completeCameraOnlySelection(
         availableIDs: [String],
         preferredDeviceID: String?,
-        targetScreen: NSScreen?
+        targetScreen: NSScreen?,
+        fallbackMode: RecordingSelectionMode
     ) {
         let resolvedDeviceID: String?
         if let selectedID = preferredDeviceID, availableIDs.contains(selectedID) {
@@ -470,11 +553,14 @@ final class RecordingCoordinator {
         }
 
         guard let deviceID = resolvedDeviceID else {
+            selectionModeWindow?.setSelectedMode(fallbackMode)
             showNoCameraAvailableAlert()
+            CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
             return
         }
 
         guard let screen = targetScreen ?? NSScreen.main ?? NSScreen.screens.first else {
+            selectionModeWindow?.setSelectedMode(fallbackMode)
             return
         }
 
@@ -510,6 +596,10 @@ final class RecordingCoordinator {
     }
 
     private func showNoCameraAvailableAlert() {
+        if let showNoCameraAvailableAlertForTesting {
+            showNoCameraAvailableAlertForTesting()
+            return
+        }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = String(localized: "No Camera Found")
@@ -845,6 +935,8 @@ final class RecordingCoordinator {
         selectionBorderWindow?.close()
         selectionBorderWindow = nil
         if !keepCamera {
+            standaloneCameraOverlayTask?.cancel()
+            standaloneCameraOverlayTask = nil
             cameraPiPWindow?.close()
             cameraPiPWindow = nil
             cameraManager.stop()
@@ -1317,12 +1409,12 @@ final class RecordingCoordinator {
         guard let controlsWindow else { return }
         let message: String
         var actions: [RecordingControlsWarningAction] = [
+            .init(title: String(localized: "Ignore"), isProminent: false) { [weak self] in
+                self?.dismissAudioWarning()
+            },
             .init(title: String(localized: "Stop Recording"), isProminent: true) { [weak self] in
                 self?.dismissAudioWarning()
                 self?.stopRecording()
-            },
-            .init(title: String(localized: "Ignore"), isProminent: false) { [weak self] in
-                self?.dismissAudioWarning()
             },
         ]
         switch issue {
@@ -1332,7 +1424,7 @@ final class RecordingCoordinator {
             actions.insert(.init(title: String(localized: "Don't Warn Again"), isProminent: false) { [weak self] in
                 self?.settings.warnAboutMutedMicrophone = false
                 self?.dismissAudioWarning()
-            }, at: 1)
+            }, at: 0)
         case .microphoneStopped:
             message = String(localized: "The microphone stopped sending audio. It may have been disconnected.")
         case .systemAudioStopped:
@@ -2011,7 +2103,7 @@ final class RecordingCoordinator {
         }
 
         window.onEdit = { [weak self, weak window] in
-            guard let self, !didClose, !state.isSaving, !state.isConfirmingDiscard else { return }
+            guard let self, !didClose, !state.isSaving, !state.isUploading, !state.isConfirmingDiscard else { return }
             didClose = true
             state.stopPlayback()
             if let window {
@@ -2024,6 +2116,7 @@ final class RecordingCoordinator {
 
         let deliver: (CaptureDelivery.Action, URL?) -> Void = { [weak self, weak window] action, destination in
             guard let self, let window, !didClose, !window.isClosing,
+                  !(action == .save && state.isUploading),
                   !state.isConfirmingDiscard || action == .save,
                   let attempt = state.delivery.begin(action) else { return }
             state.isConfirmingDiscard = false
@@ -2064,7 +2157,7 @@ final class RecordingCoordinator {
         window.onCopy = { deliver(.copy, nil) }
         window.onSave = { deliver(.save, nil) }
         window.onSaveAs = { [weak self] in
-            guard let self, !didClose, !state.isSaving, !SavePanelPresentation.isPresenting else { return }
+            guard let self, !didClose, !state.isSaving, !state.isUploading, !SavePanelPresentation.isPresenting else { return }
             let output = EditorOutputFormat(recordingFormat: format)
             let panel = NSSavePanel()
             panel.allowedContentTypes = [output.contentType]
@@ -2075,7 +2168,7 @@ final class RecordingCoordinator {
             }
         }
         window.onDiscard = { [weak self, weak window] in
-            guard !didClose, !state.isSaving, state.isConfirmingDiscard else { return }
+            guard !didClose, !state.isSaving, !state.isUploading, state.isConfirmingDiscard else { return }
             didClose = true
             state.stopPlayback()
             if let window {
@@ -2480,7 +2573,10 @@ final class RecordingCoordinator {
         borderWindow?.show()
     }
 
-    private func showCameraPiP(restorationState: CameraPiPRestorationState? = nil) {
+    private func showCameraPiP(
+        restorationState: CameraPiPRestorationState? = nil,
+        standalone: Bool = false
+    ) {
         // Close existing PiP first to prevent duplicates
         cameraPiPWindow?.orderOut(nil)
         cameraPiPWindow?.close()
@@ -2489,14 +2585,23 @@ final class RecordingCoordinator {
         let pipWindow = CameraPiPWindow(
             cameraManager: cameraManager,
             settings: settings,
-            recordingFrame: appKitRecordingFrame(),
+            recordingFrame: standalone ? nil : appKitRecordingFrame(),
             restorationState: restorationState
         )
         pipWindow.onCameraSelected = { [weak self] deviceID in
             self?.handlePiPCameraSelected(deviceID)
         }
+        pipWindow.shouldHandlePresentationEscape = { [weak self] in
+            self?.shouldAllowCameraPiPPresentationEscape() ?? false
+        }
         cameraPiPWindow = pipWindow
         pipWindow.show()
+    }
+
+    func shouldAllowCameraPiPPresentationEscape() -> Bool {
+        !escapeMonitor.isRoutingActive
+            && !isConfirmingDiscard
+            && teleprompterWindow?.state.isEditing != true
     }
 
     private func handlePiPCameraSelected(_ deviceID: String?) {
@@ -2557,6 +2662,8 @@ final class RecordingCoordinator {
         borderWindow?.hide()
         borderWindow = nil
         // Force PiP window off screen before closing
+        standaloneCameraOverlayTask?.cancel()
+        standaloneCameraOverlayTask = nil
         cameraPiPWindow?.orderOut(nil)
         cameraPiPWindow?.close()
         cameraPiPWindow = nil

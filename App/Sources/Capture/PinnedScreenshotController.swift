@@ -14,7 +14,8 @@ final class PinnedScreenshotController {
     private let onAnnotate: ((CGImage, NSScreen?) -> Void)?
     private let onOCR: ((CGImage, NSScreen?) -> Void)?
     private let onTranslate: ((CGImage, NSScreen?) -> Void)?
-    private let onDidClose: (UUID) -> Void
+    var onDidClose: (UUID) -> Void
+    var onPinChanged: ((Bool) -> Void)?
     private let activatesApp: Bool
 
     private let contentWindow: PinnedScreenshotWindow
@@ -154,6 +155,7 @@ final class PinnedScreenshotController {
         isPinned = pinned
         contentWindow.setPinned(pinned)
         chromeWindow.setPinned(pinned)
+        onPinChanged?(pinned)
     }
 
     var isHidden: Bool { !contentWindow.isVisible }

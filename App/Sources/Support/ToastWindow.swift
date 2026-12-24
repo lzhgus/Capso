@@ -1,4 +1,4 @@
-// App/Sources/OCR/ToastWindow.swift
+// App/Sources/Support/ToastWindow.swift
 import AppKit
 import SwiftUI
 

@@ -160,6 +160,60 @@ final class EditorDeDuplicationTests: XCTestCase {
         XCTAssertGreaterThan(view.fittingSize.height, 0)
     }
 
+    func testOpeningLegacyCapsoProjectMigratesCaptionsIntoSubtitleCuesAndPreventsGhostBurn() throws {
+        let source = try EditorVideoFixture.make()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-legacy-captions-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: source)
+        }
+
+        let legacyCues = [
+            CaptionCue(startTime: 1.0, endTime: 2.5, text: "Hello legacy"),
+            CaptionCue(startTime: 3.0, endTime: 4.5, text: "Second caption"),
+        ]
+        let size = CGSize(width: 160, height: 120)
+        let legacyProject = RecordingProject(
+            sourceVideoURL: source,
+            videoDuration: 10,
+            videoSize: size,
+            recordingAreaSize: size,
+            captions: legacyCues,
+            captionStyle: CaptionStyle(enabled: true, position: .top, size: .large, appearance: .outline),
+            ownsSourceFile: false
+        )
+        let bundleURL = dir.appendingPathComponent("Legacy.capso")
+        try CapsoProjectBundle.saveBundle(
+            CapsoProjectManifest(outputFormat: "mp4", project: legacyProject),
+            to: bundleURL
+        )
+        let loaded = try CapsoProjectBundle.loadBundle(at: bundleURL)
+
+        let coordinator = EditorCoordinator(
+            project: loaded.project,
+            outputFormat: .mp4,
+            persistenceTarget: .projectBundle(bundleURL)
+        )
+        defer { coordinator.closeEditor() }
+
+        // Legacy captions migrated into editable subtitleCues and cleared so preview/export never ghost-burns.
+        XCTAssertTrue(coordinator.project.captions.isEmpty)
+        XCTAssertTrue(coordinator.captionSlice.captions.isEmpty)
+        XCTAssertTrue(coordinator.captionSlice.captionTimeline.isEmpty)
+        XCTAssertFalse(coordinator.hasVisibleCaptions)
+        XCTAssertEqual(coordinator.project.subtitleCues.map(\.primaryText), ["Hello legacy", "Second caption"])
+        XCTAssertEqual(coordinator.captionSlice.subtitleCues.map(\.primaryText), ["Hello legacy", "Second caption"])
+        XCTAssertEqual(coordinator.project.subtitleStyle.position, .top)
+        XCTAssertEqual(coordinator.project.subtitleStyle.fontSize, 48.0, accuracy: 1e-6)
+        XCTAssertFalse(coordinator.project.subtitleStyle.backgroundEnabled)
+
+        // Migrated cues are deletable via the unified subtitle API.
+        coordinator.removeSubtitleCue(id: legacyCues[0].id)
+        XCTAssertEqual(coordinator.project.subtitleCues.map(\.primaryText), ["Second caption"])
+    }
+
     func testPlaybackControlsFitInBothModesAndWhileExporting() throws {
         let source = try EditorVideoFixture.make()
         defer { try? FileManager.default.removeItem(at: source) }

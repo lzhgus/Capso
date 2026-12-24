@@ -2964,7 +2964,12 @@ final class CaptureOverlayView: NSView {
     /// not propagate (for example to ⌘C).
     @discardableResult
     func handleCenterLockKeyEvent(_ event: NSEvent) -> Bool {
-        let result = centerLockTracker.handle(event, shortcut: settings.squareCenterLockShortcut)
+        let result = centerLockTracker.handle(
+            event,
+            shortcut: settings.squareCenterLockShortcut,
+            requireShiftOrDrag: true,
+            isActiveDrag: isDragging
+        )
         if result.shouldUpdateGeometry {
             recomputeConstrainedSelection()
         }

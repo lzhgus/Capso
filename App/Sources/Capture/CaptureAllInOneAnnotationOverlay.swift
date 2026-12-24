@@ -401,12 +401,16 @@ final class CaptureAllInOneAnnotationOverlay {
         session?.isConfirmingDiscard ?? false
     }
 
-    func promptDiscardConfirmation() {
-        session?.requestDiscardConfirmation()
+    func promptDiscardConfirmation(onConfirm: (() -> Void)? = nil) {
+        session?.requestDiscardConfirmation(onConfirm: onConfirm)
     }
 
     func dismissDiscardConfirmation() {
         session?.dismissDiscardConfirmation()
+    }
+
+    func confirmDiscard() {
+        session?.confirmDiscardAction()
     }
 
     func openInStudio() {
@@ -907,6 +911,7 @@ final class AllInOneAnnotationSession: ObservableObject {
 
     private let settings: AppSettings
     private let ocrLoader: HighlighterTextRegionLoader
+    private var pendingDiscardAction: (() -> Void)?
 
     var hasActiveOCRTaskForTesting: Bool { ocrLoader.hasActiveTask }
 
@@ -973,16 +978,33 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     var showsSubbar: Bool {
-        !isConfirmingDiscard && subbarTool != nil
+        guard !isConfirmingDiscard, let tool = subbarTool else { return false }
+        // In Select mode, Spotlight has no editable style controls so keep the subbar collapsed.
+        if isStylingSelectedObject && tool == .spotlight {
+            return false
+        }
+        return true
     }
 
     var isFontSizeMode: Bool {
         subbarTool == .text || isEditingText
     }
 
-    /// Solid redaction has no size to adjust.
+    /// Solid redaction and Spotlight have no stroke width/size to adjust.
     var showsSizeSlider: Bool {
-        isFontSizeMode || !(currentTool == .pixelate && redactionMode == .solid)
+        if isFontSizeMode { return true }
+        let tool = subbarTool ?? currentTool
+        if tool == .spotlight { return false }
+        return !(tool == .pixelate && redactionMode == .solid)
+    }
+
+    /// Spotlight and pixelate/blur redaction ignore color.
+    var showsColorControls: Bool {
+        if isFontSizeMode { return true }
+        let tool = subbarTool ?? currentTool
+        if tool == .spotlight { return false }
+        if tool == .pixelate && redactionMode != .solid { return false }
+        return true
     }
 
     /// Also offered for a shape picked with the Select tool, so its fill stays editable.
@@ -1195,7 +1217,8 @@ final class AllInOneAnnotationSession: ObservableObject {
         }
     }
 
-    func requestDiscardConfirmation() {
+    func requestDiscardConfirmation(onConfirm: (() -> Void)? = nil) {
+        pendingDiscardAction = onConfirm
         guard !isConfirmingDiscard else { return }
         showsColorPopover = false
         showsSizePopover = false
@@ -1205,14 +1228,27 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     func dismissDiscardConfirmation() {
+        pendingDiscardAction = nil
         guard isConfirmingDiscard else { return }
         isConfirmingDiscard = false
         onRequestToolbarLayout?()
         onRequestCanvasFocus?()
     }
 
+    func confirmDiscardAction() {
+        let action = pendingDiscardAction
+        pendingDiscardAction = nil
+        isConfirmingDiscard = false
+        if let action {
+            action()
+        } else {
+            actions?.onCancel()
+        }
+    }
+
     func openInStudio() {
         guard let onOpenStudio = actions?.onOpenStudio, !isExporting else { return }
+        pendingDiscardAction = nil
         isConfirmingDiscard = false
         showsColorPopover = false
         showsSizePopover = false
@@ -1493,7 +1529,7 @@ private struct AllInOneAnnotationCanvasView: View {
             refreshTrigger: session.refreshTrigger &+ canvasGeometry.canvasRefreshTrigger,
             textRegions: canvasGeometry.textRegions,
             commitEditingTrigger: session.commitEditingTrigger,
-            isInteractionDisabled: session.isExporting,
+            isInteractionDisabled: session.isExporting || session.isConfirmingDiscard,
             usesTransparentBackdrop: true,
             onDocumentChanged: { session.markChanged() },
             onSwitchToSelect: {
@@ -1512,13 +1548,13 @@ private struct AllInOneAnnotationCanvasView: View {
             }
         )
         .background(Color.clear)
-        .allowsHitTesting(!session.isExporting)
+        .allowsHitTesting(!session.isExporting && !session.isConfirmingDiscard)
         .annotationToolShortcuts(
             currentTool: Binding(
                 get: { session.currentTool },
                 set: { session.switchTool($0) }
             ),
-            isEnabled: !session.isEditingText && !session.isExporting,
+            isEnabled: !session.isEditingText && !session.isExporting && !session.isConfirmingDiscard,
             shouldHandleWindow: session.shouldHandleShortcutWindow
         )
     }
@@ -1811,6 +1847,7 @@ private struct AllInOneUnifiedToolbarView: View {
             alignment: session.subbarPointsUp ? .top : .bottom
         )
         .environment(\.colorScheme, .dark)
+        .floatingHelpDelay(.milliseconds(250))
         .focusEffectDisabled()
         .disabled(session.isExporting)
         .onHover { hovering in
@@ -1901,8 +1938,7 @@ private struct AllInOneUnifiedToolbarView: View {
             .focusEffectDisabled()
 
             Button {
-                session.isConfirmingDiscard = false
-                session.actions?.onCancel()
+                session.confirmDiscardAction()
             } label: {
                 Text("Discard")
                     .font(.system(size: 12, weight: .semibold))
@@ -1959,17 +1995,6 @@ private struct AllInOneUnifiedToolbarView: View {
                     action: actions.onOCR
                 )
 
-                Button {
-                    session.beautifyEnabled.toggle()
-                } label: {
-                    mainBarIconFace("sparkles", isActive: session.beautifyEnabled)
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .help("Beautify copied and saved images")
-                .accessibilityLabel(Text("Beautify"))
-                .accessibilityValue(Text(session.beautifyEnabled ? "On" : "Off"))
-
                 moreActionsMenu(actions)
 
                 if actions.onOpenStudio != nil {
@@ -1993,7 +2018,7 @@ private struct AllInOneUnifiedToolbarView: View {
                     }
                     .buttonStyle(.plain)
                     .focusEffectDisabled()
-                    .help("Open in Studio")
+                    .floatingHelp("Open in Studio")
                 }
 
                 barDivider
@@ -2049,7 +2074,7 @@ private struct AllInOneUnifiedToolbarView: View {
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
-        .help(slotHelpTitle(for: slot, displayed: displayed))
+        .floatingHelp(verbatim: slotHelpTitle(for: slot, displayed: displayed))
         .background(
             GeometryReader { proxy in
                 Color.clear.preference(
@@ -2114,7 +2139,7 @@ private struct AllInOneUnifiedToolbarView: View {
 
     private func toolbarMenu<Content: View>(
         systemName: String,
-        help: LocalizedStringKey,
+        help: LocalizedStringResource,
         @ViewBuilder content: () -> Content
     ) -> some View {
         Menu(content: content) {
@@ -2124,7 +2149,7 @@ private struct AllInOneUnifiedToolbarView: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .focusEffectDisabled()
-        .help(help)
+        .floatingHelp(help)
     }
 
     private func mainBarIconFace(_ systemName: String, isActive: Bool = false) -> some View {
@@ -2137,7 +2162,7 @@ private struct AllInOneUnifiedToolbarView: View {
 
     private func compactIconButton(
         systemName: String,
-        help: LocalizedStringKey,
+        help: LocalizedStringResource,
         isEnabled: Bool = true,
         action: @escaping () -> Void
     ) -> some View {
@@ -2148,7 +2173,7 @@ private struct AllInOneUnifiedToolbarView: View {
         .buttonStyle(.plain)
         .focusEffectDisabled()
         .disabled(!isEnabled)
-        .help(help)
+        .floatingHelp(help)
     }
 
     // MARK: Anchored Caret Subbar
@@ -2163,26 +2188,30 @@ private struct AllInOneUnifiedToolbarView: View {
             caretHeight: 6,
             pointsUp: session.subbarPointsUp
         )
+        let groupedSlot: AllInOneToolSlot? = (!session.isStylingSelectedObject && !session.isEditingText)
+            ? (session.activeSlot?.isGrouped == true ? session.activeSlot : nil)
+            : nil
+        let showsSizeOrRedaction = session.showsSizeSlider || session.subbarTool == .pixelate
+        let showsColor = session.showsColorControls
 
         return HStack(spacing: 6) {
             // Show sibling switcher when actively drawing with a grouped slot (not when restyling a selected object).
-            if !session.isStylingSelectedObject,
-               !session.isEditingText,
-               let slot = session.activeSlot,
-               slot.isGrouped {
+            if let slot = groupedSlot {
                 subtoolSwitcher(for: slot)
-                subbarDivider
             }
 
-            subbarSizeOrRedactionControls
+            if showsSizeOrRedaction {
+                if groupedSlot != nil { subbarDivider }
+                subbarSizeOrRedactionControls
+            }
 
-            if showsColorControls {
-                subbarDivider
+            if showsColor {
+                if groupedSlot != nil || showsSizeOrRedaction { subbarDivider }
                 subbarColorControls
             }
 
             if hasContextualExtras {
-                subbarDivider
+                if groupedSlot != nil || showsSizeOrRedaction || showsColor { subbarDivider }
                 subbarContextualExtras
             }
         }
@@ -2225,7 +2254,7 @@ private struct AllInOneUnifiedToolbarView: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .help(tool.localizedShortcutHelpTitle)
+                .floatingHelp(verbatim: tool.localizedShortcutHelpTitle)
             }
         }
         .padding(2)
@@ -2284,17 +2313,18 @@ private struct AllInOneUnifiedToolbarView: View {
                     Circle()
                         .fill(.white)
                         .frame(width: dotDiameters[index], height: dotDiameters[index])
-                        .frame(width: 22, height: 24)
+                        .frame(width: 24, height: 24)
                         .modifier(ActiveChipChrome(isActive: isSelected, cornerRadius: 6, strokeWidth: 0.8))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .help(AnnotationToolbarChrome.sizeHelp(for: tool, isFontSizeMode: false, value: value))
+                .floatingHelp(verbatim: AnnotationToolbarChrome.sizeHelp(for: tool, isFontSizeMode: false, value: value))
             }
         }
     }
 
-    private func stepChipButton(_ title: String, help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+    private func stepChipButton(_ title: String, help: LocalizedStringResource, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
@@ -2309,7 +2339,7 @@ private struct AllInOneUnifiedToolbarView: View {
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
-        .help(help)
+        .floatingHelp(help)
     }
 
     private func sizeValueChip(label: String) -> some View {
@@ -2332,7 +2362,7 @@ private struct AllInOneUnifiedToolbarView: View {
                 session?.handleSizeScroll(deltaY: deltaY)
             }
         }
-        .help("Click or scroll to adjust size")
+        .floatingHelp("Click or scroll to adjust size")
         .popover(isPresented: $showsSizePopover, arrowEdge: session.subbarPointsUp ? .bottom : .top) {
             HStack(spacing: 8) {
                 Slider(
@@ -2356,15 +2386,8 @@ private struct AllInOneUnifiedToolbarView: View {
         }
     }
 
-    private var showsColorControls: Bool {
-        if session.subbarTool == .pixelate && session.redactionMode != .solid {
-            return false
-        }
-        return true
-    }
-
     private var subbarColorControls: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 0) {
             ForEach(AnnotationColor.allCases, id: \.self) { color in
                 let isSelected = session.currentColor == color
                 Button {
@@ -2379,11 +2402,13 @@ private struct AllInOneUnifiedToolbarView: View {
                             Circle()
                                 .stroke(isSelected ? Color.white : Color.clear, lineWidth: 1.6)
                         )
+                        .frame(minWidth: 24, minHeight: 24)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
                 .accessibilityLabel(color.localizedDisplayName)
-                .help(color.localizedDisplayName)
+                .floatingHelp(verbatim: color.localizedDisplayName)
             }
 
             Button {
@@ -2398,10 +2423,12 @@ private struct AllInOneUnifiedToolbarView: View {
                     )
                     .frame(width: 16, height: 16)
                     .overlay(Circle().stroke(Color.white.opacity(0.65), lineWidth: 1.2))
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .focusEffectDisabled()
-            .help("Custom Color / Eyedropper / HEX")
+            .floatingHelp("Custom Color / Eyedropper / HEX")
             .popover(isPresented: $showsColorPopover, arrowEdge: session.subbarPointsUp ? .bottom : .top) {
                 advancedColorPopover
             }
@@ -2418,10 +2445,11 @@ private struct AllInOneUnifiedToolbarView: View {
                     .foregroundStyle(.white)
                     .frame(width: 28, height: 26)
                     .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .focusEffectDisabled()
-            .help("Custom Color")
+            .floatingHelp("Custom Color")
 
             Button {
                 let sampler = NSColorSampler()
@@ -2438,10 +2466,11 @@ private struct AllInOneUnifiedToolbarView: View {
                     .foregroundStyle(.white)
                     .frame(width: 28, height: 26)
                     .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .focusEffectDisabled()
-            .help("Pick Color From Screen")
+            .floatingHelp("Pick Color From Screen")
 
             TextField("#FF3B30", text: $hexDraft)
                 .textFieldStyle(.plain)
@@ -2468,10 +2497,11 @@ private struct AllInOneUnifiedToolbarView: View {
                     .foregroundStyle(.white.opacity(0.85))
                     .frame(width: 24, height: 26)
                     .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .focusEffectDisabled()
-            .help("Copy HEX Color")
+            .floatingHelp("Copy HEX Color")
         }
         .padding(10)
         .environment(\.colorScheme, .dark)
@@ -2548,7 +2578,7 @@ private struct AllInOneUnifiedToolbarView: View {
             }
             .buttonStyle(.plain)
             .focusEffectDisabled()
-            .help("Fill Shape")
+            .floatingHelp("Fill Shape")
         } else if AnnotationToolbarChrome.showsLoupeMagnification(
             for: tool ?? session.currentTool,
             selectedObject: session.document.selectedObject
@@ -2591,7 +2621,7 @@ private struct AllInOneUnifiedToolbarView: View {
                     .buttonStyle(.plain)
                     .menuIndicator(.hidden)
                     .focusEffectDisabled()
-                    .help("Arrow Style")
+                    .floatingHelp("Arrow Style")
                 }
             }
         }
@@ -2600,7 +2630,7 @@ private struct AllInOneUnifiedToolbarView: View {
     private func textEffectPill(
         title: String,
         isOn: Bool,
-        help: LocalizedStringKey,
+        help: LocalizedStringResource,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -2613,7 +2643,7 @@ private struct AllInOneUnifiedToolbarView: View {
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
-        .help(help)
+        .floatingHelp(help)
     }
 
     private var barDivider: some View {

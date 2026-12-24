@@ -20,7 +20,8 @@ struct EditorPlaybackControls: View {
                 } label: {
                     Image(systemName: "backward.frame.fill")
                         .font(.system(size: 11))
-                        .frame(width: 22, height: 24)
+                        .frame(minWidth: 24, minHeight: 24)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(coordinator.recordingText("Previous Frame (←)"))
@@ -39,7 +40,8 @@ struct EditorPlaybackControls: View {
                 } label: {
                     Image(systemName: "forward.frame.fill")
                         .font(.system(size: 11))
-                        .frame(width: 22, height: 24)
+                        .frame(minWidth: 24, minHeight: 24)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(coordinator.recordingText("Next Frame (→)"))
@@ -111,7 +113,8 @@ struct EditorPlaybackControls: View {
             } label: {
                 Image(systemName: "arrow.uturn.backward")
                     .font(.system(size: 11, weight: .medium))
-                    .frame(width: 24, height: 24)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!coordinator.canUndo)
@@ -123,7 +126,8 @@ struct EditorPlaybackControls: View {
             } label: {
                 Image(systemName: "arrow.uturn.forward")
                     .font(.system(size: 11, weight: .medium))
-                    .frame(width: 24, height: 24)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!coordinator.canRedo)

@@ -15,6 +15,7 @@ enum RecordingSelectionMode: CaseIterable, Equatable {
         case .selectWindow: self = .window
         case .selectFullScreen: self = .fullScreen
         case .reuseLastArea: self = .lastArea
+        case .selectCameraOnly: self = .cameraOnly
         }
     }
 
@@ -70,6 +71,7 @@ final class RecordingSelectionModeWindow: NSPanel {
         get { modeState.selectedMode }
         set { modeState.selectedMode = newValue }
     }
+    var currentSelectedModeForTesting: RecordingSelectionMode { selectedMode }
 
     init(
         screen: NSScreen,
@@ -133,13 +135,6 @@ final class RecordingSelectionModeWindow: NSPanel {
         }
         if event.keyCode == 49 {
             selectMode(selectedMode == .window ? .area : .window)
-            return
-        }
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if !event.isARepeat,
-           modifiers.intersection([.command, .option, .control, .shift]).isEmpty,
-           event.keyCode == 8 { // 'C' for Camera-Only mode
-            selectMode(.cameraOnly)
             return
         }
         if let action = CaptureOverlayShortcutAction(event: event) {

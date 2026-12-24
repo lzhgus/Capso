@@ -8,7 +8,6 @@ import SwiftUI
 @Observable
 final class TeleprompterState {
     private let settings: AppSettings
-    private let defaults: UserDefaults
     @ObservationIgnored private let scriptPersistenceDebounceInterval: TimeInterval
     @ObservationIgnored nonisolated(unsafe) private var persistScriptWorkItem: DispatchWorkItem?
     @ObservationIgnored private var hasPendingScriptPersistence = false
@@ -38,7 +37,7 @@ final class TeleprompterState {
                 backgroundOpacity = clamped
                 return
             }
-            defaults.set(clamped, forKey: Self.opacityDefaultsKey)
+            settings.teleprompterOpacity = clamped
         }
     }
     var isEditing: Bool = false {
@@ -66,9 +65,8 @@ final class TeleprompterState {
 
     static let fontSizeRange: ClosedRange<Double> = 14...48
     static let speedRange: ClosedRange<Double> = 10...150
-    static let opacityRange: ClosedRange<Double> = 0.30...0.95
-    static let defaultOpacity: Double = 0.78
-    static let opacityDefaultsKey = "teleprompterOpacity"
+    static let opacityRange: ClosedRange<Double> = AppSettings.teleprompterOpacityRange
+    static let defaultOpacity: Double = AppSettings.defaultTeleprompterOpacity
 
     private static func computeHasReadableText(_ text: String) -> Bool {
         text.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
@@ -76,11 +74,9 @@ final class TeleprompterState {
 
     init(
         settings: AppSettings,
-        defaults: UserDefaults = .standard,
         scriptPersistenceDebounceInterval: TimeInterval = 0.3
     ) {
         self.settings = settings
-        self.defaults = defaults
         self.scriptPersistenceDebounceInterval = scriptPersistenceDebounceInterval
         let initialText = settings.teleprompterText
         self.scriptText = initialText
@@ -88,8 +84,7 @@ final class TeleprompterState {
         self.hasReadableText = readable
         self.fontSize = min(max(settings.teleprompterFontSize, Self.fontSizeRange.lowerBound), Self.fontSizeRange.upperBound)
         self.scrollSpeed = min(max(settings.teleprompterSpeed, Self.speedRange.lowerBound), Self.speedRange.upperBound)
-        let storedOpacity = (defaults.object(forKey: Self.opacityDefaultsKey) as? Double) ?? Self.defaultOpacity
-        self.backgroundOpacity = min(max(storedOpacity, Self.opacityRange.lowerBound), Self.opacityRange.upperBound)
+        self.backgroundOpacity = settings.teleprompterOpacity
         if !readable {
             self.isEditing = true
         }
@@ -202,8 +197,8 @@ final class TeleprompterWindow: NSPanel {
     private let displayLinkHolder = DisplayLinkHolder()
     private var lastTickTimestamp: TimeInterval?
 
-    init(screen: NSScreen, settings: AppSettings, defaults: UserDefaults = .standard) {
-        self.state = TeleprompterState(settings: settings, defaults: defaults)
+    init(screen: NSScreen, settings: AppSettings) {
+        self.state = TeleprompterState(settings: settings)
         let frame = Self.topCenterFrame(size: Self.defaultSize, visibleFrame: screen.visibleFrame)
 
         super.init(
@@ -213,7 +208,7 @@ final class TeleprompterWindow: NSPanel {
             defer: false
         )
 
-        level = .floating
+        level = NSWindow.Level.statusBar + 1
         isOpaque = false
         backgroundColor = .clear
         // Disable WindowServer dynamic alpha shadow on the transparent borderless panel so
@@ -285,24 +280,81 @@ final class TeleprompterWindow: NSPanel {
         }
     }
 
+    private var hasFocusedTextInput: Bool {
+        if let textView = firstResponder as? NSTextView, textView.isEditable {
+            return true
+        }
+        return firstResponder is NSTextField
+    }
+
+    func shouldHandleSpaceToggle(for event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.keyCode == 49, !state.isEditing, !hasFocusedTextInput else {
+            return false
+        }
+        let modifiers = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .intersection([.command, .control, .option, .shift])
+        return modifiers.isEmpty
+    }
+
+    func shouldHandleEscapeExitEditing(for event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.keyCode == 53, state.isEditing else {
+            return false
+        }
+        let modifiers = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .intersection([.command, .control, .option, .shift])
+        guard modifiers.isEmpty, NSApp.modalWindow == nil, attachedSheet == nil else {
+            return false
+        }
+        if let textView = firstResponder as? NSTextView, textView.hasMarkedText() {
+            return false
+        }
+        return true
+    }
+
+    private func exitEditingMode(swallowing event: NSEvent? = nil) {
+        state.isEditing = false
+        if firstResponder is NSTextView {
+            makeFirstResponder(nil)
+        }
+        EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if state.isEditing {
+            exitEditingMode(swallowing: NSApp.currentEvent)
+        } else {
+            super.cancelOperation(sender)
+        }
+    }
+
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 49, !state.isEditing { // Space toggles pause/resume in reading mode
+        if shouldHandleSpaceToggle(for: event) { // Unmodified Space toggles pause/resume in reading mode
             if !event.isARepeat {
                 state.toggleScrolling()
             }
             return
         }
-        if event.keyCode == 53, state.isEditing { // Escape exits editing mode
-            state.isEditing = false
+        if shouldHandleEscapeExitEditing(for: event) { // Escape exits editing mode cleanly
+            if !event.isARepeat {
+                exitEditingMode(swallowing: event)
+            }
             return
         }
         super.keyDown(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, event.keyCode == 49, !state.isEditing {
+        if shouldHandleSpaceToggle(for: event) {
             if !event.isARepeat {
                 state.toggleScrolling()
+            }
+            return
+        }
+        if shouldHandleEscapeExitEditing(for: event) {
+            if !event.isARepeat {
+                exitEditingMode(swallowing: event)
             }
             return
         }

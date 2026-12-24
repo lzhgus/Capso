@@ -31,7 +31,8 @@ final class PinnedScreenshotChromeWindow: NSPanel {
         chromeView.autoresizingMask = [.width, .height]
         contentView = chromeView
         chromeView.lockButton.nextKeyView = chromeView.closeButton
-        chromeView.closeButton.nextKeyView = chromeView.lockButton
+        chromeView.closeButton.nextKeyView = chromeView.actionBarHost
+        chromeView.actionBarHost.nextKeyView = chromeView.lockButton
     }
 
     func setPinned(_ pinned: Bool) {
@@ -41,11 +42,17 @@ final class PinnedScreenshotChromeWindow: NSPanel {
 
     func focusControls(backwards: Bool) {
         makeKey()
-        if chromeView.lockButton.isHidden {
-            makeFirstResponder(chromeView.closeButton)
+        chromeView.setKeyboardFocused(true)
+        if backwards {
+            makeFirstResponder(chromeView.isActionBarVisible ? chromeView.actionBarHost : chromeView.closeButton)
         } else {
-            makeFirstResponder(backwards ? chromeView.closeButton : chromeView.lockButton)
+            makeFirstResponder(chromeView.lockButton.isHidden ? chromeView.closeButton : chromeView.lockButton)
         }
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        chromeView.setKeyboardFocused(false)
     }
 
     override func cancelOperation(_ sender: Any?) {

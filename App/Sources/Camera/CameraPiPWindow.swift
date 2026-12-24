@@ -11,11 +11,15 @@ final class CameraPiPWindow: NSPanel {
     private var menuBuilder: CameraMenuBuilder?
     /// Invoked when the user switches cameras or picks "None" from the PiP context menu.
     var onCameraSelected: ((String?) -> Void)?
+    /// Gate for `CameraPiPWindow`'s own presentation-mode Escape monitor so coordinator-level
+    /// Escape routing (e.g. during toolbar/countdown) takes priority without double handling.
+    var shouldHandlePresentationEscape: (() -> Bool)?
 
     private var resizeStartFrame: NSRect?
     private var resizeStartMouse: NSPoint?
     private var pendingResizeShorterDimension: CGFloat?
     private var isResizing = false
+    private var containerView: CameraPiPContainerView?
     private var pipView: CameraPiPView?
     private let recordingFrame: CGRect?
     private var isPresentationMode = false
@@ -23,16 +27,25 @@ final class CameraPiPWindow: NSPanel {
     private var allowsPresentationFrameOutsideVisibleArea = false
     private var storedPiPFrame: CGRect?
     private var mouseDownPoint: NSPoint?
+    private var mouseDownClickCount = 0
     /// The press that may start a window drag once the pointer passes `clickThreshold`.
     private var dragStartEvent: NSEvent?
     private var isWindowDragging = false
     private var isPointerInside = false
+    private var isOptionModifierHeld = false
+    private var isContextMenuOpen = false
     /// Stored as `nonisolated(unsafe)` so deinit can tear monitors down without MainActor hops.
     nonisolated(unsafe) private var globalMouseMonitor: Any?
     nonisolated(unsafe) private var localMouseMonitor: Any?
+    nonisolated(unsafe) private var presentationEscapeGlobalMonitor: Any?
+    nonisolated(unsafe) private var presentationEscapeLocalMonitor: Any?
+    private var presentationEscapeMonitorActive = false
+    private var isHandlingPresentationEscapeCallback = false
     private let clickThreshold: CGFloat = 5
-    private let defaultWindowLevel: NSWindow.Level = .floating
-    private let presentationWindowLevel = NSWindow.Level.statusBar + 1
+    static let defaultWindowLevel: NSWindow.Level = .floating
+    /// Strictly below `RecordingBorderWindow` (`.statusBar`) and `RecordingControlsWindow` /
+    /// `TeleprompterWindow` (`.statusBar + 1`) so controls and teleprompter are never buried.
+    static let presentationWindowLevel = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue - 1)
     private let defaultCollectionBehavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .transient]
     private let presentationCollectionBehavior: NSWindow.CollectionBehavior = [
         .canJoinAllSpaces,
@@ -42,6 +55,105 @@ final class CameraPiPWindow: NSPanel {
 
     var presentationModeActive: Bool {
         isPresentationMode
+    }
+
+    var isExitFullScreenButtonVisibleForTesting: Bool {
+        containerView?.isExitFullScreenButtonVisible ?? false
+    }
+
+    var isExpandButtonVisibleForTesting: Bool {
+        containerView?.isExpandButtonVisible ?? false
+    }
+
+    var isResizeHandleVisibleForTesting: Bool {
+        containerView?.isResizeHandleVisible ?? false
+    }
+
+    func triggerExitFullScreenButtonForTesting() {
+        containerView?.triggerExitFullScreen()
+    }
+
+    func triggerExpandButtonForTesting() {
+        containerView?.triggerTogglePresentation()
+    }
+
+    private var isInteractingWithPiP: Bool {
+        isWindowDragging || isResizing || isContextMenuOpen
+    }
+
+    /// Returns whether `point` (in window-local coordinates) lies within the visible masked shape.
+    /// For circular PiP, transparent corners outside the circular disc are excluded.
+    static func isPointInsideVisibleShape(
+        _ point: CGPoint,
+        in size: CGSize,
+        shape: CameraShape,
+        isPresentationMode: Bool
+    ) -> Bool {
+        guard size.width > 0, size.height > 0 else { return false }
+        let bounds = CGRect(origin: .zero, size: size)
+        guard bounds.contains(point) else { return false }
+        guard !isPresentationMode, shape == .circle else { return true }
+        let radius = min(size.width, size.height) / 2
+        let dx = point.x - size.width / 2
+        let dy = point.y - size.height / 2
+        return (dx * dx + dy * dy) <= (radius * radius)
+    }
+
+    /// Bottom-right resize handle rect placed inside the visible shape boundary.
+    /// For `.circle`, sits on the visible lower-right perimeter rather than the transparent corner.
+    static func resizeHandleRect(in size: CGSize, shape: CameraShape) -> CGRect {
+        let handleSize: CGFloat = 22
+        if shape == .circle {
+            let radius = min(size.width, size.height) / 2
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let radialOffset = max(0, radius - handleSize * 0.72)
+            let offset = radialOffset * (CGFloat(2.0).squareRoot() / 2)
+            return CGRect(
+                x: center.x + offset - handleSize / 2,
+                y: center.y - offset - handleSize / 2,
+                width: handleSize,
+                height: handleSize
+            )
+        }
+        let inset: CGFloat = 6
+        return CGRect(
+            x: max(0, size.width - handleSize - inset),
+            y: inset,
+            width: handleSize,
+            height: handleSize
+        )
+    }
+
+    /// Click-through is temporarily suspended while holding Option (`⌥`) or actively interacting
+    /// (dragging, resizing, or using the context menu) so the user can never lock themselves out.
+    static func effectiveShouldClickThrough(
+        clickThroughEnabled: Bool,
+        presentationModeActive: Bool,
+        pointerInside: Bool,
+        optionHeld: Bool,
+        isInteracting: Bool
+    ) -> Bool {
+        guard !optionHeld, !isInteracting else { return false }
+        return CameraPiPPlacement.shouldClickThrough(
+            clickThroughEnabled: clickThroughEnabled,
+            presentationModeActive: presentationModeActive,
+            pointerInside: pointerInside
+        )
+    }
+
+    static func effectiveFadeAlpha(
+        fadeEnabled: Bool,
+        presentationModeActive: Bool,
+        pointerInside: Bool,
+        optionHeld: Bool,
+        isInteracting: Bool
+    ) -> CGFloat {
+        guard !optionHeld, !isInteracting else { return CameraPiPPlacement.fadeFullAlpha }
+        return CameraPiPPlacement.fadeAlpha(
+            enabled: fadeEnabled,
+            presentationModeActive: presentationModeActive,
+            pointerInside: pointerInside
+        )
     }
 
     var restartRestorationState: CameraPiPRestorationState {
@@ -82,7 +194,7 @@ final class CameraPiPWindow: NSPanel {
             defer: false
         )
 
-        self.level = defaultWindowLevel
+        self.level = Self.defaultWindowLevel
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false
@@ -129,6 +241,7 @@ final class CameraPiPWindow: NSPanel {
 
     override func close() {
         stopClickThroughMouseMonitors()
+        stopPresentationEscapeMonitors()
         pipView?.detachSession()
         super.close()
     }
@@ -167,6 +280,7 @@ final class CameraPiPWindow: NSPanel {
     func exitPresentationMode() {
         guard !isPresentationTransitioning else { return }
         guard isPresentationMode else { return }
+        stopPresentationEscapeMonitors()
         guard let storedPiPFrame else {
             isPresentationMode = false
             updateContentAppearance()
@@ -196,10 +310,24 @@ final class CameraPiPWindow: NSPanel {
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        showContextMenu(at: event.locationInWindow)
+        let local = event.locationInWindow
+        guard Self.isPointInsideVisibleShape(
+            local,
+            in: frame.size,
+            shape: settings.cameraShape,
+            isPresentationMode: isPresentationMode
+        ) else { return }
+        showContextMenu(at: local)
     }
 
     private func showContextMenu(at point: NSPoint) {
+        isContextMenuOpen = true
+        updateHoverInteraction(animated: false)
+        defer {
+            isContextMenuOpen = false
+            isOptionModifierHeld = NSEvent.modifierFlags.contains(.option)
+            updateHoverInteraction(animated: true)
+        }
         let menu = makeContextMenu()
         menu.popUp(positioning: nil, at: point, in: self.contentView)
     }
@@ -241,20 +369,27 @@ final class CameraPiPWindow: NSPanel {
         pendingResizeShorterDimension = nil
         dragStartEvent = nil
         isWindowDragging = false
+        mouseDownPoint = nil
+        mouseDownClickCount = 0
+
+        let local = event.locationInWindow
+        guard Self.isPointInsideVisibleShape(
+            local,
+            in: frame.size,
+            shape: settings.cameraShape,
+            isPresentationMode: isPresentationMode
+        ) else {
+            return
+        }
 
         mouseDownPoint = NSEvent.mouseLocation
-        let local = event.locationInWindow
-        // Check if click is in the bottom-right 20x20 corner (resize handle zone)
-        let handleZone = NSRect(
-            x: self.frame.width - 20,
-            y: 0,
-            width: 20,
-            height: 20
-        )
+        mouseDownClickCount = event.clickCount
+        let handleZone = Self.resizeHandleRect(in: frame.size, shape: settings.cameraShape)
         if !isPresentationMode && handleZone.contains(local) {
             isResizing = true
             resizeStartFrame = self.frame
             resizeStartMouse = NSEvent.mouseLocation
+            updateHoverInteraction(animated: false)
             return
         }
         dragStartEvent = event
@@ -303,13 +438,14 @@ final class CameraPiPWindow: NSPanel {
     }
 
     /// Hand window dragging to the window server once the pointer has moved
-    /// past `clickThreshold` so clicks still toggle presentation mode cleanly.
+    /// past `clickThreshold` so clicks still track cleanly.
     private func beginWindowDragIfNeeded() {
         guard !isPresentationMode, !isWindowDragging,
               let dragStartEvent, let mouseDownPoint else { return }
         let current = NSEvent.mouseLocation
         guard hypot(current.x - mouseDownPoint.x, current.y - mouseDownPoint.y) > clickThreshold else { return }
         isWindowDragging = true
+        updateHoverInteraction(animated: false)
         performDrag(with: dragStartEvent)
     }
 
@@ -318,8 +454,10 @@ final class CameraPiPWindow: NSPanel {
         if isWindowDragging {
             isWindowDragging = false
             mouseDownPoint = nil
+            mouseDownClickCount = 0
             // Snap once on release; snapping mid-drag fights the window server.
             handleWindowMoved()
+            updateHoverInteraction(animated: true)
             return
         }
 
@@ -328,14 +466,20 @@ final class CameraPiPWindow: NSPanel {
             resizeStartFrame = nil
             resizeStartMouse = nil
             mouseDownPoint = nil
+            mouseDownClickCount = 0
             if let finalShorter = pendingResizeShorterDimension {
                 pendingResizeShorterDimension = nil
                 settings.cameraCustomSizePt = Double(finalShorter)
             }
+            updateHoverInteraction(animated: true)
             return
         }
 
-        defer { mouseDownPoint = nil }
+        let clickCount = max(event.clickCount, mouseDownClickCount)
+        defer {
+            mouseDownPoint = nil
+            mouseDownClickCount = 0
+        }
 
         guard let mouseDownPoint else {
             super.mouseUp(with: event)
@@ -347,8 +491,8 @@ final class CameraPiPWindow: NSPanel {
         let dy = mouseUpPoint.y - mouseDownPoint.y
         let movedDistance = sqrt(dx * dx + dy * dy)
 
-        // A small-movement click toggles presentation mode.
-        if movedDistance <= clickThreshold {
+        // Require an intentional double-click (not an accidental single tap) to toggle fullscreen presentation.
+        if movedDistance <= clickThreshold, clickCount >= 2 {
             togglePresentationMode()
             return
         }
@@ -418,14 +562,27 @@ final class CameraPiPWindow: NSPanel {
         if let localMouseMonitor {
             NSEvent.removeMonitor(localMouseMonitor)
         }
+        if let presentationEscapeGlobalMonitor {
+            NSEvent.removeMonitor(presentationEscapeGlobalMonitor)
+        }
+        if let presentationEscapeLocalMonitor {
+            NSEvent.removeMonitor(presentationEscapeLocalMonitor)
+        }
         NotificationCenter.default.removeObserver(self)
     }
 
-    /// Posted from `AppSettings` when fade / click-through toggles change. Hop to the main
-    /// actor before touching UI state (writes can arrive off the main thread in theory).
+    /// Posted from `AppSettings` when fade / click-through toggles change. Run synchronously when
+    /// already on the main thread so turning off Click-Through restores `ignoresMouseEvents = false`
+    /// immediately.
     @objc nonisolated private func handleHoverOptionsChanged() {
-        Task { @MainActor [weak self] in
-            self?.updateHoverInteraction(animated: true)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                self.updateHoverInteraction(animated: true)
+            }
+        } else {
+            Task { @MainActor [weak self] in
+                self?.updateHoverInteraction(animated: true)
+            }
         }
     }
 
@@ -486,15 +643,19 @@ final class CameraPiPWindow: NSPanel {
     }
 
     private func applyPresentationWindowMode() {
-        level = presentationWindowLevel
+        level = Self.presentationWindowLevel
         collectionBehavior = presentationCollectionBehavior
         allowsPresentationFrameOutsideVisibleArea = true
+        startPresentationEscapeMonitorsIfNeeded()
+        updateOverlayControls()
     }
 
     private func restoreDefaultWindowMode() {
-        level = defaultWindowLevel
+        level = Self.defaultWindowLevel
         collectionBehavior = defaultCollectionBehavior
         allowsPresentationFrameOutsideVisibleArea = false
+        stopPresentationEscapeMonitors()
+        updateOverlayControls()
     }
 
     private func installContentView() {
@@ -505,15 +666,30 @@ final class CameraPiPWindow: NSPanel {
             usePresentationChrome: isPresentationMode,
             frame: NSRect(origin: .zero, size: frame.size)
         )
-        view.onPointerInsideChange = { [weak self] inside in
+        let container = CameraPiPContainerView(
+            pipView: view,
+            shape: settings.cameraShape,
+            isPresentationMode: isPresentationMode,
+            canEnterPresentationMode: recordingFrame != nil,
+            frame: NSRect(origin: .zero, size: frame.size)
+        )
+        container.onPointerInsideChange = { [weak self] inside in
             self?.handlePointerInsideChange(inside)
         }
+        container.onTogglePresentation = { [weak self] in
+            self?.togglePresentationMode()
+        }
+        container.onExitPresentation = { [weak self] in
+            self?.exitPresentationMode()
+        }
         self.pipView = view
-        self.contentView = view
+        self.containerView = container
+        self.contentView = container
+        updateOverlayControls()
     }
 
     private func updateContentAppearance() {
-        guard let pipView else {
+        guard let pipView, let containerView else {
             installContentView()
             return
         }
@@ -522,23 +698,55 @@ final class CameraPiPWindow: NSPanel {
             mirror: settings.cameraMirror,
             usePresentationChrome: isPresentationMode
         )
+        containerView.configure(
+            shape: settings.cameraShape,
+            isPresentationMode: isPresentationMode,
+            canEnterPresentationMode: recordingFrame != nil
+        )
+        updateOverlayControls()
+    }
+
+    private func updateOverlayControls() {
+        let showsPiPHoverControls = isPointerInside && !ignoresMouseEvents && !isPresentationMode
+        containerView?.updateOverlayControls(
+            isPresentationMode: isPresentationMode,
+            canEnterPresentationMode: recordingFrame != nil,
+            showsPiPHoverControls: showsPiPHoverControls,
+            isPointerInside: isPointerInside
+        )
     }
 
     private func handlePointerInsideChange(_ inside: Bool) {
+        if inside {
+            isOptionModifierHeld = NSEvent.modifierFlags.contains(.option)
+        }
         guard isPointerInside != inside else { return }
         isPointerInside = inside
         updateHoverInteraction(animated: true)
     }
 
-    /// Applies fade opacity and optional click-through from current pointer / settings state.
+    func setPointerInsideForTesting(_ inside: Bool) {
+        isPointerInside = inside
+        updateHoverInteraction(animated: false)
+    }
+
+    func updateOptionModifierHeld(_ held: Bool) {
+        guard isOptionModifierHeld != held else { return }
+        isOptionModifierHeld = held
+        updateHoverInteraction(animated: true)
+    }
+
+    /// Applies fade opacity and optional click-through from current pointer / settings / modifier state.
     private func updateHoverInteraction(animated: Bool) {
         let fadeEnabled = settings.cameraPiPFadeOnHover
         let clickThroughEnabled = settings.cameraPiPClickThrough
 
-        let target = CameraPiPPlacement.fadeAlpha(
-            enabled: fadeEnabled,
+        let target = Self.effectiveFadeAlpha(
+            fadeEnabled: fadeEnabled,
             presentationModeActive: isPresentationMode,
-            pointerInside: isPointerInside
+            pointerInside: isPointerInside,
+            optionHeld: isOptionModifierHeld,
+            isInteracting: isInteractingWithPiP
         )
 
         if abs(alphaValue - target) > 0.001 {
@@ -553,21 +761,26 @@ final class CameraPiPWindow: NSPanel {
             }
         }
 
-        let shouldClickThrough = CameraPiPPlacement.shouldClickThrough(
+        let shouldClickThrough = Self.effectiveShouldClickThrough(
             clickThroughEnabled: clickThroughEnabled,
             presentationModeActive: isPresentationMode,
-            pointerInside: isPointerInside
+            pointerInside: isPointerInside,
+            optionHeld: isOptionModifierHeld,
+            isInteracting: isInteractingWithPiP
         )
-        applyClickThrough(shouldClickThrough)
+        let needsMonitor = clickThroughEnabled && !isPresentationMode && (shouldClickThrough || isPointerInside || isOptionModifierHeld)
+        applyClickThrough(shouldClickThrough, keepMonitorActive: needsMonitor)
+        updateOverlayControls()
     }
 
-    private func applyClickThrough(_ enabled: Bool) {
+    private func applyClickThrough(_ enabled: Bool, keepMonitorActive: Bool) {
         if ignoresMouseEvents != enabled {
             ignoresMouseEvents = enabled
         }
-        // Tracking areas stop receiving enter/exit while the window ignores mouse events.
-        // Poll screen-space mouse location until the pointer leaves the PiP frame.
-        if enabled {
+        // Tracking areas stop receiving enter/exit while the window ignores mouse events,
+        // and we also monitor Option (`⌥`) presses so users can temporarily override Click-Through
+        // to drag, resize, or open the context menu.
+        if enabled || keepMonitorActive {
             startClickThroughMouseMonitorsIfNeeded()
         } else {
             stopClickThroughMouseMonitors()
@@ -577,24 +790,26 @@ final class CameraPiPWindow: NSPanel {
     private func startClickThroughMouseMonitorsIfNeeded() {
         guard globalMouseMonitor == nil, localMouseMonitor == nil else { return }
 
-        let handler: (NSEvent) -> Void = { [weak self] _ in
+        let handler: (NSEvent) -> Void = { [weak self] event in
+            let optionHeld = event.modifierFlags.contains(.option)
             if Thread.isMainThread {
                 MainActor.assumeIsolated {
-                    self?.syncPointerInsideFromScreenLocation()
+                    self?.syncPointerAndModifiers(optionHeld: optionHeld)
                 }
             } else {
                 Task { @MainActor [weak self] in
-                    self?.syncPointerInsideFromScreenLocation()
+                    self?.syncPointerAndModifiers(optionHeld: optionHeld)
                 }
             }
         }
 
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .flagsChanged]
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged],
+            matching: mask,
             handler: handler
         )
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
+            matching: mask
         ) { event in
             handler(event)
             return event
@@ -612,8 +827,382 @@ final class CameraPiPWindow: NSPanel {
         }
     }
 
-    private func syncPointerInsideFromScreenLocation() {
-        let inside = frame.contains(NSEvent.mouseLocation)
-        handlePointerInsideChange(inside)
+    private func syncPointerAndModifiers(optionHeld: Bool) {
+        let mouseLocation = NSEvent.mouseLocation
+        let localPoint = CGPoint(x: mouseLocation.x - frame.minX, y: mouseLocation.y - frame.minY)
+        let inside = Self.isPointInsideVisibleShape(
+            localPoint,
+            in: frame.size,
+            shape: settings.cameraShape,
+            isPresentationMode: isPresentationMode
+        )
+        let changed = (isPointerInside != inside) || (isOptionModifierHeld != optionHeld)
+        isPointerInside = inside
+        isOptionModifierHeld = optionHeld
+        if changed {
+            updateHoverInteraction(animated: true)
+        }
+    }
+
+    // MARK: - Fullscreen Presentation Escape Handling
+
+    @discardableResult
+    func handlePresentationEscapeEvent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.keyCode == 53, !event.isARepeat else { return false }
+        let modifiers = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .intersection([.command, .option, .control, .shift])
+        guard modifiers.isEmpty else { return false }
+        guard exitPresentationFromEscapeIfAllowed() else { return false }
+        EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
+        return true
+    }
+
+    @discardableResult
+    private func exitPresentationFromEscapeIfAllowed() -> Bool {
+        guard isPresentationMode, !isPresentationTransitioning else { return false }
+        guard NSApp.modalWindow == nil, !NSApp.windows.contains(where: { $0.attachedSheet != nil }) else {
+            return false
+        }
+        if let textView = NSApp.keyWindow?.firstResponder as? NSTextView, textView.isEditable {
+            return false
+        }
+        guard shouldHandlePresentationEscape?() ?? true else { return false }
+        exitPresentationMode()
+        return true
+    }
+
+    private func startPresentationEscapeMonitorsIfNeeded() {
+        presentationEscapeMonitorActive = true
+        if presentationEscapeGlobalMonitor == nil {
+            presentationEscapeGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard event.keyCode == 53, !event.isARepeat else { return }
+                let modifiers = event.modifierFlags
+                    .intersection(.deviceIndependentFlagsMask)
+                    .intersection([.command, .option, .control, .shift])
+                guard modifiers.isEmpty else { return }
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        _ = self?.handlePresentationEscapeEvent(event)
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        _ = self?.exitPresentationFromEscapeIfAllowed()
+                    }
+                }
+            }
+        }
+        if presentationEscapeLocalMonitor == nil {
+            presentationEscapeLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, self.presentationEscapeMonitorActive else { return event }
+                self.isHandlingPresentationEscapeCallback = true
+                defer { self.isHandlingPresentationEscapeCallback = false }
+                return self.handlePresentationEscapeEvent(event) ? nil : event
+            }
+        }
+    }
+
+    private func stopPresentationEscapeMonitors() {
+        presentationEscapeMonitorActive = false
+        if let presentationEscapeGlobalMonitor {
+            NSEvent.removeMonitor(presentationEscapeGlobalMonitor)
+            self.presentationEscapeGlobalMonitor = nil
+        }
+        guard presentationEscapeLocalMonitor != nil else { return }
+        if isHandlingPresentationEscapeCallback {
+            // Don't remove the local monitor from inside its own callback.
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.removePresentationEscapeLocalMonitorIfInactive()
+                }
+            }
+        } else {
+            removePresentationEscapeLocalMonitorIfInactive()
+        }
+    }
+
+    private func removePresentationEscapeLocalMonitorIfInactive() {
+        guard !presentationEscapeMonitorActive else { return }
+        if let presentationEscapeLocalMonitor {
+            NSEvent.removeMonitor(presentationEscapeLocalMonitor)
+            self.presentationEscapeLocalMonitor = nil
+        }
+    }
+}
+
+// MARK: - Non-Activating Overlay Controls Container
+
+@MainActor
+private final class NonActivatingPiPButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+}
+
+@MainActor
+private final class NonHitTestingPiPBadgeView: NSView {
+    private let iconView = NSImageView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.28).cgColor
+        layer?.borderWidth = 0.75
+
+        let config = NSImage.SymbolConfiguration(pointSize: 10, weight: .bold)
+        iconView.image = NSImage(systemSymbolName: "arrow.down.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(config)
+        iconView.contentTintColor = .white
+        iconView.imageScaling = .scaleNone
+        addSubview(iconView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = min(bounds.width, bounds.height) / 2
+        iconView.sizeToFit()
+        iconView.frame = NSRect(
+            x: round((bounds.width - iconView.bounds.width) / 2),
+            y: round((bounds.height - iconView.bounds.height) / 2),
+            width: iconView.bounds.width,
+            height: iconView.bounds.height
+        )
+    }
+}
+
+@MainActor
+private final class CameraPiPContainerView: NSView {
+    var onPointerInsideChange: ((Bool) -> Void)?
+    var onTogglePresentation: (() -> Void)?
+    var onExitPresentation: (() -> Void)?
+
+    private let pipView: CameraPiPView
+    private var currentShape: CameraShape
+    private var isPresentationMode: Bool
+    private var canEnterPresentationMode: Bool
+
+    private let expandButton = NonActivatingPiPButton()
+    private let resizeHandleBadge = NonHitTestingPiPBadgeView()
+    private let exitFullScreenButton = NonActivatingPiPButton()
+
+    var isExitFullScreenButtonVisible: Bool { !exitFullScreenButton.isHidden }
+    var isExpandButtonVisible: Bool { !expandButton.isHidden }
+    var isResizeHandleVisible: Bool { !resizeHandleBadge.isHidden }
+
+    init(
+        pipView: CameraPiPView,
+        shape: CameraShape,
+        isPresentationMode: Bool,
+        canEnterPresentationMode: Bool,
+        frame: NSRect
+    ) {
+        self.pipView = pipView
+        self.currentShape = shape
+        self.isPresentationMode = isPresentationMode
+        self.canEnterPresentationMode = canEnterPresentationMode
+        super.init(frame: frame)
+
+        wantsLayer = true
+        autoresizingMask = [.width, .height]
+
+        pipView.frame = bounds
+        pipView.autoresizingMask = [.width, .height]
+        addSubview(pipView)
+
+        setupControls()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        guard CameraPiPWindow.isPointInsideVisibleShape(
+            local,
+            in: bounds.size,
+            shape: currentShape,
+            isPresentationMode: isPresentationMode
+        ) else {
+            return nil
+        }
+        return super.hitTest(point)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        let options: NSTrackingArea.Options = [
+            .mouseEnteredAndExited,
+            .mouseMoved,
+            .activeAlways,
+            .inVisibleRect
+        ]
+        addTrackingArea(NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        notifyPointerLocation(event)
+        super.mouseEntered(with: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        notifyPointerLocation(event)
+        super.mouseMoved(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onPointerInsideChange?(false)
+        super.mouseExited(with: event)
+    }
+
+    private func notifyPointerLocation(_ event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        let inside = CameraPiPWindow.isPointInsideVisibleShape(
+            local,
+            in: bounds.size,
+            shape: currentShape,
+            isPresentationMode: isPresentationMode
+        )
+        onPointerInsideChange?(inside)
+    }
+
+    func configure(shape: CameraShape, isPresentationMode: Bool, canEnterPresentationMode: Bool) {
+        self.currentShape = shape
+        self.isPresentationMode = isPresentationMode
+        self.canEnterPresentationMode = canEnterPresentationMode
+        needsLayout = true
+    }
+
+    func updateOverlayControls(
+        isPresentationMode: Bool,
+        canEnterPresentationMode: Bool,
+        showsPiPHoverControls: Bool,
+        isPointerInside: Bool
+    ) {
+        self.isPresentationMode = isPresentationMode
+        self.canEnterPresentationMode = canEnterPresentationMode
+
+        exitFullScreenButton.isHidden = !isPresentationMode
+        exitFullScreenButton.alphaValue = isPointerInside ? 1.0 : 0.88
+
+        expandButton.isHidden = isPresentationMode || !canEnterPresentationMode || !showsPiPHoverControls
+        resizeHandleBadge.isHidden = isPresentationMode || !showsPiPHoverControls
+        needsLayout = true
+    }
+
+    func triggerTogglePresentation() {
+        onTogglePresentation?()
+    }
+
+    func triggerExitFullScreen() {
+        onExitPresentation?()
+    }
+
+    private func setupControls() {
+        let expandConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        expandButton.isBordered = false
+        expandButton.wantsLayer = true
+        expandButton.imagePosition = .imageOnly
+        expandButton.image = NSImage(
+            systemSymbolName: "arrow.up.left.and.arrow.down.right",
+            accessibilityDescription: String(localized: "Enter Full Screen")
+        )?.withSymbolConfiguration(expandConfig)
+        expandButton.contentTintColor = .white
+        expandButton.toolTip = String(localized: "Enter Full Screen")
+        expandButton.setAccessibilityLabel(String(localized: "Enter Full Screen"))
+        expandButton.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
+        expandButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.28).cgColor
+        expandButton.layer?.borderWidth = 0.75
+        expandButton.layer?.cornerRadius = 13
+        expandButton.target = self
+        expandButton.action = #selector(handleExpandClicked)
+        expandButton.isHidden = true
+        addSubview(expandButton)
+
+        resizeHandleBadge.isHidden = true
+        addSubview(resizeHandleBadge)
+
+        let exitConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        let exitTitle = String(localized: "Exit Full Screen")
+        exitFullScreenButton.isBordered = false
+        exitFullScreenButton.wantsLayer = true
+        exitFullScreenButton.imagePosition = .imageLeading
+        exitFullScreenButton.imageHugsTitle = true
+        exitFullScreenButton.image = NSImage(
+            systemSymbolName: "arrow.down.right.and.arrow.up.left",
+            accessibilityDescription: exitTitle
+        )?.withSymbolConfiguration(exitConfig)
+        exitFullScreenButton.contentTintColor = .white
+        exitFullScreenButton.attributedTitle = NSAttributedString(
+            string: " " + exitTitle,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+                .foregroundColor: NSColor.white,
+            ]
+        )
+        exitFullScreenButton.toolTip = exitTitle
+        exitFullScreenButton.setAccessibilityLabel(exitTitle)
+        exitFullScreenButton.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.68).cgColor
+        exitFullScreenButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.28).cgColor
+        exitFullScreenButton.layer?.borderWidth = 0.75
+        exitFullScreenButton.target = self
+        exitFullScreenButton.action = #selector(handleExitClicked)
+        exitFullScreenButton.isHidden = true
+        addSubview(exitFullScreenButton)
+    }
+
+    override func layout() {
+        super.layout()
+        pipView.frame = bounds
+
+        let expandSize: CGFloat = 26
+        if currentShape == .circle {
+            expandButton.frame = NSRect(
+                x: round(bounds.midX - expandSize / 2),
+                y: max(4, bounds.height - expandSize - 10),
+                width: expandSize,
+                height: expandSize
+            )
+        } else {
+            expandButton.frame = NSRect(
+                x: max(4, bounds.width - expandSize - 8),
+                y: max(4, bounds.height - expandSize - 8),
+                width: expandSize,
+                height: expandSize
+            )
+        }
+
+        resizeHandleBadge.frame = CameraPiPWindow.resizeHandleRect(in: bounds.size, shape: currentShape)
+
+        let exitFitting = exitFullScreenButton.fittingSize
+        let exitHeight: CGFloat = 30
+        let exitWidth = max(126, ceil(exitFitting.width) + 24)
+        exitFullScreenButton.frame = NSRect(
+            x: max(12, bounds.width - exitWidth - 16),
+            y: max(12, bounds.height - exitHeight - 16),
+            width: exitWidth,
+            height: exitHeight
+        )
+        exitFullScreenButton.layer?.cornerRadius = exitHeight / 2
+    }
+
+    @objc private func handleExpandClicked() {
+        onTogglePresentation?()
+    }
+
+    @objc private func handleExitClicked() {
+        onExitPresentation?()
     }
 }

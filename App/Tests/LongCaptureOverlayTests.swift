@@ -625,4 +625,64 @@ final class LongCaptureOverlayTests: XCTestCase {
         try await waitUntil { coordinator.longCaptureOverlay == nil }
         XCTAssertEqual(coordinator.lastCaptureMetadata?.mode, .scrolling)
     }
+
+    func testSubtitleMoreMenuHidesDuplicateExportActionsWhenPreviewIsVisible() async throws {
+        let model = LongCaptureModel(subtitles: try await liveWindow())
+        defer { model.close() }
+
+        XCTAssertTrue(model.previewVisible)
+        XCTAssertFalse(LongCaptureControls.showsSubtitleMoreExportActions(previewVisible: model.previewVisible))
+        let visibleHost = NSHostingView(rootView: LongCaptureControls(model: model, availableWidth: 840, onSizeChange: { _ in }))
+        XCTAssertGreaterThan(visibleHost.fittingSize.width, 0)
+
+        model.togglePreview()
+        XCTAssertFalse(model.previewVisible)
+        XCTAssertTrue(LongCaptureControls.showsSubtitleMoreExportActions(previewVisible: model.previewVisible))
+        let hiddenHost = NSHostingView(rootView: LongCaptureControls(model: model, availableWidth: 840, onSizeChange: { _ in }))
+        XCTAssertGreaterThan(hiddenHost.fittingSize.width, 0)
+    }
+
+    func testLongCaptureModelRoutesBusySpinnerToExecutingActionAndClearsOnClose() {
+        let idleModel = LongCaptureModel()
+        defer { idleModel.close() }
+        idleModel.perform(.copy)
+        XCTAssertNil(idleModel.activeAction)
+        XCTAssertFalse(idleModel.isExecuting(.copy))
+
+        let copyModel = LongCaptureModel()
+        defer { copyModel.close() }
+        copyModel.start()
+        copyModel.updatePreview(image: frame(), height: 240, frameCount: 1)
+        copyModel.perform(.copy)
+        XCTAssertEqual(copyModel.phase, .finishing)
+        XCTAssertEqual(copyModel.activeAction, .copy)
+        XCTAssertTrue(copyModel.isExecuting(.copy))
+        XCTAssertFalse(copyModel.isExecuting(.savePNG))
+        XCTAssertFalse(copyModel.isExecuting(.done))
+        copyModel.close()
+        XCTAssertNil(copyModel.activeAction)
+        XCTAssertFalse(copyModel.isExecuting(.copy))
+
+        let saveModel = LongCaptureModel()
+        defer { saveModel.close() }
+        saveModel.start()
+        saveModel.updatePreview(image: frame(), height: 240, frameCount: 1)
+        saveModel.perform(.savePNG)
+        XCTAssertEqual(saveModel.phase, .finishing)
+        XCTAssertEqual(saveModel.activeAction, .savePNG)
+        XCTAssertFalse(saveModel.isExecuting(.copy))
+        XCTAssertTrue(saveModel.isExecuting(.savePNG))
+        XCTAssertFalse(saveModel.isExecuting(.done))
+
+        let doneModel = LongCaptureModel()
+        defer { doneModel.close() }
+        doneModel.start()
+        doneModel.updatePreview(image: frame(), height: 240, frameCount: 1)
+        doneModel.perform(.done)
+        XCTAssertEqual(doneModel.phase, .finishing)
+        XCTAssertEqual(doneModel.activeAction, .done)
+        XCTAssertFalse(doneModel.isExecuting(.copy))
+        XCTAssertFalse(doneModel.isExecuting(.savePNG))
+        XCTAssertTrue(doneModel.isExecuting(.done))
+    }
 }

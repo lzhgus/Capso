@@ -136,19 +136,25 @@ struct DeliveryFailureBar: View {
             }
 
             HStack(spacing: 5) {
-                Spacer(minLength: 0)
-                if let secondaryTitle = model.secondaryTitle, let onSecondary = model.onSecondary {
-                    Button(secondaryTitle, action: onSecondary)
-                        .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
-                }
-                Button("Retry", action: model.onRetry)
-                    .buttonStyle(RecoveryButtonStyle(compact: true))
                 if model.usesCloseIconForDismiss {
                     FloatingCloseButton(label: model.dismissLabel, action: model.onDismiss)
                 } else {
                     Button(model.dismissLabel, action: model.onDismiss)
                         .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
+                Spacer(minLength: 0)
+                if let secondaryTitle = model.secondaryTitle, let onSecondary = model.onSecondary {
+                    Button(secondaryTitle, action: onSecondary)
+                        .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                Button("Retry", action: model.onRetry)
+                    .buttonStyle(RecoveryButtonStyle(compact: true))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
         }
         .padding(.horizontal, 8)
@@ -166,6 +172,7 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
     let delivery: CaptureDelivery
     var page: CapturePreviewPage?
     var confirmingDiscard = false
+    var isUploading = false
     var uploadFailure: UploadFailureToast?
     var onSaveAs: (() -> Void)?
     var onBack: () -> Void = {}
@@ -231,11 +238,12 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
                 .clipShape(mediaShape)
                 .overlay(mediaShape.stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
                 .disabled(delivery.isBusy || confirmingDiscard)
-                .overlay(alignment: hasPages ? .bottomLeading : .topLeading) {
+                .overlay(alignment: .bottom) {
                     if cardSize == .small && !confirmingDiscard && !delivery.isBusy && delivery.failed == nil {
                         actions()
-                            .opacity(revealed ? 1 : 0)
-                            .allowsHitTesting(revealed)
+                            .padding(.bottom, 3)
+                            .opacity((revealed || isUploading) ? 1 : 0)
+                            .allowsHitTesting(revealed || isUploading)
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -246,7 +254,7 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
                 .overlay(alignment: .topTrailing) {
                     if confirmingDiscard {
                         discardPrompt
-                    } else if revealed && !delivery.isBusy {
+                    } else if revealed && !delivery.isBusy && !isUploading {
                         FloatingCloseButton(overImage: true, action: onClose).padding(7)
                     }
                 }
@@ -255,6 +263,9 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
                     .frame(width: mediaSize.width)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: 34)
+            } else if confirmingDiscard && cardSize == .small {
+                compactDiscardFooter
+                    .frame(width: mediaSize.width, height: 28)
             } else if cardSize == .default {
                 footer.frame(height: 34)
             }
@@ -282,7 +293,7 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
         .focusEffectDisabled()
         .focused($isFocused)
         .background {
-            if !delivery.isBusy {
+            if !delivery.isBusy && !isUploading {
                 Button {
                     EscapeKeyPressSwallower.shared.swallowRemainder(of: NSApp.currentEvent)
                     confirmingDiscard ? onKeep() : onClose()
@@ -335,17 +346,37 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
     }
 
     private var discardPrompt: some View {
-        VStack(spacing: 6) {
-            Image(systemName: "exclamationmark.triangle").foregroundStyle(Color(nsColor: .recoveryWarning))
+        VStack(spacing: cardSize == .small ? 3 : 6) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(cardSize == .small ? .caption : .body)
+                .foregroundStyle(Color(nsColor: .recoveryWarning))
                 .environment(\.colorScheme, .dark)
-            Text("Discard unsaved recording?").font(.headline)
-            Text("This will delete the original recording.").font(.callout)
+            Text("Discard unsaved recording?")
+                .font(cardSize == .small ? .caption.weight(.semibold) : .headline)
+                .minimumScaleFactor(0.85)
+            Text("This will delete the original recording.")
+                .font(cardSize == .small ? .caption2 : .callout)
+                .minimumScaleFactor(0.85)
         }
         .multilineTextAlignment(.center)
         .foregroundStyle(.white)
-        .padding(10)
+        .padding(cardSize == .small ? 6 : 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.black.opacity(0.8), in: mediaShape)
+    }
+
+    private var compactDiscardFooter: some View {
+        HStack(spacing: 4) {
+            Button("Discard", role: .destructive, action: onDiscard)
+            Spacer(minLength: 0)
+            Button("Keep", action: onKeep)
+                .keyboardShortcut(.defaultAction)
+            Button("Save", action: onSave)
+                .keyboardShortcut("s", modifiers: .command)
+        }
+        .controlSize(.mini)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
     }
 
     @ViewBuilder
@@ -383,14 +414,14 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
         } else {
             ZStack {
                 caption()
-                    .opacity(revealed ? 0 : 1)
-                    .accessibilityHidden(revealed && !voiceOver)
+                    .opacity((revealed || isUploading) ? 0 : 1)
+                    .accessibilityHidden((revealed || isUploading) && !voiceOver)
                 actions()
                     .padding(.horizontal, 4)
                     .padding(.vertical, 3)
                     .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .opacity(revealed ? 1 : 0)
-                    .allowsHitTesting(revealed)
+                    .opacity((revealed || isUploading) ? 1 : 0)
+                    .allowsHitTesting(revealed || isUploading)
             }
         }
     }

@@ -1,19 +1,8 @@
 import EditorKit
-import ExportKit
 import SwiftUI
 
 struct AudioSettingsSectionView: EditorInspectorStyling {
     @Bindable var coordinator: EditorCoordinator
-
-    private enum ChannelKind {
-        case role(AudioTrackRole, trackID: Int?, label: String?)
-        case extraTrack(AudioTrackMix)
-    }
-
-    private struct ResolvedChannel: Identifiable {
-        let id: String
-        let kind: ChannelKind
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -29,7 +18,10 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
     private var trackLevelsSection: some View {
         let audio = coordinator.audioSlice
         let detectedCount = max(audio.audioTrackCount, audio.audioTracks.count)
-        let channels = resolvedChannels(for: audio)
+        let channels = RecordingProject.resolveAudioChannels(
+            audioTracks: audio.audioTracks,
+            hasAudio: audio.hasAudio
+        )
         return inspectorCardSection("Track Mix") {
             HStack {
                 Label(coordinator.recordingText("Detected Tracks"), systemImage: "waveform")
@@ -50,66 +42,17 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
         }
     }
 
-    private func resolvedChannels(for audio: EditorAudioSlice) -> [ResolvedChannel] {
-        if audio.audioTracks.isEmpty {
-            guard audio.hasAudio else { return [] }
-            return [
-                ResolvedChannel(id: "role-system", kind: .role(.system, trackID: nil, label: nil)),
-                ResolvedChannel(id: "role-mic", kind: .role(.microphone, trackID: nil, label: nil)),
-            ]
-        }
-
-        let explicitRoles: [Int: AudioTrackRole] = Dictionary(
-            uniqueKeysWithValues: audio.audioTracks.compactMap { track in
-                AudioMixHelper.role(fromTrackTitle: track.label).map { (track.id, $0) }
-            }
-        )
-
-        var systemTrackID = audio.audioTracks.first { explicitRoles[$0.id] == .system }?.id
-        var micTrackID = audio.audioTracks.first { explicitRoles[$0.id] == .microphone }?.id
-
-        if systemTrackID == nil,
-           let first = audio.audioTracks.first,
-           explicitRoles[first.id] != .microphone {
-            systemTrackID = first.id
-        }
-        if micTrackID == nil,
-           audio.audioTracks.count >= 2,
-           let second = audio.audioTracks.first(where: { $0.id != systemTrackID && explicitRoles[$0.id] == nil }) {
-            micTrackID = second.id
-        }
-
-        return audio.audioTracks.map { track in
-            if track.id == systemTrackID {
-                return ResolvedChannel(
-                    id: "track-\(track.id)-system",
-                    kind: .role(.system, trackID: track.id, label: track.label)
-                )
-            }
-            if track.id == micTrackID {
-                return ResolvedChannel(
-                    id: "track-\(track.id)-mic",
-                    kind: .role(.microphone, trackID: track.id, label: track.label)
-                )
-            }
-            return ResolvedChannel(
-                id: "track-\(track.id)-extra",
-                kind: .extraTrack(track)
-            )
-        }
-    }
-
     @ViewBuilder
-    private func channelRow(for channel: ResolvedChannel) -> some View {
+    private func channelRow(for channel: ResolvedAudioMixChannel) -> some View {
         switch channel.kind {
         case .role(let role, let trackID, let label):
             let isMic = role == .microphone
             let volume = coordinator.effectiveAudioChannelVolume(role: role, trackID: trackID)
             let isMuted = coordinator.effectiveAudioChannelMuted(role: role, trackID: trackID)
             audioMixChannelRow(
-                labelText: channelLabelText(for: label, fallbackRole: role),
+                labelText: trackLabelText(for: label, fallbackRole: role),
                 volume: volume,
-                range: 0...2.0,
+                range: RecordingProject.audioChannelVolumeRange,
                 isMuted: isMuted,
                 activeIcon: isMic ? "mic.fill" : "speaker.wave.2.fill",
                 mutedIcon: isMic ? "mic.slash.fill" : "speaker.slash.fill",
@@ -129,7 +72,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
 
         case .extraTrack(let track):
             audioMixChannelRow(
-                labelText: extraTrackLabelText(track.label),
+                labelText: trackLabelText(for: track.label),
                 volume: track.volume,
                 range: 0...1.0,
                 isMuted: track.isMuted,
@@ -157,22 +100,18 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
         }
     }
 
-    private func channelLabelText(for rawLabel: String?, fallbackRole: AudioTrackRole) -> Text {
+    private func trackLabelText(for rawLabel: String?, fallbackRole: AudioMixChannelRole? = nil) -> Text {
         switch rawLabel {
         case "System Audio": Text("System Audio")
         case "Microphone": Text("Microphone")
         case "Audio": Text("Audio")
         case let custom? where !custom.isEmpty: Text(verbatim: custom)
-        default: Text(fallbackRole == .microphone ? "Microphone" : "System Audio")
-        }
-    }
-
-    private func extraTrackLabelText(_ rawLabel: String) -> Text {
-        switch rawLabel {
-        case "System Audio": Text("System Audio")
-        case "Microphone": Text("Microphone")
-        case "Audio": Text("Audio")
-        default: Text(verbatim: rawLabel)
+        default:
+            if let fallbackRole {
+                Text(fallbackRole == .microphone ? "Microphone" : "System Audio")
+            } else {
+                Text(verbatim: rawLabel ?? "")
+            }
         }
     }
 

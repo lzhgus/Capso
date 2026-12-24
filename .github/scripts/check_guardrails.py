@@ -51,9 +51,7 @@ FORMAT_SPEC_RE = re.compile(
 # Legacy NSPanel files predating the installContent/sizingOptions guardrail.
 # Migrate them when touching their layout; never add new files here.
 LEGACY_RAW_NSPANEL_ALLOWLIST = {
-    "App/Sources/AnnotationEditor/AnnotationEditorWindow.swift",
     "App/Sources/Capture/SelfTimerHUD.swift",
-    "App/Sources/Recording/CountdownWindow.swift",
     "App/Sources/Recording/RecordingToolbarWindow.swift",
 }
 

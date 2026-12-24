@@ -32,7 +32,12 @@ final class TranslationPanelState {
     var showOriginal: Bool
     var showExternalProviderNotice: Bool
     var isPinned: Bool = false
-    var isLanguagePickerPresented: Bool = false
+    var isLanguagePickerPresented: Bool = false {
+        didSet {
+            guard isLanguagePickerPresented != oldValue else { return }
+            onLanguagePickerPresentedChanged?(isLanguagePickerPresented)
+        }
+    }
     var height: CGFloat = 160
     var availableLanguageCodes: [String] = LanguagePreference.fallbackLanguageCodes
 
@@ -51,7 +56,9 @@ final class TranslationPanelState {
     @ObservationIgnored var onOpenAccessibilitySettings: (() -> Void)?
     @ObservationIgnored var onRetryPermission: (() -> Void)?
     @ObservationIgnored var onDismissExternalNotice: (() -> Void)?
+    @ObservationIgnored var onTranslationStarted: (() -> Void)?
     @ObservationIgnored var onTranslationCompleted: (() -> Void)?
+    @ObservationIgnored var onLanguagePickerPresentedChanged: ((Bool) -> Void)?
     @ObservationIgnored var onWindowDragged: ((NSPoint) -> Void)?
 
     init(
@@ -92,16 +99,21 @@ final class TranslationPanelState {
         self.height = height
         self.mode = .translating
         self.translationRunID = UUID()
+        onTranslationStarted?()
     }
 
     func selectTargetLanguage(_ newCode: String) {
-        isLanguagePickerPresented = false
-        guard newCode != target else { return }
+        guard newCode != target else {
+            isLanguagePickerPresented = false
+            return
+        }
         target = newCode
-        onTargetLanguageChanged?(newCode)
         if mode == .translating {
             translationRunID = UUID()
+            onTranslationStarted?()
         }
+        isLanguagePickerPresented = false
+        onTargetLanguageChanged?(newCode)
     }
 }
 
@@ -144,7 +156,6 @@ struct TranslationResultView: View {
         showOriginal: Bool,
         onClose: @escaping () -> Void,
         onPinChanged: @escaping (Bool) -> Void,
-        onChangeLanguage: @escaping () -> Void = {},
         onTranslationCompleted: @escaping () -> Void,
         height: CGFloat,
         precomposedSourceText: String? = nil
@@ -171,7 +182,6 @@ struct TranslationResultView: View {
         model.onClose = onClose
         model.onPinChanged = onPinChanged
         model.onTranslationCompleted = onTranslationCompleted
-        _ = onChangeLanguage
         self.state = model
     }
 
@@ -189,7 +199,6 @@ struct TranslationResultView: View {
             footer(copiedMessage: shouldShowCopied ? "Copied" : nil)
         }
         .frame(width: 420, height: state.height)
-        .background(hiddenEscape)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(
@@ -308,7 +317,6 @@ struct TranslationResultView: View {
                 Button("Cancel") {
                     state.onClose?()
                 }
-                .keyboardShortcut(.cancelAction)
 
                 Button {
                     submitCompose()
@@ -343,13 +351,13 @@ struct TranslationResultView: View {
                     .frame(maxWidth: 315, alignment: .leading)
             }
             HStack(spacing: 8) {
-                if let onRetryOCR = state.onRetryOCR {
-                    Button("Retry", action: onRetryOCR)
-                        .buttonStyle(RecoveryButtonStyle())
-                }
                 if let onOpenInOCR = state.onOpenInOCR {
                     Button("Open in OCR", action: onOpenInOCR)
                         .buttonStyle(RecoveryButtonStyle(primary: false))
+                }
+                if let onRetryOCR = state.onRetryOCR {
+                    Button("Retry", action: onRetryOCR)
+                        .buttonStyle(RecoveryButtonStyle())
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -372,13 +380,13 @@ struct TranslationResultView: View {
                     .frame(maxWidth: 315, alignment: .leading)
             }
             HStack(spacing: 8) {
-                if let onOpenAccessibilitySettings = state.onOpenAccessibilitySettings {
-                    Button("Open Settings", action: onOpenAccessibilitySettings)
-                        .buttonStyle(RecoveryButtonStyle())
-                }
                 if let onRetryPermission = state.onRetryPermission {
                     Button("Retry", action: onRetryPermission)
                         .buttonStyle(RecoveryButtonStyle(primary: false))
+                }
+                if let onOpenAccessibilitySettings = state.onOpenAccessibilitySettings {
+                    Button("Open Settings", action: onOpenAccessibilitySettings)
+                        .buttonStyle(RecoveryButtonStyle())
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -803,6 +811,7 @@ struct TranslationResultView: View {
     }
 
     private func retryTranslation() {
+        state.onTranslationStarted?()
         startTranslation()
     }
 
@@ -977,16 +986,6 @@ struct TranslationResultView: View {
             }
         }
     }
-
-    private var hiddenEscape: some View {
-        Button {
-            state.onClose?()
-        } label: { EmptyView() }
-            .keyboardShortcut(.escape, modifiers: [])
-            .opacity(0)
-            .frame(width: 0, height: 0)
-            .allowsHitTesting(false)
-    }
 }
 
 struct TranslationFailureView: View {
@@ -1007,10 +1006,10 @@ struct TranslationFailureView: View {
                     .frame(maxWidth: 315, alignment: .leading)
             }
             HStack(spacing: 8) {
-                Button("Retry", action: onRetry)
-                    .buttonStyle(RecoveryButtonStyle())
                 Button("Open Settings", action: onSettings)
                     .buttonStyle(RecoveryButtonStyle(primary: false))
+                Button("Retry", action: onRetry)
+                    .buttonStyle(RecoveryButtonStyle())
             }
             .fixedSize(horizontal: false, vertical: true)
         }

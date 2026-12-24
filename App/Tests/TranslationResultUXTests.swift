@@ -323,7 +323,7 @@ final class TranslationResultUXTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(frame.minY, 12 + 24 + 12)
         XCTAssertGreaterThan(frame.height, 0)
         XCTAssertLessThanOrEqual(frame.maxX, window.frame.width - 16)
-        for point in [NSPoint(x: 150, y: 24), NSPoint(x: 240, y: 24)] {
+        for point in [NSPoint(x: 170, y: 24), NSPoint(x: 265, y: 24)] {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
                     with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -331,7 +331,7 @@ final class TranslationResultUXTests: XCTestCase {
                 )))
             }
         }
-        XCTAssertEqual(actions, ["retry", "settings"])
+        XCTAssertEqual(actions, ["settings", "retry"])
     }
 
     func testAutoDismissWaitsUntilTranslationCompletes() {
@@ -361,6 +361,126 @@ final class TranslationResultUXTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
 
         XCTAssertFalse(didRequestClose)
+    }
+
+    func testInPlaceLanguageSwitchCancelsAutoDismissUntilNewTranslationCompletes() {
+        let suiteName = "TranslationResultUXTests.SwitchReset.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.translationTargetLanguage = "ja"
+        settings.translationAutoDismiss = .afterDelay
+        settings.translationAutoDismissDelay = 0.05
+
+        let window = TranslationResultWindow(settings: settings, anchor: nil, anchorScreen: NSScreen.main)
+        defer { window.close() }
+        var didRequestClose = false
+        window.onClose = { didRequestClose = true }
+
+        let region = TextRegion(text: "Hello world", boundingBox: .zero, confidence: 1)
+        window.showTranslation(regions: [region], options: TranslationRequestOptions(settings: settings))
+        window.translationDidComplete()
+
+        // Switching target language in-place must cancel the prior auto-dismiss timer.
+        window.panelState.selectTargetLanguage("de")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertFalse(didRequestClose, "Switching target language must cancel prior auto-dismiss timer")
+
+        // Completing the new translation must re-arm auto-dismiss.
+        window.translationDidComplete()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertTrue(didRequestClose, "Auto-dismiss must re-arm after the new translation completes")
+    }
+
+    func testLanguagePickerPausesAfterDelayAutoDismissAndRearmsWhenClosedWithoutChange() {
+        let suiteName = "TranslationResultUXTests.PickerPause.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.translationTargetLanguage = "ja"
+        settings.translationAutoDismiss = .afterDelay
+        settings.translationAutoDismissDelay = 0.05
+
+        let window = TranslationResultWindow(settings: settings, anchor: nil, anchorScreen: NSScreen.main)
+        defer { window.close() }
+        var didRequestClose = false
+        window.onClose = { didRequestClose = true }
+
+        let region = TextRegion(text: "Hello world", boundingBox: .zero, confidence: 1)
+        window.showTranslation(regions: [region], options: TranslationRequestOptions(settings: settings))
+        window.translationDidComplete()
+
+        window.panelState.isLanguagePickerPresented = true
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertFalse(didRequestClose, "Auto-dismiss must stay paused while the language picker is open")
+
+        window.panelState.isLanguagePickerPresented = false
+        let deadline = Date().addingTimeInterval(1.0)
+        while !didRequestClose && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertTrue(didRequestClose, "Auto-dismiss must re-arm when the picker closes without changing language")
+    }
+
+    func testDraggingDuringComposeOrRecognizingPreservesMinXAndMaxYAcrossResize() throws {
+        let savedRemembered = TranslationResultWindow.lastRememberedOrigin
+        defer { TranslationResultWindow.lastRememberedOrigin = savedRemembered }
+
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let visible = screen.visibleFrame
+        let anchor = NSRect(x: visible.midX - 60, y: visible.midY, width: 120, height: 40)
+        let longText = String(repeating: "Line of text to expand panel height.\n", count: 16)
+        let longRegion = TextRegion(text: longText, boundingBox: .zero, confidence: 1)
+
+        for position in [TranslationCardPosition.centerScreen, .belowSelection] {
+            let suiteName = "TranslationResultUXTests.DragPreserve.\(position).\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let settings = AppSettings(defaults: defaults)
+            settings.translationCardPosition = position
+            settings.translationAutoDismiss = .manual
+            let options = TranslationRequestOptions(settings: settings)
+
+            // 1. Drag during .compose, then transition to .translating (height grows).
+            let composeWindow = TranslationResultWindow(settings: settings, anchor: anchor, anchorScreen: screen, options: options)
+            defer { composeWindow.close() }
+            composeWindow.showCompose(initialText: "", options: options)
+            let composeDraggedOrigin = NSPoint(
+                x: visible.minX + 60,
+                y: visible.maxY - composeWindow.frame.height - 40
+            )
+            composeWindow.setFrameOrigin(composeDraggedOrigin)
+            composeWindow.panelState.onWindowDragged?(composeWindow.frame.origin)
+            let composeDraggedFrame = composeWindow.frame
+
+            composeWindow.showTranslation(regions: [longRegion], options: options)
+            XCTAssertNotEqual(composeWindow.frame.height, composeDraggedFrame.height, accuracy: 1)
+            XCTAssertEqual(composeWindow.frame.minX, composeDraggedFrame.minX, accuracy: 0.5, "minX must stay pinned after .compose drag (\(position))")
+            XCTAssertEqual(composeWindow.frame.maxY, composeDraggedFrame.maxY, accuracy: 0.5, "maxY must stay pinned after .compose drag (\(position))")
+
+            // 2. Drag during .recognizing, then transition to .translating and again to .ocrEmpty.
+            let recognizingWindow = TranslationResultWindow(settings: settings, anchor: anchor, anchorScreen: screen, options: options)
+            defer { recognizingWindow.close() }
+            recognizingWindow.showRecognizing()
+            let recognizingDraggedOrigin = NSPoint(
+                x: visible.minX + 90,
+                y: visible.maxY - recognizingWindow.frame.height - 30
+            )
+            recognizingWindow.setFrameOrigin(recognizingDraggedOrigin)
+            recognizingWindow.panelState.onWindowDragged?(recognizingWindow.frame.origin)
+            let recognizingDraggedFrame = recognizingWindow.frame
+
+            recognizingWindow.showTranslation(regions: [longRegion], options: options)
+            XCTAssertNotEqual(recognizingWindow.frame.height, recognizingDraggedFrame.height, accuracy: 1)
+            XCTAssertEqual(recognizingWindow.frame.minX, recognizingDraggedFrame.minX, accuracy: 0.5, "minX must stay pinned after .recognizing drag (\(position))")
+            XCTAssertEqual(recognizingWindow.frame.maxY, recognizingDraggedFrame.maxY, accuracy: 0.5, "maxY must stay pinned after .recognizing drag (\(position))")
+
+            recognizingWindow.showOCREmpty()
+            XCTAssertEqual(recognizingWindow.frame.minX, recognizingDraggedFrame.minX, accuracy: 0.5, "Subsequent resizes must still preserve dragged minX (\(position))")
+            XCTAssertEqual(recognizingWindow.frame.maxY, recognizingDraggedFrame.maxY, accuracy: 0.5, "Subsequent resizes must still preserve dragged maxY (\(position))")
+        }
     }
 
     func testStartingNewTranslationInvalidatesPreviousRequest() {
@@ -404,6 +524,89 @@ final class TranslationResultUXTests: XCTestCase {
             ),
             preferredFrame
         )
+    }
+
+    func testEscapeCancelsIMEMarkedTextBeforeClosingTranslationPanel() throws {
+        let suite = "TranslationIMEEscape.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let options = TranslationRequestOptions(settings: settings)
+
+        let window = TranslationResultWindow(settings: settings, anchor: nil, anchorScreen: NSScreen.main, options: options)
+        let escapeUp = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyUp,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: false,
+            keyCode: 53
+        ))
+        defer {
+            _ = EscapeKeyPressSwallower.shared.handle(escapeUp)
+            window.close()
+        }
+        var closeCount = 0
+        window.onClose = { closeCount += 1 }
+        window.showCompose(initialText: "Hello", options: options)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+
+        func makeEscapeEvent(isRepeat: Bool = false) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: "\u{1B}",
+                charactersIgnoringModifiers: "\u{1B}",
+                isARepeat: isRepeat,
+                keyCode: 53
+            ))
+        }
+
+        // (a) Active IME marked text passes Escape through without closing or committing via unmarkText().
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.setMarkedText(
+            "nihao",
+            selectedRange: NSRange(location: 5, length: 0),
+            replacementRange: editor.selectedRange()
+        )
+        XCTAssertTrue(editor.hasMarkedText())
+
+        XCTAssertFalse(window.performKeyEquivalent(with: try makeEscapeEvent()))
+        XCTAssertTrue(editor.hasMarkedText(), "Escape must not commit raw marked text via unmarkText()")
+        XCTAssertEqual(closeCount, 0)
+
+        window.cancelOperation(nil)
+        XCTAssertTrue(editor.hasMarkedText(), "cancelOperation must not commit raw marked text via unmarkText()")
+        XCTAssertEqual(closeCount, 0)
+
+        // Simulate IME cancelling marked text natively.
+        editor.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: editor.markedRange())
+        XCTAssertFalse(editor.hasMarkedText())
+
+        // (b) Open language picker takes priority over closing the translation panel.
+        window.panelState.isLanguagePickerPresented = true
+        XCTAssertFalse(window.performKeyEquivalent(with: try makeEscapeEvent()))
+        XCTAssertEqual(closeCount, 0)
+        window.sendEvent(try makeEscapeEvent())
+        XCTAssertFalse(window.panelState.isLanguagePickerPresented)
+        XCTAssertEqual(closeCount, 0)
+
+        // (c) Plain Escape closes the panel and arms held-repeat suppression.
+        XCTAssertTrue(window.performKeyEquivalent(with: try makeEscapeEvent()))
+        XCTAssertEqual(closeCount, 1)
+        XCTAssertTrue(EscapeKeyPressSwallower.shared.isSwallowing)
+
+        // Held Escape repeat must not trigger close again.
+        XCTAssertTrue(window.performKeyEquivalent(with: try makeEscapeEvent(isRepeat: true)))
+        XCTAssertEqual(closeCount, 1)
     }
 
     private func makeWindow(autoDismissDelay: TimeInterval) -> TranslationResultWindow {

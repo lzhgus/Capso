@@ -28,6 +28,7 @@ final class TranslationResultWindow: NSPanel {
     private var globalClickMonitor: Any?
     private var isPinned = false
     private var translationCompleted = false
+    private var hasUserDragged = false
     private var lastProgrammaticFrame: NSRect?
 
     var onClose: (() -> Void)? {
@@ -103,15 +104,21 @@ final class TranslationResultWindow: NSPanel {
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
 
+        panelState.onTranslationStarted = { [weak self] in
+            self?.translationDidStart()
+        }
         panelState.onTranslationCompleted = { [weak self] in
             self?.translationDidComplete()
+        }
+        panelState.onLanguagePickerPresentedChanged = { [weak self] isPresented in
+            self?.languagePickerPresentationDidChange(isPresented)
         }
         panelState.onDismissExternalNotice = { [weak settings] in
             settings?.translationOnboardingShown = true
         }
         panelState.onWindowDragged = { [weak self] origin in
             Self.lastRememberedOrigin = origin
-            self?.lastProgrammaticFrame = nil
+            self?.hasUserDragged = true
         }
 
         let hostingView = NSHostingView(rootView: TranslationResultView(state: panelState))
@@ -219,11 +226,14 @@ final class TranslationResultWindow: NSPanel {
     static func frameAfterResize(
         currentFrame: NSRect,
         lastProgrammaticFrame: NSRect?,
-        preferredFrame: NSRect
+        preferredFrame: NSRect,
+        hasUserDragged: Bool = false
     ) -> NSRect {
-        guard let lastProgrammaticFrame,
-              abs(currentFrame.minX - lastProgrammaticFrame.minX) > 0.5
-                || abs(currentFrame.minY - lastProgrammaticFrame.minY) > 0.5 else {
+        let movedFromProgrammatic = lastProgrammaticFrame.map {
+            abs(currentFrame.minX - $0.minX) > 0.5
+                || abs(currentFrame.minY - $0.minY) > 0.5
+        } ?? false
+        guard hasUserDragged || movedFromProgrammatic else {
             return preferredFrame
         }
         return NSRect(
@@ -234,25 +244,46 @@ final class TranslationResultWindow: NSPanel {
         )
     }
 
+    func translationDidStart() {
+        translationCompleted = false
+        disarmAutoDismiss()
+    }
+
     func translationDidComplete() {
         guard !translationCompleted else { return }
         translationCompleted = true
         armAutoDismissIfNeeded()
     }
 
+    private func languagePickerPresentationDidChange(_ isPresented: Bool) {
+        guard settings.translationAutoDismiss == .afterDelay else { return }
+        if isPresented {
+            dismissTimer?.invalidate()
+            dismissTimer = nil
+        } else {
+            armAutoDismissIfNeeded()
+        }
+    }
+
     private func armAutoDismissIfNeeded() {
         guard translationCompleted, !isPinned else { return }
         disarmAutoDismiss()
         if settings.translationAutoDismiss == .afterDelay {
-            dismissTimer = Timer.scheduledTimer(
-                withTimeInterval: settings.translationAutoDismissDelay,
+            guard !panelState.isLanguagePickerPresented else { return }
+            let timer = Timer(
+                timeInterval: settings.translationAutoDismissDelay,
                 repeats: false
             ) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, self.translationCompleted, !self.isPinned else { return }
+                MainActor.assumeIsolated {
+                    guard let self,
+                          self.translationCompleted,
+                          !self.isPinned,
+                          !self.panelState.isLanguagePickerPresented else { return }
                     self.onClose?()
                 }
             }
+            RunLoop.main.add(timer, forMode: .common)
+            dismissTimer = timer
         }
         if settings.translationAutoDismiss == .clickOutside {
             installClickOutsideMonitors()
@@ -294,9 +325,87 @@ final class TranslationResultWindow: NSPanel {
         return false
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        handleEscapeEvent(event) || super.performKeyEquivalent(with: event)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if !handleEscapeEvent(event) {
+            super.sendEvent(event)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if modifiers.isEmpty && event.keyCode == EscapeKeyPressFilter.escapeKeyCode {
+            if (firstResponder as? NSTextInputClient)?.hasMarkedText() == true {
+                super.keyDown(with: event)
+                return
+            }
+            if panelState.isLanguagePickerPresented {
+                panelState.isLanguagePickerPresented = false
+                return
+            }
+            guard !event.isARepeat else { return }
+            EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
+            dismissPanel()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if (firstResponder as? NSTextInputClient)?.hasMarkedText() == true {
+            // Let the input context discard marked text natively without calling
+            // `unmarkText()`, which would commit raw pinyin/kana.
+            (firstResponder as? NSTextView)?.inputContext?.discardMarkedText()
+            return
+        }
+        if panelState.isLanguagePickerPresented {
+            panelState.isLanguagePickerPresented = false
+            return
+        }
+        if let event = NSApp.currentEvent,
+           event.type == .keyDown,
+           event.keyCode == EscapeKeyPressFilter.escapeKeyCode {
+            guard !event.isARepeat else { return }
+            EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
+        }
+        dismissPanel()
+    }
+
+    private func handleEscapeEvent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard modifiers.isEmpty && event.keyCode == EscapeKeyPressFilter.escapeKeyCode else {
+            return false
+        }
+        // Let active IME composition handle Escape natively without committing raw pinyin/kana.
+        guard (firstResponder as? NSTextInputClient)?.hasMarkedText() != true else {
+            return false
+        }
+        // Let the language picker popover handle Escape without closing the translation panel.
+        guard !panelState.isLanguagePickerPresented else {
+            return false
+        }
+        guard !event.isARepeat else { return true }
+        EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
+        dismissPanel()
+        return true
+    }
+
+    private func dismissPanel() {
+        if let onClose {
+            onClose()
+        } else {
+            close()
+        }
+    }
+
     override func close() {
-        panelState.isLanguagePickerPresented = false
+        translationCompleted = false
         disarmAutoDismiss()
+        panelState.isLanguagePickerPresented = false
         super.close()
     }
 
@@ -307,6 +416,11 @@ final class TranslationResultWindow: NSPanel {
     }
 
     private func resize(height: CGFloat) {
+        if let lastProgrammaticFrame,
+           abs(frame.minX - lastProgrammaticFrame.minX) > 0.5
+            || abs(frame.minY - lastProgrammaticFrame.minY) > 0.5 {
+            hasUserDragged = true
+        }
         let preferredFrame = Self.positionedFrame(
             size: NSSize(width: Self.cardWidth, height: height),
             anchor: anchor,
@@ -317,9 +431,10 @@ final class TranslationResultWindow: NSPanel {
         let resizedFrame = Self.frameAfterResize(
             currentFrame: frame,
             lastProgrammaticFrame: lastProgrammaticFrame,
-            preferredFrame: preferredFrame
+            preferredFrame: preferredFrame,
+            hasUserDragged: hasUserDragged
         )
-        let targetScreen = anchorScreen ?? screen ?? NSScreen.main ?? NSScreen.screens.first!
+        let targetScreen = (hasUserDragged ? screen : nil) ?? anchorScreen ?? screen ?? NSScreen.main ?? NSScreen.screens.first!
         let constrainedFrame = constrainFrameRect(resizedFrame, to: targetScreen)
         setFrame(constrainedFrame, display: true)
         lastProgrammaticFrame = constrainedFrame

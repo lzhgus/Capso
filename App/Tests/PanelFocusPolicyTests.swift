@@ -144,7 +144,6 @@ final class PanelFocusPolicyTests: XCTestCase {
 
         let panels: [(String, NSPanel)] = [
             ("OCRWindow", OCRWindow(image: try makeCGImage(), anchorScreen: context.screen)),
-            ("CaptureGuideWindow", CaptureGuideWindow(guide: .recognition(.area), onContinue: {})),
         ]
 
         for (name, panel) in panels {
@@ -179,45 +178,6 @@ final class PanelFocusPolicyTests: XCTestCase {
         }
     }
 
-    func testGuideMatchesInputProviderShortcutAndCopyPolicy() {
-        for provider in TranslationProviderKind.allCases {
-            let connection = TranslationConnection(provider, endpoint: "")
-            let manual = CaptureGuide.translation(.capture, connection: connection, autoCopy: false, shortcut: nil)
-            let auto = CaptureGuide.translation(.selection, connection: connection, autoCopy: true, shortcut: "⇧⌘7")
-            let image = CaptureGuide.translation(.image, connection: connection, autoCopy: false, shortcut: "⇧⌘7")
-            XCTAssertNil(manual.shortcut)
-            XCTAssertEqual(manual.menuItem, String(localized: "Capture & Translate"))
-            XCTAssertNil(auto.menuItem)
-            XCTAssertNil(image.menuItem)
-            XCTAssertEqual(auto.shortcut, "⇧⌘7")
-            XCTAssertNil(image.shortcut)
-            XCTAssertNotEqual(manual.steps[0], image.steps[0])
-            XCTAssertNotEqual(manual.steps[0], auto.steps[0])
-            XCTAssertEqual(manual.steps[1].title, provider.captureDisplayName)
-            XCTAssertEqual(manual.steps[1].symbol, provider == .apple ? "cpu" : provider == .custom ? "network" : "cloud")
-            XCTAssertEqual(manual.steps[1], auto.steps[1])
-            XCTAssertNotEqual(manual.steps[2].detail, auto.steps[2].detail)
-            if provider != .apple {
-                XCTAssertNotEqual(manual.steps[1].detail, String(localized: "Translation runs on this Mac."))
-            }
-        }
-        let area = CaptureGuide.recognition(.area, shortcut: "⌘8")
-        let screenshot = CaptureGuide.recognition(.image, shortcut: "⌘8")
-        XCTAssertEqual(area.shortcut, "⌘8")
-        XCTAssertNil(area.menuItem)
-        XCTAssertNil(screenshot.menuItem)
-        XCTAssertEqual(CaptureGuide.recognition(.area).menuItem, String(localized: "Capture Text (OCR)"))
-        let selection = CaptureGuide.translation(
-            .selection, connection: TranslationConnection(.apple, endpoint: ""), autoCopy: false, shortcut: nil
-        )
-        XCTAssertEqual(selection.menuItem, String(localized: "Translate Selected Text"))
-        XCTAssertNil(screenshot.shortcut)
-        XCTAssertNotEqual(area.steps[0], screenshot.steps[0])
-        XCTAssertEqual(area.steps.dropFirst(), screenshot.steps.dropFirst())
-        XCTAssertEqual(area.steps[2].title, String(localized: "Review & Copy"))
-        XCTAssertEqual(area.steps[2].detail, String(localized: "Review and edit the text, then click Copy."))
-    }
-
     func testOverriddenProviderRouteMatchesTheRequestWithoutRevealingCredentials() throws {
         let endpoint = "  https://user:private@relay.example.test/hidden?token=not-for-display  "
         XCTAssertFalse(TranslationConnection(.apple, endpoint: endpoint).usesCustomEndpoint)
@@ -231,9 +191,6 @@ final class PanelFocusPolicyTests: XCTestCase {
                 text: "Sample", target: "fr", provider: provider,
                 config: .init(apiKey: "fixture", endpoint: endpoint, model: "")
             )
-            let guide = CaptureGuide.translation(.image, connection: route, autoCopy: false, shortcut: nil)
-            XCTAssertEqual(guide.steps[1].symbol, "network")
-            XCTAssertEqual(guide.steps[1].title, route.displayName)
             XCTAssertTrue(route.displayName.contains(try XCTUnwrap(request.url?.host)))
             XCTAssertTrue(route.displayName.contains(TranslationProviderKind.custom.captureDisplayName))
             XCTAssertTrue(route.summary.hasPrefix("Configured endpoint"))
@@ -258,7 +215,6 @@ final class PanelFocusPolicyTests: XCTestCase {
         let resultWindow = try XCTUnwrap(coordinator.resultWindow)
         XCTAssertTrue(resultWindow.isVisible)
         XCTAssertTrue(resultWindow.panelState.showExternalProviderNotice)
-        XCTAssertTrue(NSApp.windows.compactMap { $0 as? CaptureGuideWindow }.filter(\.isVisible).isEmpty)
     }
 
     func testImageTranslationKeepsTheAcceptedProviderAndCopyPolicyDuringOCR() async throws {

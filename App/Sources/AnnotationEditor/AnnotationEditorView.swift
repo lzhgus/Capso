@@ -310,13 +310,13 @@ struct AnnotationEditorView: View {
                 editorContent
             }
         }
-        .background(AnnotationEscapeKeyHandler {
-            if closePromptState.isShowingDiscardConfirmation {
-                closePromptState.isShowingDiscardConfirmation = false
-            } else {
-                session.handleEscape(isCropMode: isCropMode) { isCropMode = false }
+        .background {
+            if !closePromptState.isShowingDiscardConfirmation {
+                AnnotationEscapeKeyHandler {
+                    session.handleEscape(isCropMode: isCropMode) { isCropMode = false }
+                }
             }
-        })
+        }
         .background(saveAsKeyHandler)
         .background(
             AnnotationWindowAccessor { window in
@@ -368,12 +368,16 @@ struct AnnotationEditorView: View {
     }
 
     private var saveAsKeyHandler: some View {
-        Button(action: saveAs) { EmptyView() }
-            .buttonStyle(.plain)
-            .frame(width: 0, height: 0)
-            .opacity(0)
-            .accessibilityHidden(true)
-            .keyboardShortcut("s", modifiers: [.command, .shift])
+        Group {
+            if !exportController.isInteractionLocked && !closePromptState.isShowingDiscardConfirmation {
+                Button(action: saveAs) { EmptyView() }
+                    .buttonStyle(.plain)
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
+            }
+        }
     }
 
     private var cropEditor: some View {
@@ -400,30 +404,36 @@ struct AnnotationEditorView: View {
 
     private var editorContent: some View {
         @Bindable var bindableSession = session
+        let isConfirmingDiscard = closePromptState.isShowingDiscardConfirmation
+        let isEditorLocked = exportController.isInteractionLocked || isConfirmingDiscard
         return VStack(spacing: 0) {
-            toolbar(currentTool: $bindableSession.currentTool, redactionMode: $bindableSession.style.redactionMode)
-                .background(Self.canvasBackground)
-                .disabled(exportController.isInteractionLocked)
+            toolbar(
+                currentTool: $bindableSession.currentTool,
+                redactionMode: $bindableSession.style.redactionMode,
+                areActionShortcutsEnabled: !isEditorLocked
+            )
+            .background(Self.canvasBackground)
+            .disabled(isEditorLocked)
 
-            if closePromptState.isShowingDiscardConfirmation {
+            if isConfirmingDiscard {
                 discardConfirmationBanner
             }
 
             if showBeautifyPanel {
                 BeautifyPanel(settings: beautifySettingsBinding)
                     .environment(\.colorScheme, .dark)
-                    .disabled(exportController.isInteractionLocked)
+                    .disabled(isEditorLocked)
                 Divider()
             }
 
             canvasArea
-                .allowsHitTesting(!exportController.isInteractionLocked)
+                .allowsHitTesting(!isEditorLocked)
             zoomBar
-                .disabled(exportController.isInteractionLocked)
+                .disabled(isEditorLocked)
         }
         .annotationToolShortcuts(
             currentTool: $bindableSession.currentTool,
-            isEnabled: !session.isEditingText && !exportController.isInteractionLocked
+            isEnabled: !session.isEditingText && !isEditorLocked
         )
     }
 
@@ -443,6 +453,7 @@ struct AnnotationEditorView: View {
                 closePromptState.isShowingDiscardConfirmation = false
             }
             .buttonStyle(.bordered)
+            .keyboardShortcut(.cancelAction)
             Button("Discard", role: .destructive) {
                 closePromptState.isShowingDiscardConfirmation = false
                 if let onConfirmDiscard {
@@ -453,6 +464,7 @@ struct AnnotationEditorView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.red)
+            .keyboardShortcut(.delete, modifiers: .command)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -465,12 +477,16 @@ struct AnnotationEditorView: View {
 
     private func toolbar(
         currentTool: Binding<AnnotationTool>,
-        redactionMode: Binding<RedactionMode>
+        redactionMode: Binding<RedactionMode>,
+        areActionShortcutsEnabled: Bool = true
     ) -> some View {
         @Bindable var bindableSession = session
+        _ = session.editRevision
         let extract: (() -> Void)? = beginOCR.map { begin in
             {
-                guard !exportController.isInteractionLocked, !exportController.isClosed else { return }
+                guard !exportController.isInteractionLocked,
+                      !exportController.isClosed,
+                      !closePromptState.isShowingDiscardConfirmation else { return }
                 performExportAction(begin(exportController.hostWindow?.screen))
             }
         }
@@ -506,7 +522,7 @@ struct AnnotationEditorView: View {
             onPrepareDrag: prepareDragIfNeeded,
             onDragStarted: handleDragStarted,
             onDragEnded: handleDragEnded,
-            isDragDisabled: session.isEditingText,
+            isDragDisabled: session.isEditingText || closePromptState.isShowingDiscardConfirmation,
             onSizeSliderEditingChanged: { session.handleSizeSliderEditingChanged($0) },
             onCancel: {
                 flushPendingBeautifyChanges()
@@ -520,7 +536,9 @@ struct AnnotationEditorView: View {
             presets: session.presets,
             onApplyPreset: { session.applyPreset($0) },
             onSavePreset: { session.saveCurrentStyleAsPreset() },
-            onRemovePreset: { session.removePreset($0) }
+            onRemovePreset: { session.removePreset($0) },
+            selectedObject: document.selectedObject,
+            areActionShortcutsEnabled: areActionShortcutsEnabled
         )
     }
 
@@ -847,7 +865,7 @@ struct AnnotationEditorView: View {
     }
 
     private func performExportAction(_ completion: @escaping (CGImage) -> Void) {
-        closePromptState.isShowingDiscardConfirmation = false
+        guard !closePromptState.isShowingDiscardConfirmation else { return }
         exportController.export(
             beforeCommit: {
                 flushPendingBeautifyChanges()
@@ -887,7 +905,7 @@ struct AnnotationEditorView: View {
     /// The editor stays usable during the upload, so it only closes when what was
     /// uploaded is still what it shows.
     private func upload() {
-        guard !isUploading else { return }
+        guard !isUploading, !closePromptState.isShowingDiscardConfirmation else { return }
         isUploading = true
         flushPendingBeautifyChanges()
         session.commitEditingTrigger += 1

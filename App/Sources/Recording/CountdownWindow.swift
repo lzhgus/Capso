@@ -50,7 +50,7 @@ final class CountdownWindow: NSPanel {
         let view = CountdownContent(holder: value) { [weak self] in
             self?.cancelByUserClick()
         }
-        self.contentView = NSHostingView(rootView: view)
+        installContent(NSHostingView(rootView: view))
     }
 
     /// Run the countdown 3 → 2 → 1 then call `completion`.

@@ -27,8 +27,14 @@ struct EditorTimelineView: View {
                 }
             }
             .frame(height: markerRulerHeight + mainTrackHeight + 2)
+            .disabled(coordinator.isExporting)
+            .allowsHitTesting(!coordinator.isExporting)
+            .opacity(coordinator.isExporting ? 0.6 : 1.0)
 
             EffectsTrackView(coordinator: coordinator)
+                .disabled(coordinator.isExporting)
+                .allowsHitTesting(!coordinator.isExporting)
+                .opacity(coordinator.isExporting ? 0.6 : 1.0)
 
             timeMarkers
         }
@@ -176,23 +182,35 @@ struct EditorTimelineView: View {
                     : "\(marker.label) (\(time))"
                 MarkerDiamondPin(title: title)
                     .accessibilityLabel(Text(title), isEnabled: isRecording)
-                    .position(x: max(7, min(trackWidth - 7, x)), y: markerRulerHeight / 2)
+                    .position(x: max(10, min(trackWidth - 10, x)), y: markerRulerHeight / 2)
                     .onTapGesture {
+                        guard !coordinator.isExporting else { return }
                         coordinator.seek(to: marker.time, exact: true)
                     }
                     .contextMenu {
                         Button(coordinator.recordingText("Jump to Marker")) {
+                            guard !coordinator.isExporting else { return }
                             coordinator.seek(to: marker.time, exact: true)
                         }
+                        .disabled(coordinator.isExporting)
                         Divider()
                         Button(coordinator.recordingText("Delete Marker"), role: .destructive) {
+                            guard !coordinator.isExporting else { return }
                             coordinator.removeMarker(id: marker.id)
                         }
+                        .disabled(coordinator.isExporting)
                     }
             }
         }
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { location in
+            guard !coordinator.isExporting else { return }
+            let hitRadius: Double = 10
+            let tappedExistingMarker = timeline.markers.contains { marker in
+                let markerX = max(10, min(trackWidth - 10, timeToX(marker.time, in: trackWidth)))
+                return abs(markerX - location.x) <= hitRadius
+            }
+            guard !tappedExistingMarker else { return }
             let time = xToTime(location.x, in: trackWidth)
             coordinator.addMarker(at: time)
         }
@@ -336,10 +354,16 @@ struct EditorTimelineView: View {
     private func trackScrubGesture(trackWidth: Double) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.mainTrackCoordinateSpace))
             .onChanged { value in
+                guard !coordinator.isExporting else { return }
                 beginScrubbing()
                 scrub(to: value.location.x, trackWidth: trackWidth)
             }
             .onEnded { value in
+                guard !coordinator.isExporting else {
+                    isScrubbingTimeline = false
+                    shouldResumePlaybackAfterScrub = false
+                    return
+                }
                 endScrubbing(at: value.location.x, trackWidth: trackWidth)
             }
     }
@@ -375,12 +399,21 @@ struct EditorTimelineView: View {
         .highPriorityGesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.mainTrackCoordinateSpace))
                 .onChanged { value in
+                    guard !coordinator.isExporting else { return }
                     let newTime = xToTime(value.location.x, in: trackWidth)
                     let clamped = max(0, min(coordinator.duration, newTime))
                     coordinator.beginEditTransaction()
                     onDrag(clamped)
                 }
                 .onEnded { value in
+                    guard !coordinator.isExporting else {
+                        if isDraggingTrimHandle {
+                            isDraggingTrimHandle = false
+                            coordinator.clearSnapGuide()
+                            coordinator.commitUndoGroup(owner: .timelineDrag)
+                        }
+                        return
+                    }
                     let newTime = xToTime(value.location.x, in: trackWidth)
                     let clamped = max(0, min(coordinator.duration, newTime))
                     onEnd(clamped)
@@ -459,12 +492,16 @@ private struct MarkerDiamondPin: View {
     let title: String
 
     var body: some View {
-        Rectangle()
-            .fill(Color.yellow)
-            .overlay(Rectangle().stroke(Color.black.opacity(0.45), lineWidth: 0.75))
-            .frame(width: 8, height: 8)
-            .rotationEffect(.degrees(45))
-            .help(title)
+        ZStack {
+            Rectangle()
+                .fill(Color.yellow)
+                .overlay(Rectangle().stroke(Color.black.opacity(0.45), lineWidth: 0.75))
+                .frame(width: 8, height: 8)
+                .rotationEffect(.degrees(45))
+        }
+        .frame(width: 20, height: 20)
+        .contentShape(Rectangle())
+        .help(title)
     }
 }
 

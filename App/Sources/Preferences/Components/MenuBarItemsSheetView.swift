@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MenuBarItemsSheetView: View {
     @Binding var isPresented: Bool
+    @State private var showingResetAllConfirmation = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -20,7 +21,7 @@ struct MenuBarItemsSheetView: View {
 
             HStack {
                 Button("Reset All") {
-                    MenuBarGroup.resetAll(in: .standard)
+                    showingResetAllConfirmation = true
                 }
                 Spacer()
                 Button("Done", systemImage: "checkmark") {
@@ -31,6 +32,14 @@ struct MenuBarItemsSheetView: View {
         }
         .padding(20)
         .frame(width: 520)
+        .alert("Reset All Menu Bar Items?", isPresented: $showingResetAllConfirmation) {
+            Button("Cancel", role: .cancel) {}
+            Button("Reset All", role: .destructive) {
+                MenuBarGroup.resetAll(in: .standard)
+            }
+        } message: {
+            Text("Restore the default order and visibility for all menu bar sections.")
+        }
     }
 }
 
@@ -47,10 +56,10 @@ private struct MenuBarGroupList: View {
 
     private var title: LocalizedStringKey {
         switch group {
-        case .allInOne: "All-in-One"
-        case .screenshots: "Screenshots"
-        case .recording: "Recording"
-        case .other: "More tools"
+        case .allInOne: "Capture"
+        case .recording: "Record"
+        case .screenshots: "Open & Edit"
+        case .other: "Workspace"
         }
     }
 

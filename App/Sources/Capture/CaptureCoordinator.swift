@@ -3236,7 +3236,7 @@ final class CaptureCoordinator {
         // All callbacks capture the specific `window` weakly so the right
         // stack slot gets dismissed — not whichever one happens to be newest.
         window.onCopy = { [weak self, weak window] in
-            guard let self, let window, !window.isClosing, window.delivery.begin(.copy) != nil else { return }
+            guard let self, let window, !window.isClosing, !window.isUploading, window.delivery.begin(.copy) != nil else { return }
             window.suspendAutoDismiss()
             let preferred = window.preferredFileURL ?? preferredFileURL
             let clipboardRequest = self.beginClipboardWriteRequest(for: pasteboard)
@@ -3268,7 +3268,7 @@ final class CaptureCoordinator {
             }
         }
         window.onSave = { [weak self, weak window] in
-            guard let self, let window, !window.isClosing, window.delivery.begin(.save) != nil else { return }
+            guard let self, let window, !window.isClosing, !window.isUploading, window.delivery.begin(.save) != nil else { return }
             window.suspendAutoDismiss()
             let config = self.currentDeliveryConfiguration()
             let clipboardRequest = (config.clipboardContent == .filePath)
@@ -3303,7 +3303,7 @@ final class CaptureCoordinator {
             }
         }
         window.onSaveAs = { [weak self, weak window] in
-            guard let self, let window, !window.isClosing, !SavePanelPresentation.isPresenting else { return }
+            guard let self, let window, !window.isClosing, !window.isUploading, !SavePanelPresentation.isPresenting else { return }
             let previousFailure = window.delivery.failure
             guard window.delivery.begin(.save) != nil else { return }
             // The card's auto-dismiss timer does not fire during the modal
@@ -3344,7 +3344,7 @@ final class CaptureCoordinator {
             }
         }
         window.onAnnotate = { [weak self, weak window] in
-            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isUploading, !window.isClosing else { return }
             let anchor = window.targetScreen
             self.dismissQuickAccessWindow(window)
             self.openAnnotationEditor(result, anchorScreen: anchor)
@@ -3354,19 +3354,19 @@ final class CaptureCoordinator {
             self.openQuickAccessPreview(result, anchorScreen: window.targetScreen)
         }
         window.onPin = { [weak self, weak window] in
-            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isUploading, !window.isClosing else { return }
             let anchor = window.frame
             self.dismissQuickAccessWindow(window)
             self.pinToScreen(result, anchor: anchor)
         }
         window.onOCR = { [weak self, weak window] in
-            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isUploading, !window.isClosing else { return }
             let anchor = self.screenFor(result: result) ?? window.targetScreen
             self.dismissQuickAccessWindow(window)
             self.ocrCoordinator?.startOCR(image: result.image, anchorScreen: anchor)
         }
         window.onTranslate = { [weak self, weak window] in
-            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isUploading, !window.isClosing else { return }
             let anchor = window.targetScreen
             self.dismissQuickAccessWindow(window)
             self.translationCoordinator?.translate(image: result.image, anchorScreen: anchor)
@@ -3377,6 +3377,7 @@ final class CaptureCoordinator {
         }
         window.onShowInFinder = { [weak self, weak window] in
             guard let self, let window,
+                  !window.delivery.isBusy, !window.isUploading, !window.isClosing,
                   let savedFileURL = window.preferredFileURL ?? preferredFileURL,
                   FileManager.default.isReadableFile(atPath: savedFileURL.path) else { return }
             self.revealInFinder(savedFileURL)
@@ -3397,7 +3398,7 @@ final class CaptureCoordinator {
             }
         }
         window.onClose = { [weak self, weak window] in
-            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isUploading, !window.isClosing else { return }
             window.onDismissedUnused?()
             self.dismissQuickAccessWindow(window)
         }
@@ -3415,7 +3416,7 @@ final class CaptureCoordinator {
     }
 
     func closeAllQuickAccess() {
-        for window in quickAccessWindows where !window.delivery.isBusy {
+        for window in quickAccessWindows where !window.delivery.isBusy && !window.isUploading {
             dismissQuickAccessWindow(window)
         }
     }
@@ -3424,6 +3425,10 @@ final class CaptureCoordinator {
         let reopen = reopenLastClosedQuickAccess
         reopenLastClosedQuickAccess = nil
         reopen?()
+    }
+
+    internal var quickAccessPreviewWindowForTesting: QuickAccessPreviewWindow? {
+        quickAccessPreviewWindow
     }
 
     private func openQuickAccessPreview(_ result: CaptureResult, anchorScreen: NSScreen?) {
@@ -3452,6 +3457,15 @@ final class CaptureCoordinator {
         previewWindow.onClose = { [weak self, weak previewWindow] in
             guard let self, self.quickAccessPreviewWindow === previewWindow else { return }
             self.quickAccessPreviewWindow = nil
+        }
+        previewWindow.onPromoteToPin = { [weak self, weak previewWindow] controller in
+            guard let self, self.quickAccessPreviewWindow === previewWindow else { return }
+            self.quickAccessPreviewWindow = nil
+            controller.onPinChanged = nil
+            controller.onDidClose = { [weak self] controllerID in
+                self?.pinnedControllers.removeAll { $0.id == controllerID }
+            }
+            self.pinnedControllers.append(controller)
         }
         quickAccessPreviewWindow = previewWindow
         previewWindow.show()

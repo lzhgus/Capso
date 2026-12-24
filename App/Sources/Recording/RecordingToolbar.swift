@@ -207,7 +207,7 @@ struct RecordingToolbarView: View {
                     .frame(height: 32)
                     .background(Color(red: 0.79, green: 0.15, blue: 0.2), in: RoundedRectangle(cornerRadius: 8))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 8, hoverOpacity: 0.12))
                 .fixedSize()
                 .disabled(!state.canRecord)
                 .help(state.recordingShortcutHelp(cameraAvailable: !availableCameras.isEmpty))
@@ -330,7 +330,7 @@ struct RecordingToolbarView: View {
         return CameraMenuToolbarButton(
             input: input,
             settings: settings,
-            allowsNone: !state.isCameraOnly,
+            isCameraOnly: state.isCameraOnly,
             availableCameras: availableCameras,
             selectedCameraID: state.cameraEnabled ? state.selectedCameraID : nil,
             onCameraSelected: { deviceID in
@@ -360,7 +360,7 @@ struct RecordingToolbarView: View {
                 .background(state.teleprompterEnabled ? .white.opacity(0.15) : .clear)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 6, hoverOpacity: 0.10))
         .help("Teleprompter")
         .accessibilityLabel("Teleprompter")
     }
@@ -376,10 +376,41 @@ struct RecordingToolbarView: View {
                 .background(isOn.wrappedValue ? .white.opacity(0.15) : .clear)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 6, hoverOpacity: 0.10))
         .help(tooltip)
         .accessibilityLabel(tooltip)
         .accessibilityAddTraits(isOn.wrappedValue ? .isSelected : [])
+    }
+}
+
+private struct RecordingToolbarButtonStyle: ButtonStyle {
+    var cornerRadius: CGFloat = 6
+    var hoverOpacity: Double = 0.10
+
+    func makeBody(configuration: Configuration) -> some View {
+        StyledBody(configuration: configuration, cornerRadius: cornerRadius, hoverOpacity: hoverOpacity)
+    }
+
+    private struct StyledBody: View {
+        let configuration: Configuration
+        let cornerRadius: CGFloat
+        let hoverOpacity: Double
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .fill(Color.white.opacity(isEnabled && isHovered ? hoverOpacity : 0))
+                        .allowsHitTesting(false)
+                )
+                .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1.0) : 0.42)
+                .onHover { isHovered = isEnabled && $0 }
+                .onChange(of: isEnabled) { _, enabled in
+                    if !enabled { isHovered = false }
+                }
+        }
     }
 }
 
@@ -405,7 +436,7 @@ private struct RecordingSourceDimensionsButton: View {
                 }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 6, hoverOpacity: 0.10))
         .font(.system(size: 13, weight: .semibold))
         .lineLimit(1)
         .minimumScaleFactor(0.85)
@@ -415,11 +446,11 @@ private struct RecordingSourceDimensionsButton: View {
     }
 }
 
-/// Pops up the shared `CameraMenuBuilder` `NSMenu` directly below the toolbar camera button.
+/// Pops up the recording toolbar's camera `NSMenu` directly below the toolbar camera button.
 private struct CameraMenuToolbarButton: NSViewRepresentable {
     let input: RecordingInputControl
     let settings: AppSettings
-    let allowsNone: Bool
+    let isCameraOnly: Bool
     let availableCameras: [CaptureDeviceDescriptor]
     let selectedCameraID: String?
     let onCameraSelected: (String?) -> Void
@@ -436,7 +467,7 @@ private struct CameraMenuToolbarButton: NSViewRepresentable {
             symbol: input.symbol,
             enabled: input.available,
             settings: settings,
-            allowsNone: allowsNone,
+            isCameraOnly: isCameraOnly,
             availableCameras: availableCameras,
             selectedCameraID: selectedCameraID,
             onCameraSelected: onCameraSelected,
@@ -448,7 +479,7 @@ private struct CameraMenuToolbarButton: NSViewRepresentable {
 @MainActor
 private final class CameraMenuButtonNSView: NSButton {
     private var settings: AppSettings?
-    private var allowsNone = true
+    private var isCameraOnly = false
     private var availableCameras: [CaptureDeviceDescriptor] = []
     private var selectedCameraID: String?
     private var onCameraSelected: ((String?) -> Void)?
@@ -474,7 +505,7 @@ private final class CameraMenuButtonNSView: NSButton {
         symbol: String,
         enabled: Bool,
         settings: AppSettings,
-        allowsNone: Bool,
+        isCameraOnly: Bool,
         availableCameras: [CaptureDeviceDescriptor],
         selectedCameraID: String?,
         onCameraSelected: @escaping (String?) -> Void,
@@ -486,7 +517,7 @@ private final class CameraMenuButtonNSView: NSButton {
         isEnabled = enabled
         contentTintColor = enabled ? .white : NSColor.white.withAlphaComponent(0.35)
         self.settings = settings
-        self.allowsNone = allowsNone
+        self.isCameraOnly = isCameraOnly
         self.availableCameras = availableCameras
         self.selectedCameraID = selectedCameraID
         self.onCameraSelected = onCameraSelected
@@ -496,19 +527,29 @@ private final class CameraMenuButtonNSView: NSButton {
     @objc private func openMenu() {
         guard let settings else { return }
         let builder = CameraMenuBuilder(settings: settings)
-        builder.allowsNone = allowsNone
+        builder.includesPiPOptions = !isCameraOnly
+        builder.allowsNone = !isCameraOnly
         builder.camerasOverride = availableCameras
         builder.selectedCameraID = selectedCameraID
         builder.onCameraSelected = { [weak self] id in
             self?.onCameraSelected?(id)
         }
-        builder.onShapeSelected = { [weak self] _ in self?.onCameraSettingsChanged?() }
-        builder.onSizeSelected = { [weak self] _ in self?.onCameraSettingsChanged?() }
-        builder.onMirrorToggled = { [weak self] _ in self?.onCameraSettingsChanged?() }
-        builder.onHoverOptionsChanged = { [weak self] in self?.onCameraSettingsChanged?() }
-        builder.onMenuClosed = { [weak self] in self?.activeMenuBuilder = nil }
+        builder.onShapeSelected = { [weak self] _ in
+            self?.onCameraSettingsChanged?()
+        }
+        builder.onSizeSelected = { [weak self] _ in
+            self?.onCameraSettingsChanged?()
+        }
+        builder.onMirrorToggled = { [weak self] _ in
+            self?.onCameraSettingsChanged?()
+        }
+        builder.onHoverOptionsChanged = { [weak self] in
+            self?.onCameraSettingsChanged?()
+        }
+        builder.onMenuClosed = { [weak self] in
+            self?.activeMenuBuilder = nil
+        }
         activeMenuBuilder = builder
-
         let menu = builder.buildMenu()
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.height + 4), in: self)
     }

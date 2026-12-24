@@ -203,12 +203,13 @@ final class MenuBarController: NSObject {
             pinsHidden: captureCoordinator.arePinsHidden,
             hasQuickAccess: captureCoordinator.hasQuickAccess,
             canReopen: captureCoordinator.canReopenQuickAccess,
-            desktopIconsHidden: desktopIconsCover.isHiddenManually
+            desktopIconsHidden: desktopIconsCover.isHiddenManually,
+            cameraOverlayVisible: recordingCoordinator.isStandaloneCameraOverlayVisible
         )
     }
 
     @objc private func toggleCameraOverlay() {
-        settings.cameraPiPClickThrough.toggle()
+        recordingCoordinator.toggleStandaloneCameraOverlay()
     }
 
     @objc private func captureAllInOne() {
@@ -307,6 +308,7 @@ extension MenuBarController: NSMenuDelegate {
         var hasQuickAccess = false
         var canReopen = false
         var desktopIconsHidden = false
+        var cameraOverlayVisible = false
 
         func update(_ menu: NSMenu, defaults: UserDefaults = .standard) {
             menu.removeAllItems()
@@ -353,8 +355,8 @@ extension MenuBarController: NSMenuDelegate {
                 return item(#selector(MenuBarController.recordArea), shortcut: .recordScreen)
             case .cameraPiP:
                 let toggle = item(#selector(MenuBarController.toggleCameraOverlay))
-                toggle.state = settings.cameraPiPClickThrough ? .on : .off
-                toggle.toolTip = String(localized: "Click Through PiP")
+                toggle.state = cameraOverlayVisible ? .on : .off
+                toggle.toolTip = String(localized: "Show or hide the floating camera overlay")
                 return toggle
             case .togglePins:
                 guard hasPins else { return nil }

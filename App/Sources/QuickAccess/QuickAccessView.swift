@@ -47,6 +47,7 @@ struct QuickAccessView: View {
     let onDragEnded: (Bool) -> Void
     let onHoverChanged: (Bool) -> Void
     var onUploadAutoDismissHoldChanged: (Bool) -> Void = { _ in }
+    var onUploadingChanged: (Bool) -> Void = { _ in }
     let onClose: () -> Void
     var dragFileStore: QuickAccessDragFileStore = .shared
     var preferredFileState: QuickAccessPreferredFileState? = nil
@@ -91,11 +92,16 @@ struct QuickAccessView: View {
         return FileManager.default.isReadableFile(atPath: url.path)
     }
 
+    private var isUploading: Bool {
+        visualState == .uploading
+    }
+
     var body: some View {
         CaptureResultCard(
             cardSize: cardSize,
             delivery: delivery,
             page: page,
+            isUploading: isUploading,
             uploadFailure: uploadFailure,
             onSaveAs: onSaveAs,
             onBack: onFailureDismissed,
@@ -106,7 +112,10 @@ struct QuickAccessView: View {
             },
             onCopy: onCopy,
             onSave: onSave,
-            onClose: onClose
+            onClose: {
+                guard !isUploading else { return }
+                onClose()
+            }
         ) {
             Image(nsImage: thumbnail)
                 .resizable()
@@ -174,6 +183,7 @@ struct QuickAccessView: View {
             }
         }
         .onDisappear {
+            onUploadingChanged(false)
             onUploadAutoDismissHoldChanged(false)
             cleanupPreparedDragFile()
         }
@@ -301,19 +311,37 @@ struct QuickAccessView: View {
     ) -> some View {
         switch action {
         case .copy:
-            toolButton(.copy, icon: "doc.on.doc", buttonSize: buttonSize, action: onCopy)
+            toolButton(.copy, icon: "doc.on.doc", buttonSize: buttonSize) {
+                guard !isUploading else { return }
+                onCopy()
+            }
+            .disabled(isUploading)
+            .opacity(isUploading ? 0.4 : 1)
         case .save:
             toolButton(.save, icon: "square.and.arrow.down", isPrimary: true, buttonSize: buttonSize) {
+                guard !isUploading else { return }
                 NSEvent.modifierFlags.contains(.option) ? onSaveAs() : onSave()
             }
+            .disabled(isUploading)
+            .opacity(isUploading ? 0.4 : 1)
         case .upload:
             if shareCoordinator != nil {
                 uploadButton(buttonSize: buttonSize)
             }
         case .annotate:
-            toolButton(.annotate, icon: "pencil.tip.crop.circle", buttonSize: buttonSize, action: onAnnotate)
+            toolButton(.annotate, icon: "pencil.tip.crop.circle", buttonSize: buttonSize) {
+                guard !isUploading else { return }
+                onAnnotate()
+            }
+            .disabled(isUploading)
+            .opacity(isUploading ? 0.4 : 1)
         case .pin:
-            toolButton(.pin, icon: "pin", buttonSize: buttonSize, action: onPin)
+            toolButton(.pin, icon: "pin", buttonSize: buttonSize) {
+                guard !isUploading else { return }
+                onPin()
+            }
+            .disabled(isUploading)
+            .opacity(isUploading ? 0.4 : 1)
         case .drag, .ocr, .translate:
             EmptyView()
         }
@@ -322,7 +350,8 @@ struct QuickAccessView: View {
     private func overflowMenu(buttonSize: CGSize = CGSize(width: 29, height: 28)) -> some View {
         let sections = QuickAccessMenuAction.overflowMenuSections(
             sharingAvailable: shareCoordinator != nil,
-            canShowInFinder: canShowInFinder
+            canShowInFinder: canShowInFinder,
+            includeUpload: !visibleActions.contains(.upload)
         )
         return QuickAccessHoverMenu(
             icon: "ellipsis",
@@ -351,6 +380,7 @@ struct QuickAccessView: View {
         } label: {
             Label(title, systemImage: action.symbol)
         }
+        .disabled(isUploading)
         if let shortcut = action.swiftUIShortcut {
             button.keyboardShortcut(shortcut.key, modifiers: shortcut.modifiers)
         } else {
@@ -359,17 +389,21 @@ struct QuickAccessView: View {
     }
 
     private func performMenuAction(_ action: QuickAccessMenuAction) {
+        guard !isUploading else { return }
         switch action {
         case .copy: onCopy()
         case .save: onSave()
         case .saveAs: onSaveAs()
-        case .upload: Task { await performUpload() }
-        case .annotate: onAnnotate()
+        case .upload:
+            Task { await performUpload() }
+        case .annotate:
+            onAnnotate()
         case .ocr: onOCR()
         case .translate: onTranslate()
         case .pin: onPin()
         case .showInFinder: onShowInFinder?()
-        case .close: onClose()
+        case .close:
+            onClose()
         }
     }
 
@@ -387,7 +421,10 @@ struct QuickAccessView: View {
             case .uploading:
                 ProgressView()
                     .controlSize(.small)
+                    .scaleEffect(buttonSize.width < 27 ? 0.65 : 0.75)
                     .frame(width: buttonSize.width, height: buttonSize.height)
+                    .help(String(localized: "Uploading…"))
+                    .accessibilityLabel(String(localized: "Uploading…"))
             case .succeeded:
                 toolButton(.linkCopied, icon: "checkmark.circle.fill", buttonSize: buttonSize, action: {})
                     .foregroundStyle(.green)
@@ -635,8 +672,12 @@ struct QuickAccessView: View {
         guard let coord = shareCoordinator else { return }
         guard uploadAttemptGate.begin() else { return }
         visualState = .uploading
+        onUploadingChanged(true)
         onUploadAutoDismissHoldChanged(true)
-        defer { uploadAttemptGate.finish() }
+        defer {
+            uploadAttemptGate.finish()
+            onUploadingChanged(false)
+        }
 
         let image = captureImage  // capture into local for the detached closure
         let pixelScale = pixelScale
@@ -661,6 +702,7 @@ struct QuickAccessView: View {
         guard let tempURL else {
             // Keep auto-dismiss suspended while the failure bar is displayed.
             visualState = .failed(.unknown("Failed to encode capture for upload"))
+            onUploadingChanged(false)
             return
         }
         defer { try? FileManager.default.removeItem(at: tempURL) }
@@ -668,6 +710,7 @@ struct QuickAccessView: View {
         do {
             _ = try await coord.upload(file: tempURL, contentType: output.format.mimeType)
             visualState = .succeeded
+            onUploadingChanged(false)
             onUploadAutoDismissHoldChanged(false)
             try? await Task.sleep(for: .seconds(3))
             if case .succeeded = visualState {
@@ -676,8 +719,10 @@ struct QuickAccessView: View {
         } catch let err as ShareError {
             // Keep auto-dismiss suspended until the user retries or dismisses the error.
             visualState = .failed(err)
+            onUploadingChanged(false)
         } catch {
             visualState = .failed(.unknown(error.localizedDescription))
+            onUploadingChanged(false)
         }
     }
 

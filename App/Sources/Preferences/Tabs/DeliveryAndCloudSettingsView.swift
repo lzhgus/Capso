@@ -25,6 +25,7 @@ struct DeliveryAndCloudSettingsView: View {
     @State private var testing = false
     @State private var inlineTestStatus: InlineTestStatus?
     @State private var showingAutoUploadConfirmation = false
+    @State private var showingResetConfirmation = false
     @State private var configGeneration: UInt64 = 0
     @State private var testRunID: UInt64 = 0
 
@@ -220,6 +221,17 @@ struct DeliveryAndCloudSettingsView: View {
         } message: {
             Text(String(localized: "Every new screenshot and recording will be uploaded to your configured storage. Each successful share link will replace the current clipboard contents."))
         }
+        .alert(
+            String(localized: "Reset Cloud Share Configuration?"),
+            isPresented: $showingResetConfirmation
+        ) {
+            Button(String(localized: "Cancel"), role: .cancel) {}
+            Button(String(localized: "Reset"), role: .destructive) {
+                resetConfig()
+            }
+        } message: {
+            Text(String(localized: "This removes your Cloud Share settings and deletes saved credentials for all providers from Keychain."))
+        }
     }
 
     private func chooseExportLocation() {
@@ -382,7 +394,7 @@ struct DeliveryAndCloudSettingsView: View {
                 }
                 SettingRow(label: "Reset Configuration", sublabel: "Remove all Cloud Share credentials", showDivider: true) {
                     Button(String(localized: "Reset"), role: .destructive) {
-                        resetConfig()
+                        showingResetConfirmation = true
                     }
                     .controlSize(.small)
                 }
@@ -504,8 +516,10 @@ struct DeliveryAndCloudSettingsView: View {
         inlineTestStatus = nil
         let (accessKey, secretKey): (String, String) = await Task.detached(priority: .userInitiated) {
             let keychain = KeychainHelper(service: "com.awesomemacapps.capso.share.\(snapshot.provider.rawValue)")
-            let access = (try? keychain.get(account: "accessKey")) ?? ""
-            let secret = (try? keychain.get(account: "secretKey")) ?? ""
+            let access = ((try? keychain.get(account: "accessKey")) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let secret = ((try? keychain.get(account: "secretKey")) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             return (access, secret)
         }.value
 
@@ -545,7 +559,8 @@ struct DeliveryAndCloudSettingsView: View {
             bucket: snapshot.bucket,
             fields: fields,
             accessKey: accessKey,
-            secretKey: secretKey
+            secretKey: secretKey,
+            networkPolicy: viewModel.networkPolicy
         )
 
         guard configGeneration == capturedGeneration, !viewModel.isOfflineModeActive else {

@@ -1111,4 +1111,29 @@ struct AppSettingsTests {
             #expect(AppSettings.translationAPIKey(for: .deepL, keychainService: service) == "dl-key-456")
         }
     }
+
+    @Test("Teleprompter opacity defaults to 0.78, persists, and clamps to 0.30...0.95")
+    func teleprompterOpacityPersistsAndClamps() throws {
+        try withIsolatedAppSettings(prefix: "test.teleprompterOpacity") { settings, defaults in
+            #expect(settings.teleprompterOpacity == AppSettings.defaultTeleprompterOpacity)
+
+            settings.teleprompterOpacity = 0.55
+            #expect(abs(AppSettings(defaults: defaults).teleprompterOpacity - 0.55) < 1e-6)
+
+            settings.teleprompterOpacity = 2.0
+            #expect(settings.teleprompterOpacity == AppSettings.teleprompterOpacityRange.upperBound)
+            #expect(defaults.double(forKey: "teleprompterOpacity") == AppSettings.teleprompterOpacityRange.upperBound)
+
+            settings.teleprompterOpacity = -0.5
+            #expect(settings.teleprompterOpacity == AppSettings.teleprompterOpacityRange.lowerBound)
+
+            // Out-of-range raw value in UserDefaults is clamped on read too.
+            defaults.set(0.05, forKey: "teleprompterOpacity")
+            #expect(AppSettings(defaults: defaults).teleprompterOpacity == AppSettings.teleprompterOpacityRange.lowerBound)
+
+            // Non-finite value falls back to default.
+            settings.teleprompterOpacity = .nan
+            #expect(settings.teleprompterOpacity == AppSettings.defaultTeleprompterOpacity)
+        }
+    }
 }

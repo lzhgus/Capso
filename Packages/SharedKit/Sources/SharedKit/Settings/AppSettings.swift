@@ -273,11 +273,16 @@ public final class AppSettings: @unchecked Sendable {
             )
         }
 
-        init(_ key: String, default defaultValue: Double) where Value == Double {
+        init(_ key: String, default defaultValue: Double, range: ClosedRange<Double>? = nil) where Value == Double {
+            let clamp: @Sendable (Double) -> Double = { v in
+                guard let range else { return v }
+                guard v.isFinite else { return defaultValue }
+                return min(max(v, range.lowerBound), range.upperBound)
+            }
             self.init(
                 key, default: defaultValue,
-                read: { s, p in s.defaults.object(forKey: p.key) as? Double ?? p.defaultValue },
-                write: { s, p, v in s.defaults.set(v, forKey: p.key) }
+                read: { s, p in clamp(s.defaults.object(forKey: p.key) as? Double ?? p.defaultValue) },
+                write: { s, p, v in s.defaults.set(clamp(v), forKey: p.key) }
             )
         }
 
@@ -450,11 +455,15 @@ public final class AppSettings: @unchecked Sendable {
         return screenshotFormat == .jpeg ? .standardJPEG : nil
     }
 
+    public static let teleprompterOpacityRange: ClosedRange<Double> = 0.30...0.95
+    public static let defaultTeleprompterOpacity: Double = 0.78
+
     @Setting("recordingFormat", default: .mp4) public var recordingFormat: RecordingFormat
     @Setting("recordingVideoCodec", default: .h264) public var recordingVideoCodec: VideoCodec
     @Setting("teleprompterText", default: "") public var teleprompterText: String
     @Setting("teleprompterFontSize", default: 24.0) public var teleprompterFontSize: Double
     @Setting("teleprompterSpeed", default: 40.0) public var teleprompterSpeed: Double
+    @Setting("teleprompterOpacity", default: AppSettings.defaultTeleprompterOpacity, range: AppSettings.teleprompterOpacityRange) public var teleprompterOpacity: Double
 
     public func recordingProfile(for format: RecordingFormat) -> RecordingProfile {
         let initial: RecordingResolution = switch (format, exportQuality) {

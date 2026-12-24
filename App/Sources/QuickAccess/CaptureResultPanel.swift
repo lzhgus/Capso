@@ -65,6 +65,8 @@ class CaptureResultPanel: NSPanel {
     private let allowsAutoDismiss: Bool
     private(set) var targetScreen: NSScreen
 
+    var canDismissBySwipe: Bool { true }
+
     var canFollowPointer: Bool {
         isVisible && !isClosing && !isAnimatingEntrance && !isTemporarilyHidden
             && transitionWindow == nil && !isHiddenForDrag && !isAutoDismissHeld
@@ -299,6 +301,10 @@ class CaptureResultPanel: NSPanel {
         guard !isClosing, !isCollapsed else { return }
         switch outcome {
         case .dismiss(let direction):
+            guard canDismissBySwipe else {
+                restoreSwipePosition()
+                return
+            }
             swipeDismissDirection = direction
             // Same path as the close button, so "reopen" behaves alike.
             onClose?()

@@ -361,6 +361,68 @@ final class OpenImageFileTests: XCTestCase {
         ])
     }
 
+    func testMenuBarToggleCameraOverlayShowsAndHidesPiPWithoutTogglingClickThrough() async throws {
+        let suiteName = "MenuBarToggleCameraOverlayTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.showMenuBarIcon = false
+        settings.cameraPiPClickThrough = false
+        let capture = CaptureCoordinator(settings: settings)
+        let recording = RecordingCoordinator(settings: settings, previewStack: capture.previewStack)
+        recording.requestCameraAccessAndStartForTesting = {}
+        let controller = MenuBarController(
+            settings: settings,
+            captureCoordinator: capture,
+            recordingCoordinator: recording,
+            ocrCoordinator: OCRCoordinator(settings: settings),
+            translationCoordinator: TranslationCoordinator(settings: settings),
+            desktopIconsCover: DesktopIconsCover(),
+            onShowPreferences: {}
+        )
+        defer {
+            if recording.isStandaloneCameraOverlayVisible {
+                recording.toggleStandaloneCameraOverlay()
+            }
+        }
+
+        let initialMenu = controller.buildMenu(defaults: defaults)
+        let toggleItem = try XCTUnwrap(
+            initialMenu.items.first { $0.title == String(localized: "Toggle Camera Overlay") }
+        )
+        XCTAssertEqual(toggleItem.state, .off)
+        XCTAssertFalse(recording.isStandaloneCameraOverlayVisible)
+
+        // Clicking Toggle Camera Overlay opens the standalone CameraPiPWindow and leaves click-through untouched.
+        _ = toggleItem.target?.perform(toggleItem.action, with: toggleItem)
+        let deadline = Date(timeIntervalSinceNow: 2)
+        while !recording.isStandaloneCameraOverlayVisible && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(recording.isStandaloneCameraOverlayVisible)
+        XCTAssertNotNil(recording.cameraPiPWindowForTesting)
+        XCTAssertFalse(settings.cameraPiPClickThrough)
+
+        let activeMenu = controller.buildMenu(defaults: defaults)
+        let activeItem = try XCTUnwrap(
+            activeMenu.items.first { $0.title == String(localized: "Toggle Camera Overlay") }
+        )
+        XCTAssertEqual(activeItem.state, .on)
+
+        // Clicking Toggle Camera Overlay again dismisses the PiP window.
+        _ = activeItem.target?.perform(activeItem.action, with: activeItem)
+        XCTAssertFalse(recording.isStandaloneCameraOverlayVisible)
+        XCTAssertNil(recording.cameraPiPWindowForTesting)
+        XCTAssertFalse(settings.cameraPiPClickThrough)
+
+        let closedMenu = controller.buildMenu(defaults: defaults)
+        let closedItem = try XCTUnwrap(
+            closedMenu.items.first { $0.title == String(localized: "Toggle Camera Overlay") }
+        )
+        XCTAssertEqual(closedItem.state, .off)
+    }
+
     // MARK: - openImageFiles
 
     func testOpenImageFilesShowsAnnotationEditorForValidPNG() throws {

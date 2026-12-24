@@ -241,4 +241,38 @@ final class SubtitleCaptureTests: XCTestCase {
         XCTAssertEqual(closeCount, 1)
         XCTAssertFalse(controller.isConfirmingDiscard)
     }
+
+    func testSubtitleStripDeleteRequiresTwoStepConfirmationAndResetsOnContextChange() {
+        var guardState = SubtitleStripDeleteConfirmation()
+        let first = UUID()
+        let second = UUID()
+
+        // Direct confirmation without first requesting delete does nothing.
+        XCTAssertNil(guardState.confirmDelete(id: first))
+        XCTAssertFalse(guardState.isConfirming(first))
+
+        // First tap arms confirmation for the selected strip only.
+        guardState.requestDelete(id: first)
+        XCTAssertTrue(guardState.isConfirming(first))
+        XCTAssertFalse(guardState.isConfirming(second))
+        XCTAssertNil(guardState.confirmDelete(id: second))
+
+        // Changing selection or leaving editable mode disarms confirmation.
+        guardState.sync(selection: second, editable: true)
+        XCTAssertFalse(guardState.isConfirming(first))
+
+        guardState.requestDelete(id: first)
+        guardState.sync(selection: first, editable: false)
+        XCTAssertFalse(guardState.isConfirming(first))
+
+        guardState.requestDelete(id: first)
+        guardState.cancel()
+        XCTAssertFalse(guardState.isConfirming(first))
+
+        // Second tap on the armed strip consumes and returns its ID once.
+        guardState.requestDelete(id: first)
+        XCTAssertEqual(guardState.confirmDelete(id: first), first)
+        XCTAssertFalse(guardState.isConfirming(first))
+        XCTAssertNil(guardState.confirmDelete(id: first))
+    }
 }

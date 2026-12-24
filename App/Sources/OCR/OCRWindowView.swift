@@ -172,10 +172,11 @@ private struct OCRTranscript: View {
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 Button(action: session.copy) {
-                    Label("Copy", systemImage: "doc.on.doc")
+                    Label("Copy & Close", systemImage: "doc.on.doc")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!session.canCopy)
+                .help(String(localized: "Copy & Close") + " (⌘↩)")
             }
             .padding(12)
         }

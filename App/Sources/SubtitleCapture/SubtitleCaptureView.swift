@@ -219,14 +219,49 @@ struct SubtitleBandOverlay: View {
     }
 }
 
+/// Two-step inline delete guard so an accidental tap on the subtitle strip
+/// trash button never permanently discards a captured frame.
+struct SubtitleStripDeleteConfirmation: Equatable {
+    private(set) var pendingStripID: UUID?
+
+    func isConfirming(_ stripID: UUID?) -> Bool {
+        guard let stripID else { return false }
+        return pendingStripID == stripID
+    }
+
+    mutating func requestDelete(id: UUID?) {
+        pendingStripID = id
+    }
+
+    mutating func cancel() {
+        pendingStripID = nil
+    }
+
+    /// Consumes and returns the strip ID only when confirmation matches `id`.
+    mutating func confirmDelete(id: UUID?) -> UUID? {
+        guard let id, pendingStripID == id else { return nil }
+        pendingStripID = nil
+        return id
+    }
+
+    mutating func sync(selection: UUID?, editable: Bool) {
+        guard editable, let selection, pendingStripID == selection else {
+            pendingStripID = nil
+            return
+        }
+    }
+}
+
 struct SubtitlePreview: View {
     let session: SubtitleSession
     let editable: Bool
     var compact = false
     @State private var selection: UUID?
+    @State private var deleteConfirmation = SubtitleStripDeleteConfirmation()
 
     private var strips: [SubtitleStack.Strip] { session.stack.strips }
     private var index: Int? { strips.firstIndex { $0.id == selection } }
+    private var isConfirmingDelete: Bool { editable && deleteConfirmation.isConfirming(selection) }
 
     var body: some View {
         VStack(spacing: compact ? 6 : 14) {
@@ -267,9 +302,14 @@ struct SubtitlePreview: View {
                 }
                 .onChange(of: strips.count) { previous, current in
                     if current > previous || index == nil { selection = strips.last?.id }
+                    deleteConfirmation.sync(selection: selection, editable: editable)
                 }
                 .onChange(of: selection) { _, id in
+                    deleteConfirmation.sync(selection: id, editable: editable)
                     if let id { proxy.scrollTo(id) }
+                }
+                .onChange(of: editable) { _, isEditable in
+                    deleteConfirmation.sync(selection: selection, editable: isEditable)
                 }
                 .onChange(of: index) { _, _ in
                     if let selection { proxy.scrollTo(selection) }
@@ -282,20 +322,52 @@ struct SubtitlePreview: View {
                     .foregroundStyle(.secondary)
             } else {
                 HStack(spacing: compact ? 6 : 14) {
-                    Button { move(-1) } label: { Image(systemName: "arrow.up") }
-                        .disabled(index == nil || index == 0).help("Move Up")
-                    Button { move(1) } label: { Image(systemName: "arrow.down") }
-                        .disabled(index == nil || index == strips.count - 1).help("Move Down")
-                    Spacer()
-                    Button(role: .destructive) {
-                        if let selection { session.stack.remove(id: selection) }
-                    } label: {
-                        if compact { Image(systemName: "trash").accessibilityLabel("Delete") }
-                        else { Label("Delete", systemImage: "trash") }
+                    if isConfirmingDelete {
+                        Button {
+                            deleteConfirmation.cancel()
+                        } label: {
+                            if compact {
+                                Image(systemName: "xmark")
+                                    .accessibilityLabel("Cancel")
+                            } else {
+                                Text("Cancel")
+                            }
+                        }
+                        .help("Cancel")
+                        Spacer()
+                        Button(role: .destructive) {
+                            if let id = deleteConfirmation.confirmDelete(id: selection) {
+                                session.stack.remove(id: id)
+                            }
+                        } label: {
+                            if compact {
+                                Label("Delete", systemImage: "trash")
+                                    .font(.caption.weight(.semibold))
+                            } else {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .help("Delete")
+                    } else {
+                        Button { move(-1) } label: { Image(systemName: "arrow.up") }
+                            .disabled(index == nil || index == 0).help("Move Up")
+                        Button { move(1) } label: { Image(systemName: "arrow.down") }
+                            .disabled(index == nil || index == strips.count - 1).help("Move Down")
+                        Spacer()
+                        Button(role: .destructive) {
+                            deleteConfirmation.requestDelete(id: selection)
+                        } label: {
+                            if compact { Image(systemName: "trash").accessibilityLabel("Delete") }
+                            else { Label("Delete", systemImage: "trash") }
+                        }
+                        .help("Delete")
+                        .disabled(selection == nil)
                     }
-                    .help("Delete")
-                    .disabled(selection == nil)
                 }
+                .padding(.top, compact ? 2 : 0)
+                .padding(.bottom, compact ? 4 : 0)
                 .disabled(!editable)
             }
         }

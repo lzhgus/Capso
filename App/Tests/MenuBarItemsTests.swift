@@ -116,23 +116,33 @@ final class MenuBarItemsTests: XCTestCase {
         content.hasPins = true
         content.pinsHidden = true
         content.desktopIconsHidden = true
+        // cameraPiPClickThrough must NOT drive the Toggle Camera Overlay menu item state.
         defaults.set(true, forKey: "cameraPiPClickThrough")
-        let actions = rows
-        func item(_ name: String) throws -> NSMenuItem {
+        content.cameraOverlayVisible = false
+        let initialActions = rows
+        func item(in actions: [String], _ name: String) throws -> NSMenuItem {
             let index = try XCTUnwrap(actions.firstIndex(of: name))
             return menu.items[index]
         }
-        XCTAssertEqual(try item("togglePins").title, String(localized: "Show All Pins"))
-        XCTAssertEqual(try item("toggleDesktopIcons").state, .on)
-        XCTAssertEqual(try item("toggleCameraOverlay").state, .on)
-        XCTAssertNil(try item("toggleCameraOverlay").submenu)
-        XCTAssertEqual(try item("openImageFile").keyEquivalent, "o")
-        XCTAssertEqual(try item("openPreferences").keyEquivalent, ",")
-        XCTAssertEqual(try item("openPreferences").title, String(localized: "Settings…"))
-        XCTAssertEqual(try item("quitApp").keyEquivalent, "q")
-        XCTAssertNotNil(try item("editClipboardImage").toolTip)
-        XCTAssertNotNil(try item("openImageFile").toolTip)
-        XCTAssertNotNil(try item("openVideoOrProject").toolTip)
+        XCTAssertEqual(try item(in: initialActions, "toggleCameraOverlay").state, .off)
+        XCTAssertEqual(
+            try item(in: initialActions, "toggleCameraOverlay").toolTip,
+            String(localized: "Show or hide the floating camera overlay")
+        )
+
+        content.cameraOverlayVisible = true
+        let actions = rows
+        XCTAssertEqual(try item(in: actions, "togglePins").title, String(localized: "Show All Pins"))
+        XCTAssertEqual(try item(in: actions, "toggleDesktopIcons").state, .on)
+        XCTAssertEqual(try item(in: actions, "toggleCameraOverlay").state, .on)
+        XCTAssertNil(try item(in: actions, "toggleCameraOverlay").submenu)
+        XCTAssertEqual(try item(in: actions, "openImageFile").keyEquivalent, "o")
+        XCTAssertEqual(try item(in: actions, "openPreferences").keyEquivalent, ",")
+        XCTAssertEqual(try item(in: actions, "openPreferences").title, String(localized: "Settings…"))
+        XCTAssertEqual(try item(in: actions, "quitApp").keyEquivalent, "q")
+        XCTAssertNotNil(try item(in: actions, "editClipboardImage").toolTip)
+        XCTAssertNotNil(try item(in: actions, "openImageFile").toolTip)
+        XCTAssertNotNil(try item(in: actions, "openVideoOrProject").toolTip)
     }
 
     func testLegacyScreenshotHistoryClickActionCoercesToShowMenu() {

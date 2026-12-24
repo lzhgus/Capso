@@ -4,15 +4,50 @@ import SharedKit
 import TranslationKit
 
 struct TextAndTranslationSettingsView: View {
+    static func canSaveAPIKey(
+        draft: String,
+        saved: String,
+        isLoading: Bool,
+        isOffline: Bool
+    ) -> Bool {
+        guard !isLoading, !isOffline else { return false }
+        let trimmedDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSaved = saved.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedDraft != trimmedSaved else { return false }
+        return !trimmedDraft.isEmpty || !trimmedSaved.isEmpty
+    }
+
+    static func testConfiguration(
+        draftAPIKey: String,
+        endpoint: String,
+        model: String
+    ) -> TranslationProviderConfiguration {
+        TranslationProviderConfiguration(
+            apiKey: draftAPIKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            endpoint: endpoint,
+            model: model
+        )
+    }
+
     @Bindable var viewModel: PreferencesViewModel
     @State private var translationLanguages: [(code: String, name: String)] = LanguagePreference.sortedLanguages()
     @State private var providerAPIKey: String = ""
+    @State private var savedProviderAPIKey: String = ""
     @State private var apiKeyLoadTask: Task<Void, Never>?
     @State private var isLoadingAPIKey = false
     @State private var hasEditedAPIKey = false
     @State private var providerStatusMessage: LocalizedStringKey?
     @State private var isTestingProvider = false
     @State private var providerTestGeneration: UInt64 = 0
+
+    private var canSaveAPIKey: Bool {
+        Self.canSaveAPIKey(
+            draft: providerAPIKey,
+            saved: savedProviderAPIKey,
+            isLoading: isLoadingAPIKey,
+            isOffline: viewModel.isOfflineModeActive
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -98,13 +133,15 @@ struct TextAndTranslationSettingsView: View {
                                 SecureField("API Key", text: providerAPIKeyBinding)
                                     .textFieldStyle(.roundedBorder)
                                     .frame(width: 180)
-                                    .onSubmit(saveProviderAPIKey)
-                                Button(action: saveProviderAPIKey) {
-                                    Image(systemName: "checkmark")
-                                }
-                                .buttonStyle(.borderless)
-                                .help("Save API key")
-                                .disabled(isLoadingAPIKey)
+                                    .onSubmit {
+                                        if canSaveAPIKey {
+                                            saveProviderAPIKey()
+                                        }
+                                    }
+                                Button("Save", action: saveProviderAPIKey)
+                                    .controlSize(.small)
+                                    .help("Save API key")
+                                    .disabled(!canSaveAPIKey)
                             }
                         }
                         if viewModel.translationProvider.supportsEndpoint {
@@ -211,6 +248,7 @@ struct TextAndTranslationSettingsView: View {
         // Clear synchronously before async Keychain read so switching providers
         // never exposes or persists the previous provider's key.
         providerAPIKey = ""
+        savedProviderAPIKey = ""
         hasEditedAPIKey = false
         providerStatusMessage = nil
         guard !viewModel.isOfflineModeActive else {
@@ -231,13 +269,14 @@ struct TextAndTranslationSettingsView: View {
                   viewModel.translationProvider == provider,
                   !viewModel.isOfflineModeActive else { return }
             isLoadingAPIKey = false
+            savedProviderAPIKey = key
             guard !hasEditedAPIKey else { return }
             providerAPIKey = key
         }
     }
 
     private func saveProviderAPIKey() {
-        guard !isLoadingAPIKey, !viewModel.isOfflineModeActive else { return }
+        guard canSaveAPIKey else { return }
         apiKeyLoadTask?.cancel()
         apiKeyLoadTask = nil
         let provider = viewModel.translationProvider
@@ -250,6 +289,8 @@ struct TextAndTranslationSettingsView: View {
         isTestingProvider = false
         do {
             try AppSettings.setTranslationAPIKey(providerAPIKey, for: provider)
+            savedProviderAPIKey = trimmed
+            providerAPIKey = trimmed
             hasEditedAPIKey = false
             providerStatusMessage = trimmed.isEmpty
                 ? "API key cleared"
@@ -265,25 +306,15 @@ struct TextAndTranslationSettingsView: View {
         apiKeyLoadTask = nil
         // Freeze the complete test request configuration synchronously before launching the
         // async task so mid-flight edits to provider, endpoint, model, or key cannot mix fields.
+        // Never persist an unsaved draft key to Keychain during a connection test; pass it
+        // directly to the test request until the user explicitly clicks Save.
         let capturedProvider = viewModel.translationProvider
         let capturedAPIKey = providerAPIKey
         let capturedEndpoint = viewModel.translationProviderEndpoint
         let capturedModel = viewModel.translationProviderModel
         let capturedTargetLanguage = viewModel.translationTargetLanguage
-        if hasEditedAPIKey {
-            // Persist edited credentials synchronously against the captured provider
-            // BEFORE launching any async task so switching providers mid-test can never
-            // write credentials to a newly selected provider.
-            do {
-                try AppSettings.setTranslationAPIKey(capturedAPIKey, for: capturedProvider)
-                hasEditedAPIKey = false
-            } catch {
-                providerStatusMessage = "API key could not be saved"
-                return
-            }
-        }
-        let capturedConfig = TranslationProviderConfiguration(
-            apiKey: capturedAPIKey,
+        let capturedConfig = Self.testConfiguration(
+            draftAPIKey: capturedAPIKey,
             endpoint: capturedEndpoint,
             model: capturedModel
         )

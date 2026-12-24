@@ -39,25 +39,31 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
 
     func testRequestCloseClosesCleanEditorWithoutPrompt() throws {
         var closeCount = 0
-        var confirmCount = 0
         let window = try makeWindow(onClose: { closeCount += 1 })
-        window.confirmDiscard = { confirmCount += 1; return true }
 
+        XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
         window.requestClose()
 
         XCTAssertEqual(closeCount, 1)
-        XCTAssertEqual(confirmCount, 0)
+        XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
     }
 
     func testRequestCloseKeepsDirtyEditorWhenDeclined() throws {
         var closeCount = 0
         let window = try makeWindow(onClose: { closeCount += 1 })
+        defer { window.close() }
         window.document.addObject(ArrowObject(start: .zero, end: CGPoint(x: 10, y: 10)))
-        window.confirmDiscard = { false }
 
         window.requestClose()
 
         XCTAssertEqual(closeCount, 0)
+        XCTAssertTrue(window.closePromptState.isShowingDiscardConfirmation)
+        XCTAssertEqual(window.document.objects.count, 1)
+
+        // Declining via "Keep Editing" dismisses the banner without closing.
+        window.closePromptState.isShowingDiscardConfirmation = false
+        XCTAssertEqual(closeCount, 0)
+        XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
         XCTAssertEqual(window.document.objects.count, 1)
     }
 
@@ -65,20 +71,9 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
         var closeCount = 0
         let window = try makeWindow(onClose: { closeCount += 1 })
         window.document.addObject(ArrowObject(start: .zero, end: CGPoint(x: 10, y: 10)))
-        window.confirmDiscard = { true }
 
+        XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
         window.requestClose()
-
-        XCTAssertEqual(closeCount, 1)
-    }
-
-    func testDefaultDirtyCloseShowsNonModalInWindowBannerInsteadOfBlockingAlert() throws {
-        var closeCount = 0
-        let window = try makeWindow(onClose: { closeCount += 1 })
-        window.document.addObject(ArrowObject(start: .zero, end: CGPoint(x: 10, y: 10)))
-
-        window.requestClose()
-
         XCTAssertEqual(closeCount, 0)
         XCTAssertTrue(window.closePromptState.isShowingDiscardConfirmation)
         XCTAssertNil(NSApp.modalWindow)
@@ -104,30 +99,104 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
     }
 
     func testWindowShouldCloseGuardsRedTitlebarButton() throws {
-        var confirmCount = 0
         let window = try makeWindow(onClose: {})
+        defer { window.close() }
         window.document.addObject(ArrowObject(start: .zero, end: CGPoint(x: 10, y: 10)))
-        window.confirmDiscard = { confirmCount += 1; return false }
 
         XCTAssertFalse(window.windowShouldClose(window))
-        XCTAssertEqual(confirmCount, 1)
+        XCTAssertTrue(window.closePromptState.isShowingDiscardConfirmation)
 
         window.document.undo()
-        confirmCount = 0
         XCTAssertTrue(window.windowShouldClose(window))
-        XCTAssertEqual(confirmCount, 0)
+        XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
     }
 
     func testDirectCloseBypassesConfirmationForSaveCopyPin() throws {
         var closeCount = 0
-        var confirmCount = 0
         let window = try makeWindow(onClose: { closeCount += 1 })
         window.document.addObject(ArrowObject(start: .zero, end: CGPoint(x: 10, y: 10)))
-        window.confirmDiscard = { confirmCount += 1; return false }
 
         window.close()
 
-        XCTAssertEqual(confirmCount, 0)
         XCTAssertEqual(closeCount, 1)
+        XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
+    }
+
+    func testDiscardConfirmationBannerBlocksReturnAndExportShortcutsAndEscKeepsEditing() throws {
+        var copyCount = 0
+        var saveCount = 0
+        var pinCount = 0
+        var closeCount = 0
+        let window = AnnotationEditorWindow(
+            image: try makeTestImage(),
+            screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
+            screenshotFilenameTemplate: "Screenshot",
+            onSave: { _ in
+                saveCount += 1
+                return true
+            },
+            onCopy: { _ in copyCount += 1 },
+            onPin: { _, _ in pinCount += 1 },
+            onClose: { closeCount += 1 }
+        )
+        defer { window.close() }
+
+        window.document.addObject(ArrowObject(start: .zero, end: CGPoint(x: 10, y: 10)))
+        window.show()
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        window.requestClose()
+        XCTAssertTrue(window.closePromptState.isShowingDiscardConfirmation)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        let blockedEvents: [(String, UInt16, NSEvent.ModifierFlags)] = [
+            ("\r", 36, []),
+            ("c", 8, .command),
+            ("c", 8, [.command, .shift]),
+            ("s", 1, .command),
+            ("p", 35, .command),
+        ]
+        for (char, keyCode, modifiers) in blockedEvents {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: char,
+                charactersIgnoringModifiers: char,
+                isARepeat: false,
+                keyCode: keyCode
+            ))
+            window.sendEvent(event)
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+
+        XCTAssertEqual(copyCount, 0)
+        XCTAssertEqual(saveCount, 0)
+        XCTAssertEqual(pinCount, 0)
+        XCTAssertEqual(closeCount, 0)
+        XCTAssertTrue(window.closePromptState.isShowingDiscardConfirmation)
+
+        let escapeEvent = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: false,
+            keyCode: 53
+        ))
+        window.sendEvent(escapeEvent)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
+        XCTAssertEqual(closeCount, 0)
+        XCTAssertEqual(window.document.objects.count, 1)
     }
 }

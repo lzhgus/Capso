@@ -2,6 +2,12 @@ import AppKit
 import CaptureKit
 import Observation
 
+enum LongCapturePendingAction: Equatable {
+    case copy
+    case savePNG
+    case done
+}
+
 @MainActor
 @Observable
 final class LongCaptureModel {
@@ -22,8 +28,12 @@ final class LongCaptureModel {
 
     let subtitles: SubtitleCaptureController?
     private(set) var phase: Phase = .ready {
-        didSet { onPresentationChange?() }
+        didSet {
+            clearActiveActionIfIdle()
+            onPresentationChange?()
+        }
     }
+    private(set) var activeAction: LongCapturePendingAction?
     var previewVisible = true
     private(set) var previewImage: NSImage?
     private(set) var currentHeight = 0
@@ -157,8 +167,38 @@ final class LongCaptureModel {
         phase = .capturing
     }
 
+    func isExecuting(_ action: LongCapturePendingAction) -> Bool {
+        let isExporting = phase == .finishing || subtitles?.activity == .exporting
+        guard isExporting else { return false }
+        if let activeAction {
+            return activeAction == action
+        }
+        return action == .done
+    }
+
+    func perform(_ action: LongCapturePendingAction) {
+        switch action {
+        case .copy:
+            copy()
+        case .savePNG:
+            savePNG()
+        case .done:
+            finish()
+        }
+    }
+
+    func clearActiveActionIfIdle() {
+        let isInFlight = phase == .finishing
+            || subtitles?.activity == .exporting
+            || subtitles?.activity == .choosingFile
+        if !isInFlight, activeAction != nil {
+            activeAction = nil
+        }
+    }
+
     func copy() {
         guard canExport else { return }
+        activeAction = .copy
         if let subtitles {
             subtitles.stopCapture()
             subtitles.finish(.copy)
@@ -166,21 +206,28 @@ final class LongCaptureModel {
             phase = .finishing
             onCopy?()
         }
+        clearActiveActionIfIdle()
     }
 
     func savePNG() {
         guard canExport else { return }
+        activeAction = .savePNG
         if let subtitles {
             subtitles.stopCapture()
-            subtitles.savePNG { [weak self] in self?.onPresentationChange?() }
+            subtitles.savePNG { [weak self] in
+                self?.clearActiveActionIfIdle()
+                self?.onPresentationChange?()
+            }
         } else {
             phase = .finishing
             onSavePNG?()
         }
+        clearActiveActionIfIdle()
     }
 
     func finish() {
         guard phase == .capturing, !isBusy else { return }
+        activeAction = .done
         if let subtitles {
             subtitles.stopCapture()
             subtitles.finish(.done)
@@ -188,6 +235,7 @@ final class LongCaptureModel {
             phase = .finishing
             onDone?()
         }
+        clearActiveActionIfIdle()
     }
 
     func cancel() {
@@ -224,6 +272,7 @@ final class LongCaptureModel {
     }
 
     func close() {
+        activeAction = nil
         onPresentationChange = nil
         onPreviewVisibilityChanged = nil
         onStart = nil

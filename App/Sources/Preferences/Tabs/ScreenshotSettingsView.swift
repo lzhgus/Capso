@@ -28,10 +28,25 @@ struct ScreenshotSettingsView: View {
         return template + " " + token
     }
 
+    static func validatedPresetDimensions(widthText: String, heightText: String) -> (width: Int, height: Int)? {
+        let trimmedWidth = widthText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedHeight = heightText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let width = Int(trimmedWidth), let height = Int(trimmedHeight), width > 0, height > 0 else {
+            return nil
+        }
+        return (width, height)
+    }
+
+    private struct PendingPresetDeletion {
+        let index: Int
+        let preset: CapturePreset
+    }
+
     @Bindable var viewModel: PreferencesViewModel
 
     @State private var showingAddPreset = false
     @State private var showingAnnotateToolbar = false
+    @State private var pendingPresetDeletion: PendingPresetDeletion?
     @State private var filenameTemplateDraft = ""
     @State private var newPresetType = 0  // 0 = aspect ratio, 1 = fixed size
     @State private var newWidth = ""
@@ -390,12 +405,15 @@ struct ScreenshotSettingsView: View {
                                 showDivider: true
                             ) {
                                 Button {
-                                    viewModel.removeCustomCapturePreset(at: index, matching: preset)
+                                    pendingPresetDeletion = PendingPresetDeletion(index: index, preset: preset)
                                 } label: {
                                     Image(systemName: "minus.circle.fill")
                                         .foregroundStyle(.red)
+                                        .frame(minWidth: 24, minHeight: 24)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .help("Delete Custom Preset")
                             }
                         }
                     }
@@ -425,6 +443,29 @@ struct ScreenshotSettingsView: View {
         }
         .sheet(isPresented: $showingAnnotateToolbar) {
             AnnotateToolbarSheetView(isPresented: $showingAnnotateToolbar)
+        }
+        .alert(
+            "Delete Custom Preset?",
+            isPresented: Binding(
+                get: { pendingPresetDeletion != nil },
+                set: { if !$0 { pendingPresetDeletion = nil } }
+            ),
+            presenting: pendingPresetDeletion
+        ) { pending in
+            Button("Cancel", role: .cancel) {
+                pendingPresetDeletion = nil
+            }
+            Button("Delete", role: .destructive) {
+                viewModel.removeCustomCapturePreset(at: pending.index, matching: pending.preset)
+                pendingPresetDeletion = nil
+            }
+        } message: { pending in
+            Text(
+                String(
+                    format: String(localized: "Remove \"%@\" from your custom capture presets?"),
+                    pending.preset.localizedDisplayName(isBuiltIn: false)
+                )
+            )
         }
     }
 
@@ -508,6 +549,18 @@ struct ScreenshotSettingsView: View {
 
     // MARK: - Add Preset Sheet
 
+    private var validatedNewPresetDimensions: (width: Int, height: Int)? {
+        Self.validatedPresetDimensions(widthText: newWidth, heightText: newHeight)
+    }
+
+    private var showsPresetDimensionValidationError: Bool {
+        let trimmedWidth = newWidth.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedHeight = newHeight.trimmingCharacters(in: .whitespacesAndNewlines)
+        let widthInvalid = !trimmedWidth.isEmpty && (Int(trimmedWidth) ?? 0) <= 0
+        let heightInvalid = !trimmedHeight.isEmpty && (Int(trimmedHeight) ?? 0) <= 0
+        return widthInvalid || heightInvalid
+    }
+
     @ViewBuilder
     private var addPresetSheet: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -539,6 +592,12 @@ struct ScreenshotSettingsView: View {
                     }
                 }
 
+                if showsPresetDimensionValidationError {
+                    Text("Width and height must be positive whole numbers.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
+                }
+
                 VStack(alignment: .leading, spacing: 4) {
                     Text(LocalizedStringKey("Name (optional)"))
                         .font(.system(size: 12))
@@ -558,11 +617,12 @@ struct ScreenshotSettingsView: View {
                 Spacer()
 
                 Button("Add") {
-                    addCustomPreset()
-                    showingAddPreset = false
+                    if addCustomPreset() {
+                        showingAddPreset = false
+                    }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(Int(newWidth) == nil || Int(newHeight) == nil)
+                .disabled(validatedNewPresetDimensions == nil)
             }
         }
         .padding(24)
@@ -571,14 +631,16 @@ struct ScreenshotSettingsView: View {
 
     // MARK: - Helpers
 
-    private func addCustomPreset() {
-        guard let w = Int(newWidth), let h = Int(newHeight) else { return }
+    @discardableResult
+    private func addCustomPreset() -> Bool {
+        guard let dims = validatedNewPresetDimensions else { return false }
         let name: String? = newName.trimmingCharacters(in: .whitespaces).isEmpty ? nil : newName.trimmingCharacters(in: .whitespaces)
         let preset: CapturePreset = newPresetType == 0
-            ? .aspectRatio(width: w, height: h, name: name)
-            : .fixedSize(width: w, height: h, name: name)
+            ? .aspectRatio(width: dims.width, height: dims.height, name: name)
+            : .fixedSize(width: dims.width, height: dims.height, name: name)
         viewModel.customCapturePresets.append(preset)
         resetNewPresetFields()
+        return true
     }
 
     private func resetNewPresetFields() {

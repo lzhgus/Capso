@@ -44,11 +44,13 @@ enum AllInOneArrowNudge {
         isEditingText: Bool,
         hasSelectedObject: Bool,
         isColorPanelVisible: Bool,
-        isExternalWindowKey: Bool
+        isExternalWindowKey: Bool,
+        isConfirmingDiscard: Bool = false
     ) -> CGPoint? {
         let modifiers = modifiers.intersection([.command, .shift, .option, .control])
         guard modifiers.isEmpty || modifiers == .shift,
-              !isEditingText, !hasSelectedObject, !isColorPanelVisible, !isExternalWindowKey else {
+              !isEditingText, !hasSelectedObject, !isColorPanelVisible, !isExternalWindowKey,
+              !isConfirmingDiscard else {
             return nil
         }
         let step: CGFloat = modifiers == .shift ? 10 : 1
@@ -348,6 +350,14 @@ final class CaptureAllInOneToolbarWindow {
             || annotationOverlay?.owns(window: window) == true
     }
 
+    private func guardUnsavedChangesThen(_ action: @escaping () -> Void) {
+        if let annotationOverlay, annotationOverlay.hasUnsavedChanges {
+            annotationOverlay.promptDiscardConfirmation(onConfirm: action)
+            return
+        }
+        action()
+    }
+
     private func makeUnifiedToolbarActions() -> CaptureAllInOneToolbarActions {
         CaptureAllInOneToolbarActions(
             presets: presets,
@@ -355,22 +365,32 @@ final class CaptureAllInOneToolbarWindow {
             canCaptureSubtitles: onSubtitles != nil,
             canShareToCloud: canShareToCloud,
             canRecordSelection: onRecording != nil,
-            onLongCapture: { [weak self] mode in self?.startLongCapture(mode) },
+            onLongCapture: { [weak self] mode in
+                self?.guardUnsavedChangesThen { self?.startLongCapture(mode) }
+            },
             onOCR: { [weak self] in self?.performOutput(.ocr) },
             onImageAction: { [weak self] action in self?.performImageAction(action) },
             onTimer: { [weak self] in
-                guard let self else { return }
-                self.onTimer?(self.screenLocalSelectionRect)
+                self?.guardUnsavedChangesThen {
+                    guard let self else { return }
+                    self.onTimer?(self.screenLocalSelectionRect)
+                }
             },
             onRecording: { [weak self] in
-                guard let self else { return }
-                self.onRecording?(self.screenLocalSelectionRect)
+                self?.guardUnsavedChangesThen {
+                    guard let self else { return }
+                    self.onRecording?(self.screenLocalSelectionRect)
+                }
             },
             onFullscreen: { [weak self] in self?.selectFullScreen() },
-            onWindow: { [weak self] in self?.onWindow?() },
+            onWindow: { [weak self] in
+                self?.guardUnsavedChangesThen { self?.onWindow?() }
+            },
             onArea: { [weak self] in
-                guard let self else { return }
-                self.onArea?(self.screenLocalSelectionRect)
+                self?.guardUnsavedChangesThen {
+                    guard let self else { return }
+                    self.onArea?(self.screenLocalSelectionRect)
+                }
             },
             onPresetSelected: { [weak self] preset in
                 self?.applyPreset(preset)
@@ -708,22 +728,36 @@ final class CaptureAllInOneToolbarWindow {
         // Typing in another window, e.g. a HEX value in the color panel.
         if externalKeyWindow?.firstResponder is NSText { return event }
         guard owns(window: event.window) else { return event }
+        if event.type == .keyUp {
+            if selectionOverlayView?.handleCenterLockKeyEvent(event) == true {
+                return nil
+            }
+            if event.keyCode == 49, let selectionOverlayView, selectionOverlayView.isSpaceHeld {
+                selectionOverlayView.isSpaceHeld = false
+                updateSelectionMouseHandling()
+                return nil
+            }
+            return consumedPhaseKeys.remove(event.keyCode) != nil ? nil : event
+        }
+        guard event.type == .keyDown else { return event }
+
+        // While the discard confirmation bar is visible, block Return, arrow nudging,
+        // Space, ⌘C/⌘⇧C/⌘S/⌘P/⌘U, and annotation clipboard shortcuts (Esc was handled above).
+        if annotationOverlay?.isConfirmingDiscard == true {
+            return nil
+        }
+
         if selectionOverlayView?.handleCenterLockKeyEvent(event) == true {
             return nil
         }
         if event.keyCode == 49, let selectionOverlayView {
-            let held = event.type == .keyDown
-                && annotationOverlay?.isEditingText != true
+            let held = annotationOverlay?.isEditingText != true
                 && event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty
             guard held || selectionOverlayView.isSpaceHeld else { return event }
             selectionOverlayView.isSpaceHeld = held
             updateSelectionMouseHandling()
             return nil
         }
-        if event.type == .keyUp {
-            return consumedPhaseKeys.remove(event.keyCode) != nil ? nil : event
-        }
-        guard event.type == .keyDown else { return event }
 
         if event.isARepeat, consumedPhaseKeys.contains(event.keyCode) {
             return nil
@@ -737,7 +771,8 @@ final class CaptureAllInOneToolbarWindow {
             isEditingText: annotationOverlay?.isEditingText == true || annotationOverlay?.isTextViewFocused == true,
             hasSelectedObject: annotationOverlay?.hasSelectedObject == true,
             isColorPanelVisible: isColorPanelVisible,
-            isExternalWindowKey: externalKeyWindow != nil
+            isExternalWindowKey: externalKeyWindow != nil,
+            isConfirmingDiscard: annotationOverlay?.isConfirmingDiscard == true
         ) {
             nudgeSelection(by: delta)
             return nil

@@ -30,10 +30,6 @@ struct AnnotateToolbarSheetView: View {
             .frame(height: 400)
 
             HStack {
-                Button("Reset All") {
-                    toolOrderRaw = ""
-                    hiddenToolsRaw = ""
-                }
                 Spacer()
                 Button("Done", systemImage: "checkmark") {
                     isPresented = false

@@ -23,6 +23,12 @@ final class RecordingControlsState {
         let id = UUID()
         let message: String
         let actions: [RecordingControlsWarningAction]
+
+        /// Aligns button order with macOS HIG and sibling banners:
+        /// dismiss/secondary actions on the left, primary/destructive action on the right.
+        var orderedActions: [RecordingControlsWarningAction] {
+            actions.filter { !$0.isProminent } + actions.filter { $0.isProminent }
+        }
     }
 
     struct DiscardPrompt: Equatable {
@@ -123,11 +129,11 @@ final class RecordingControlsWindow: NSPanel {
             defer: false
         )
 
-        self.level = .floating
+        self.level = NSWindow.Level.statusBar + 1
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false
-        self.collectionBehavior = [.canJoinAllSpaces, .transient]
+        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         self.isMovableByWindowBackground = true
         self.sharingType = .none
         self.hidesOnDeactivate = false
@@ -314,9 +320,10 @@ private struct RecordingControlsView: View {
                     .foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            let ordered = warning.orderedActions
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { Spacer(minLength: 0); warningButtons(warning.actions) }
-                VStack(alignment: .trailing, spacing: 6) { warningButtons(warning.actions) }
+                HStack(spacing: 8) { Spacer(minLength: 0); warningButtons(ordered) }
+                VStack(alignment: .trailing, spacing: 6) { warningButtons(ordered) }
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
@@ -387,7 +394,8 @@ private struct RecordingControlsView: View {
     private var controlStrip: some View {
         HStack(spacing: 6) {
             CaptureIconButton(symbol: "stop.fill", title: String(localized: "Stop recording"),
-                              tint: .white, fill: Color(red: 0.79, green: 0.15, blue: 0.2), action: onStop)
+                              tint: .white, fill: Color(red: 0.79, green: 0.15, blue: 0.2),
+                              usesFloatingHelp: false, action: onStop)
             VStack(alignment: .leading, spacing: 1) {
                 Text(status)
                     .font(.system(size: 10, weight: .semibold))
@@ -401,15 +409,17 @@ private struct RecordingControlsView: View {
 
             CaptureIconButton(symbol: paused ? "play.fill" : "pause.fill",
                               title: paused ? String(localized: "Resume recording") : String(localized: "Pause recording"),
-                              fill: .white.opacity(0.08), action: paused ? onResume : onPause)
+                              fill: .white.opacity(0.08),
+                              usesFloatingHelp: false, action: paused ? onResume : onPause)
             CaptureIconButton(symbol: "flag.fill", title: String(localized: "Add marker"),
                               shortcut: markerShortcutDescription,
-                              tint: .yellow, action: onAddMarker)
+                              tint: .yellow, usesFloatingHelp: false, action: onAddMarker)
             Divider().frame(height: 20)
             CaptureIconButton(symbol: "arrow.counterclockwise",
-                              title: String(localized: "Discard and restart recording…"), action: onRestart)
+                              title: String(localized: "Discard and restart recording…"),
+                              usesFloatingHelp: false, action: onRestart)
             CaptureIconButton(symbol: "trash", title: String(localized: "Delete recording…"),
-                              tint: .white.opacity(0.85), action: onDelete)
+                              tint: .white.opacity(0.85), usesFloatingHelp: false, action: onDelete)
         }
         .padding(8)
         .frame(width: RecordingControlsWindow.stripWidth, height: RecordingControlsWindow.stripHeight)

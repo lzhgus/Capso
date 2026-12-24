@@ -8,11 +8,9 @@ import SharedKit
 
 /// Native AppKit PiP preview view backed by a zero-copy `AVCaptureVideoPreviewLayer`.
 /// Handles hardware clipping, border stroke, geometric shadow, horizontal mirroring,
-/// loading/stopped placeholder, and pointer hover tracking without SwiftUI rebuilds.
+/// and loading/stopped placeholder without SwiftUI rebuilds.
 @MainActor
 final class CameraPiPView: NSView {
-    var onPointerInsideChange: ((Bool) -> Void)?
-
     private let cameraManager: CameraManager
     private var shape: CameraShape
     private var isMirrored: Bool
@@ -79,27 +77,6 @@ final class CameraPiPView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
         return bounds.contains(local) ? self : nil
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        let options: NSTrackingArea.Options = [
-            .mouseEnteredAndExited,
-            .activeAlways,
-            .inVisibleRect
-        ]
-        addTrackingArea(NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil))
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        onPointerInsideChange?(true)
-        super.mouseEntered(with: event)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        onPointerInsideChange?(false)
-        super.mouseExited(with: event)
     }
 
     override func layout() {

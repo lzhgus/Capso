@@ -38,9 +38,37 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
     var onDismissedUnused: (() -> Void)?
 
     let delivery = CaptureDelivery()
+    private(set) var isUploading = false {
+        didSet {
+            guard isUploading != oldValue else { return }
+            rebuildContextMenu()
+        }
+    }
     private let preferredFileState: QuickAccessPreferredFileState
     private let sharingAvailable: Bool
     private let targetLanguageDisplay: String?
+
+    override var canDismissBySwipe: Bool {
+        !delivery.isBusy && !isUploading
+    }
+
+    func setUploading(_ uploading: Bool) {
+        isUploading = uploading
+    }
+
+    func requestClose() {
+        guard !isClosing, !delivery.isBusy, !isUploading else { return }
+        onClose?()
+    }
+
+    func requestAnnotate() {
+        guard !isClosing, !delivery.isBusy, !isUploading else { return }
+        onAnnotate?()
+    }
+
+    override func performClose(_ sender: Any?) {
+        requestClose()
+    }
 
     var preferredFileURL: URL? {
         get { preferredFileState.url }
@@ -152,22 +180,25 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
             targetLanguageDisplay: targetLanguageDisplay,
             shareCoordinator: shareCoordinator,
             autoUpload: autoUpload,
-            onCopy:      { [weak self] in self?.onCopy?() },
-            onSave:      { [weak self] in self?.onSave?() },
-            onSaveAs:    { [weak self] in self?.onSaveAs?() },
-            onAnnotate:  { [weak self] in self?.onAnnotate?() },
-            onOCR:       { [weak self] in self?.onOCR?() },
-            onTranslate: { [weak self] in self?.onTranslate?() },
-            onPin:       { [weak self] in self?.onPin?() },
+            onCopy:      { [weak self] in guard let self, !self.isUploading else { return }; self.onCopy?() },
+            onSave:      { [weak self] in guard let self, !self.isUploading else { return }; self.onSave?() },
+            onSaveAs:    { [weak self] in guard let self, !self.isUploading else { return }; self.onSaveAs?() },
+            onAnnotate:  { [weak self] in self?.requestAnnotate() },
+            onOCR:       { [weak self] in guard let self, !self.isUploading else { return }; self.onOCR?() },
+            onTranslate: { [weak self] in guard let self, !self.isUploading else { return }; self.onTranslate?() },
+            onPin:       { [weak self] in guard let self, !self.isUploading else { return }; self.onPin?() },
             onPreview:   { [weak self] in self?.onPreview?() },
-            onShowInFinder: { [weak self] in self?.onShowInFinder?() },
+            onShowInFinder: { [weak self] in guard let self, !self.isUploading else { return }; self.onShowInFinder?() },
             onDragStarted: { [weak self] in self?.hideDuringExternalDrag() },
             onDragEnded:   { [weak self] dropped in self?.finishExternalDrag(dropped: dropped) },
             onHoverChanged: { [weak self] hovering in self?.hoverChanged(hovering) },
             onUploadAutoDismissHoldChanged: { [weak self] held in
                 self?.setUploadAutoDismissHeld(held)
             },
-            onClose:     { [weak self] in self?.onClose?() },
+            onUploadingChanged: { [weak self] uploading in
+                self?.setUploading(uploading)
+            },
+            onClose:     { [weak self] in self?.requestClose() },
             dragFileStore: dragFileStore,
             preferredFileState: preferredFileState,
             preferredFileURLProvider: { [preferredFileState] in preferredFileState.url },
@@ -183,6 +214,7 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         }
         host(view)
         let menu = NSMenu()
+        menu.autoenablesItems = false
         menu.delegate = self
         contentView?.menu = menu
         rebuildContextMenu()
@@ -216,6 +248,7 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
                 item.keyEquivalentModifierMask = action.nsModifiers
                 item.image = NSImage(systemSymbolName: action.symbol, accessibilityDescription: nil)
                 item.target = self
+                item.isEnabled = !isUploading
                 menu.addItem(item)
             }
         }
@@ -236,16 +269,40 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         }
     }
 
-    @objc private func menuCopy() { onCopy?() }
-    @objc private func menuSave() { onSave?() }
-    @objc private func menuSaveAs() { onSaveAs?() }
-    @objc private func menuUpload() { triggerUpload() }
-    @objc private func menuAnnotate() { onAnnotate?() }
-    @objc private func menuOCR() { onOCR?() }
-    @objc private func menuTranslate() { onTranslate?() }
-    @objc private func menuPin() { onPin?() }
-    @objc private func menuShowInFinder() { onShowInFinder?() }
-    @objc private func menuClose() { onClose?() }
+    @objc private func menuCopy() {
+        guard !isUploading else { return }
+        onCopy?()
+    }
+    @objc private func menuSave() {
+        guard !isUploading else { return }
+        onSave?()
+    }
+    @objc private func menuSaveAs() {
+        guard !isUploading else { return }
+        onSaveAs?()
+    }
+    @objc private func menuUpload() {
+        guard !isUploading else { return }
+        triggerUpload()
+    }
+    @objc private func menuAnnotate() { requestAnnotate() }
+    @objc private func menuOCR() {
+        guard !isUploading else { return }
+        onOCR?()
+    }
+    @objc private func menuTranslate() {
+        guard !isUploading else { return }
+        onTranslate?()
+    }
+    @objc private func menuPin() {
+        guard !isUploading else { return }
+        onPin?()
+    }
+    @objc private func menuShowInFinder() {
+        guard !isUploading else { return }
+        onShowInFinder?()
+    }
+    @objc private func menuClose() { requestClose() }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         rebuildContextMenu()

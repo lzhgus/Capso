@@ -17,6 +17,7 @@ struct AnnotationToolbarToolGroup: View {
 
     @AppStorage(AppSettings.annotationHiddenToolsKey) private var hiddenToolsRaw = ""
     @AppStorage(AppSettings.annotationToolOrderKey) private var toolOrderRaw = ""
+    @Environment(\.isEnabled) private var isEnabled
     @State private var showsOverflow = false
 
     private var orderedTools: [AnnotationTool] {
@@ -79,9 +80,10 @@ struct AnnotationToolbarToolGroup: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             .contentShape(Rectangle())
+            .opacity(isEnabled ? 1 : 0.4)
         }
         .buttonStyle(.plain)
-        .help("More tools")
+        .floatingHelp("More tools")
         .popover(isPresented: $showsOverflow, arrowEdge: .bottom) {
             HStack(spacing: 4) {
                 ForEach(overflowTools, id: \.self) { tool in
