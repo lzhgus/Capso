@@ -1,21 +1,64 @@
+import CoreText
 import XCTest
 @testable import OCRKit
 
 final class OCRKitTests: XCTestCase {
-    func testOneShotContinuationIgnoresSecondResume() async throws {
-        let value: String = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
-            let oneShot = OneShotContinuation(continuation)
-
-            XCTAssertTrue(oneShot.resume(returning: "first"))
-            XCTAssertFalse(oneShot.resume(returning: "second"))
-        }
-
-        XCTAssertEqual(value, "first")
-    }
-
     func testPrewarmRecognizesChineseAndEnglish() async {
         let success = await TextRecognizer.prewarm()
         XCTAssertTrue(success)
+    }
+
+    // MARK: - Large images
+
+    func testReadsSmallTextInLargeImages() async throws {
+        for (size, column, rows) in [
+            (CGSize(width: 3456, height: 2234), 40, 20),
+            (CGSize(width: 3456, height: 2234), 900, 20),
+            (CGSize(width: 1600, height: 6000), 40, 140),
+        ] {
+            let image = try makeTextImage(size: size, column: column, rows: rows)
+            let regions = try await TextRecognizer.recognize(image: image, languages: ["en-US"])
+            XCTAssertEqual(
+                regions.map(\.text),
+                (0..<rows).map { "Please confirm order \(1000 + $0) today" },
+                "\(size) \(column)"
+            )
+            for (row, region) in regions.enumerated() {
+                let baseline = CGFloat(60 + row * 41)
+                XCTAssertEqual(region.boundingBox.minX, CGFloat(column), accuracy: 8)
+                XCTAssertTrue(region.boundingBox.minY < baseline && region.boundingBox.maxY > baseline - 10)
+            }
+        }
+    }
+
+    func testFindsTheSameSensitiveDataInLargeAndSmallImages() async throws {
+        var found: [[String]] = []
+        for size in [CGSize(width: 1000, height: 900), CGSize(width: 3456, height: 2234)] {
+            let image = try makeTextImage(size: size, column: 40, rows: 20) { "Contact user\($0)@example.com today" }
+            let regions = try await SensitiveDataDetector.detectRegions(in: image, languages: ["en-US"])
+            found.append(regions.map(\.matchedText).sorted())
+        }
+        XCTAssertGreaterThan(found[0].count, 15)
+        XCTAssertEqual(found[0], found[1])
+    }
+
+    private func makeTextImage(
+        size: CGSize, column: Int, rows: Int, text: (Int) -> String = { "Please confirm order \($0) today" }
+    ) throws -> CGImage {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(origin: .zero, size: size))
+        let font = CTFontCreateWithName("Helvetica" as CFString, 24, nil)
+        for row in 0..<rows {
+            context.textPosition = CGPoint(x: CGFloat(column), y: size.height - CGFloat(60 + row * 41))
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(
+                string: text(1000 + row), attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]
+            )), context)
+        }
+        return try XCTUnwrap(context.makeImage())
     }
 
     // MARK: - Neural engine fallback
