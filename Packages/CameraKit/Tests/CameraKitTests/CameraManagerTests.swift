@@ -1,5 +1,6 @@
 // Packages/CameraKit/Tests/CameraKitTests/CameraManagerTests.swift
 import AVFoundation
+import CapsoTestSupport
 import Foundation
 import os
 import Testing
@@ -21,8 +22,7 @@ struct CameraManagerTests {
         try manager.start()
         #expect(manager.isRunning == true)
 
-        await manager.waitForPendingOperations()
-        await drainMainActor()
+        await flush(manager)
 
         #expect(manager.isRunning == true)
         #expect(manager.isSessionRunning == true)
@@ -33,16 +33,14 @@ struct CameraManagerTests {
 
         // Duplicate start for the same device is idempotent.
         try manager.start()
-        await manager.waitForPendingOperations()
-        await drainMainActor()
+        await flush(manager)
         #expect(backend.snapshotEvents().count == 2)
 
         manager.stop()
         #expect(manager.isRunning == false)
         #expect(manager.isSessionRunning == false)
 
-        await manager.waitForPendingOperations()
-        await drainMainActor()
+        await flush(manager)
 
         #expect(manager.isRunning == false)
         #expect(manager.isSessionRunning == false)
@@ -57,12 +55,14 @@ struct CameraManagerTests {
     @Test("stop while startRunning is blocked prevents stale start from leaving camera active")
     @MainActor
     func stopDuringInFlightStartRunningPreventsStaleStart() async throws {
-        let enteredStart = DispatchSemaphore(value: 0)
+        let enteredStart = AsyncSignal()
         let releaseStart = DispatchSemaphore(value: 0)
+        var didReleaseStart = false
+        defer { if !didReleaseStart { releaseStart.signal() } }
         let backend = MockSessionController()
         backend.onStartRunningHook = {
             enteredStart.signal()
-            releaseStart.wait()
+            _ = releaseStart.wait(timeout: .now() + 5)
         }
 
         let manager = CameraManager(backend: backend)
@@ -70,7 +70,7 @@ struct CameraManagerTests {
 
         try manager.start()
         // Wait until `sessionQueue` is blocked inside `startRunning()`.
-        await waitForSemaphore(enteredStart)
+        try #require(await enteredStart.wait(timeout: .seconds(5)))
 
         // Calling `stop()` on MainActor returns immediately without waiting for `startRunning()`.
         manager.stop()
@@ -78,9 +78,9 @@ struct CameraManagerTests {
         #expect(manager.isSessionRunning == false)
 
         // Now let the stale `startRunning()` complete.
+        didReleaseStart = true
         releaseStart.signal()
-        await manager.waitForPendingOperations()
-        await drainMainActor()
+        await flush(manager)
 
         // Stale start must NOT flip state back to running and must tear down hardware.
         #expect(manager.isRunning == false)
@@ -92,25 +92,27 @@ struct CameraManagerTests {
     @Test("stop while configure is blocked aborts before calling startRunning")
     @MainActor
     func stopDuringInFlightConfigureSkipsStartRunning() async throws {
-        let enteredConfigure = DispatchSemaphore(value: 0)
+        let enteredConfigure = AsyncSignal()
         let releaseConfigure = DispatchSemaphore(value: 0)
+        var didReleaseConfigure = false
+        defer { if !didReleaseConfigure { releaseConfigure.signal() } }
         let backend = MockSessionController()
         backend.onConfigureHook = {
             enteredConfigure.signal()
-            releaseConfigure.wait()
+            _ = releaseConfigure.wait(timeout: .now() + 5)
         }
 
         let manager = CameraManager(backend: backend)
         manager.selectedDeviceID = "cam-usb"
 
         try manager.start()
-        await waitForSemaphore(enteredConfigure)
+        try #require(await enteredConfigure.wait(timeout: .seconds(5)))
 
         manager.stop()
+        didReleaseConfigure = true
         releaseConfigure.signal()
 
-        await manager.waitForPendingOperations()
-        await drainMainActor()
+        await flush(manager)
 
         #expect(manager.isRunning == false)
         #expect(manager.isSessionRunning == false)
@@ -126,17 +128,19 @@ struct CameraManagerTests {
     @MainActor
     func rapidToggleCoalescesToLatestDevice() async throws {
         let queue = DispatchQueue(label: "test.camera.session.coalesce")
-        let gateEntered = DispatchSemaphore(value: 0)
+        let gateEntered = AsyncSignal()
         let gateRelease = DispatchSemaphore(value: 0)
+        var didReleaseGate = false
+        defer { if !didReleaseGate { gateRelease.signal() } }
         let backend = MockSessionController()
         let manager = CameraManager(backend: backend, sessionQueue: queue)
 
         // Hold the serial queue so rapid MainActor transitions queue up ahead of execution.
         queue.async {
             gateEntered.signal()
-            gateRelease.wait()
+            _ = gateRelease.wait(timeout: .now() + 5)
         }
-        await waitForSemaphore(gateEntered)
+        try #require(await gateEntered.wait(timeout: .seconds(5)))
 
         manager.selectedDeviceID = "cam-A"
         try manager.start()
@@ -147,9 +151,9 @@ struct CameraManagerTests {
         manager.selectedDeviceID = "cam-C"
         try manager.start()
 
+        didReleaseGate = true
         gateRelease.signal()
-        await manager.waitForPendingOperations()
-        await drainMainActor()
+        await flush(manager)
 
         #expect(manager.isRunning == true)
         #expect(manager.isSessionRunning == true)
@@ -169,14 +173,12 @@ struct CameraManagerTests {
 
         manager.selectedDeviceID = "cam-1"
         try manager.start()
-        await manager.waitForPendingOperations()
-        await drainMainActor()
+        await flush(manager)
         #expect(manager.isSessionRunning == true)
 
         manager.selectedDeviceID = "cam-2"
         try manager.start()
-        await manager.waitForPendingOperations()
-        await drainMainActor()
+        await flush(manager)
 
         #expect(manager.isRunning == true)
         #expect(manager.isSessionRunning == true)
@@ -197,8 +199,7 @@ struct CameraManagerTests {
         manager.selectedDeviceID = "cam-flaky"
 
         try manager.start()
-        await manager.waitForPendingOperations()
-        await drainMainActor()
+        await flush(manager)
 
         #expect(manager.isRunning == false)
         #expect(manager.isSessionRunning == false)
@@ -207,8 +208,7 @@ struct CameraManagerTests {
         // Device recovers; retrying start() with the same deviceID must succeed.
         backend.configureResult = true
         try manager.start()
-        await manager.waitForPendingOperations()
-        await drainMainActor()
+        await flush(manager)
 
         #expect(manager.isRunning == true)
         #expect(manager.isSessionRunning == true)
@@ -218,33 +218,37 @@ struct CameraManagerTests {
     @Test("switching A -> B (in-flight) -> A reconfigures hardware back to A")
     @MainActor
     func switchAtoBInFlightThenBackToAReconfiguresHardwareToA() async throws {
-        let enteredConfigureB = DispatchSemaphore(value: 0)
+        let enteredConfigureB = AsyncSignal()
         let releaseConfigureB = DispatchSemaphore(value: 0)
+        var didReleaseConfigureB = false
         let backend = MockSessionController()
+        defer {
+            backend.onConfigureHook = nil
+            if !didReleaseConfigureB { releaseConfigureB.signal() }
+        }
         let manager = CameraManager(backend: backend)
 
         manager.selectedDeviceID = "cam-A"
         try manager.start()
-        await manager.waitForPendingOperations()
-        await drainMainActor()
+        await flush(manager)
         #expect(manager.isSessionRunning == true)
 
         // Block while configuring cam-B; switch back to cam-A before cam-B returns.
         backend.onConfigureHook = {
             enteredConfigureB.signal()
-            releaseConfigureB.wait()
+            _ = releaseConfigureB.wait(timeout: .now() + 5)
         }
         manager.selectedDeviceID = "cam-B"
         try manager.start()
-        await waitForSemaphore(enteredConfigureB)
+        try #require(await enteredConfigureB.wait(timeout: .seconds(5)))
 
         backend.onConfigureHook = nil
         manager.selectedDeviceID = "cam-A"
         try manager.start()
+        didReleaseConfigureB = true
         releaseConfigureB.signal()
 
-        await manager.waitForPendingOperations()
-        await drainMainActor()
+        await flush(manager)
 
         #expect(manager.isRunning == true)
         #expect(manager.isSessionRunning == true)
@@ -267,8 +271,7 @@ struct CameraManagerTests {
         manager.selectedDeviceID = "cam-1"
 
         try manager.start()
-        await manager.waitForPendingOperations()
-        await drainMainActor()
+        await flush(manager)
 
         #expect(manager.isRunning == false)
         #expect(manager.isSessionRunning == false)
@@ -277,8 +280,7 @@ struct CameraManagerTests {
 
         backend.startRunningSucceeds = true
         try manager.start()
-        await manager.waitForPendingOperations()
-        await drainMainActor()
+        await flush(manager)
 
         #expect(manager.isRunning == true)
         #expect(manager.isSessionRunning == true)
@@ -369,10 +371,12 @@ struct CameraManagerTests {
     }
 
     @Test("CaptureDeviceCatalog concurrent invalidate during query keeps cache dirty via generation")
-    func deviceCatalogConcurrentInvalidatePreventsMarkingStaleResultClean() async {
+    func deviceCatalogConcurrentInvalidatePreventsMarkingStaleResultClean() async throws {
         let center = NotificationCenter()
-        let enteredFirstQuery = DispatchSemaphore(value: 0)
+        let enteredFirstQuery = AsyncSignal()
         let releaseFirstQuery = DispatchSemaphore(value: 0)
+        var didReleaseFirstQuery = false
+        defer { if !didReleaseFirstQuery { releaseFirstQuery.signal() } }
         let queryCount = OSAllocatedUnfairLock(initialState: 0)
 
         let catalog = CaptureDeviceCatalog(notificationCenter: center) {
@@ -382,7 +386,7 @@ struct CameraManagerTests {
             }
             if call == 1 {
                 enteredFirstQuery.signal()
-                releaseFirstQuery.wait()
+                _ = releaseFirstQuery.wait(timeout: .now() + 5)
             }
             let mic = CaptureDeviceDescriptor(id: "mic-v\(call)", name: "Mic v\(call)", isBuiltIn: false)
             return CaptureDeviceSnapshot(
@@ -397,10 +401,11 @@ struct CameraManagerTests {
         let firstTask = Task.detached {
             await catalog.snapshotAsync()
         }
-        await waitForSemaphore(enteredFirstQuery)
+        try #require(await enteredFirstQuery.wait(timeout: .seconds(5)))
 
         // While query 1 is in flight, invalidate the cache (advancing generation).
         catalog.invalidate()
+        didReleaseFirstQuery = true
         releaseFirstQuery.signal()
 
         let firstSnapshot = await firstTask.value
@@ -471,34 +476,28 @@ struct CameraManagerTests {
     @Test("Recording output connection is enabled only while recording is active")
     @MainActor
     func recordingOutputTogglesWithRecordingLifecycle() async throws {
-        let backend = MockSessionController()
-        let manager = CameraManager(backend: backend)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("capso-toggle-\(UUID().uuidString).mov")
-        defer { try? FileManager.default.removeItem(at: url) }
+        try await withTemporaryDirectory(prefix: "capso-toggle") { dir in
+            let backend = MockSessionController()
+            let manager = CameraManager(backend: backend)
+            let url = dir.url(named: "toggle.mov")
 
-        manager.startRecording(to: url)
-        await manager.waitForPendingOperations()
-        #expect(backend.recordingOutputEnabledHistory.last == true)
+            manager.startRecording(to: url)
+            await manager.waitForPendingOperations()
+            #expect(backend.recordingOutputEnabledHistory.last == true)
 
-        _ = await manager.stopRecording()
-        await manager.waitForPendingOperations()
-        #expect(backend.recordingOutputEnabledHistory.last == false)
+            _ = await manager.stopRecording()
+            await manager.waitForPendingOperations()
+            #expect(backend.recordingOutputEnabledHistory.last == false)
+        }
     }
 
     // MARK: - Helpers
 
-    private func drainMainActor() async {
+    @MainActor
+    private func flush(_ manager: CameraManager) async {
+        await manager.waitForPendingOperations()
         for _ in 0..<4 {
             await Task.yield()
-        }
-    }
-
-    private func waitForSemaphore(_ semaphore: DispatchSemaphore) async {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                semaphore.wait()
-                continuation.resume()
-            }
         }
     }
 }

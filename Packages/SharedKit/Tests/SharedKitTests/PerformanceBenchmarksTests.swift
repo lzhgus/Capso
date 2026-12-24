@@ -1,16 +1,10 @@
 import AppKit
+import CapsoTestSupport
 import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
 import Testing
 @testable import SharedKit
-
-@inline(never)
-private func blackhole<T>(_ value: T) {
-    withUnsafePointer(to: value) { ptr in
-        _ = ptr.pointee
-    }
-}
 
 private func measureBench(
     _ name: String,
@@ -28,7 +22,7 @@ private func measureBench(
         sink &+= try body()
     }
     let elapsed = clock.now - start
-    blackhole(sink)
+    blackBox(sink)
 
     let totalSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18
     let totalMs = totalSeconds * 1_000.0
@@ -45,15 +39,7 @@ private func measureBench(
 }
 
 private func makeTestImage(width: Int, height: Int) throws -> CGImage {
-    let ctx = try #require(CGContext(
-        data: nil,
-        width: width,
-        height: height,
-        bitsPerComponent: 8,
-        bytesPerRow: width * 4,
-        space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    ))
+    let ctx = try makeBitmapContext(width: width, height: height)
     ctx.setFillColor(CGColor(red: 0.15, green: 0.45, blue: 0.85, alpha: 1))
     ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
     ctx.setFillColor(CGColor(red: 0.95, green: 0.35, blue: 0.25, alpha: 1))
@@ -79,25 +65,23 @@ struct SharedKitPerformanceBenchmarks {
     }
 
     @Test("Benchmark DiagnosticLogger async batch and crash sync writes")
-    func benchmarkDiagnosticLogger() {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-bench-diag-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let asyncURL = dir.appendingPathComponent("async.log")
-        measureBench("DiagnosticLogger.append(1000)+flush", iterations: 3, warmup: 1) {
-            try? FileManager.default.removeItem(at: asyncURL)
-            for i in 0..<1000 {
-                DiagnosticLogger.append("Capture frame event idx=\(i) status=ok", category: "Capture", fileURL: asyncURL)
+    func benchmarkDiagnosticLogger() throws {
+        try withTemporaryDirectory(prefix: "capso-bench-diag") { dir in
+            let asyncURL = dir.url(named: "async.log")
+            measureBench("DiagnosticLogger.append(1000)+flush", iterations: 3, warmup: 1) {
+                try? FileManager.default.removeItem(at: asyncURL)
+                for i in 0..<1000 {
+                    DiagnosticLogger.append("Capture frame event idx=\(i) status=ok", category: "Capture", fileURL: asyncURL)
+                }
+                DiagnosticLogger.flush()
+                return 1000
             }
-            DiagnosticLogger.flush()
-            return 1000
-        }
 
-        let syncURL = dir.appendingPathComponent("sync.log")
-        measureBench("DiagnosticLogger.appendSyncForCrash", iterations: 200, warmup: 5) {
-            DiagnosticLogger.appendSynchronouslyForCrash("Crash frame trace", category: "Crash", fileURL: syncURL)
-            return 1
+            let syncURL = dir.url(named: "sync.log")
+            measureBench("DiagnosticLogger.appendSyncForCrash", iterations: 200, warmup: 5) {
+                DiagnosticLogger.appendSynchronouslyForCrash("Crash frame trace", category: "Crash", fileURL: syncURL)
+                return 1
+            }
         }
     }
 
@@ -167,8 +151,7 @@ struct SharedKitPerformanceBenchmarks {
         <div class="card"><h2>Heading &amp; Title</h2><p>Hello <strong>world</strong> &lt;code&gt; &quot;quoted&quot; &#39;single&#39; &#x2014; &nbsp;end.</p><script>var x = 1 < 2 && 3 > 1;</script><style>.card { color: red; }</style><ul><li>Item 1</li><li>Item 2<br/>Line 2</li></ul></div>
         """
         let bigHTML = String(repeating: block, count: 200) // ~56 KB
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("CapsoBenchHTML.\(UUID().uuidString)"))
-        pasteboard.clearContents()
+        let pasteboard = makeTestPasteboard(prefix: "CapsoBenchHTML")
         pasteboard.setString(bigHTML, forType: .html)
 
         measureBench("ClipboardPinContentReader.htmlText(56KB)", iterations: 40, warmup: 3) {
@@ -177,8 +160,7 @@ struct SharedKitPerformanceBenchmarks {
         }
 
         let advHTML = "<p>\(String(repeating: "&", count: 50_000));</p>"
-        let advPB = NSPasteboard(name: NSPasteboard.Name("CapsoBenchHTMLAdv.\(UUID().uuidString)"))
-        advPB.clearContents()
+        let advPB = makeTestPasteboard(prefix: "CapsoBenchHTMLAdv")
         advPB.setString(advHTML, forType: .html)
         measureBench("ClipboardPinContentReader.htmlText(50k &)", iterations: 20, warmup: 2) {
             let res = ClipboardPinContentReader.htmlText(from: advPB)
@@ -239,49 +221,46 @@ struct SharedKitPerformanceBenchmarks {
 
     @Test("Benchmark QuickAccessDragFileStore.pruneStaleFiles")
     func benchmarkDragFileStorePrune() throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-bench-prune-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let now = Date()
-        let oldDate = now.addingTimeInterval(-3600)
-        let store = QuickAccessDragFileStore(directory: dir, staleFileAge: 60)
-        let tinyImg = try makeTestImage(width: 4, height: 4)
-        for i in 0..<20 {
-            _ = try store.fileURL(for: tinyImg, id: UUID(), template: "active-\(i)")
-        }
-        // Measure pruning 300 stale files (excluding file creation from timing)
-        let clock = ContinuousClock()
-        var totalSeconds = 0.0
-        var totalRemoved = 0
-        let runs = 5
-        for run in 0..<(runs + 1) {
-            for i in 0..<300 {
-                let f = dir.appendingPathComponent("stale-\(i).png")
-                try Data([1, 2, 3]).write(to: f)
-                try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: f.path)
+        try withTemporaryDirectory(prefix: "capso-bench-prune") { dir in
+            let now = Date()
+            let oldDate = now.addingTimeInterval(-3600)
+            let store = QuickAccessDragFileStore(directory: dir.url, staleFileAge: 60)
+            let tinyImg = try makeTestImage(width: 4, height: 4)
+            for i in 0..<20 {
+                _ = try store.fileURL(for: tinyImg, id: UUID(), template: "active-\(i)")
             }
-            let start = clock.now
-            let removed = try store.pruneStaleFiles(referenceDate: now)
-            let elapsed = clock.now - start
-            if run > 0 {
-                totalSeconds += Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18
-                totalRemoved += removed.count
+            // Measure pruning 300 stale files (excluding file creation from timing)
+            let clock = ContinuousClock()
+            var totalSeconds = 0.0
+            var totalRemoved = 0
+            let runs = 5
+            for run in 0..<(runs + 1) {
+                for i in 0..<300 {
+                    let f = dir.url(named: "stale-\(i).png")
+                    try Data([1, 2, 3]).write(to: f)
+                    try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: f.path)
+                }
+                let start = clock.now
+                let removed = try store.pruneStaleFiles(referenceDate: now)
+                let elapsed = clock.now - start
+                if run > 0 {
+                    totalSeconds += Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18
+                    totalRemoved += removed.count
+                }
             }
+            blackBox(totalRemoved)
+            let totalMs = totalSeconds * 1_000.0
+            let perOpUs = (totalSeconds * 1_000_000.0) / Double(runs)
+            let opsPerSec = Double(runs) / max(totalSeconds, 1e-12)
+            print(String(
+                format: "BENCH|%-42s|iters=%6d|total=%8.3f ms|per_op=%9.3f us|throughput=%12.1f ops/s",
+                ("QuickAccessDragFileStore.prune(300 files)" as NSString).utf8String!,
+                runs,
+                totalMs,
+                perOpUs,
+                opsPerSec
+            ))
         }
-        blackhole(totalRemoved)
-        let totalMs = totalSeconds * 1_000.0
-        let perOpUs = (totalSeconds * 1_000_000.0) / Double(runs)
-        let opsPerSec = Double(runs) / max(totalSeconds, 1e-12)
-        print(String(
-            format: "BENCH|%-42s|iters=%6d|total=%8.3f ms|per_op=%9.3f us|throughput=%12.1f ops/s",
-            ("QuickAccessDragFileStore.prune(300 files)" as NSString).utf8String!,
-            runs,
-            totalMs,
-            perOpUs,
-            opsPerSec
-        ))
     }
 
     @Test("Benchmark ToolbarItemLayout")
@@ -325,52 +304,46 @@ struct SharedKitPerformanceBenchmarks {
     }
 
     @Test("Benchmark AppSettings codable read caching")
-    func benchmarkAppSettingsCodable() {
-        let suite = "capso.bench.appsettings.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+    func benchmarkAppSettingsCodable() throws {
+        try withIsolatedAppSettings(prefix: "capso.bench.appsettings") { settings, _ in
+            settings.customCapturePresets = [
+                .aspectRatio(width: 21, height: 9, name: "Ultrawide"),
+                .fixedSize(width: 1440, height: 900, name: "Retina"),
+            ]
+            settings.hiddenBuiltinPresets = [.fixedSize(width: 512, height: 512, name: nil)]
+            settings.capturePreset = .aspectRatio(width: 16, height: 9, name: nil)
 
-        let settings = AppSettings(defaults: defaults)
-        settings.customCapturePresets = [
-            .aspectRatio(width: 21, height: 9, name: "Ultrawide"),
-            .fixedSize(width: 1440, height: 900, name: "Retina"),
-        ]
-        settings.hiddenBuiltinPresets = [.fixedSize(width: 512, height: 512, name: nil)]
-        settings.capturePreset = .aspectRatio(width: 16, height: 9, name: nil)
-
-        measureBench("AppSettings.capturePresetChoice(cached)", iterations: 10_000, warmup: 50) {
-            let choice = settings.capturePresetChoice
-            return choice.isBuiltIn ? 1 : 2
+            measureBench("AppSettings.capturePresetChoice(cached)", iterations: 10_000, warmup: 50) {
+                let choice = settings.capturePresetChoice
+                return choice.isBuiltIn ? 1 : 2
+            }
         }
     }
 
     @Test("Benchmark AppSettings hot primitive reads")
-    func benchmarkAppSettingsPrimitives() {
-        let suite = "capso.bench.appsettings.primitives.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+    func benchmarkAppSettingsPrimitives() throws {
+        try withIsolatedAppSettings(prefix: "capso.bench.appsettings.primitives") { settings, _ in
+            settings.showMagnifier = true
+            settings.recordingFPS = 60
+            settings.teleprompterSpeed = 55.0
+            settings.magnifierColorFormat = "rgb"
+            settings.quickAccessPosition = .bottomRight
 
-        let settings = AppSettings(defaults: defaults)
-        settings.showMagnifier = true
-        settings.recordingFPS = 60
-        settings.teleprompterSpeed = 55.0
-        settings.magnifierColorFormat = "rgb"
-        settings.quickAccessPosition = .bottomRight
-
-        measureBench("AppSettings.showMagnifier (Bool)", iterations: 50_000, warmup: 200) {
-            settings.showMagnifier ? 1 : 0
-        }
-        measureBench("AppSettings.recordingFPS (Int)", iterations: 50_000, warmup: 200) {
-            settings.recordingFPS
-        }
-        measureBench("AppSettings.teleprompterSpeed (Double)", iterations: 50_000, warmup: 200) {
-            Int(settings.teleprompterSpeed)
-        }
-        measureBench("AppSettings.magnifierColorFormat (String)", iterations: 50_000, warmup: 200) {
-            settings.magnifierColorFormat.utf8.count
-        }
-        measureBench("AppSettings.quickAccessPosition (Enum)", iterations: 50_000, warmup: 200) {
-            settings.quickAccessPosition == .bottomRight ? 1 : 0
+            measureBench("AppSettings.showMagnifier (Bool)", iterations: 50_000, warmup: 200) {
+                settings.showMagnifier ? 1 : 0
+            }
+            measureBench("AppSettings.recordingFPS (Int)", iterations: 50_000, warmup: 200) {
+                settings.recordingFPS
+            }
+            measureBench("AppSettings.teleprompterSpeed (Double)", iterations: 50_000, warmup: 200) {
+                Int(settings.teleprompterSpeed)
+            }
+            measureBench("AppSettings.magnifierColorFormat (String)", iterations: 50_000, warmup: 200) {
+                settings.magnifierColorFormat.utf8.count
+            }
+            measureBench("AppSettings.quickAccessPosition (Enum)", iterations: 50_000, warmup: 200) {
+                settings.quickAccessPosition == .bottomRight ? 1 : 0
+            }
         }
     }
 
@@ -417,65 +390,61 @@ struct SharedKitPerformanceBenchmarks {
             return out?.width ?? 0
         }
 
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-bench-thumb-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        try withTemporaryDirectory(prefix: "capso-bench-thumb") { dir in
+            let src5K = fresh5KImages[0]
+            let jpegURL = dir.url(named: "capture-5k.jpg")
+            let jpegData = try #require(ImageUtilities.jpegData(from: src5K, quality: 0.85))
+            try jpegData.write(to: jpegURL)
 
-        let src5K = fresh5KImages[0]
-        let jpegURL = dir.appendingPathComponent("capture-5k.jpg")
-        let jpegData = try #require(ImageUtilities.jpegData(from: src5K, quality: 0.85))
-        try jpegData.write(to: jpegURL)
+            let pngURL = dir.url(named: "capture-5k.png")
+            let pngData = try #require(ImageUtilities.pngData(from: src5K))
+            try pngData.write(to: pngURL)
 
-        let pngURL = dir.appendingPathComponent("capture-5k.png")
-        let pngData = try #require(ImageUtilities.pngData(from: src5K))
-        try pngData.write(to: pngURL)
-
-        measureBench("Disk5K JPEG fullDecode+scaled (BEFORE)", iterations: 5, warmup: 1) {
-            guard let full = ImageFileReader.image(at: jpegURL),
-                  let thumb = ImageUtilities.scaled(full, maxWidth: 536, maxHeight: 536) else { return 0 }
-            return thumb.width
-        }
-        measureBench("Disk5K JPEG ImageUtilities.thumbnail", iterations: 5, warmup: 1) {
-            ImageUtilities.thumbnail(at: jpegURL, maxPixelSize: 536)?.width ?? 0
-        }
-        measureBench("Disk5K PNG fullDecode+scaled (BEFORE)", iterations: 5, warmup: 1) {
-            guard let full = ImageFileReader.image(at: pngURL),
-                  let thumb = ImageUtilities.scaled(full, maxWidth: 536, maxHeight: 536) else { return 0 }
-            return thumb.width
-        }
-        measureBench("Disk5K PNG ImageUtilities.thumbnail", iterations: 5, warmup: 1) {
-            ImageUtilities.thumbnail(at: pngURL, maxPixelSize: 536)?.width ?? 0
+            measureBench("Disk5K JPEG fullDecode+scaled (BEFORE)", iterations: 5, warmup: 1) {
+                guard let full = ImageFileReader.image(at: jpegURL),
+                      let thumb = ImageUtilities.scaled(full, maxWidth: 536, maxHeight: 536) else { return 0 }
+                return thumb.width
+            }
+            measureBench("Disk5K JPEG ImageUtilities.thumbnail", iterations: 5, warmup: 1) {
+                ImageUtilities.thumbnail(at: jpegURL, maxPixelSize: 536)?.width ?? 0
+            }
+            measureBench("Disk5K PNG fullDecode+scaled (BEFORE)", iterations: 5, warmup: 1) {
+                guard let full = ImageFileReader.image(at: pngURL),
+                      let thumb = ImageUtilities.scaled(full, maxWidth: 536, maxHeight: 536) else { return 0 }
+                return thumb.width
+            }
+            measureBench("Disk5K PNG ImageUtilities.thumbnail", iterations: 5, warmup: 1) {
+                ImageUtilities.thumbnail(at: pngURL, maxPixelSize: 536)?.width ?? 0
+            }
         }
     }
 
     @Test("Benchmark Cold-Start UserDefaults helpers and PerformanceSignpost")
-    func benchmarkColdStartHelpers() {
-        let suite = "capso.bench.coldstart.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(true, forKey: "didConfigureSmartCaptureShortcuts")
-        defaults.set(300, forKey: "NSInitialToolTipDelay")
-
-        measureBench("ColdStart: dictionaryRep scan (eager)", iterations: 500, warmup: 10) {
-            let count = defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("KeyboardShortcuts_") }.count
-            return count
-        }
-        measureBench("ColdStart: guarded bool check (lazy)", iterations: 500, warmup: 10) {
-            defaults.bool(forKey: "didConfigureSmartCaptureShortcuts") ? 1 : 0
-        }
-        measureBench("ColdStart: unconditional tooltip set", iterations: 500, warmup: 10) {
+    func benchmarkColdStartHelpers() throws {
+        try withIsolatedUserDefaults(prefix: "capso.bench.coldstart") { defaults in
+            defaults.set(true, forKey: "didConfigureSmartCaptureShortcuts")
             defaults.set(300, forKey: "NSInitialToolTipDelay")
-            return 300
-        }
-        measureBench("ColdStart: guarded tooltip check", iterations: 500, warmup: 10) {
-            if defaults.object(forKey: "NSInitialToolTipDelay") as? Int != 300 {
-                defaults.set(300, forKey: "NSInitialToolTipDelay")
+
+            measureBench("ColdStart: dictionaryRep scan (eager)", iterations: 500, warmup: 10) {
+                let count = defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("KeyboardShortcuts_") }.count
+                return count
             }
-            return 300
-        }
-        measureBench("PerformanceSignpost.withInterval(off)", iterations: 100_000, warmup: 500) {
-            PerformanceSignpost.withInterval(.frameRender, name: "BenchFrame") { 1 }
+            measureBench("ColdStart: guarded bool check (lazy)", iterations: 500, warmup: 10) {
+                defaults.bool(forKey: "didConfigureSmartCaptureShortcuts") ? 1 : 0
+            }
+            measureBench("ColdStart: unconditional tooltip set", iterations: 500, warmup: 10) {
+                defaults.set(300, forKey: "NSInitialToolTipDelay")
+                return 300
+            }
+            measureBench("ColdStart: guarded tooltip check", iterations: 500, warmup: 10) {
+                if defaults.object(forKey: "NSInitialToolTipDelay") as? Int != 300 {
+                    defaults.set(300, forKey: "NSInitialToolTipDelay")
+                }
+                return 300
+            }
+            measureBench("PerformanceSignpost.withInterval(off)", iterations: 100_000, warmup: 500) {
+                PerformanceSignpost.withInterval(.frameRender, name: "BenchFrame") { 1 }
+            }
         }
     }
 }
@@ -503,15 +472,12 @@ private func singlePassHighScale(_ cgImage: CGImage, maxWidth: Int, maxHeight: I
 private func makeRealisticUI5KImage(seed: Int) throws -> CGImage {
     let width = 5120
     let height = 2880
-    let ctx = try #require(CGContext(
-        data: nil,
+    let ctx = try makeBitmapContext(
         width: width,
         height: height,
-        bitsPerComponent: 8,
-        bytesPerRow: width * 4,
-        space: CGColorSpaceCreateDeviceRGB(),
+        colorSpace: CGColorSpaceCreateDeviceRGB(),
         bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-    ))
+    )
     ctx.setFillColor(CGColor(red: 0.11, green: 0.13, blue: 0.17, alpha: 1))
     ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
     for i in 0..<40 {

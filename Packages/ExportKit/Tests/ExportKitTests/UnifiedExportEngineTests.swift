@@ -1,5 +1,6 @@
 import Accelerate
 import AVFoundation
+import CapsoTestSupport
 import CoreGraphics
 import CoreImage
 import CoreMedia
@@ -13,14 +14,9 @@ import Testing
 
 // MARK: - Test Helpers
 
-/// Builds synthetic `.mov` fixtures with colored video frames and optional sine-wave
-/// stereo audio tracks so tests can verify real PCM mixing, muting, ducking, and codec types.
+/// Thin adapter delegating synthetic video/audio fixture creation to `CapsoTestSupport`
+/// (and `makeTitledToneVideo` when `AVMetadataIdentifier.commonIdentifierTitle` tags are needed).
 private enum ExportTestFixtures {
-    enum FixtureError: Error {
-        case setupFailed
-        case writeFailed(Error?)
-    }
-
     static func makeToneVideo(
         width: Int = 160,
         height: Int = 120,
@@ -34,485 +30,57 @@ private enum ExportTestFixtures {
     ) async throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-w3-fixture-\(UUID().uuidString).mov")
-        try? FileManager.default.removeItem(at: url)
-
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: width,
-            AVVideoHeightKey: height,
-        ])
-        videoInput.expectsMediaDataInRealTime = false
-        guard writer.canAdd(videoInput) else { throw FixtureError.setupFailed }
-        writer.add(videoInput)
-
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: videoInput,
-            sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: width,
-                kCVPixelBufferHeightKey as String: height,
-            ]
+        let solidColor = TestRGBA(r: bgra.r, g: bgra.g, b: bgra.b, a: bgra.a)
+        if !trackTitles.isEmpty {
+            return try await makeTitledToneVideo(
+                url: url,
+                width: width,
+                height: height,
+                durationSeconds: durationSeconds,
+                fps: fps,
+                color: solidColor,
+                trackAmplitudes: trackAmplitudes,
+                trackFrequencies: trackFrequencies.map(Double.init),
+                trackTitles: trackTitles
+            )
+        }
+        let audioTracks = trackAmplitudes.indices.map { idx -> AudioTrackFixtureConfig in
+            let amp = trackAmplitudes[idx]
+            let freq = idx < trackFrequencies.count ? Double(trackFrequencies[idx]) : 440.0
+            return AudioTrackFixtureConfig(
+                sampleRate: 48_000,
+                channels: 2,
+                signal: amp == 0 ? .silence : .sine(frequency: freq, amplitude: amp)
+            )
+        }
+        let mappedFrameColor: (@Sendable (Int, Double) -> TestRGBA)?
+        if let frameColor {
+            mappedFrameColor = { index, _ in
+                let c = frameColor(index)
+                return TestRGBA(r: c.r, g: c.g, b: c.b, a: c.a)
+            }
+        } else {
+            mappedFrameColor = nil
+        }
+        return try await makeVideoFile(
+            url: url,
+            width: width,
+            height: height,
+            fps: fps,
+            duration: durationSeconds,
+            color: solidColor,
+            frameColor: mappedFrameColor,
+            audioConfig: VideoAudioConfig(tracks: audioTracks)
         )
-
-        let audioSettings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: 48_000,
-            AVNumberOfChannelsKey: 2,
-            AVEncoderBitRateKey: 128_000,
-        ]
-        var audioInputs: [AVAssetWriterInput] = []
-        for idx in trackAmplitudes.indices {
-            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
-            input.expectsMediaDataInRealTime = false
-            if idx < trackTitles.count, let title = trackTitles[idx] {
-                let item = AVMutableMetadataItem()
-                item.identifier = .commonIdentifierTitle
-                item.value = title as NSString
-                input.metadata = [item]
-            }
-            guard writer.canAdd(input) else { throw FixtureError.setupFailed }
-            writer.add(input)
-            audioInputs.append(input)
-        }
-
-        guard writer.startWriting() else { throw FixtureError.setupFailed }
-        writer.startSession(atSourceTime: .zero)
-
-        let frameDuration = CMTime(value: 1, timescale: fps)
-        let frameCount = max(2, Int(Double(fps) * durationSeconds))
-        let totalAudioFrames = Int(48_000.0 * durationSeconds)
-        let audioFormat = try makeStereoFloatFormat()
-
-        final class State: @unchecked Sendable {
-            let queue = DispatchQueue(label: "com.capso.exportkit.w3fixture")
-            let writer: AVAssetWriter
-            let videoInput: AVAssetWriterInput
-            let adaptor: AVAssetWriterInputPixelBufferAdaptor
-            let width: Int
-            let height: Int
-            let bgra: (b: UInt8, g: UInt8, r: UInt8, a: UInt8)
-            let frameColor: (@Sendable (Int) -> (b: UInt8, g: UInt8, r: UInt8, a: UInt8))?
-            let frameDuration: CMTime
-            let frameCount: Int
-            let audioInputs: [AVAssetWriterInput]
-            let trackAmplitudes: [Float]
-            let trackFrequencies: [Float]
-            let audioFormat: CMAudioFormatDescription
-            let totalAudioFrames: Int
-            let continuation: CheckedContinuation<Void, Error>
-            var videoIndex = 0
-            var videoDone = false
-            var audioWritten: [Int]
-            var audioDone: [Bool]
-            var completed = false
-            var statusObservation: NSKeyValueObservation?
-
-            init(
-                writer: AVAssetWriter,
-                videoInput: AVAssetWriterInput,
-                adaptor: AVAssetWriterInputPixelBufferAdaptor,
-                width: Int,
-                height: Int,
-                bgra: (b: UInt8, g: UInt8, r: UInt8, a: UInt8),
-                frameColor: (@Sendable (Int) -> (b: UInt8, g: UInt8, r: UInt8, a: UInt8))?,
-                frameDuration: CMTime,
-                frameCount: Int,
-                audioInputs: [AVAssetWriterInput],
-                trackAmplitudes: [Float],
-                trackFrequencies: [Float],
-                audioFormat: CMAudioFormatDescription,
-                totalAudioFrames: Int,
-                continuation: CheckedContinuation<Void, Error>
-            ) {
-                self.writer = writer
-                self.videoInput = videoInput
-                self.adaptor = adaptor
-                self.width = width
-                self.height = height
-                self.bgra = bgra
-                self.frameColor = frameColor
-                self.frameDuration = frameDuration
-                self.frameCount = frameCount
-                self.audioInputs = audioInputs
-                self.trackAmplitudes = trackAmplitudes
-                self.trackFrequencies = trackFrequencies
-                self.audioFormat = audioFormat
-                self.totalAudioFrames = totalAudioFrames
-                self.continuation = continuation
-                self.audioWritten = Array(repeating: 0, count: audioInputs.count)
-                self.audioDone = Array(repeating: false, count: audioInputs.count)
-            }
-
-            deinit {
-                statusObservation?.invalidate()
-            }
-
-            func start() {
-                queue.async { [self] in
-                    guard !completed else { return }
-                    if writer.status != .writing {
-                        fail(FixtureError.writeFailed(writer.error))
-                        return
-                    }
-                    statusObservation = writer.observe(\.status, options: [.new]) { [weak self] _, _ in
-                        guard let self else { return }
-                        self.queue.async { [self] in
-                            guard !self.completed, self.writer.status != .writing else { return }
-                            self.fail(FixtureError.writeFailed(self.writer.error))
-                        }
-                    }
-                    videoInput.requestMediaDataWhenReady(on: queue) { [self] in
-                        guard !completed, !videoDone else { return }
-                        while videoInput.isReadyForMoreMediaData {
-                            guard writer.status == .writing else {
-                                fail(FixtureError.writeFailed(writer.error))
-                                return
-                            }
-                            if videoIndex >= frameCount {
-                                videoInput.markAsFinished()
-                                videoDone = true
-                                checkFinished()
-                                return
-                            }
-                            do {
-                                let color = frameColor?(videoIndex) ?? bgra
-                                let pb = try ExportTestFixtures.makeSolidPixelBuffer(
-                                    width: width, height: height, bgra: color
-                                )
-                                let pts = CMTimeMultiply(frameDuration, multiplier: Int32(videoIndex))
-                                guard adaptor.append(pb, withPresentationTime: pts) else {
-                                    fail(FixtureError.writeFailed(writer.error))
-                                    return
-                                }
-                                videoIndex += 1
-                            } catch {
-                                fail(error)
-                                return
-                            }
-                        }
-                    }
-
-                    for idx in audioInputs.indices {
-                        audioInputs[idx].requestMediaDataWhenReady(on: queue) { [self] in
-                            guard !completed, !audioDone[idx] else { return }
-                            let input = audioInputs[idx]
-                            let amp = trackAmplitudes[idx]
-                            let freq = idx < trackFrequencies.count ? trackFrequencies[idx] : 440
-                            while input.isReadyForMoreMediaData {
-                                guard writer.status == .writing else {
-                                    fail(FixtureError.writeFailed(writer.error))
-                                    return
-                                }
-                                let written = audioWritten[idx]
-                                if written >= totalAudioFrames {
-                                    input.markAsFinished()
-                                    audioDone[idx] = true
-                                    checkFinished()
-                                    return
-                                }
-                                let frames = min(1024, totalAudioFrames - written)
-                                do {
-                                    let sb = try ExportTestFixtures.makeSineSampleBuffer(
-                                        format: audioFormat,
-                                        startFrame: written,
-                                        frameCount: frames,
-                                        amplitude: amp,
-                                        frequency: freq
-                                    )
-                                    guard input.append(sb) else {
-                                        fail(FixtureError.writeFailed(writer.error))
-                                        return
-                                    }
-                                    audioWritten[idx] = written + frames
-                                } catch {
-                                    fail(error)
-                                    return
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            func cancel() {
-                queue.async { [self] in
-                    guard !completed else { return }
-                    completed = true
-                    statusObservation?.invalidate()
-                    statusObservation = nil
-                    if writer.status == .writing {
-                        if !videoDone { videoInput.markAsFinished(); videoDone = true }
-                        for i in audioInputs.indices where !audioDone[i] {
-                            audioInputs[i].markAsFinished()
-                            audioDone[i] = true
-                        }
-                    }
-                    writer.cancelWriting()
-                    continuation.resume(throwing: CancellationError())
-                }
-            }
-
-            private func fail(_ error: Error) {
-                guard !completed else { return }
-                completed = true
-                statusObservation?.invalidate()
-                statusObservation = nil
-                if writer.status == .writing {
-                    if !videoDone { videoInput.markAsFinished(); videoDone = true }
-                    for i in audioInputs.indices where !audioDone[i] {
-                        audioInputs[i].markAsFinished()
-                        audioDone[i] = true
-                    }
-                }
-                continuation.resume(throwing: error)
-            }
-
-            private func checkFinished() {
-                guard !completed, videoDone, audioDone.allSatisfy({ $0 }) else { return }
-                completed = true
-                statusObservation?.invalidate()
-                statusObservation = nil
-                continuation.resume()
-            }
-        }
-
-        let slot = OSAllocatedUnfairLock<State?>(initialState: nil)
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                let state = State(
-                    writer: writer,
-                    videoInput: videoInput,
-                    adaptor: adaptor,
-                    width: width,
-                    height: height,
-                    bgra: bgra,
-                    frameColor: frameColor,
-                    frameDuration: frameDuration,
-                    frameCount: frameCount,
-                    audioInputs: audioInputs,
-                    trackAmplitudes: trackAmplitudes,
-                    trackFrequencies: trackFrequencies,
-                    audioFormat: audioFormat,
-                    totalAudioFrames: totalAudioFrames,
-                    continuation: cont
-                )
-                let alreadyCancelled = slot.withLock { current -> Bool in
-                    if Task.isCancelled { return true }
-                    current = state
-                    return false
-                }
-                if alreadyCancelled {
-                    state.cancel()
-                } else {
-                    state.start()
-                }
-            }
-        } onCancel: {
-            slot.withLock { current -> State? in
-                let s = current
-                current = nil
-                return s
-            }?.cancel()
-        }
-
-        await writer.finishWriting()
-        guard writer.status == .completed else {
-            throw FixtureError.writeFailed(writer.error)
-        }
-        return url
-    }
-
-    static func measureAudioRMS(url: URL, timeRange: CMTimeRange? = nil) async throws -> Float {
-        try await measureAudioRMSAndPeak(url: url, timeRange: timeRange).rms
-    }
-
-    static func measureAudioRMSAndPeak(
-        url: URL,
-        timeRange: CMTimeRange? = nil
-    ) async throws -> (rms: Float, peak: Float) {
-        let asset = AVURLAsset(url: url)
-        let tracks = try await asset.loadTracks(withMediaType: .audio)
-        guard !tracks.isEmpty else { return (0, 0) }
-        let reader = try AVAssetReader(asset: asset)
-        if let timeRange {
-            reader.timeRange = timeRange
-        }
-        let output = AVAssetReaderAudioMixOutput(
-            audioTracks: tracks,
-            audioSettings: AudioMixHelper.pcmMixSettings
-        )
-        reader.add(output)
-        guard reader.startReading() else { return (0, 0) }
-
-        var sumSq: Double = 0
-        var count: Int = 0
-        var peak: Float = 0
-        while reader.status == .reading {
-            guard let sb = output.copyNextSampleBuffer(),
-                  let block = CMSampleBufferGetDataBuffer(sb) else {
-                break
-            }
-            var len = 0
-            var totalLen = 0
-            var ptr: UnsafeMutablePointer<Int8>?
-            guard CMBlockBufferGetDataPointer(
-                block, atOffset: 0, lengthAtOffsetOut: &len, totalLengthOut: &totalLen, dataPointerOut: &ptr
-            ) == kCMBlockBufferNoErr, let rawPtr = ptr else { continue }
-            let floats = totalLen / MemoryLayout<Float>.size
-            rawPtr.withMemoryRebound(to: Float.self, capacity: floats) { fPtr in
-                var chunk: Float = 0
-                vDSP_svesq(fPtr, 1, &chunk, vDSP_Length(floats))
-                sumSq += Double(chunk)
-                count += floats
-
-                var chunkPeak: Float = 0
-                vDSP_maxmgv(fPtr, 1, &chunkPeak, vDSP_Length(floats))
-                if chunkPeak > peak {
-                    peak = chunkPeak
-                }
-            }
-        }
-        let rms = count > 0 ? Float(sqrt(sumSq / Double(count))) : 0
-        return (rms, peak)
     }
 
     static func sampleFrameRGBA(url: URL, at seconds: Double) async throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
-        let asset = AVURLAsset(url: url)
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.1, preferredTimescale: 600)
-        let result = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600))
-        return sampleCenterRGBA(result.image)
-    }
-
-    static func sampleCenterRGBA(_ image: CGImage) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        let ctx = CGContext(
-            data: &pixel,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: colorSpace,
-            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
-        ctx.draw(
-            image,
-            in: CGRect(x: -(image.width / 2), y: -(image.height / 2), width: image.width, height: image.height)
+        let image = try await extractFrame(
+            from: url,
+            at: seconds,
+            tolerance: CMTime(seconds: 0.1, preferredTimescale: 600)
         )
-        return (pixel[0], pixel[1], pixel[2], pixel[3])
-    }
-
-    private static func makeSolidPixelBuffer(
-        width: Int,
-        height: Int,
-        bgra: (b: UInt8, g: UInt8, r: UInt8, a: UInt8)
-    ) throws -> CVPixelBuffer {
-        var pb: CVPixelBuffer?
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
-            [kCVPixelBufferCGImageCompatibilityKey: true,
-             kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
-            &pb
-        )
-        guard status == kCVReturnSuccess, let pb else { throw FixtureError.setupFailed }
-        CVPixelBufferLockBaseAddress(pb, [])
-        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
-        let base = CVPixelBufferGetBaseAddress(pb)!.assumingMemoryBound(to: UInt8.self)
-        let bpr = CVPixelBufferGetBytesPerRow(pb)
-        for y in 0..<height {
-            let row = base.advanced(by: y * bpr)
-            for x in 0..<width {
-                let off = x * 4
-                row[off] = bgra.b
-                row[off + 1] = bgra.g
-                row[off + 2] = bgra.r
-                row[off + 3] = bgra.a
-            }
-        }
-        return pb
-    }
-
-    private static func makeStereoFloatFormat() throws -> CMAudioFormatDescription {
-        var asbd = AudioStreamBasicDescription(
-            mSampleRate: 48_000,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kLinearPCMFormatFlagIsFloat | kLinearPCMFormatFlagIsPacked,
-            mBytesPerPacket: 8,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 8,
-            mChannelsPerFrame: 2,
-            mBitsPerChannel: 32,
-            mReserved: 0
-        )
-        var fmt: CMAudioFormatDescription?
-        guard CMAudioFormatDescriptionCreate(
-            allocator: kCFAllocatorDefault, asbd: &asbd,
-            layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil,
-            extensions: nil, formatDescriptionOut: &fmt
-        ) == noErr, let fmt else {
-            throw FixtureError.setupFailed
-        }
-        return fmt
-    }
-
-    private static func makeSineSampleBuffer(
-        format: CMAudioFormatDescription,
-        startFrame: Int,
-        frameCount: Int,
-        amplitude: Float,
-        frequency: Float
-    ) throws -> CMSampleBuffer {
-        let sampleRate: Float = 48_000
-        let bytesPerFrame = 8
-        let dataSize = frameCount * bytesPerFrame
-
-        var block: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: dataSize,
-            blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: dataSize,
-            flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block
-        ) == kCMBlockBufferNoErr, let block else {
-            throw FixtureError.setupFailed
-        }
-
-        var rawPtr: UnsafeMutablePointer<Int8>?
-        var len = 0
-        guard CMBlockBufferGetDataPointer(
-            block, atOffset: 0, lengthAtOffsetOut: &len, totalLengthOut: nil, dataPointerOut: &rawPtr
-        ) == kCMBlockBufferNoErr, let rawPtr else {
-            throw FixtureError.setupFailed
-        }
-
-        rawPtr.withMemoryRebound(to: Float.self, capacity: frameCount * 2) { floats in
-            for i in 0..<frameCount {
-                let sample = amplitude * sin(2 * Float.pi * frequency * Float(startFrame + i) / sampleRate)
-                floats[i * 2] = sample
-                floats[i * 2 + 1] = sample
-            }
-        }
-
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: 48_000),
-            presentationTimeStamp: CMTime(value: CMTimeValue(startFrame), timescale: 48_000),
-            decodeTimeStamp: .invalid
-        )
-        var sampleSize = bytesPerFrame
-        var sb: CMSampleBuffer?
-        guard CMSampleBufferCreate(
-            allocator: kCFAllocatorDefault, dataBuffer: block, dataReady: true,
-            makeDataReadyCallback: nil, refcon: nil, formatDescription: format,
-            sampleCount: CMItemCount(frameCount),
-            sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-            sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize,
-            sampleBufferOut: &sb
-        ) == noErr, let sb else {
-            throw FixtureError.setupFailed
-        }
-        return sb
+        return sampleCenterRGBA(image)
     }
 }
 
@@ -662,7 +230,7 @@ struct UnifiedExportEngineTests {
         #expect(audioTracks.count == 1, "Dual audio tracks must mix into 1 stereo AAC track")
         #expect(abs(outDuration - 1.7) < 0.2, "Expected ~1.7s duration, got \(outDuration)")
 
-        let rms = try await ExportTestFixtures.measureAudioRMS(url: exported)
+        let rms = try await measureAudioRMS(url: exported)
         #expect(rms > 0.05, "Mixed audio should be audible (non-silent), got RMS \(rms)")
 
         progressRecorder.assertMonotonic(minimumUpdates: 3)
@@ -720,7 +288,7 @@ struct UnifiedExportEngineTests {
         let asset2 = AVURLAsset(url: out2)
         let dur2 = try await asset2.load(.duration).seconds
         #expect(abs(dur2 - 1.0) < 0.15, "Expected ~1.0s trimmed M4A duration, got \(dur2)")
-        let rms2 = try await ExportTestFixtures.measureAudioRMS(url: out2)
+        let rms2 = try await measureAudioRMS(url: out2)
         #expect(rms2 > 0.05, "Microphone track must remain audible when system track is muted")
 
         // Path 3: Both tracks muted -> near-silent output
@@ -734,7 +302,7 @@ struct UnifiedExportEngineTests {
             destination: dest3,
             audioMix: allMuted
         )
-        let rms3 = try await ExportTestFixtures.measureAudioRMS(url: out3)
+        let rms3 = try await measureAudioRMS(url: out3)
         #expect(rms3 < 0.005, "Both tracks muted must produce silence, got RMS \(rms3)")
     }
 
@@ -767,11 +335,11 @@ struct UnifiedExportEngineTests {
             duckingRamps: ramps
         )
 
-        let unduckedRMS = try await ExportTestFixtures.measureAudioRMS(
+        let unduckedRMS = try await measureAudioRMS(
             url: out,
             timeRange: CMTimeRange(start: CMTime(seconds: 0.05, preferredTimescale: 600), duration: CMTime(seconds: 0.30, preferredTimescale: 600))
         )
-        let duckedRMS = try await ExportTestFixtures.measureAudioRMS(
+        let duckedRMS = try await measureAudioRMS(
             url: out,
             timeRange: CMTimeRange(start: CMTime(seconds: 0.55, preferredTimescale: 600), duration: CMTime(seconds: 0.35, preferredTimescale: 600))
         )
@@ -1021,7 +589,7 @@ struct UnifiedExportEngineTests {
         let imgSrc1 = try #require(CGImageSourceCreateWithURL(gif1 as CFURL, nil))
         #expect(CGImageSourceGetCount(imgSrc1) >= 2)
         let first1 = try #require(CGImageSourceCreateImageAtIndex(imgSrc1, 0, nil))
-        let px1 = ExportTestFixtures.sampleCenterRGBA(first1)
+        let px1 = sampleCenterRGBA(first1)
         #expect(px1.b > 200 && px1.r < 40)
         recorder1.assertMonotonic(minimumUpdates: 2)
 
@@ -1087,8 +655,8 @@ struct UnifiedExportEngineTests {
             audioMix: AudioMixSettings(normalizeLoudness: true, targetLoudnessDBFS: -16.0)
         )
 
-        let baseRMS = try await ExportTestFixtures.measureAudioRMS(url: baselineDest)
-        let normRMS = try await ExportTestFixtures.measureAudioRMS(url: normalizedDest)
+        let baseRMS = try await measureAudioRMS(url: baselineDest)
+        let normRMS = try await measureAudioRMS(url: normalizedDest)
         #expect(normRMS > baseRMS * 2.0, "Normalized audio (\(normRMS)) should be significantly louder than quiet baseline (\(baseRMS))")
         #expect(normRMS < 0.9, "Normalized audio should stay safely below full-scale clipping")
     }
@@ -1285,8 +853,8 @@ struct UnifiedExportEngineTests {
             audioMix: AudioMixSettings(systemMuted: true, microphoneMuted: false)
         )
 
-        let m4aMicMutedRMS = try await ExportTestFixtures.measureAudioRMS(url: m4aMicMuted)
-        let m4aSysMutedRMS = try await ExportTestFixtures.measureAudioRMS(url: m4aSysMuted)
+        let m4aMicMutedRMS = try await measureAudioRMS(url: m4aMicMuted)
+        let m4aSysMutedRMS = try await measureAudioRMS(url: m4aSysMuted)
         #expect(m4aMicMutedRMS < 0.005, "Muting microphone must silence a Microphone-tagged track, got RMS \(m4aMicMutedRMS)")
         #expect(m4aSysMutedRMS > 0.05, "Muting system audio must preserve a Microphone-tagged track, got RMS \(m4aSysMutedRMS)")
 
@@ -1313,8 +881,8 @@ struct UnifiedExportEngineTests {
             audioMix: AudioMixSettings(systemMuted: true, microphoneMuted: false)
         )
 
-        let mp4MicMutedRMS = try await ExportTestFixtures.measureAudioRMS(url: mp4MicMuted)
-        let mp4SysMutedRMS = try await ExportTestFixtures.measureAudioRMS(url: mp4SysMuted)
+        let mp4MicMutedRMS = try await measureAudioRMS(url: mp4MicMuted)
+        let mp4SysMutedRMS = try await measureAudioRMS(url: mp4SysMuted)
         #expect(mp4MicMutedRMS < 0.005, "MP4Exporter muting microphone must silence Microphone-tagged track, got RMS \(mp4MicMutedRMS)")
         #expect(mp4SysMutedRMS > 0.05, "MP4Exporter muting system audio must preserve Microphone-tagged track, got RMS \(mp4SysMutedRMS)")
     }
@@ -1383,11 +951,11 @@ struct UnifiedExportEngineTests {
             speedSegments: speedSegments
         )
 
-        let firstHalfRMS = try await ExportTestFixtures.measureAudioRMS(
+        let firstHalfRMS = try await measureAudioRMS(
             url: dest,
             timeRange: CMTimeRange(start: CMTime(seconds: 0.1, preferredTimescale: 600), duration: CMTime(seconds: 0.8, preferredTimescale: 600))
         )
-        let secondHalfRMS = try await ExportTestFixtures.measureAudioRMS(
+        let secondHalfRMS = try await measureAudioRMS(
             url: dest,
             timeRange: CMTimeRange(start: CMTime(seconds: 1.1, preferredTimescale: 600), duration: CMTime(seconds: 0.8, preferredTimescale: 600))
         )
@@ -1428,15 +996,8 @@ struct UnifiedExportEngineTests {
             freezeFrameSegments: [FreezeFrameSegment(sourceTime: 0.5, duration: 2.0)]
         )
 
-        let outAsset = AVURLAsset(url: exported)
-        let generator = AVAssetImageGenerator(asset: outAsset)
-        generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-
         func exactPixel(at seconds: Double) async throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
-            let result = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600))
-            return ExportTestFixtures.sampleCenterRGBA(result.image)
+            sampleCenterRGBA(try await extractFrame(from: exported, at: seconds, tolerance: .zero))
         }
 
         let startPx = try await exactPixel(at: 0.60)
@@ -1638,154 +1199,91 @@ struct UnifiedExportEngineTests {
         let naturalW = 1920
         let naturalH = 1440
         let markerSize = 240
-        let sourceURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-rotated-portrait-\(UUID().uuidString).mov")
-        let destURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-rotated-portrait-web-\(UUID().uuidString).mp4")
-        defer {
-            try? FileManager.default.removeItem(at: sourceURL)
-            try? FileManager.default.removeItem(at: destURL)
-        }
+        try await withTemporaryDirectory(prefix: "capso-rotated-portrait") { dir in
+            let sourceURL = dir.url(named: "source.mov")
+            let destURL = dir.url(named: "web.mp4")
 
-        let writer = try AVAssetWriter(outputURL: sourceURL, fileType: .mov)
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: naturalW,
-            AVVideoHeightKey: naturalH,
-        ])
-        videoInput.expectsMediaDataInRealTime = false
-        // 90° clockwise portrait transform: (x, y) -> (naturalH - y, x)
-        videoInput.transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(naturalH), ty: 0)
-        writer.add(videoInput)
-
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: videoInput,
-            sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: naturalW,
-                kCVPixelBufferHeightKey as String: naturalH,
-            ]
-        )
-        #expect(writer.startWriting())
-        writer.startSession(atSourceTime: .zero)
-
-        // Build one marked BGRA pixel buffer and append 4 frames at 10fps (0.4s).
-        var pbOpt: CVPixelBuffer?
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            naturalW,
-            naturalH,
-            kCVPixelFormatType_32BGRA,
-            [kCVPixelBufferCGImageCompatibilityKey: true,
-             kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
-            &pbOpt
-        )
-        #expect(status == kCVReturnSuccess)
-        let pb = try #require(pbOpt)
-        CVPixelBufferLockBaseAddress(pb, [])
-        if let basePtr = CVPixelBufferGetBaseAddress(pb)?.assumingMemoryBound(to: UInt8.self) {
-            let bpr = CVPixelBufferGetBytesPerRow(pb)
-            for y in 0..<naturalH {
-                let row = basePtr.advanced(by: y * bpr)
-                let isTop = y < markerSize
-                let isBottom = y >= naturalH - markerSize
-                for x in 0..<naturalW {
-                    let isLeft = x < markerSize
-                    let isRight = x >= naturalW - markerSize
-                    let off = x * 4
-                    if isTop && isLeft {
-                        // Raw top-left -> Red (BGRA)
-                        row[off] = 0; row[off + 1] = 0; row[off + 2] = 255; row[off + 3] = 255
-                    } else if isTop && isRight {
-                        // Raw top-right -> Green (BGRA)
-                        row[off] = 0; row[off + 1] = 255; row[off + 2] = 0; row[off + 3] = 255
-                    } else if isBottom && isLeft {
-                        // Raw bottom-left -> Blue (BGRA)
-                        row[off] = 255; row[off + 1] = 0; row[off + 2] = 0; row[off + 3] = 255
-                    } else if isBottom && isRight {
-                        // Raw bottom-right -> Yellow (BGRA)
-                        row[off] = 0; row[off + 1] = 255; row[off + 2] = 255; row[off + 3] = 255
-                    } else {
-                        // Dark neutral background
-                        row[off] = 30; row[off + 1] = 30; row[off + 2] = 30; row[off + 3] = 255
+            let pb = try makeBGRAPixelBuffer(width: naturalW, height: naturalH, fill: TestRGBA(r: 30, g: 30, b: 30))
+            CVPixelBufferLockBaseAddress(pb, [])
+            if let basePtr = CVPixelBufferGetBaseAddress(pb)?.assumingMemoryBound(to: UInt8.self) {
+                let bpr = CVPixelBufferGetBytesPerRow(pb)
+                for y in 0..<naturalH {
+                    let row = basePtr.advanced(by: y * bpr)
+                    let isTop = y < markerSize
+                    let isBottom = y >= naturalH - markerSize
+                    guard isTop || isBottom else { continue }
+                    for x in 0..<naturalW {
+                        let isLeft = x < markerSize
+                        let isRight = x >= naturalW - markerSize
+                        let off = x * 4
+                        if isTop && isLeft {
+                            row[off] = 0; row[off + 1] = 0; row[off + 2] = 255; row[off + 3] = 255
+                        } else if isTop && isRight {
+                            row[off] = 0; row[off + 1] = 255; row[off + 2] = 0; row[off + 3] = 255
+                        } else if isBottom && isLeft {
+                            row[off] = 255; row[off + 1] = 0; row[off + 2] = 0; row[off + 3] = 255
+                        } else if isBottom && isRight {
+                            row[off] = 0; row[off + 1] = 255; row[off + 2] = 255; row[off + 3] = 255
+                        }
                     }
                 }
             }
+            CVPixelBufferUnlockBaseAddress(pb, [])
+
+            // 90° clockwise portrait transform: (x, y) -> (naturalH - y, x)
+            let transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(naturalH), ty: 0)
+            try await makeCustomPixelBufferVideo(
+                url: sourceURL,
+                width: naturalW,
+                height: naturalH,
+                fps: 10,
+                frameCount: 4,
+                transform: transform,
+                pixelBuffer: pb
+            )
+
+            // Export with .web quality -> triggers downscaling from 1440x1920 to 1280x1706.
+            let exported = try await MP4Exporter.export(
+                source: sourceURL,
+                quality: .web,
+                destination: destURL,
+                codec: .h264
+            )
+
+            let outInfo = try await videoTrackInfo(url: exported)
+            let outOriented = VideoCodecSettings.orientedSize(
+                naturalSize: outInfo.naturalSize,
+                preferredTransform: outInfo.preferredTransform
+            )
+
+            #expect(abs(outOriented.width - 1280) < 2.0, "Expected downscaled portrait width 1280, got \(outOriented.width)")
+            #expect(abs(outOriented.height - 1706) < 2.0, "Expected downscaled portrait height 1706, got \(outOriented.height)")
+            #expect(outOriented.height > outOriented.width, "Exported video must remain portrait")
+
+            let frame = try await extractFrame(
+                from: exported,
+                at: 0,
+                tolerance: CMTime(seconds: 0.2, preferredTimescale: 600)
+            )
+            #expect(frame.width == 1280)
+            #expect(frame.height == 1706)
+
+            let inset = 60
+            let topLeft = samplePixel(frame, x: inset, y: inset)
+            let topRight = samplePixel(frame, x: frame.width - inset, y: inset)
+            let bottomRight = samplePixel(frame, x: frame.width - inset, y: frame.height - inset)
+            let bottomLeft = samplePixel(frame, x: inset, y: frame.height - inset)
+
+            // Under 90° clockwise rotation:
+            //   displayed top-left     = raw bottom-left  (Blue)
+            //   displayed top-right    = raw top-left     (Red)
+            //   displayed bottom-right = raw top-right    (Green)
+            //   displayed bottom-left  = raw bottom-right (Yellow)
+            #expect(topLeft.b > 170 && topLeft.r < 70 && topLeft.g < 70, "Top-left must be Blue, got \(topLeft)")
+            #expect(topRight.r > 170 && topRight.g < 70 && topRight.b < 70, "Top-right must be Red (not cropped), got \(topRight)")
+            #expect(bottomRight.g > 170 && bottomRight.r < 70 && bottomRight.b < 70, "Bottom-right must be Green (not cropped), got \(bottomRight)")
+            #expect(bottomLeft.r > 170 && bottomLeft.g > 170 && bottomLeft.b < 70, "Bottom-left must be Yellow (not cropped), got \(bottomLeft)")
         }
-        CVPixelBufferUnlockBaseAddress(pb, [])
-
-        for i in 0..<4 {
-            while !videoInput.isReadyForMoreMediaData {
-                guard writer.status == .writing else {
-                    throw ExportTestFixtures.FixtureError.writeFailed(writer.error)
-                }
-                try await Task.sleep(for: .milliseconds(2))
-            }
-            #expect(adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 10)))
-        }
-        videoInput.markAsFinished()
-        await writer.finishWriting()
-        #expect(writer.status == .completed)
-
-        // Export with .web quality -> triggers downscaling from 1440x1920 to 1280x1706.
-        let exported = try await MP4Exporter.export(
-            source: sourceURL,
-            quality: .web,
-            destination: destURL,
-            codec: .h264
-        )
-
-        let outAsset = AVURLAsset(url: exported)
-        let outTrack = try #require(try await outAsset.loadTracks(withMediaType: .video).first)
-        let outNatural = try await outTrack.load(.naturalSize)
-        let outTransform = try await outTrack.load(.preferredTransform)
-        let outOriented = VideoCodecSettings.orientedSize(naturalSize: outNatural, preferredTransform: outTransform)
-
-        #expect(abs(outOriented.width - 1280) < 2.0, "Expected downscaled portrait width 1280, got \(outOriented.width)")
-        #expect(abs(outOriented.height - 1706) < 2.0, "Expected downscaled portrait height 1706, got \(outOriented.height)")
-        #expect(outOriented.height > outOriented.width, "Exported video must remain portrait")
-
-        let generator = AVAssetImageGenerator(asset: outAsset)
-        generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.2, preferredTimescale: 600)
-        let frame = try await generator.image(at: .zero).image
-        #expect(frame.width == 1280)
-        #expect(frame.height == 1706)
-
-        func samplePixel(in image: CGImage, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
-            var pixel = [UInt8](repeating: 0, count: 4)
-            let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-            let ctx = CGContext(
-                data: &pixel,
-                width: 1,
-                height: 1,
-                bitsPerComponent: 8,
-                bytesPerRow: 4,
-                space: cs,
-                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-            )!
-            // CGContext origin is bottom-left, so convert top-left (x, y) to CGContext coordinates.
-            let cgY = image.height - 1 - y
-            ctx.draw(image, in: CGRect(x: -x, y: -cgY, width: image.width, height: image.height))
-            return (pixel[0], pixel[1], pixel[2])
-        }
-
-        let inset = 60
-        let topLeft = samplePixel(in: frame, x: inset, y: inset)
-        let topRight = samplePixel(in: frame, x: frame.width - inset, y: inset)
-        let bottomRight = samplePixel(in: frame, x: frame.width - inset, y: frame.height - inset)
-        let bottomLeft = samplePixel(in: frame, x: inset, y: frame.height - inset)
-
-        // Under 90° clockwise rotation:
-        //   displayed top-left     = raw bottom-left  (Blue)
-        //   displayed top-right    = raw top-left     (Red)
-        //   displayed bottom-right = raw top-right    (Green)
-        //   displayed bottom-left  = raw bottom-right (Yellow)
-        #expect(topLeft.b > 170 && topLeft.r < 70 && topLeft.g < 70, "Top-left must be Blue, got \(topLeft)")
-        #expect(topRight.r > 170 && topRight.g < 70 && topRight.b < 70, "Top-right must be Red (not cropped), got \(topRight)")
-        #expect(bottomRight.g > 170 && bottomRight.r < 70 && bottomRight.b < 70, "Bottom-right must be Green (not cropped), got \(bottomRight)")
-        #expect(bottomLeft.r > 170 && bottomLeft.g > 170 && bottomLeft.b < 70, "Bottom-left must be Yellow (not cropped), got \(bottomLeft)")
     }
 
     @Test("AudioMixHelper attaches MTAudioProcessingTap for live preview when volume > 100% and amplifies/clamps Float32 buffers")
@@ -1934,8 +1432,8 @@ struct UnifiedExportEngineTests {
         _ = try await M4AExporter.export(source: moderateSource, destination: m4a100, audioMix: settings100)
         _ = try await M4AExporter.export(source: moderateSource, destination: m4a200, audioMix: settings200)
 
-        let m4a100Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: m4a100)
-        let m4a200Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: m4a200)
+        let m4a100Stats = try await measureAudioRMSAndPeak(url: m4a100)
+        let m4a200Stats = try await measureAudioRMSAndPeak(url: m4a200)
         let m4a100RMSDB = dbfs(m4a100Stats.rms)
         let m4a200RMSDB = dbfs(m4a200Stats.rms)
         let m4a100PeakDB = dbfs(m4a100Stats.peak)
@@ -1964,8 +1462,8 @@ struct UnifiedExportEngineTests {
             audioMix: settings200
         )
 
-        let mp4100Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: mp4100)
-        let mp4200Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: mp4200)
+        let mp4100Stats = try await measureAudioRMSAndPeak(url: mp4100)
+        let mp4200Stats = try await measureAudioRMSAndPeak(url: mp4200)
         let mp4100RMSDB = dbfs(mp4100Stats.rms)
         let mp4200RMSDB = dbfs(mp4200Stats.rms)
         let mp4100PeakDB = dbfs(mp4100Stats.peak)
@@ -2007,10 +1505,10 @@ struct UnifiedExportEngineTests {
         _ = try await MP4Exporter.export(source: loudSource, quality: .maximum, destination: loudMP4100, codec: .h264, audioMix: peakLimited100)
         _ = try await MP4Exporter.export(source: loudSource, quality: .maximum, destination: loudMP4200, codec: .h264, audioMix: peakLimited200)
 
-        let loudM4A100Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: loudM4A100)
-        let loudM4A200Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: loudM4A200)
-        let loudMP4100Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: loudMP4100)
-        let loudMP4200Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: loudMP4200)
+        let loudM4A100Stats = try await measureAudioRMSAndPeak(url: loudM4A100)
+        let loudM4A200Stats = try await measureAudioRMSAndPeak(url: loudM4A200)
+        let loudMP4100Stats = try await measureAudioRMSAndPeak(url: loudMP4100)
+        let loudMP4200Stats = try await measureAudioRMSAndPeak(url: loudMP4200)
 
         #expect(abs(dbfs(loudM4A100Stats.rms) - dbfs(loudM4A200Stats.rms)) < 0.5)
         #expect(abs(dbfs(loudM4A100Stats.peak) - dbfs(loudM4A200Stats.peak)) < 0.5)
@@ -2192,19 +1690,19 @@ struct UnifiedExportEngineTests {
             duckingRamps: duckingRamps
         )
 
-        let preSpeechRMS = try await ExportTestFixtures.measureAudioRMS(
+        let preSpeechRMS = try await measureAudioRMS(
             url: dest,
             timeRange: CMTimeRange(start: CMTime(seconds: 0.15, preferredTimescale: 600), duration: CMTime(seconds: 0.70, preferredTimescale: 600))
         )
-        let duckedRMS = try await ExportTestFixtures.measureAudioRMS(
+        let duckedRMS = try await measureAudioRMS(
             url: dest,
             timeRange: CMTimeRange(start: CMTime(seconds: 1.15, preferredTimescale: 600), duration: CMTime(seconds: 0.30, preferredTimescale: 600))
         )
-        let postCutEarlyRMS = try await ExportTestFixtures.measureAudioRMS(
+        let postCutEarlyRMS = try await measureAudioRMS(
             url: dest,
             timeRange: CMTimeRange(start: CMTime(seconds: 1.60, preferredTimescale: 600), duration: CMTime(seconds: 0.70, preferredTimescale: 600))
         )
-        let postCutLateRMS = try await ExportTestFixtures.measureAudioRMS(
+        let postCutLateRMS = try await measureAudioRMS(
             url: dest,
             timeRange: CMTimeRange(start: CMTime(seconds: 2.50, preferredTimescale: 600), duration: CMTime(seconds: 0.80, preferredTimescale: 600))
         )
@@ -2230,11 +1728,11 @@ struct UnifiedExportEngineTests {
             audioMix: settings,
             duckingRamps: duckingRamps
         )
-        let midStartDuckedRMS = try await ExportTestFixtures.measureAudioRMS(
+        let midStartDuckedRMS = try await measureAudioRMS(
             url: destMidStart,
             timeRange: CMTimeRange(start: CMTime(seconds: 0.05, preferredTimescale: 600), duration: CMTime(seconds: 0.20, preferredTimescale: 600))
         )
-        let midStartRestoredRMS = try await ExportTestFixtures.measureAudioRMS(
+        let midStartRestoredRMS = try await measureAudioRMS(
             url: destMidStart,
             timeRange: CMTimeRange(start: CMTime(seconds: 0.50, preferredTimescale: 600), duration: CMTime(seconds: 1.40, preferredTimescale: 600))
         )
@@ -2249,158 +1747,97 @@ struct UnifiedExportEngineTests {
         // Stored landscape 160x90 with 90° CW preferredTransform -> upright portrait 90x160.
         let naturalW = 160
         let naturalH = 90
-        let sourceURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-rotated-gif-source-\(UUID().uuidString).mov")
-        let fullGIFURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-rotated-gif-full-\(UUID().uuidString).gif")
-        let slicedGIFURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-rotated-gif-sliced-\(UUID().uuidString).gif")
-        defer {
-            try? FileManager.default.removeItem(at: sourceURL)
-            try? FileManager.default.removeItem(at: fullGIFURL)
-            try? FileManager.default.removeItem(at: slicedGIFURL)
-        }
+        try await withTemporaryDirectory(prefix: "capso-rotated-gif") { dir in
+            let sourceURL = dir.url(named: "source.mov")
+            let fullGIFURL = dir.url(named: "full.gif")
+            let slicedGIFURL = dir.url(named: "sliced.gif")
 
-        let writer = try AVAssetWriter(outputURL: sourceURL, fileType: .mov)
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: naturalW,
-            AVVideoHeightKey: naturalH,
-        ])
-        videoInput.expectsMediaDataInRealTime = false
-        // 90° clockwise portrait transform: (x, y) -> (naturalH - y, x)
-        videoInput.transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(naturalH), ty: 0)
-        writer.add(videoInput)
-
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: videoInput,
-            sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: naturalW,
-                kCVPixelBufferHeightKey as String: naturalH,
-            ]
-        )
-        #expect(writer.startWriting())
-        writer.startSession(atSourceTime: .zero)
-
-        // Paint 4 distinct solid quadrants in raw 160x90 coordinates:
-        //   raw top-left     (x < 80, y < 45)  -> Red
-        //   raw top-right    (x >= 80, y < 45) -> Green
-        //   raw bottom-left  (x < 80, y >= 45) -> Blue
-        //   raw bottom-right (x >= 80, y >= 45)-> Yellow
-        var pbOpt: CVPixelBuffer?
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            naturalW,
-            naturalH,
-            kCVPixelFormatType_32BGRA,
-            [kCVPixelBufferCGImageCompatibilityKey: true,
-             kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
-            &pbOpt
-        )
-        #expect(status == kCVReturnSuccess)
-        let pb = try #require(pbOpt)
-        CVPixelBufferLockBaseAddress(pb, [])
-        if let basePtr = CVPixelBufferGetBaseAddress(pb)?.assumingMemoryBound(to: UInt8.self) {
-            let bpr = CVPixelBufferGetBytesPerRow(pb)
-            for y in 0..<naturalH {
-                let row = basePtr.advanced(by: y * bpr)
-                let isTop = y < naturalH / 2
-                for x in 0..<naturalW {
-                    let isLeft = x < naturalW / 2
-                    let off = x * 4
-                    if isTop && isLeft {
-                        // Red (BGRA)
-                        row[off] = 0; row[off + 1] = 0; row[off + 2] = 255; row[off + 3] = 255
-                    } else if isTop && !isLeft {
-                        // Green (BGRA)
-                        row[off] = 0; row[off + 1] = 255; row[off + 2] = 0; row[off + 3] = 255
-                    } else if !isTop && isLeft {
-                        // Blue (BGRA)
-                        row[off] = 255; row[off + 1] = 0; row[off + 2] = 0; row[off + 3] = 255
-                    } else {
-                        // Yellow (BGRA)
-                        row[off] = 0; row[off + 1] = 255; row[off + 2] = 255; row[off + 3] = 255
+            // Paint 4 distinct solid quadrants in raw 160x90 coordinates:
+            //   raw top-left     (x < 80, y < 45)  -> Red
+            //   raw top-right    (x >= 80, y < 45) -> Green
+            //   raw bottom-left  (x < 80, y >= 45) -> Blue
+            //   raw bottom-right (x >= 80, y >= 45)-> Yellow
+            let pb = try makeBGRAPixelBuffer(width: naturalW, height: naturalH)
+            CVPixelBufferLockBaseAddress(pb, [])
+            if let basePtr = CVPixelBufferGetBaseAddress(pb)?.assumingMemoryBound(to: UInt8.self) {
+                let bpr = CVPixelBufferGetBytesPerRow(pb)
+                for y in 0..<naturalH {
+                    let row = basePtr.advanced(by: y * bpr)
+                    let isTop = y < naturalH / 2
+                    for x in 0..<naturalW {
+                        let isLeft = x < naturalW / 2
+                        let off = x * 4
+                        if isTop && isLeft {
+                            row[off] = 0; row[off + 1] = 0; row[off + 2] = 255; row[off + 3] = 255
+                        } else if isTop && !isLeft {
+                            row[off] = 0; row[off + 1] = 255; row[off + 2] = 0; row[off + 3] = 255
+                        } else if !isTop && isLeft {
+                            row[off] = 255; row[off + 1] = 0; row[off + 2] = 0; row[off + 3] = 255
+                        } else {
+                            row[off] = 0; row[off + 1] = 255; row[off + 2] = 255; row[off + 3] = 255
+                        }
                     }
                 }
             }
-        }
-        CVPixelBufferUnlockBaseAddress(pb, [])
+            CVPixelBufferUnlockBaseAddress(pb, [])
 
-        for i in 0..<10 {
-            while !videoInput.isReadyForMoreMediaData {
-                guard writer.status == .writing else {
-                    throw ExportTestFixtures.FixtureError.writeFailed(writer.error)
-                }
-                try await Task.sleep(for: .milliseconds(2))
+            // 90° clockwise portrait transform: (x, y) -> (naturalH - y, x)
+            let transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(naturalH), ty: 0)
+            try await makeCustomPixelBufferVideo(
+                url: sourceURL,
+                width: naturalW,
+                height: naturalH,
+                fps: 10,
+                frameCount: 10,
+                transform: transform,
+                pixelBuffer: pb
+            )
+
+            func verifyUprightPortraitGIF(at gifURL: URL, label: String) throws {
+                let imageSource = try #require(CGImageSourceCreateWithURL(gifURL as CFURL, nil))
+                #expect(CGImageSourceGetCount(imageSource) >= 1, "\(label): GIF must contain at least 1 frame")
+                let frame = try #require(CGImageSourceCreateImageAtIndex(imageSource, 0, nil))
+                #expect(frame.width == naturalH, "\(label): expected upright width \(naturalH), got \(frame.width)")
+                #expect(frame.height == naturalW, "\(label): expected upright height \(naturalW), got \(frame.height)")
+
+                let inset = 15
+                let topLeft = samplePixel(frame, x: inset, y: inset)
+                let topRight = samplePixel(frame, x: frame.width - inset, y: inset)
+                let bottomRight = samplePixel(frame, x: frame.width - inset, y: frame.height - inset)
+                let bottomLeft = samplePixel(frame, x: inset, y: frame.height - inset)
+
+                // Under 90° CW rotation:
+                //   displayed top-left     = raw bottom-left  (Blue)
+                //   displayed top-right    = raw top-left     (Red)
+                //   displayed bottom-right = raw top-right    (Green)
+                //   displayed bottom-left  = raw bottom-right (Yellow)
+                #expect(topLeft.b > 170 && topLeft.r < 70 && topLeft.g < 70, "\(label): Top-left must be Blue, got \(topLeft)")
+                #expect(topRight.r > 170 && topRight.g < 70 && topRight.b < 70, "\(label): Top-right must be Red, got \(topRight)")
+                #expect(bottomRight.g > 170 && bottomRight.r < 70 && bottomRight.b < 70, "\(label): Bottom-right must be Green, got \(bottomRight)")
+                #expect(bottomLeft.r > 170 && bottomLeft.g > 170 && bottomLeft.b < 70, "\(label): Bottom-left must be Yellow, got \(bottomLeft)")
             }
-            #expect(adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 10)))
+
+            // 1. Plain GIF export (no videoComposition, full clip)
+            _ = try await GIFExporter.export(
+                source: sourceURL,
+                quality: .maximum,
+                destination: fullGIFURL
+            )
+            try verifyUprightPortraitGIF(at: fullGIFURL, label: "Full rotated GIF")
+
+            // 2. Plain GIF export with a timeRange slice
+            let sliceRange = CMTimeRange(
+                start: CMTime(seconds: 0.2, preferredTimescale: 600),
+                duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+            )
+            _ = try await GIFExporter.export(
+                source: sourceURL,
+                quality: .maximum,
+                destination: slicedGIFURL,
+                timeRange: sliceRange
+            )
+            try verifyUprightPortraitGIF(at: slicedGIFURL, label: "Sliced rotated GIF")
         }
-        videoInput.markAsFinished()
-        await writer.finishWriting()
-        #expect(writer.status == .completed)
-
-        func sampleTopLeftPixel(in image: CGImage, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
-            var pixel = [UInt8](repeating: 0, count: 4)
-            let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-            let ctx = CGContext(
-                data: &pixel,
-                width: 1,
-                height: 1,
-                bitsPerComponent: 8,
-                bytesPerRow: 4,
-                space: cs,
-                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-            )!
-            let cgY = image.height - 1 - y
-            ctx.draw(image, in: CGRect(x: -x, y: -cgY, width: image.width, height: image.height))
-            return (pixel[0], pixel[1], pixel[2])
-        }
-
-        func verifyUprightPortraitGIF(at gifURL: URL, label: String) throws {
-            let imageSource = try #require(CGImageSourceCreateWithURL(gifURL as CFURL, nil))
-            #expect(CGImageSourceGetCount(imageSource) >= 1, "\(label): GIF must contain at least 1 frame")
-            let frame = try #require(CGImageSourceCreateImageAtIndex(imageSource, 0, nil))
-            #expect(frame.width == naturalH, "\(label): expected upright width \(naturalH), got \(frame.width)")
-            #expect(frame.height == naturalW, "\(label): expected upright height \(naturalW), got \(frame.height)")
-
-            let inset = 15
-            let topLeft = sampleTopLeftPixel(in: frame, x: inset, y: inset)
-            let topRight = sampleTopLeftPixel(in: frame, x: frame.width - inset, y: inset)
-            let bottomRight = sampleTopLeftPixel(in: frame, x: frame.width - inset, y: frame.height - inset)
-            let bottomLeft = sampleTopLeftPixel(in: frame, x: inset, y: frame.height - inset)
-
-            // Under 90° CW rotation:
-            //   displayed top-left     = raw bottom-left  (Blue)
-            //   displayed top-right    = raw top-left     (Red)
-            //   displayed bottom-right = raw top-right    (Green)
-            //   displayed bottom-left  = raw bottom-right (Yellow)
-            #expect(topLeft.b > 170 && topLeft.r < 70 && topLeft.g < 70, "\(label): Top-left must be Blue, got \(topLeft)")
-            #expect(topRight.r > 170 && topRight.g < 70 && topRight.b < 70, "\(label): Top-right must be Red, got \(topRight)")
-            #expect(bottomRight.g > 170 && bottomRight.r < 70 && bottomRight.b < 70, "\(label): Bottom-right must be Green, got \(bottomRight)")
-            #expect(bottomLeft.r > 170 && bottomLeft.g > 170 && bottomLeft.b < 70, "\(label): Bottom-left must be Yellow, got \(bottomLeft)")
-        }
-
-        // 1. Plain GIF export (no videoComposition, full clip)
-        _ = try await GIFExporter.export(
-            source: sourceURL,
-            quality: .maximum,
-            destination: fullGIFURL
-        )
-        try verifyUprightPortraitGIF(at: fullGIFURL, label: "Full rotated GIF")
-
-        // 2. Plain GIF export with a timeRange slice
-        let sliceRange = CMTimeRange(
-            start: CMTime(seconds: 0.2, preferredTimescale: 600),
-            duration: CMTime(seconds: 0.5, preferredTimescale: 600)
-        )
-        _ = try await GIFExporter.export(
-            source: sourceURL,
-            quality: .maximum,
-            destination: slicedGIFURL,
-            timeRange: sliceRange
-        )
-        try verifyUprightPortraitGIF(at: slicedGIFURL, label: "Sliced rotated GIF")
     }
 
     @Test("Async HTML MP4 and GIF exports resample sparse unrotated videos independently of source timestamps", .timeLimit(.minutes(1)))
@@ -2427,160 +1864,102 @@ struct UnifiedExportEngineTests {
 
         let width = 160
         let height = 90
-        let sourceURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-sparse-html-source-\(UUID().uuidString).mov")
-        let mp4URL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-sparse-html-out-\(UUID().uuidString).mp4")
-        let gifURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-sparse-html-out-\(UUID().uuidString).gif")
-        defer {
-            try? FileManager.default.removeItem(at: sourceURL)
-            try? FileManager.default.removeItem(at: mp4URL)
-            try? FileManager.default.removeItem(at: gifURL)
-        }
+        try await withTemporaryDirectory(prefix: "capso-sparse-html") { dir in
+            let sourceURL = dir.url(named: "source.mov")
+            let mp4URL = dir.url(named: "out.mp4")
+            let gifURL = dir.url(named: "out.gif")
 
-        // Write a real sparse unrotated 2-frame video: black frames ONLY at t = 0.0s and t = 1.8s, total duration 2.0s.
-        let writer = try AVAssetWriter(outputURL: sourceURL, fileType: .mov)
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: width,
-            AVVideoHeightKey: height,
-        ])
-        videoInput.expectsMediaDataInRealTime = false
-        writer.add(videoInput)
+            // Write a real sparse unrotated 2-frame video: black frames ONLY at t = 0.0s and t = 1.8s, total duration 2.0s.
+            try await makeVideoFile(
+                url: sourceURL,
+                width: width,
+                height: height,
+                duration: 2.0,
+                color: .black,
+                frameTimestamps: [0.0, 1.8]
+            )
 
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: videoInput,
-            sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: width,
-                kCVPixelBufferHeightKey as String: height,
-            ]
-        )
-        #expect(writer.startWriting())
-        writer.startSession(atSourceTime: .zero)
+            // Verify fixture actually has 2 sparse source samples spanning ~2.0s.
+            let sourceDuration = try await videoTrackInfo(url: sourceURL).duration
+            #expect(sourceDuration >= 1.9 && sourceDuration <= 2.1, "Expected ~2.0s sparse fixture, got \(sourceDuration)s")
 
-        var pbOpt: CVPixelBuffer?
-        let pbStatus = CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            width,
-            height,
-            kCVPixelFormatType_32BGRA,
-            [kCVPixelBufferCGImageCompatibilityKey: true,
-             kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
-            &pbOpt
-        )
-        #expect(pbStatus == kCVReturnSuccess)
-        let blackBuffer = try #require(pbOpt)
-        CVPixelBufferLockBaseAddress(blackBuffer, [])
-        if let base = CVPixelBufferGetBaseAddress(blackBuffer)?.assumingMemoryBound(to: UInt8.self) {
-            let bpr = CVPixelBufferGetBytesPerRow(blackBuffer)
-            for y in 0..<height {
-                let row = base.advanced(by: y * bpr)
-                for x in 0..<width {
-                    let off = x * 4
-                    row[off] = 0; row[off + 1] = 0; row[off + 2] = 0; row[off + 3] = 255
+            // HTML overlay active STRICTLY between the two source timestamps: [0.5, 1.2].
+            let htmlOverlay = RecordingEffectSegment(
+                startTime: 0.5,
+                endTime: 1.2,
+                payload: .htmlOverlay(HTMLOverlayPayload(
+                    templateID: "sparse-test-red",
+                    rect: .fullFrame
+                ))
+            )
+            var project = RecordingProject(
+                sourceVideoURL: sourceURL,
+                showsCursor: false,
+                videoDuration: sourceDuration,
+                videoSize: CGSize(width: width, height: height),
+                recordingAreaSize: CGSize(width: width, height: height),
+                backgroundStyle: BackgroundStyle(enabled: false)
+            )
+            project.effectSegments = [htmlOverlay]
+
+            // 1. MP4 export via async HTML pipeline
+            let mp4Spy = RedSpyHTMLRasterizer()
+            _ = try await CompositorExporter.export(
+                source: sourceURL,
+                project: project,
+                cursorTimeline: nil,
+                zoomInterpolator: nil,
+                destination: mp4URL,
+                quality: .maximum,
+                codec: .h264,
+                htmlRasterizer: mp4Spy
+            )
+
+            let mp4Times = mp4Spy.recordedLocalTimes()
+            #expect(mp4Times.count >= 10, "MP4 export must resample inside [0.5, 1.2] even with sparse source frames; got \(mp4Times.count) calls")
+            #expect(mp4Times.allSatisfy { $0 >= 0 && $0 <= 0.71 })
+
+            let mp4OverlayPixel = try await ExportTestFixtures.sampleFrameRGBA(url: mp4URL, at: 0.85)
+            let mp4PreOverlayPixel = try await ExportTestFixtures.sampleFrameRGBA(url: mp4URL, at: 0.2)
+            #expect(mp4OverlayPixel.r > 180 && mp4OverlayPixel.g < 60 && mp4OverlayPixel.b < 60, "MP4 frame at 0.85s must show red HTML overlay, got \(mp4OverlayPixel)")
+            #expect(mp4PreOverlayPixel.r < 40 && mp4PreOverlayPixel.g < 40 && mp4PreOverlayPixel.b < 40, "MP4 frame at 0.2s must remain black, got \(mp4PreOverlayPixel)")
+
+            // 2. GIF export via async HTML pipeline
+            let gifSpy = RedSpyHTMLRasterizer()
+            _ = try await CompositorExporter.exportGIF(
+                source: sourceURL,
+                project: project,
+                cursorTimeline: nil,
+                zoomInterpolator: nil,
+                destination: gifURL,
+                quality: .web,
+                htmlRasterizer: gifSpy
+            )
+
+            let gifTimes = gifSpy.recordedLocalTimes()
+            #expect(gifTimes.count >= 5, "GIF export must resample inside [0.5, 1.2] even with sparse source frames; got \(gifTimes.count) calls")
+            #expect(gifTimes.allSatisfy { $0 >= 0 && $0 <= 0.71 })
+
+            let gifSource = try #require(CGImageSourceCreateWithURL(gifURL as CFURL, nil))
+            let gifFrameCount = CGImageSourceGetCount(gifSource)
+            #expect(gifFrameCount >= 10, "Expected resampled GIF frames across 2.0s, got \(gifFrameCount)")
+
+            let firstGIFFrame = try #require(CGImageSourceCreateImageAtIndex(gifSource, 0, nil))
+            let firstPixel = sampleCenterRGBA(firstGIFFrame)
+            #expect(firstPixel.r < 40 && firstPixel.g < 40 && firstPixel.b < 40, "First GIF frame must be black, got \(firstPixel)")
+
+            var foundRedMiddleFrame = false
+            for idx in 1..<gifFrameCount {
+                if let frame = CGImageSourceCreateImageAtIndex(gifSource, idx, nil) {
+                    let px = sampleCenterRGBA(frame)
+                    if px.r > 180 && px.g < 60 && px.b < 60 {
+                        foundRedMiddleFrame = true
+                        break
+                    }
                 }
             }
+            #expect(foundRedMiddleFrame, "GIF export must contain red HTML overlay frames between sparse source timestamps")
         }
-        CVPixelBufferUnlockBaseAddress(blackBuffer, [])
-
-        for ptsSeconds in [0.0, 1.8] {
-            while !videoInput.isReadyForMoreMediaData {
-                guard writer.status == .writing else {
-                    throw ExportTestFixtures.FixtureError.writeFailed(writer.error)
-                }
-                try await Task.sleep(for: .milliseconds(2))
-            }
-            let pts = CMTime(seconds: ptsSeconds, preferredTimescale: 600)
-            #expect(adaptor.append(blackBuffer, withPresentationTime: pts))
-        }
-        videoInput.markAsFinished()
-        writer.endSession(atSourceTime: CMTime(seconds: 2.0, preferredTimescale: 600))
-        await writer.finishWriting()
-        #expect(writer.status == .completed)
-
-        // Verify fixture actually has 2 sparse source samples spanning ~2.0s.
-        let sourceAsset = AVURLAsset(url: sourceURL)
-        let sourceDuration = try await sourceAsset.load(.duration).seconds
-        #expect(sourceDuration >= 1.9 && sourceDuration <= 2.1, "Expected ~2.0s sparse fixture, got \(sourceDuration)s")
-
-        // HTML overlay active STRICTLY between the two source timestamps: [0.5, 1.2].
-        let htmlOverlay = RecordingEffectSegment(
-            startTime: 0.5,
-            endTime: 1.2,
-            payload: .htmlOverlay(HTMLOverlayPayload(
-                templateID: "sparse-test-red",
-                rect: .fullFrame
-            ))
-        )
-        var project = RecordingProject(
-            sourceVideoURL: sourceURL,
-            showsCursor: false,
-            videoDuration: sourceDuration,
-            videoSize: CGSize(width: width, height: height),
-            recordingAreaSize: CGSize(width: width, height: height),
-            backgroundStyle: BackgroundStyle(enabled: false)
-        )
-        project.effectSegments = [htmlOverlay]
-
-        // 1. MP4 export via async HTML pipeline
-        let mp4Spy = RedSpyHTMLRasterizer()
-        _ = try await CompositorExporter.export(
-            source: sourceURL,
-            project: project,
-            cursorTimeline: nil,
-            zoomInterpolator: nil,
-            destination: mp4URL,
-            quality: .maximum,
-            codec: .h264,
-            htmlRasterizer: mp4Spy
-        )
-
-        let mp4Times = mp4Spy.recordedLocalTimes()
-        #expect(mp4Times.count >= 10, "MP4 export must resample inside [0.5, 1.2] even with sparse source frames; got \(mp4Times.count) calls")
-        #expect(mp4Times.allSatisfy { $0 >= 0 && $0 <= 0.71 })
-
-        let mp4OverlayPixel = try await ExportTestFixtures.sampleFrameRGBA(url: mp4URL, at: 0.85)
-        let mp4PreOverlayPixel = try await ExportTestFixtures.sampleFrameRGBA(url: mp4URL, at: 0.2)
-        #expect(mp4OverlayPixel.r > 180 && mp4OverlayPixel.g < 60 && mp4OverlayPixel.b < 60, "MP4 frame at 0.85s must show red HTML overlay, got \(mp4OverlayPixel)")
-        #expect(mp4PreOverlayPixel.r < 40 && mp4PreOverlayPixel.g < 40 && mp4PreOverlayPixel.b < 40, "MP4 frame at 0.2s must remain black, got \(mp4PreOverlayPixel)")
-
-        // 2. GIF export via async HTML pipeline
-        let gifSpy = RedSpyHTMLRasterizer()
-        _ = try await CompositorExporter.exportGIF(
-            source: sourceURL,
-            project: project,
-            cursorTimeline: nil,
-            zoomInterpolator: nil,
-            destination: gifURL,
-            quality: .web,
-            htmlRasterizer: gifSpy
-        )
-
-        let gifTimes = gifSpy.recordedLocalTimes()
-        #expect(gifTimes.count >= 5, "GIF export must resample inside [0.5, 1.2] even with sparse source frames; got \(gifTimes.count) calls")
-        #expect(gifTimes.allSatisfy { $0 >= 0 && $0 <= 0.71 })
-
-        let gifSource = try #require(CGImageSourceCreateWithURL(gifURL as CFURL, nil))
-        let gifFrameCount = CGImageSourceGetCount(gifSource)
-        #expect(gifFrameCount >= 10, "Expected resampled GIF frames across 2.0s, got \(gifFrameCount)")
-
-        let firstGIFFrame = try #require(CGImageSourceCreateImageAtIndex(gifSource, 0, nil))
-        let firstPixel = ExportTestFixtures.sampleCenterRGBA(firstGIFFrame)
-        #expect(firstPixel.r < 40 && firstPixel.g < 40 && firstPixel.b < 40, "First GIF frame must be black, got \(firstPixel)")
-
-        var foundRedMiddleFrame = false
-        for idx in 1..<gifFrameCount {
-            if let frame = CGImageSourceCreateImageAtIndex(gifSource, idx, nil) {
-                let px = ExportTestFixtures.sampleCenterRGBA(frame)
-                if px.r > 180 && px.g < 60 && px.b < 60 {
-                    foundRedMiddleFrame = true
-                    break
-                }
-            }
-        }
-        #expect(foundRedMiddleFrame, "GIF export must contain red HTML overlay frames between sparse source timestamps")
     }
 
     @Test("Downscaled .web MP4 and GIF exports pass logicalOutputSize (1.0x) to HTMLFrameRasterizing", .timeLimit(.minutes(1)))

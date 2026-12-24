@@ -1,4 +1,5 @@
 import AppKit
+import CapsoTestSupport
 import Foundation
 import Testing
 @testable import EffectsKit
@@ -68,22 +69,7 @@ struct CursorShapeDetectorTests {
     @Test("downsampleDirectToScratch rejects unnamed calibrated/ICC color spaces while allowing DeviceRGB and sRGB")
     func downsampleDirectRejectsUnnamedNonDeviceRGBProfiles() throws {
         func make32x32Image(colorSpace: CGColorSpace) throws -> CGImage {
-            let pixels = [UInt8](repeating: 128, count: 32 * 32 * 4)
-            let data = try #require(CFDataCreate(nil, pixels, pixels.count))
-            let provider = try #require(CGDataProvider(data: data))
-            return try #require(CGImage(
-                width: 32,
-                height: 32,
-                bitsPerComponent: 8,
-                bitsPerPixel: 32,
-                bytesPerRow: 32 * 4,
-                space: colorSpace,
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                provider: provider,
-                decode: nil,
-                shouldInterpolate: false,
-                intent: .defaultIntent
-            ))
+            try makeSolidImage(width: 32, height: 32, r: 128, g: 128, b: 128, a: 128, colorSpace: colorSpace)
         }
 
         let deviceRGB = CGColorSpaceCreateDeviceRGB()

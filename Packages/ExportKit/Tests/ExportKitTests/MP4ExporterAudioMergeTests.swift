@@ -1,4 +1,5 @@
 import AVFoundation
+import CapsoTestSupport
 import Foundation
 import SharedKit
 import Testing
@@ -15,43 +16,42 @@ import Testing
 struct MP4ExporterAudioMergeTests {
     @Test(.timeLimit(.minutes(1)))
     func exportMergesDualAudioTracksIntoOne() async throws {
-        let source = try await DualAudioFixture.make()
-        defer { try? FileManager.default.removeItem(at: source) }
+        try await withTemporaryDirectory(prefix: "issue55-dual") { dir in
+            let source = try await makeVideoFile(
+                url: dir.url(named: "source.mov"),
+                duration: 1.0,
+                audioConfig: .dualTrack()
+            )
+            let dest = dir.url(named: "out.mp4")
 
-        let dest = FileManager.default.temporaryDirectory
-            .appendingPathComponent("issue55-\(UUID().uuidString).mp4")
-        defer { try? FileManager.default.removeItem(at: dest) }
+            let exported = try await VideoExporter.export(
+                source: source,
+                options: ExportOptions(format: .mp4, quality: .maximum, destination: dest)
+            )
 
-        let exported = try await VideoExporter.export(
-            source: source,
-            options: ExportOptions(format: .mp4, quality: .maximum, destination: dest)
-        )
-
-        let asset = AVURLAsset(url: exported)
-        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
-        let videoTracks = try await asset.loadTracks(withMediaType: .video)
-
-        #expect(audioTracks.count == 1, "Exported file must contain a single audio track")
-        #expect(videoTracks.count == 1, "Exported file must contain a single video track")
+            let info = try await videoTrackInfo(url: exported)
+            #expect(info.audioTrackCount == 1, "Exported file must contain a single audio track")
+            #expect(info.videoTrackCount == 1, "Exported file must contain a single video track")
+        }
     }
 
     @Test(.timeLimit(.minutes(1)))
     func exportPreservesSingleAudioTrack() async throws {
-        let source = try await DualAudioFixture.make(audioTrackCount: 1)
-        defer { try? FileManager.default.removeItem(at: source) }
+        try await withTemporaryDirectory(prefix: "issue55-single") { dir in
+            let source = try await makeVideoFile(
+                url: dir.url(named: "source.mov"),
+                duration: 1.0,
+                audioConfig: .stereo()
+            )
+            let dest = dir.url(named: "out.mp4")
 
-        let dest = FileManager.default.temporaryDirectory
-            .appendingPathComponent("issue55-single-\(UUID().uuidString).mp4")
-        defer { try? FileManager.default.removeItem(at: dest) }
+            let exported = try await VideoExporter.export(
+                source: source,
+                options: ExportOptions(format: .mp4, quality: .maximum, destination: dest)
+            )
 
-        let exported = try await VideoExporter.export(
-            source: source,
-            options: ExportOptions(format: .mp4, quality: .maximum, destination: dest)
-        )
-
-        let asset = AVURLAsset(url: exported)
-        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
-
-        #expect(audioTracks.count == 1)
+            let info = try await videoTrackInfo(url: exported)
+            #expect(info.audioTrackCount == 1)
+        }
     }
 }

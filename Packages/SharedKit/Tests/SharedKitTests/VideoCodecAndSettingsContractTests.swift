@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import Foundation
 import os
 import Testing
@@ -55,26 +56,23 @@ struct VideoCodecAndSettingsContractTests {
     }
 
     @Test("AppSettings persists codec and teleprompter settings")
-    func newSettingsRoundTrip() {
-        let suiteName = "com.capso.tests.w0.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+    func newSettingsRoundTrip() throws {
+        try withIsolatedAppSettings(prefix: "com.capso.tests.w0") { settings, defaults in
+            #expect(settings.recordingVideoCodec == .h264)
+            #expect(settings.teleprompterText.isEmpty)
+            #expect(settings.teleprompterFontSize == 24.0)
+            #expect(settings.teleprompterSpeed == 40.0)
 
-        let settings = AppSettings(defaults: defaults)
-        #expect(settings.recordingVideoCodec == .h264)
-        #expect(settings.teleprompterText.isEmpty)
-        #expect(settings.teleprompterFontSize == 24.0)
-        #expect(settings.teleprompterSpeed == 40.0)
+            settings.recordingVideoCodec = .hevc
+            settings.teleprompterText = "Hello world"
+            settings.teleprompterFontSize = 32.0
+            settings.teleprompterSpeed = 55.0
 
-        settings.recordingVideoCodec = .hevc
-        settings.teleprompterText = "Hello world"
-        settings.teleprompterFontSize = 32.0
-        settings.teleprompterSpeed = 55.0
-
-        let reloaded = AppSettings(defaults: defaults)
-        #expect(reloaded.recordingVideoCodec == .hevc)
-        #expect(reloaded.teleprompterText == "Hello world")
-        #expect(reloaded.teleprompterFontSize == 32.0)
-        #expect(reloaded.teleprompterSpeed == 55.0)
+            let reloaded = AppSettings(defaults: defaults)
+            #expect(reloaded.recordingVideoCodec == .hevc)
+            #expect(reloaded.teleprompterText == "Hello world")
+            #expect(reloaded.teleprompterFontSize == 32.0)
+            #expect(reloaded.teleprompterSpeed == 55.0)
+        }
     }
 }

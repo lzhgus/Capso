@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import CoreGraphics
 import Foundation
 import os
@@ -35,16 +36,7 @@ struct OCRKitTests {
     )
 
     private func blankImage() throws -> CGImage {
-        let context = try #require(CGContext(
-            data: nil,
-            width: 8,
-            height: 8,
-            bitsPerComponent: 8,
-            bytesPerRow: 32,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        return try #require(context.makeImage())
+        try makeSolidImage(width: 8, height: 8, rgba: .clear)
     }
 
     /// A degraded system Neural Engine fails every `.accurate` request. The
@@ -320,7 +312,7 @@ struct OCRKitTests {
     func visionRequestDeallocatesAfterCancellation() async throws {
         let image = try blankImage()
         let probe = WeakVisionProbe()
-        let enteredPerform = DispatchSemaphore(value: 0)
+        let enteredPerform = AsyncSignal()
         let releasePerform = DispatchSemaphore(value: 0)
 
         let task = Task {
@@ -341,11 +333,7 @@ struct OCRKitTests {
         }
         defer { releasePerform.signal() }
 
-        let started = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: enteredPerform.wait(timeout: .now() + 5) == .success)
-            }
-        }
+        let started = try await enteredPerform.wait(timeout: .seconds(5))
         #expect(started)
 
         task.cancel()
@@ -365,7 +353,7 @@ struct OCRKitTests {
         let image = try blankImage()
         let limiter = VisionConcurrencyLimiter(maxConcurrent: 2)
         let counters = OSAllocatedUnfairLock(initialState: (active: 0, peak: 0))
-        let twoRunning = DispatchSemaphore(value: 0)
+        let twoRunning = AsyncSignal()
         let releaseFirstTwo = DispatchSemaphore(value: 0)
 
         let runner: @Sendable (CGImage, VNRecognizeTextRequest) -> Void = { _, request in
@@ -385,6 +373,10 @@ struct OCRKitTests {
         }
 
         // Launch 2 active tasks to saturate both permits.
+        defer {
+            releaseFirstTwo.signal()
+            releaseFirstTwo.signal()
+        }
         let t1 = Task {
             try await TextRecognizer.recognizeWithVision(
                 image: image, languages: nil, level: .fast, detectURLs: false,
@@ -398,20 +390,17 @@ struct OCRKitTests {
             )
         }
 
-        let deadline = ContinuousClock.now + .seconds(2)
-        while counters.withLock({ $0.active < 2 }), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        #expect(try await twoRunning.wait(timeout: .seconds(2)))
         #expect(counters.withLock { $0.active == 2 })
 
-        // Queue a 3rd task and cancel it while both permits are occupied.
+        // Queue a 3rd task and wait until it is actually registered in the limiter queue before cancelling.
         let queuedCancelled = Task {
             try await TextRecognizer.recognizeWithVision(
                 image: image, languages: nil, level: .fast, detectURLs: false,
                 qos: .userInitiated, limiter: limiter, onRequestCreated: nil, performRequest: runner
             )
         }
-        try await Task.sleep(for: .milliseconds(30))
+        try #require(try await waitUntil(timeout: .seconds(5)) { limiter.debugQueuedWaiterCount >= 1 })
         queuedCancelled.cancel()
 
         do {
@@ -461,12 +450,7 @@ private final class WeakVisionProbe: @unchecked Sendable {
     }
 
     func waitForDeallocation(timeout: Duration = .seconds(2)) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if isDeallocated { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return isDeallocated
+        (try? await waitUntil(timeout: timeout) { self.isDeallocated }) ?? isDeallocated
     }
 }
 

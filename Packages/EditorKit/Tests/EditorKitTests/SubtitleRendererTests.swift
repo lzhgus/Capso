@@ -9,21 +9,6 @@ import Testing
 @Suite("SubtitleRenderer", .serialized)
 struct SubtitleRendererTests {
 
-    private func renderedBytes(_ image: CIImage, bounds: CGRect) -> [UInt8] {
-        let w = Int(bounds.width)
-        let h = Int(bounds.height)
-        var bytes = [UInt8](repeating: 0, count: w * h * 4)
-        CIContext().render(
-            image,
-            toBitmap: &bytes,
-            rowBytes: w * 4,
-            bounds: bounds,
-            format: .RGBA8,
-            colorSpace: CGColorSpaceCreateDeviceRGB()
-        )
-        return bytes
-    }
-
     @Test("Disabled style or empty text returns nil")
     func disabledOrEmptyReturnsNil() {
         let renderer = SubtitleRenderer()
@@ -62,7 +47,7 @@ struct SubtitleRendererTests {
         #expect(centerImg.extent.midY < topImg.extent.midY)
 
         // Verify actual rendered non-transparent bright glyph pixels exist inside the bitmap.
-        let bytes = renderedBytes(bottomImg, bounds: bottomImg.extent)
+        let bytes = renderCIImageRGBA8(bottomImg, bounds: bottomImg.extent)
         var opaqueBrightPixels = 0
         var transparentPixels = 0
         for i in stride(from: 0, to: bytes.count, by: 4) {
@@ -103,7 +88,7 @@ struct SubtitleRendererTests {
         // Verify bright pixels exist in BOTH the upper half (primary) and lower half (secondary).
         let w = Int(bilingualImg.extent.width)
         let h = Int(bilingualImg.extent.height)
-        let bytes = renderedBytes(bilingualImg, bounds: bilingualImg.extent)
+        let bytes = renderCIImageRGBA8(bilingualImg, bounds: bilingualImg.extent)
         var upperLit = 0
         var lowerLit = 0
         for row in 0..<h {

@@ -1,48 +1,30 @@
+import CapsoTestSupport
 import Foundation
 import Testing
 @testable import ShareKit
 
 @Suite("ShareKit Performance Benchmarks", .serialized)
 struct ShareKitBenchmarkTests {
-    @inline(never)
-    private static func blackBox<T>(_ value: T) {
-        withExtendedLifetime(value) {}
-    }
-
-    private static func measureMedianMicroseconds(
-        warmup: Int = 2,
-        iterations: Int,
-        _ body: () throws -> Void
-    ) rethrows -> Double {
-        for _ in 0..<warmup { try body() }
-        let clock = ContinuousClock()
-        var samples: [Double] = []
-        samples.reserveCapacity(iterations)
-        for _ in 0..<iterations {
-            let elapsed = try clock.measure { try body() }
-            let us = Double(elapsed.components.seconds) * 1_000_000.0
-                + Double(elapsed.components.attoseconds) / 1e12
-            samples.append(us)
-        }
-        samples.sort()
-        return samples[samples.count / 2]
+    private static func makeRepeatedFile(in dir: TemporaryTestDirectory, name: String, byte: UInt8, megabytes: Int) throws -> URL {
+        let url = dir.url(named: name)
+        let chunk = Data(repeating: byte, count: 1024 * 1024)
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let fh = try FileHandle(forWritingTo: url)
+        for _ in 0..<megabytes { try fh.write(contentsOf: chunk) }
+        try fh.close()
+        return url
     }
 
     @Test("Run ShareKit microbenchmarks")
     func runBenchmarks() throws {
         // 1. sha256File on a 32 MB file
-        let tmpFile = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-bench-32mb-\(UUID().uuidString).bin")
-        let chunk = Data(repeating: 0x5A, count: 1024 * 1024)
-        FileManager.default.createFile(atPath: tmpFile.path, contents: nil)
-        let fh = try FileHandle(forWritingTo: tmpFile)
-        for _ in 0..<32 { try fh.write(contentsOf: chunk) }
-        try fh.close()
-        defer { try? FileManager.default.removeItem(at: tmpFile) }
+        let dir = try TemporaryTestDirectory(prefix: "capso-sharekit-bench")
+        defer { dir.cleanup() }
+        let tmpFile = try Self.makeRepeatedFile(in: dir, name: "bench-32mb.bin", byte: 0x5A, megabytes: 32)
 
-        let sha256File32MBUS = try Self.measureMedianMicroseconds(warmup: 1, iterations: 7) {
+        let sha256File32MBUS = try measureMedianMicroseconds(warmup: 1, iterations: 7) {
             let res = try S3CompatibleHTTP.sha256File(tmpFile)
-            Self.blackBox(res)
+            blackBox(res)
         }
 
         // 2. SigV4 signedPutRequest x 5,000
@@ -54,7 +36,7 @@ struct ShareKitBenchmarkTests {
         )
         let fixedDate = Date(timeIntervalSince1970: 1_785_412_800)
         let payloadHash = S3CompatibleHTTP.emptyPayloadHash
-        let sigV4Sign5kUS = try Self.measureMedianMicroseconds(warmup: 2, iterations: 9) {
+        let sigV4Sign5kUS = try measureMedianMicroseconds(warmup: 2, iterations: 9) {
             var lastLen = 0
             for i in 0..<5_000 {
                 let req = try S3CompatibleHTTP.signedPutRequest(
@@ -69,52 +51,52 @@ struct ShareKitBenchmarkTests {
                 )
                 lastLen &+= req.value(forHTTPHeaderField: "Authorization")?.count ?? 0
             }
-            Self.blackBox(lastLen)
+            blackBox(lastLen)
         }
 
         // 3. ShareSigning.rfc1123Date x 10,000
-        let rfc1123Date10kUS = Self.measureMedianMicroseconds(warmup: 2, iterations: 9) {
+        let rfc1123Date10kUS = measureMedianMicroseconds(warmup: 2, iterations: 9) {
             var acc = 0
             for i in 0..<10_000 {
                 let s = ShareSigning.rfc1123Date(fixedDate.addingTimeInterval(Double(i)))
                 acc &+= s.utf8.count
             }
-            Self.blackBox(acc)
+            blackBox(acc)
         }
 
         // 4. ShareConfig.encodeObjectKey x 20,000 (clean key + key with spaces)
-        let encodeKeyClean20kUS = Self.measureMedianMicroseconds(warmup: 2, iterations: 9) {
+        let encodeKeyClean20kUS = measureMedianMicroseconds(warmup: 2, iterations: 9) {
             var acc = 0
             for _ in 0..<20_000 {
                 acc &+= ShareConfig.encodeObjectKey("screenshots/2026/ab3x9k2.png").utf8.count
             }
-            Self.blackBox(acc)
+            blackBox(acc)
         }
-        let encodeKeySpaces20kUS = Self.measureMedianMicroseconds(warmup: 2, iterations: 9) {
+        let encodeKeySpaces20kUS = measureMedianMicroseconds(warmup: 2, iterations: 9) {
             var acc = 0
             for _ in 0..<20_000 {
                 acc &+= ShareConfig.encodeObjectKey("screenshots/my screen capture (2026).png").utf8.count
             }
-            Self.blackBox(acc)
+            blackBox(acc)
         }
 
         // 5. IDGenerator.shortID() x 50,000
-        let shortID50kUS = Self.measureMedianMicroseconds(warmup: 2, iterations: 9) {
+        let shortID50kUS = measureMedianMicroseconds(warmup: 2, iterations: 9) {
             var acc = 0
             for _ in 0..<50_000 {
                 acc &+= IDGenerator.shortID().utf8.count
             }
-            Self.blackBox(acc)
+            blackBox(acc)
         }
 
         // 6. ShareSigning.hex + hmacSHA1 x 10,000
-        let hmacHex10kUS = Self.measureMedianMicroseconds(warmup: 2, iterations: 9) {
+        let hmacHex10kUS = measureMedianMicroseconds(warmup: 2, iterations: 9) {
             var acc = 0
             for _ in 0..<10_000 {
                 let sig = ShareSigning.hex(ShareSigning.hmacSHA1(key: "secret-key-example", message: "PUT\n\nimage/png\nThu, 30 Jul 2026 12:00:00 GMT\n/bucket/a.png"))
                 acc &+= sig.utf8.count
             }
-            Self.blackBox(acc)
+            blackBox(acc)
         }
 
         print("""
@@ -134,22 +116,17 @@ struct ShareKitBenchmarkTests {
     func benchmarkMultipartAndUnsignedPayload() async throws {
         // Create a 32 MiB recording fixture.
         let fileSize = 32 * 1024 * 1024
-        let tmpFile = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-bench-mp-32mb-\(UUID().uuidString).bin")
-        let chunk = Data(repeating: 0x3C, count: 1024 * 1024)
-        FileManager.default.createFile(atPath: tmpFile.path, contents: nil)
-        let fh = try FileHandle(forWritingTo: tmpFile)
-        for _ in 0..<32 { try fh.write(contentsOf: chunk) }
-        try fh.close()
-        defer { try? FileManager.default.removeItem(at: tmpFile) }
+        let dir = try TemporaryTestDirectory(prefix: "capso-bench-mp")
+        defer { dir.cleanup() }
+        let tmpFile = try Self.makeRepeatedFile(in: dir, name: "bench-mp-32mb.bin", byte: 0x3C, megabytes: 32)
 
         // 1. Live 8 MiB part range read + SHA-256 (actual live multipart upload path)
         let (partFD, _) = try S3CompatibleHTTP.openRegularFile(tmpFile)
         defer { Darwin.close(partFD) }
-        let readAndHash8MiBUS = try Self.measureMedianMicroseconds(warmup: 1, iterations: 7) {
+        let readAndHash8MiBUS = try measureMedianMicroseconds(warmup: 1, iterations: 7) {
             let part = try S3CompatibleHTTP.readFileRange(fd: partFD, offset: 0, length: 8 * 1024 * 1024)
             let hash = S3CompatibleHTTP.sha256Hex(part)
-            Self.blackBox(hash)
+            blackBox(hash)
         }
         print(String(format: "[BENCH][ShareKit] live 8 MiB readFileRange + sha256Hex: %.1f µs", readAndHash8MiBUS))
 
@@ -164,7 +141,7 @@ struct ShareKitBenchmarkTests {
         )
         let fixedDate = Date(timeIntervalSince1970: 1_785_412_800)
 
-        let beforePreHashUS = try Self.measureMedianMicroseconds(warmup: 1, iterations: 7) {
+        let beforePreHashUS = try measureMedianMicroseconds(warmup: 1, iterations: 7) {
             let (hash, size) = try S3CompatibleHTTP.sha256File(tmpFile)
             let req = try S3CompatibleHTTP.signedPutRequest(
                 target: httpsTarget,
@@ -176,10 +153,10 @@ struct ShareKitBenchmarkTests {
                 contentType: "video/mp4",
                 now: fixedDate
             )
-            Self.blackBox(req)
+            blackBox(req)
         }
 
-        let afterUnsignedUS = try Self.measureMedianMicroseconds(warmup: 2, iterations: 15) {
+        let afterUnsignedUS = try measureMedianMicroseconds(warmup: 2, iterations: 15) {
             let size = try S3CompatibleHTTP.regularFileSize(of: tmpFile)
             let req = try S3CompatibleHTTP.signedPutRequest(
                 target: httpsTarget,
@@ -191,7 +168,7 @@ struct ShareKitBenchmarkTests {
                 contentType: "video/mp4",
                 now: fixedDate
             )
-            Self.blackBox(req)
+            blackBox(req)
         }
         let preHashSpeedup = beforePreHashUS / max(afterUnsignedUS, 0.001)
         print(String(format: "[BENCH][ShareKit] 32 MiB HTTPS pre-upload prep BEFORE (sha256File): %.1f µs | AFTER (UNSIGNED-PAYLOAD): %.1f µs | speedup: %.1fx", beforePreHashUS, afterUnsignedUS, preHashSpeedup))
@@ -221,25 +198,8 @@ struct ShareKitBenchmarkTests {
             unsignedPayloadOverHTTPS: false
         )
 
-        // Warmup
-        try await S3CompatibleHTTP.putObject(
-            file: tmpFile,
-            target: target,
-            region: "us-east-1",
-            accessKeyId: "AKID",
-            secretAccessKey: "SECRET",
-            contentType: "video/mp4",
-            session: session,
-            options: singlePutOptions
-        )
-
-        let clock = ContinuousClock()
         let runs = 3
-        var singleSamplesMs: [Double] = []
-        var multipartSamplesMs: [Double] = []
-
-        for _ in 0..<runs {
-            let t0 = clock.now
+        let singleMedMs = try await measureMedianMicroseconds(warmup: 1, iterations: runs) {
             try await S3CompatibleHTTP.putObject(
                 file: tmpFile,
                 target: target,
@@ -250,10 +210,8 @@ struct ShareKitBenchmarkTests {
                 session: session,
                 options: singlePutOptions
             )
-            let d0 = clock.now - t0
-            singleSamplesMs.append(Double(d0.components.seconds) * 1000.0 + Double(d0.components.attoseconds) / 1e15)
-
-            let t1 = clock.now
+        } / 1000.0
+        let mpMedMs = try await measureMedianMicroseconds(warmup: 0, iterations: runs) {
             try await S3CompatibleHTTP.putObject(
                 file: tmpFile,
                 target: target,
@@ -264,14 +222,7 @@ struct ShareKitBenchmarkTests {
                 session: session,
                 options: multipartOptions
             )
-            let d1 = clock.now - t1
-            multipartSamplesMs.append(Double(d1.components.seconds) * 1000.0 + Double(d1.components.attoseconds) / 1e15)
-        }
-
-        singleSamplesMs.sort()
-        multipartSamplesMs.sort()
-        let singleMedMs = singleSamplesMs[runs / 2]
-        let mpMedMs = multipartSamplesMs[runs / 2]
+        } / 1000.0
         let singleMiBs = 32.0 / (singleMedMs / 1000.0)
         let mpMiBs = 32.0 / (mpMedMs / 1000.0)
         print(String(format: "[BENCH][ShareKit] 32 MiB loopback upload BEFORE (single PUT): %.2f ms (%.1f MiB/s) | AFTER (4-part parallel multipart): %.2f ms (%.1f MiB/s) | speedup: %.2fx", singleMedMs, singleMiBs, mpMedMs, mpMiBs, singleMedMs / max(mpMedMs, 1e-6)))

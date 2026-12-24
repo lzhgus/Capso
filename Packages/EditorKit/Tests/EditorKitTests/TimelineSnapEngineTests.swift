@@ -54,11 +54,9 @@ struct TimelineSnapEngineTests {
     func collectTargetsExcludesSelf() {
         let marker = RecordingMarker(time: 4.0, label: "A")
         let speed = SpeedSegment(startTime: 6.0, endTime: 9.0, rate: 2.0)
-        let project = RecordingProject(
+        let project = makeTestProject(
             sourceVideoURL: URL(fileURLWithPath: "/tmp/snap.mov"),
             videoDuration: 20.0,
-            videoSize: CGSize(width: 1920, height: 1080),
-            recordingAreaSize: CGSize(width: 1920, height: 1080),
             markers: [marker],
             speedSegments: [speed]
         )

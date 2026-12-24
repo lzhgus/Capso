@@ -1,4 +1,5 @@
 import AppKit
+import CapsoTestSupport
 import CoreGraphics
 import Foundation
 import Testing
@@ -66,6 +67,11 @@ struct CaptureKitPerformanceBenchmarks {
         return makeBGRAImage(pixels: slice, width: width, height: viewportHeight)
     }
 
+    private static func makeDisplayP3SolidImage(width: Int = 2560, height: Int = 1600) throws -> CGImage {
+        let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        return try makeSolidImage(width: width, height: height, red: 0.25, green: 0.55, blue: 0.85, colorSpace: p3)
+    }
+
     @Test("Benchmark: ScrollCaptureController.verticalOffset (1280x900 Retina scroll)")
     func benchScrollVerticalOffset() {
         let width = 1280
@@ -79,9 +85,8 @@ struct CaptureKitPerformanceBenchmarks {
         _ = ScrollCaptureController.verticalOffset(croppedEarlier: frameA, croppedLater: frameB)
 
         let iterations = 10
-        let clock = ContinuousClock()
         var checksum = 0
-        let elapsed = clock.measure {
+        let elapsedUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for i in 0..<iterations {
                 let offset = (i & 1 == 0)
                     ? ScrollCaptureController.verticalOffset(croppedEarlier: frameA, croppedLater: frameB)
@@ -89,11 +94,11 @@ struct CaptureKitPerformanceBenchmarks {
                 checksum &+= offset ?? -99999
             }
         }
+        blackBox(checksum)
         #expect(checksum == iterations * 240)
-        let perCallMs = Double(elapsed.components.seconds) * 1000.0
-            + Double(elapsed.components.attoseconds) / 1e15
+        let totalMs = elapsedUs / 1_000.0
         print(String(format: "[BENCH][CaptureKit] verticalOffset (1280x900): %.3f ms/call (total %.2f ms for %d iters, sum=%d)",
-                     perCallMs / Double(iterations), perCallMs, iterations, checksum))
+                     totalMs / Double(iterations), totalMs, iterations, checksum))
     }
 
     @Test("Benchmark: ScrollStitcher 20-frame Retina stitch (1440x900, +300px/frame)")
@@ -106,9 +111,8 @@ struct CaptureKitPerformanceBenchmarks {
 
         let iterations = 5
         let stitchesPerRun = 20
-        let clock = ContinuousClock()
         var totalHeightSum = 0
-        let elapsed = clock.measure {
+        let elapsedUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for _ in 0..<iterations {
                 let stitcher = ScrollStitcher()
                 stitcher.setInitialFrame(f0)
@@ -120,9 +124,9 @@ struct CaptureKitPerformanceBenchmarks {
                 }
             }
         }
+        blackBox(totalHeightSum)
         #expect(totalHeightSum == iterations * (height + stitchesPerRun * 300))
-        let totalMs = Double(elapsed.components.seconds) * 1000.0
-            + Double(elapsed.components.attoseconds) / 1e15
+        let totalMs = elapsedUs / 1_000.0
         print(String(format: "[BENCH][CaptureKit] ScrollStitcher (20x 1440x300): %.3f ms/run (%.3f ms/stitch, sum=%d)",
                      totalMs / Double(iterations), totalMs / Double(iterations * stitchesPerRun), totalHeightSum))
     }
@@ -139,9 +143,8 @@ struct CaptureKitPerformanceBenchmarks {
         _ = MultiWindowCompositor.prepareLayerImage(image, pointSize: pointSize, cornerRadiusPoints: 16)
 
         let iterations = 10
-        let clock = ContinuousClock()
         var checksum = 0
-        let elapsed = clock.measure {
+        let elapsedUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for _ in 0..<iterations {
                 if let out = MultiWindowCompositor.prepareLayerImage(
                     image,
@@ -152,9 +155,9 @@ struct CaptureKitPerformanceBenchmarks {
                 }
             }
         }
+        blackBox(checksum)
         #expect(checksum == iterations * (width + height))
-        let totalMs = Double(elapsed.components.seconds) * 1000.0
-            + Double(elapsed.components.attoseconds) / 1e15
+        let totalMs = elapsedUs / 1_000.0
         print(String(format: "[BENCH][CaptureKit] MultiWindowCompositor.prepareLayerImage (2000x1400): %.3f ms/call (sum=%d)",
                      totalMs / Double(iterations), checksum))
     }
@@ -163,27 +166,14 @@ struct CaptureKitPerformanceBenchmarks {
     func benchMagnifierSamplePixel() throws {
         let width = 2560
         let height = 1600
-        let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
-        let ctx = try #require(CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: p3,
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ))
-        ctx.setFillColor(red: 0.25, green: 0.55, blue: 0.85, alpha: 1.0)
-        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        let image = try #require(ctx.makeImage())
+        let image = try Self.makeDisplayP3SolidImage(width: width, height: height)
 
         // Warmup
         _ = CaptureMagnifier.samplePixel(in: image, x: 100, y: 100)
 
         let iterations = 2000
-        let clock = ContinuousClock()
         var checksum = 0
-        let elapsed = clock.measure {
+        let totalUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for i in 0..<iterations {
                 let x = (i * 37) % width
                 let y = (i * 53) % height
@@ -193,9 +183,8 @@ struct CaptureKitPerformanceBenchmarks {
                 }
             }
         }
+        blackBox(checksum)
         #expect(checksum > 0)
-        let totalUs = Double(elapsed.components.seconds) * 1e6
-            + Double(elapsed.components.attoseconds) / 1e12
         print(String(format: "[BENCH][CaptureKit] CaptureMagnifier.samplePixel+lum+hex (2560x1600 P3): %.3f µs/call (total %.2f ms for %d iters, sum=%d)",
                      totalUs / Double(iterations), totalUs / 1000.0, iterations, checksum))
     }
@@ -214,9 +203,8 @@ struct CaptureKitPerformanceBenchmarks {
         gate.seed(with: bandA)
 
         let iterations = 100
-        let clock = ContinuousClock()
         var changedCount = 0
-        let elapsed = clock.measure {
+        let elapsedUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for i in 0..<iterations {
                 let eval = gate.evaluate(i % 10 == 9 ? bandB : bandA)
                 if eval.shouldRecognize {
@@ -224,9 +212,9 @@ struct CaptureKitPerformanceBenchmarks {
                 }
             }
         }
+        blackBox(changedCount)
         #expect(changedCount == 10)
-        let totalMs = Double(elapsed.components.seconds) * 1000.0
-            + Double(elapsed.components.attoseconds) / 1e15
+        let totalMs = elapsedUs / 1_000.0
         print(String(format: "[BENCH][CaptureKit] SubtitleFrameGate.evaluate (1920x200): %.3f ms/call (total %.2f ms for %d iters, changed=%d)",
                      totalMs / Double(iterations), totalMs, iterations, changedCount))
     }
@@ -260,9 +248,8 @@ struct CaptureKitPerformanceBenchmarks {
         }
 
         let iterations = 500
-        let clock = ContinuousClock()
         var totalFound = 0
-        let elapsed = clock.measure {
+        let totalUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for _ in 0..<iterations {
                 let res = ContentEnumerator.windows(
                     from: entries,
@@ -273,9 +260,8 @@ struct CaptureKitPerformanceBenchmarks {
                 totalFound &+= res.count
             }
         }
+        blackBox(totalFound)
         #expect(totalFound > 0)
-        let totalUs = Double(elapsed.components.seconds) * 1e6
-            + Double(elapsed.components.attoseconds) / 1e12
         print(String(format: "[BENCH][CaptureKit] ContentEnumerator.windows (200 entries): %.3f µs/call (total %.2f ms for %d iters, found=%d)",
                      totalUs / Double(iterations), totalUs / 1000.0, iterations, totalFound))
     }
@@ -284,19 +270,7 @@ struct CaptureKitPerformanceBenchmarks {
     func benchMagnifierSamplerVsStatic() throws {
         let width = 2560
         let height = 1600
-        let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
-        let ctx = try #require(CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: p3,
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ))
-        ctx.setFillColor(red: 0.25, green: 0.55, blue: 0.85, alpha: 1.0)
-        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        let image = try #require(ctx.makeImage())
+        let image = try Self.makeDisplayP3SolidImage(width: width, height: height)
         let sampler = CaptureMagnifierSampler(image: image)
 
         // Warmup
@@ -304,9 +278,8 @@ struct CaptureKitPerformanceBenchmarks {
         _ = sampler.samplePixel(x: 100, y: 100)
 
         let iterations = 4000
-        let clock = ContinuousClock()
         var beforeSum = 0
-        let beforeElapsed = clock.measure {
+        let beforeUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for i in 0..<iterations {
                 let x = (i * 37) % width
                 let y = (i * 53) % height
@@ -314,9 +287,9 @@ struct CaptureKitPerformanceBenchmarks {
                     beforeSum &+= s.r &+ s.g &+ s.b
                 }
             }
-        }
+        } / Double(iterations)
         var afterSum = 0
-        let afterElapsed = clock.measure {
+        let afterUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for i in 0..<iterations {
                 let x = (i * 37) % width
                 let y = (i * 53) % height
@@ -324,10 +297,10 @@ struct CaptureKitPerformanceBenchmarks {
                     afterSum &+= s.r &+ s.g &+ s.b
                 }
             }
-        }
+        } / Double(iterations)
+        blackBox(beforeSum)
+        blackBox(afterSum)
         #expect(beforeSum > 0 && afterSum > 0)
-        let beforeUs = (Double(beforeElapsed.components.seconds) * 1e6 + Double(beforeElapsed.components.attoseconds) / 1e12) / Double(iterations)
-        let afterUs = (Double(afterElapsed.components.seconds) * 1e6 + Double(afterElapsed.components.attoseconds) / 1e12) / Double(iterations)
         print(String(
             format: "[BENCH][CaptureKit][P2] Magnifier samplePixel (2560x1600 P3): BEFORE(static)=%.3f us/call | AFTER(Sampler)=%.4f us/call | speedup=%.1fx",
             beforeUs, afterUs, beforeUs / max(afterUs, 1e-9)
@@ -338,26 +311,10 @@ struct CaptureKitPerformanceBenchmarks {
     func benchMagnifierP3OverlayBeforeVsAfter() throws {
         let width = 2560
         let height = 1600
-        let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
-        let sRGB = try #require(CGColorSpace(name: CGColorSpace.sRGB))
-        let ctx = try #require(CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: p3,
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ))
-        ctx.setFillColor(red: 0.25, green: 0.55, blue: 0.85, alpha: 1.0)
-        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        let image = try #require(ctx.makeImage())
+        let image = try Self.makeDisplayP3SolidImage(width: width, height: height)
 
         // Reproduces old CaptureOverlayView.MagnifierPixelSampler Display P3 fallback (reused 1x1 CGContext).
-        let reusedCtx = try #require(CGContext(
-            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-            space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
+        let reusedCtx = try makeBitmapContext(width: 1, height: 1)
         reusedCtx.setBlendMode(.copy)
         reusedCtx.interpolationQuality = .none
         let rawBytes = try #require(reusedCtx.data).assumingMemoryBound(to: UInt8.self)
@@ -366,9 +323,8 @@ struct CaptureKitPerformanceBenchmarks {
         _ = sampler.samplePixel(x: 100, y: 100)
 
         let iterations = 4000
-        let clock = ContinuousClock()
         var beforeSum = 0
-        let beforeElapsed = clock.measure {
+        let beforeUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for i in 0..<iterations {
                 let x = (i * 37) % width
                 let y = (i * 53) % height
@@ -377,9 +333,9 @@ struct CaptureKitPerformanceBenchmarks {
                     beforeSum &+= Int(rawBytes[0]) &+ Int(rawBytes[1]) &+ Int(rawBytes[2])
                 }
             }
-        }
+        } / Double(iterations)
         var afterSum = 0
-        let afterElapsed = clock.measure {
+        let afterUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for i in 0..<iterations {
                 let x = (i * 37) % width
                 let y = (i * 53) % height
@@ -387,10 +343,10 @@ struct CaptureKitPerformanceBenchmarks {
                     afterSum &+= s.r &+ s.g &+ s.b
                 }
             }
-        }
+        } / Double(iterations)
+        blackBox(beforeSum)
+        blackBox(afterSum)
         #expect(beforeSum > 0 && afterSum > 0)
-        let beforeUs = (Double(beforeElapsed.components.seconds) * 1e6 + Double(beforeElapsed.components.attoseconds) / 1e12) / Double(iterations)
-        let afterUs = (Double(afterElapsed.components.seconds) * 1e6 + Double(afterElapsed.components.attoseconds) / 1e12) / Double(iterations)
         print(String(
             format: "[BENCH][CaptureKit][P3] Magnifier P3 Overlay (2560x1600): BEFORE(reused-1x1-CGContext)=%.3f us/call | AFTER(CaptureMagnifierSampler)=%.4f us/call | speedup=%.1fx",
             beforeUs, afterUs, beforeUs / max(afterUs, 1e-9)
@@ -451,22 +407,21 @@ struct CaptureKitPerformanceBenchmarks {
         _ = ContentEnumerator.windows(from: entries, runningAppCache: cache)
 
         let snapshots = 50
-        let clock = ContinuousClock()
         var beforeCount = 0
-        let beforeElapsed = clock.measure {
+        let beforeUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for _ in 0..<snapshots {
                 beforeCount &+= ContentEnumerator.windows(from: entries, runningAppForPID: liveLookup).count
             }
-        }
+        } / Double(snapshots)
         var afterCount = 0
-        let afterElapsed = clock.measure {
+        let afterUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for _ in 0..<snapshots {
                 afterCount &+= ContentEnumerator.windows(from: entries, runningAppCache: cache).count
             }
-        }
+        } / Double(snapshots)
+        blackBox(beforeCount)
+        blackBox(afterCount)
         #expect(beforeCount == afterCount)
-        let beforeUs = (Double(beforeElapsed.components.seconds) * 1e6 + Double(beforeElapsed.components.attoseconds) / 1e12) / Double(snapshots)
-        let afterUs = (Double(afterElapsed.components.seconds) * 1e6 + Double(afterElapsed.components.attoseconds) / 1e12) / Double(snapshots)
         print(String(
             format: "[BENCH][CaptureKit][P3] ContentEnumerator.windows (%d entries, real NSRunningApplication): BEFORE(uncached)=%.1f us/snapshot | AFTER(PID cache)=%.1f us/snapshot | speedup=%.2fx (hits=%d, misses=%d)",
             entries.count, beforeUs, afterUs, beforeUs / max(afterUs, 1e-6), cache.stats.hits, cache.stats.misses

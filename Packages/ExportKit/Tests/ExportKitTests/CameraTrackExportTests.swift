@@ -1,4 +1,5 @@
 import AVFoundation
+import CapsoTestSupport
 import CoreImage
 import EffectsKit
 import Foundation
@@ -48,56 +49,26 @@ struct CameraTrackExportTests {
     }
 
     private func duration(of url: URL) async throws -> Double {
-        guard url.pathExtension == "gif" else { return try await AVURLAsset(url: url).load(.duration).seconds }
-        let gif = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
-        return try (0..<CGImageSourceGetCount(gif)).reduce(0) { try $0 + delay(of: $1, in: gif) }
-    }
-
-    private func delay(of index: Int, in gif: CGImageSource) throws -> Double {
-        let properties = CGImageSourceCopyPropertiesAtIndex(gif, index, nil) as? [CFString: Any]
-        let info = try #require(properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any])
-        return info[kCGImagePropertyGIFUnclampedDelayTime] as? Double ?? 0
-    }
-
-    private func image(in url: URL, at time: Double) async throws -> CGImage {
-        if url.pathExtension == "gif" {
-            let gif = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
-            var index = 0
-            var end = try delay(of: 0, in: gif)
-            while end <= time, index + 1 < CGImageSourceGetCount(gif) {
-                index += 1
-                end += try delay(of: index, in: gif)
-            }
-            return try #require(CGImageSourceCreateImageAtIndex(gif, index, nil))
-        }
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        return try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
+        guard url.pathExtension == "gif" else { return try await videoTrackInfo(url: url).duration }
+        return try readGIFDelays(from: url).reduce(0, +)
     }
 
     /// Colours at the centre of the camera overlay and at the top left, away from it.
     private func colors(in url: URL, at time: Double) async throws -> (camera: [Int], screen: [Int]) {
-        let image = try await image(in: url, at: time)
+        let image = try await extractMediaFrame(from: url, at: time)
         #expect(CGSize(width: image.width, height: image.height) == Self.size)
         let overlay = CameraOverlayLayout.compute(
             canvasSize: Self.size, cameraAspect: 4.0 / 3.0, style: Self.style, zoomScale: 1
         ).rect
         return (
-            try color(of: image, x: overlay.midX, y: overlay.midY),
-            try color(of: image, x: 20, y: Self.size.height - 20)
+            color(of: image, x: overlay.midX, y: overlay.midY),
+            color(of: image, x: 20, y: Self.size.height - 20)
         )
     }
 
-    private func color(of image: CGImage, x: CGFloat, y: CGFloat) throws -> [Int] {
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let context = try #require(CGContext(
-            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        context.draw(image, in: CGRect(x: -x, y: -y, width: CGFloat(image.width), height: CGFloat(image.height)))
-        return pixel.prefix(3).map(Int.init)
+    private func color(of image: CGImage, x: CGFloat, y: CGFloat) -> [Int] {
+        let px = samplePixelBottomLeft(image, x: x, y: y)
+        return [Int(px.r), Int(px.g), Int(px.b)]
     }
 
     private func isRed(_ c: [Int]) -> Bool { c[0] > 190 && c[1] < 80 && c[2] < 80 }
@@ -210,39 +181,27 @@ struct CameraTrackExportTests {
             preconditionFailure("Expected video format")
         }
 
-        let frame = try await image(in: exported, at: 0.4)
+        let frame = try await extractMediaFrame(from: exported, at: 0.4)
         let frameSize = CGSize(width: frame.width, height: frame.height)
         let overlayRect = CameraOverlayLayout.compute(
             canvasSize: frameSize, cameraAspect: 4.0 / 3.0, style: Self.style, zoomScale: 1
         ).rect
-        let camColor = try color(of: frame, x: overlayRect.midX, y: overlayRect.midY)
+        let camColor = color(of: frame, x: overlayRect.midX, y: overlayRect.midY)
         #expect(isRed(camColor), "Expected red camera PiP in fork \(format) export, got \(camColor)")
 
         // Sample a baseline without captions/keystrokes to confirm both text overlays drew non-green pixels.
         var baselineProj = proj
         baselineProj.cameraOverlay.enabled = false
-        let baselineDest = temporaryURL(format.rawValue)
-        defer { try? FileManager.default.removeItem(at: baselineDest) }
         let baselineURL = try await export(baselineProj, as: format)
         defer { try? FileManager.default.removeItem(at: baselineURL) }
-        let baselineFrame = try await image(in: baselineURL, at: 0.4)
+        let baselineFrame = try await extractMediaFrame(from: baselineURL, at: 0.4)
 
         func changedPixelCount(between a: CGImage, and b: CGImage, xRange: Range<Int>, yRange: Range<Int>) throws -> Int {
             let w = a.width
             let h = a.height
             #expect(b.width == w && b.height == h)
-            func rasterize(_ cg: CGImage) throws -> [UInt8] {
-                var bytes = [UInt8](repeating: 0, count: w * h * 4)
-                let ctx = try #require(CGContext(
-                    data: &bytes, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                ))
-                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
-                return bytes
-            }
-            let bytesA = try rasterize(a)
-            let bytesB = try rasterize(b)
+            let bytesA = try rasterizeRGBA(a)
+            let bytesB = try rasterizeRGBA(b)
             var count = 0
             for y in yRange where y >= 0 && y < h {
                 for x in xRange where x >= 0 && x < w {
@@ -388,9 +347,10 @@ struct CameraFrameSamplerTests {
 
     @Test("A file without video is refused")
     func notAVideo() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mov")
-        try Data("not a movie".utf8).write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
-        await #expect(throws: (any Error).self) { try await CameraFrameSampler(url: url) }
+        try await withTemporaryDirectory(prefix: "capso-not-video") { dir in
+            let url = dir.url(named: "bad.mov")
+            try Data("not a movie".utf8).write(to: url)
+            await #expect(throws: (any Error).self) { try await CameraFrameSampler(url: url) }
+        }
     }
 }

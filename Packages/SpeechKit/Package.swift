@@ -11,6 +11,7 @@ let package = Package(
         .package(path: "../SharedKit"),
         .package(path: "../EditorKit"),
         .package(path: "../TranslationKit"),
+        .package(path: "../CapsoTestSupport"),
     ],
     targets: [
         .target(
@@ -19,7 +20,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SpeechKitTests",
-            dependencies: ["SpeechKit", "SharedKit", "EditorKit", "TranslationKit"]
+            dependencies: ["SpeechKit", "SharedKit", "EditorKit", "TranslationKit", "CapsoTestSupport"]
         ),
     ]
 )

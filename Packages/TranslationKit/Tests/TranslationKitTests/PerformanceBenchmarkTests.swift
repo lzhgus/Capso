@@ -1,7 +1,6 @@
+import CapsoTestSupport
 import CoreGraphics
 import Foundation
-import Network
-import os
 import SharedKit
 import Testing
 @testable import TranslationKit
@@ -20,20 +19,18 @@ struct TranslationKitPerformanceBenchmarkTests {
             lines.append("")
         }
         let document = lines.joined(separator: "\n")
+        let warmup = 1
         let iterations = 20
-        let clock = ContinuousClock()
-
-        _ = TranslationTextBlockParser.parse(document)
-
-        let start = clock.now
-        var totalBlocks = 0
-        for _ in 0..<iterations {
-            totalBlocks += TranslationTextBlockParser.parse(document).count
-        }
-        let elapsed = clock.now - start
-        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH][TranslationKit] TranslationTextBlockParser.parse(2000 lines x%d): %.3f ms (%.3f ms/pass, blocks=%d)", iterations, ms, ms / Double(iterations), totalBlocks / iterations))
-        #expect(totalBlocks > 0)
+        var blockCounts: [Int] = []
+        blockCounts.reserveCapacity(warmup + iterations)
+        let medianMs = measureMedianMicroseconds(warmup: warmup, iterations: iterations) {
+            let count = TranslationTextBlockParser.parse(document).count
+            blockCounts.append(count)
+            blackBox(count)
+        } / 1000.0
+        print(String(format: "[BENCH][TranslationKit] TranslationTextBlockParser.parse(2000 lines x%d): %.3f ms/pass (blocks=%d)", iterations, medianMs, blockCounts.last ?? 0))
+        #expect(blockCounts.count == warmup + iterations)
+        #expect(blockCounts.allSatisfy { $0 > 0 && $0 == blockCounts[0] })
     }
 
     @Test("Benchmark TranslationTextLayout.compose on 1,000-line staggered/multi-column layout")
@@ -55,19 +52,18 @@ struct TranslationKitPerformanceBenchmarkTests {
             lines.append(TranslationTextLine(text: text, frame: CGRect(x: x, y: y, width: 110, height: 18)))
         }
 
+        let warmup = 1
         let iterations = 10
-        let clock = ContinuousClock()
-        _ = TranslationTextLayout.compose(lines)
-
-        let start = clock.now
-        var totalLength = 0
-        for _ in 0..<iterations {
-            totalLength += TranslationTextLayout.compose(lines).utf8.count
-        }
-        let elapsed = clock.now - start
-        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH][TranslationKit] TranslationTextLayout.compose(1000 staggered lines x%d): %.3f ms (%.3f ms/pass, utf8=%d)", iterations, ms, ms / Double(iterations), totalLength / iterations))
-        #expect(totalLength > 0)
+        var lengths: [Int] = []
+        lengths.reserveCapacity(warmup + iterations)
+        let medianMs = measureMedianMicroseconds(warmup: warmup, iterations: iterations) {
+            let length = TranslationTextLayout.compose(lines).utf8.count
+            lengths.append(length)
+            blackBox(length)
+        } / 1000.0
+        print(String(format: "[BENCH][TranslationKit] TranslationTextLayout.compose(1000 staggered lines x%d): %.3f ms/pass (utf8=%d)", iterations, medianMs, lengths.last ?? 0))
+        #expect(lengths.count == warmup + iterations)
+        #expect(lengths.allSatisfy { $0 > 0 && $0 == lengths[0] })
     }
 
     @Test("Benchmark TranslationTextLayout.compose on 1,000-line 2-column document")
@@ -80,19 +76,18 @@ struct TranslationKitPerformanceBenchmarkTests {
             lines.append(TranslationTextLine(text: "Right column paragraph line \(i) with text.", frame: CGRect(x: 420, y: y, width: 300, height: 18)))
         }
 
+        let warmup = 1
         let iterations = 10
-        let clock = ContinuousClock()
-        _ = TranslationTextLayout.compose(lines)
-
-        let start = clock.now
-        var totalLength = 0
-        for _ in 0..<iterations {
-            totalLength += TranslationTextLayout.compose(lines).utf8.count
-        }
-        let elapsed = clock.now - start
-        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH][TranslationKit] TranslationTextLayout.compose(1000 2-col lines x%d): %.3f ms (%.3f ms/pass, utf8=%d)", iterations, ms, ms / Double(iterations), totalLength / iterations))
-        #expect(totalLength > 0)
+        var lengths: [Int] = []
+        lengths.reserveCapacity(warmup + iterations)
+        let medianMs = measureMedianMicroseconds(warmup: warmup, iterations: iterations) {
+            let length = TranslationTextLayout.compose(lines).utf8.count
+            lengths.append(length)
+            blackBox(length)
+        } / 1000.0
+        print(String(format: "[BENCH][TranslationKit] TranslationTextLayout.compose(1000 2-col lines x%d): %.3f ms/pass (utf8=%d)", iterations, medianMs, lengths.last ?? 0))
+        #expect(lengths.count == warmup + iterations)
+        #expect(lengths.allSatisfy { $0 > 0 && $0 == lengths[0] })
     }
 
     @Test("Benchmark ProviderTranslationService.parseStreamLine on 5,000 SSE events")
@@ -106,26 +101,23 @@ struct TranslationKitPerformanceBenchmarkTests {
         }
         sseLines.append("data: [DONE]")
 
+        let warmup = 1
         let iterations = 5
-        let clock = ContinuousClock()
-        for line in sseLines.prefix(50) {
-            _ = try ProviderTranslationService.parseStreamLine(line)
-        }
-
-        let start = clock.now
-        var totalChars = 0
-        for _ in 0..<iterations {
+        var charCounts: [Int] = []
+        charCounts.reserveCapacity(warmup + iterations)
+        let medianMs = try measureMedianMicroseconds(warmup: warmup, iterations: iterations) {
+            var chars = 0
             for line in sseLines {
                 if case .delta(let delta) = try ProviderTranslationService.parseStreamLine(line) {
-                    totalChars += delta.utf8.count
+                    chars += delta.utf8.count
                 }
             }
-        }
-        let elapsed = clock.now - start
-        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-        let totalEvents = sseLines.count * iterations
-        print(String(format: "[BENCH][TranslationKit] parseStreamLine(%d events): %.3f ms (%.0f events/s, bytes=%d)", totalEvents, ms, Double(totalEvents) / (ms / 1000.0), totalChars))
-        #expect(totalChars > 0)
+            charCounts.append(chars)
+            blackBox(chars)
+        } / 1000.0
+        print(String(format: "[BENCH][TranslationKit] parseStreamLine(%d events): %.3f ms/pass (%.0f events/s, bytes=%d)", sseLines.count, medianMs, Double(sseLines.count) / (medianMs / 1000.0), charCounts.last ?? 0))
+        #expect(charCounts.count == warmup + iterations)
+        #expect(charCounts.allSatisfy { $0 > 0 && $0 == charCounts[0] })
     }
 
     @Test("Benchmark ProviderTranslationService.makeRequest + parseResponse on 1,000 calls")
@@ -138,26 +130,27 @@ struct TranslationKitPerformanceBenchmarkTests {
         let responseData = Data(#"{"id":"chatcmpl-1","choices":[{"index":0,"message":{"role":"assistant","content":"这是一段翻译后的文本，保留了所有格式和标点符号。"},"finish_reason":"stop"}]}"#.utf8)
 
         let iterations = 1000
-        let clock = ContinuousClock()
-        _ = try ProviderTranslationService.makeRequest(text: "Hello", target: "zh-Hans", provider: .openAICompatible, config: config)
-        _ = try ProviderTranslationService.parseResponse(responseData, provider: .openAICompatible)
-
-        let start = clock.now
-        var checksum = 0
-        for i in 0..<iterations {
-            let req = try ProviderTranslationService.makeRequest(
-                text: "Translate paragraph number \(i) with preserved markdown and code.",
-                target: "zh-Hans",
-                provider: .openAICompatible,
-                config: config
-            )
-            let res = try ProviderTranslationService.parseResponse(responseData, provider: .openAICompatible)
-            checksum &+= (req.httpBody?.count ?? 0) &+ res.text.utf8.count
-        }
-        let elapsed = clock.now - start
-        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH][TranslationKit] makeRequest+parseResponse(%d calls): %.3f ms (%.0f calls/s, checksum=%d)", iterations, ms, Double(iterations) / (ms / 1000.0), checksum))
-        #expect(checksum > 0)
+        let warmup = 1
+        var checksums: [Int] = []
+        checksums.reserveCapacity(warmup + 1)
+        let medianMs = try measureMedianMicroseconds(warmup: warmup, iterations: 1) {
+            var checksum = 0
+            for i in 0..<iterations {
+                let req = try ProviderTranslationService.makeRequest(
+                    text: "Translate paragraph number \(i) with preserved markdown and code.",
+                    target: "zh-Hans",
+                    provider: .openAICompatible,
+                    config: config
+                )
+                let res = try ProviderTranslationService.parseResponse(responseData, provider: .openAICompatible)
+                checksum &+= (req.httpBody?.count ?? 0) &+ res.text.utf8.count
+            }
+            checksums.append(checksum)
+            blackBox(checksum)
+        } / 1000.0
+        print(String(format: "[BENCH][TranslationKit] makeRequest+parseResponse(%d calls): %.3f ms (%.0f calls/s, checksum=%d)", iterations, medianMs, Double(iterations) / (medianMs / 1000.0), checksums.last ?? 0))
+        #expect(checksums.count == warmup + 1)
+        #expect(checksums.allSatisfy { $0 > 0 && $0 == checksums[0] })
     }
 
     @Test("Benchmark ProviderTranslationService end-to-end loopback HTTP response & SSE streaming")
@@ -174,74 +167,7 @@ struct TranslationKitPerformanceBenchmarkTests {
         sseBuilder += "data: [DONE]\n\n"
         let sseBody = Data(sseBuilder.utf8)
 
-        final class LoopbackHTTPServer: @unchecked Sendable {
-            private let listener: NWListener
-            let port: UInt16
-            private let queue = DispatchQueue(label: "bench.loopback.http")
-
-            init(jsonBody: Data, sseBody: Data) async throws {
-                let listener = try NWListener(using: .tcp, on: .any)
-                self.listener = listener
-                let queue = self.queue
-                let portBox = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<UInt16, Error>) in
-                    let resumed = OSAllocatedUnfairLock(initialState: false)
-                    listener.stateUpdateHandler = { state in
-                        switch state {
-                        case .ready:
-                            let shouldResume = resumed.withLock { flag -> Bool in
-                                guard !flag else { return false }
-                                flag = true
-                                return true
-                            }
-                            if shouldResume {
-                                cont.resume(returning: listener.port?.rawValue ?? 0)
-                            }
-                        case .failed(let err):
-                            let shouldResume = resumed.withLock { flag -> Bool in
-                                guard !flag else { return false }
-                                flag = true
-                                return true
-                            }
-                            if shouldResume {
-                                cont.resume(throwing: err)
-                            }
-                        default:
-                            break
-                        }
-                    }
-                    listener.newConnectionHandler = { conn in
-                        conn.start(queue: queue)
-                        func readRequest(buffer: Data) {
-                            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, _ in
-                                var next = buffer
-                                if let data { next.append(data) }
-                                if let headerEnd = next.range(of: Data("\r\n\r\n".utf8)) {
-                                    let reqStr = String(data: next[..<headerEnd.lowerBound], encoding: .utf8) ?? ""
-                                    let isStream = reqStr.contains("/stream")
-                                    let body = isStream ? sseBody : jsonBody
-                                    let contentType = isStream ? "text/event-stream" : "application/json"
-                                    let header = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-                                    var response = Data(header.utf8)
-                                    response.append(body)
-                                    conn.send(content: response, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
-                                } else if !isComplete {
-                                    readRequest(buffer: next)
-                                }
-                            }
-                        }
-                        readRequest(buffer: Data())
-                    }
-                    listener.start(queue: queue)
-                }
-                self.port = portBox
-            }
-
-            func stop() {
-                listener.cancel()
-            }
-        }
-
-        let server = try await LoopbackHTTPServer(jsonBody: jsonBody, sseBody: sseBody)
+        let server = try await MockSSELoopbackServer(mode: .rawJSONOrStream(jsonBody: jsonBody, sseBody: sseBody))
         defer { server.stop() }
 
         let jsonConfig = TranslationProviderConfiguration(
@@ -249,42 +175,30 @@ struct TranslationKitPerformanceBenchmarkTests {
             endpoint: "http://127.0.0.1:\(server.port)/json",
             model: "local-test"
         )
-        let sseConfig = TranslationProviderConfiguration(
-            apiKey: "",
-            endpoint: "http://127.0.0.1:\(server.port)/stream",
-            model: "local-test"
-        )
 
-        // Warmup
-        _ = try await ProviderTranslationService.translate(
-            text: "warmup",
-            target: "zh-Hans",
-            provider: .custom,
-            config: jsonConfig
-        )
-
-        let clock = ContinuousClock()
+        let jsonWarmup = 1
         let jsonIterations = 5
-        let t0 = clock.now
-        var jsonTotalBytes = 0
-        for _ in 0..<jsonIterations {
+        var jsonByteCounts: [Int] = []
+        jsonByteCounts.reserveCapacity(jsonWarmup + jsonIterations)
+        let jsonMedianMs = try await measureMedianMicroseconds(warmup: jsonWarmup, iterations: jsonIterations) {
             let res = try await ProviderTranslationService.translate(
                 text: "Hello",
                 target: "zh-Hans",
                 provider: .custom,
                 config: jsonConfig
             )
-            jsonTotalBytes += res.text.utf8.count
-        }
-        let jsonElapsed = clock.now - t0
-        let jsonMs = Double(jsonElapsed.components.seconds) * 1000.0 + Double(jsonElapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH][TranslationKit] loopback translate(%d KB x%d): %.3f ms (%.3f ms/req, bytes=%d)", jsonBody.count / 1024, jsonIterations, jsonMs, jsonMs / Double(jsonIterations), jsonTotalBytes))
-        #expect(jsonTotalBytes > 0)
+            let count = res.text.utf8.count
+            jsonByteCounts.append(count)
+            blackBox(count)
+        } / 1000.0
+        print(String(format: "[BENCH][TranslationKit] loopback translate(%d KB x%d): %.3f ms/req (bytes=%d)", jsonBody.count / 1024, jsonIterations, jsonMedianMs, jsonByteCounts.last ?? 0))
+        #expect(jsonByteCounts.count == jsonWarmup + jsonIterations)
+        #expect(jsonByteCounts.allSatisfy { $0 > 0 && $0 == jsonByteCounts[0] })
 
         let sseIterations = 5
-        let t1 = clock.now
-        var sseTotalBytes = 0
-        for _ in 0..<sseIterations {
+        var sseByteCounts: [Int] = []
+        sseByteCounts.reserveCapacity(sseIterations)
+        let sseMedianMs = try measureMedianMicroseconds(warmup: 0, iterations: sseIterations) {
             var decoder = SSELineDecoder(maximumLineBytes: 64 * 1024)
             var acc = TranslationStreamAccumulator(maximumUTF8Bytes: 4 * 1024 * 1024)
             for byte in sseBody {
@@ -294,17 +208,18 @@ struct TranslationKitPerformanceBenchmarkTests {
                     }
                 }
             }
-            sseTotalBytes += acc.text.utf8.count
-        }
-        let sseElapsed = clock.now - t1
-        let sseMs = Double(sseElapsed.components.seconds) * 1000.0 + Double(sseElapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH][TranslationKit] SSELineDecoder+parseStreamLine(3000 SSE events x%d): %.3f ms (%.3f ms/stream, bytes=%d)", sseIterations, sseMs, sseMs / Double(sseIterations), sseTotalBytes))
-        #expect(sseTotalBytes > 0)
+            let count = acc.text.utf8.count
+            sseByteCounts.append(count)
+            blackBox(count)
+        } / 1000.0
+        print(String(format: "[BENCH][TranslationKit] SSELineDecoder+parseStreamLine(3000 SSE events x%d): %.3f ms/stream (bytes=%d)", sseIterations, sseMedianMs, sseByteCounts.last ?? 0))
+        #expect(sseByteCounts.count == sseIterations)
+        #expect(sseByteCounts.allSatisfy { $0 > 0 && $0 == sseByteCounts[0] })
 
         // Also benchmark chunked 16 KB SSE framing (the production URLSessionDataDelegate path).
-        let t2 = clock.now
-        var chunkedBytes = 0
-        for _ in 0..<sseIterations {
+        var chunkedByteCounts: [Int] = []
+        chunkedByteCounts.reserveCapacity(sseIterations)
+        let chunkedMedianMs = try measureMedianMicroseconds(warmup: 0, iterations: sseIterations) {
             var decoder = SSELineDecoder(maximumLineBytes: 64 * 1024)
             var acc = TranslationStreamAccumulator(maximumUTF8Bytes: 4 * 1024 * 1024)
             var pos = 0
@@ -318,12 +233,12 @@ struct TranslationKitPerformanceBenchmarkTests {
                 }
                 pos = end
             }
-            chunkedBytes += acc.text.utf8.count
-        }
-        let chunkedElapsed = clock.now - t2
-        let chunkedMs = Double(chunkedElapsed.components.seconds) * 1000.0 + Double(chunkedElapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH][TranslationKit] SSELineDecoder(16KB chunked)+parseStreamLine(3000 SSE events x%d): %.3f ms (%.3f ms/stream, bytes=%d)", sseIterations, chunkedMs, chunkedMs / Double(sseIterations), chunkedBytes))
-        #expect(chunkedBytes == sseTotalBytes)
+            let count = acc.text.utf8.count
+            chunkedByteCounts.append(count)
+            blackBox(count)
+        } / 1000.0
+        print(String(format: "[BENCH][TranslationKit] SSELineDecoder(16KB chunked)+parseStreamLine(3000 SSE events x%d): %.3f ms/stream (bytes=%d)", sseIterations, chunkedMedianMs, chunkedByteCounts.last ?? 0))
+        #expect(chunkedByteCounts == sseByteCounts)
     }
 
     // MARK: - Edge-Case & Differential Correctness Tests

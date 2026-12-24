@@ -1,5 +1,6 @@
 import Accelerate
 import AVFoundation
+import CapsoTestSupport
 import CoreGraphics
 import CoreImage
 import CoreMedia
@@ -28,7 +29,7 @@ struct ExportPerformanceBenchmarkTests {
         fps: Int32,
         frameCount: Int,
         maxKeyFrameInterval: Int? = nil,
-        movingFramePredicate: (Int) -> Bool = { _ in true }
+        movingFramePredicate: @escaping @Sendable (Int) -> Bool = { _ in true }
     ) async throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-bench-\(UUID().uuidString).mov")
@@ -64,38 +65,34 @@ struct ExportPerformanceBenchmarkTests {
         writer.startSession(atSourceTime: .zero)
 
         let frameDuration = CMTime(value: 1, timescale: fps)
-        var reusableBuffer: CVPixelBuffer?
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            width,
-            height,
-            kCVPixelFormatType_32BGRA,
-            [
-                kCVPixelBufferCGImageCompatibilityKey: true,
-                kCVPixelBufferCGBitmapContextCompatibilityKey: true,
-            ] as CFDictionary,
-            &reusableBuffer
-        )
-        guard status == kCVReturnSuccess, let pb = reusableBuffer else {
-            throw DualAudioFixture.FixtureError.pixelBufferCreateFailed
-        }
+        let pb = try makeBGRAPixelBuffer(width: width, height: height)
 
+        var index = 0
         var lastDrawnIndex = -1
-        for i in 0..<frameCount {
-            if i == 0 || movingFramePredicate(i) || lastDrawnIndex < 0 {
-                drawPattern(into: pb, width: width, height: height, frameIndex: i)
-                lastDrawnIndex = i
-            }
-            while !videoInput.isReadyForMoreMediaData {
-                try await Task.sleep(for: .milliseconds(1))
-            }
-            let pts = CMTimeMultiply(frameDuration, multiplier: Int32(i))
-            guard adaptor.append(pb, withPresentationTime: pts) else {
-                throw DualAudioFixture.FixtureError.writerFinishFailed(writer.error)
-            }
-        }
+        try await runAssetWriterLanes(
+            writer: writer,
+            label: "com.capso.exportkit.bench-video-pump",
+            lanes: [
+                AssetWriterLane(input: videoInput) {
+                    while videoInput.isReadyForMoreMediaData {
+                        if index >= frameCount { return true }
+                        if index == 0 || movingFramePredicate(index) || lastDrawnIndex < 0 {
+                            ExportPerformanceBenchmarkTests.drawPattern(
+                                into: pb, width: width, height: height, frameIndex: index
+                            )
+                            lastDrawnIndex = index
+                        }
+                        let pts = CMTimeMultiply(frameDuration, multiplier: Int32(index))
+                        index += 1
+                        guard adaptor.append(pb, withPresentationTime: pts) else {
+                            throw DualAudioFixture.FixtureError.writerFinishFailed(writer.error)
+                        }
+                    }
+                    return false
+                },
+            ]
+        )
 
-        videoInput.markAsFinished()
         writer.endSession(atSourceTime: CMTimeMultiply(frameDuration, multiplier: Int32(frameCount)))
         await writer.finishWriting()
         guard writer.status == .completed else {
@@ -178,91 +175,20 @@ struct ExportPerformanceBenchmarkTests {
     }
 
     private static func makePCMBuffer(frameCount: Int, amplitude: Float, peakSpike: Bool) throws -> CMSampleBuffer {
-        var asbd = AudioStreamBasicDescription(
-            mSampleRate: 48_000,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kLinearPCMFormatFlagIsFloat | kLinearPCMFormatFlagIsPacked,
-            mBytesPerPacket: 8,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 8,
-            mChannelsPerFrame: 2,
-            mBitsPerChannel: 32,
-            mReserved: 0
+        try makeAudioSampleBuffer(
+            sampleRate: 48_000,
+            channels: 2,
+            frameCount: frameCount,
+            pts: .zero,
+            value: { frameIndex, channelIndex in
+                if peakSpike && frameCount > 10 && frameIndex == 5 {
+                    return channelIndex == 0 ? 0.95 : -0.95
+                }
+                let v = amplitude * sin(Float(frameIndex) * 0.057595865)
+                return channelIndex == 0 ? v : -v
+            },
+            interleaved: true
         )
-        var formatDesc: CMAudioFormatDescription?
-        guard CMAudioFormatDescriptionCreate(
-            allocator: kCFAllocatorDefault,
-            asbd: &asbd,
-            layoutSize: 0,
-            layout: nil,
-            magicCookieSize: 0,
-            magicCookie: nil,
-            extensions: nil,
-            formatDescriptionOut: &formatDesc
-        ) == noErr, let formatDesc else {
-            throw DualAudioFixture.FixtureError.writerSetupFailed
-        }
-
-        let byteCount = frameCount * 8
-        var block: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault,
-            memoryBlock: nil,
-            blockLength: byteCount,
-            blockAllocator: nil,
-            customBlockSource: nil,
-            offsetToData: 0,
-            dataLength: byteCount,
-            flags: kCMBlockBufferAssureMemoryNowFlag,
-            blockBufferOut: &block
-        ) == kCMBlockBufferNoErr, let block else {
-            throw DualAudioFixture.FixtureError.writerSetupFailed
-        }
-
-        var ptr: UnsafeMutablePointer<Int8>?
-        var len = 0
-        guard CMBlockBufferGetDataPointer(
-            block, atOffset: 0, lengthAtOffsetOut: &len, totalLengthOut: nil, dataPointerOut: &ptr
-        ) == kCMBlockBufferNoErr, let ptr else {
-            throw DualAudioFixture.FixtureError.writerSetupFailed
-        }
-
-        ptr.withMemoryRebound(to: Float.self, capacity: frameCount * 2) { samples in
-            for i in 0..<frameCount {
-                let v = amplitude * sin(Float(i) * 0.057595865)
-                samples[i * 2] = v
-                samples[i * 2 + 1] = -v
-            }
-            if peakSpike && frameCount > 10 {
-                samples[10] = 0.95
-                samples[11] = -0.95
-            }
-        }
-
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: 48_000),
-            presentationTimeStamp: .zero,
-            decodeTimeStamp: .invalid
-        )
-        var sampleSize = 8
-        var sb: CMSampleBuffer?
-        guard CMSampleBufferCreate(
-            allocator: kCFAllocatorDefault,
-            dataBuffer: block,
-            dataReady: true,
-            makeDataReadyCallback: nil,
-            refcon: nil,
-            formatDescription: formatDesc,
-            sampleCount: CMItemCount(frameCount),
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
-            sampleSizeEntryCount: 1,
-            sampleSizeArray: &sampleSize,
-            sampleBufferOut: &sb
-        ) == noErr, let sb else {
-            throw DualAudioFixture.FixtureError.writerSetupFailed
-        }
-        return sb
     }
 
     private static var shouldRunMicrobenchmarks: Bool {
@@ -455,13 +381,7 @@ struct ExportPerformanceBenchmarkTests {
             var uniqueBuffers: [CVPixelBuffer] = []
             uniqueBuffers.reserveCapacity(8)
             for idx in 0..<8 {
-                var pbOpt: CVPixelBuffer?
-                _ = CVPixelBufferCreate(
-                    kCFAllocatorDefault, w, h, kCVPixelFormatType_32BGRA,
-                    [kCVPixelBufferCGImageCompatibilityKey: true] as CFDictionary,
-                    &pbOpt
-                )
-                let pb = try #require(pbOpt)
+                let pb = try makeBGRAPixelBuffer(width: w, height: h)
                 Self.drawPattern(into: pb, width: w, height: h, frameIndex: idx)
                 uniqueBuffers.append(pb)
             }
@@ -1328,17 +1248,6 @@ struct ExportPerformanceBenchmarkTests {
         let src = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
         #expect(CGImageSourceGetCount(src) == 4)
 
-        func samplePixel(_ img: CGImage, x: Int, y: Int) throws -> (r: UInt8, g: UInt8, b: UInt8) {
-            var px = [UInt8](repeating: 0, count: 4)
-            let ctx = try #require(CGContext(
-                data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ))
-            ctx.draw(img, in: CGRect(x: -x, y: -y, width: img.width, height: img.height))
-            return (px[0], px[1], px[2])
-        }
-
         let img0 = try #require(CGImageSourceCreateImageAtIndex(src, 0, nil))
         let img1 = try #require(CGImageSourceCreateImageAtIndex(src, 1, nil))
         let img2 = try #require(CGImageSourceCreateImageAtIndex(src, 2, nil))
@@ -1346,14 +1255,14 @@ struct ExportPerformanceBenchmarkTests {
         #expect(img0.width == width && img0.height == height)
         #expect(img2.width == width && img2.height == height)
 
-        let p0 = try samplePixel(img0, x: 64, y: 48)
-        let p1 = try samplePixel(img1, x: 64, y: 48)
-        let p3 = try samplePixel(img3, x: 64, y: 48)
+        let p0 = samplePixel(img0, x: 64, y: 48)
+        let p1 = samplePixel(img1, x: 64, y: 48)
+        let p3 = samplePixel(img3, x: 64, y: 48)
         #expect(p0.r == 255 && p0.g == 0 && p0.b == 0)
         #expect(p1.r == 255 && p1.g == 0 && p1.b == 0)
         #expect(p3.r == 0 && p3.g == 0 && p3.b == 255)
 
-        let pGrad = try samplePixel(img2, x: 100, y: 20)
+        let pGrad = samplePixel(img2, x: 100, y: 20)
         #expect(abs(Int(pGrad.b) - 200) <= 24, "Gradient blue channel mismatch: \(pGrad)")
     }
 
@@ -1468,11 +1377,10 @@ struct ExportPerformanceBenchmarkTests {
         #expect(writer.append(f1, at: 0.1))
 
         // Wait briefly for encode + ioQueue to observe ENOSPC and clear ready buffers.
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !writer.hasWriteError && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
+        let sawWriteError = try await waitUntil(timeout: .seconds(5), pollInterval: .milliseconds(5)) {
+            writer.hasWriteError
         }
-        #expect(writer.hasWriteError, "Expected ioQueue write failure to set writeError")
+        #expect(sawWriteError && writer.hasWriteError, "Expected ioQueue write failure to set writeError")
         #expect(writer.bufferedPayloadCount == 0, "Expected readyPayloads to be cleared on write failure")
         #expect(writer.bufferedDelayCount == 0, "Expected readyDelays to be cleared on write failure")
 
@@ -1486,16 +1394,7 @@ struct ExportPerformanceBenchmarkTests {
         memset(fDup.bytes, 90, fDup.byteCount)
         #expect(writer.append(fDup, at: 0.3) == false)
 
-        var pbOpt: CVPixelBuffer?
-        CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            64,
-            64,
-            kCVPixelFormatType_32BGRA,
-            nil,
-            &pbOpt
-        )
-        let pb = try #require(pbOpt)
+        let pb = try makeBGRAPixelBuffer(width: 64, height: 64)
         #expect(writer.appendPixelBuffer(pb, at: 0.4) == false)
         #expect(writer.bufferedPayloadCount == 0)
         #expect(writer.bufferedDelayCount == 0)

@@ -159,9 +159,9 @@ struct SubtitleFileCodecTests {
     private func remap(
         _ cues: [CaptionCue], trims: [ClosedRange<Double>] = [], speeds: [(ClosedRange<Double>, Double)] = []
     ) -> [CaptionCue] {
-        var project = RecordingProject(
-            sourceVideoURL: URL(fileURLWithPath: "/tmp/video.mov"), videoDuration: 10,
-            videoSize: CGSize(width: 640, height: 360), recordingAreaSize: CGSize(width: 640, height: 360),
+        var project = makeTestProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/video.mov"),
+            videoSize: CGSize(width: 640, height: 360),
             trimRegions: trims.map { TrimRegion(startTime: $0.lowerBound, endTime: $0.upperBound) }
         )
         project.effectSegments = speeds.map {
@@ -215,45 +215,6 @@ struct CaptionTimelineTests {
 
 @Suite("Caption rendering")
 struct CaptionRenderingTests {
-    private struct Bitmap: Equatable {
-        let width: Int
-        let height: Int
-        let bytes: [UInt8]
-
-        /// RGB at a point measured from the bottom left.
-        subscript(x: CGFloat, y: CGFloat) -> [Int] {
-            let offset = ((height - 1 - Int(y)) * width + Int(x)) * 4
-            return bytes[offset..<offset + 3].map(Int.init)
-        }
-
-        func largestDifference(from other: Bitmap) -> Int {
-            zip(bytes, other.bytes).map { abs(Int($0) - Int($1)) }.max() ?? 0
-        }
-
-        /// The area whose pixels satisfy `condition`, measured from the bottom left.
-        func area(where condition: (_ pixel: ArraySlice<UInt8>, _ offset: Int) -> Bool) -> CGRect {
-            var rect = CGRect.null
-            for y in 0..<height {
-                for x in 0..<width {
-                    let offset = (y * width + x) * 4
-                    guard condition(bytes[offset..<offset + 3], offset) else { continue }
-                    rect = rect.union(CGRect(x: x, y: height - 1 - y, width: 1, height: 1))
-                }
-            }
-            return rect
-        }
-
-        func difference(from other: Bitmap) -> CGRect {
-            area { pixel, offset in
-                zip(pixel, other.bytes[offset..<offset + 3]).contains { abs(Int($0) - Int($1)) > 60 }
-            }
-        }
-
-        func count(where condition: ([Int]) -> Bool) -> Int {
-            stride(from: 0, to: bytes.count, by: 4).filter { condition(bytes[$0..<$0 + 3].map(Int.init)) }.count
-        }
-    }
-
     private let size = CGSize(width: 640, height: 360)
     private let long = "The quick brown fox jumps over the lazy dog while everyone else keeps recording their screen"
 
@@ -262,22 +223,16 @@ struct CaptionRenderingTests {
         background: BackgroundStyle = BackgroundStyle(enabled: false), zoom: FrameTransform = .identity,
         motionBlur: MotionBlurParameters = .none, keystroke: ActiveKeystrokeDisplay? = nil,
         keystrokeStyle: KeystrokeOverlayStyle = .default
-    ) -> (bitmap: Bitmap, canvas: CGSize) {
+    ) -> (bitmap: RenderedBitmap, canvas: CGSize) {
         let compositor = FrameCompositor(sourceSize: size, backgroundStyle: background, outputScale: 1)
         let image = compositor.compose(
-            frame: CIImage(color: color).cropped(to: CGRect(origin: .zero, size: size)),
+            frame: makeSolidCIImage(size: size, color: color),
             zoomTransform: zoom, cursorPosition: nil, cursorImage: nil, motionBlur: motionBlur,
             keystrokeDisplay: keystroke, keystrokeStyle: keystrokeStyle, captionText: text, captionStyle: style
         )
         let canvas = compositor.outputSize
         #expect(image.extent == CGRect(origin: .zero, size: canvas))
-        let width = Int(canvas.width), height = Int(canvas.height)
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        CIContext().render(
-            image, toBitmap: &bytes, rowBytes: width * 4, bounds: CGRect(origin: .zero, size: canvas),
-            format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!
-        )
-        return (Bitmap(width: width, height: height, bytes: bytes), canvas)
+        return (RenderedBitmap(image, bounds: CGRect(origin: .zero, size: canvas)), canvas)
     }
 
     private func frame(_ text: String, _ style: CaptionStyle = .default, canvas: CGSize) throws -> CGRect {
@@ -294,7 +249,7 @@ struct CaptionRenderingTests {
     func panels(appearance: CaptionAppearance) throws {
         let style = CaptionStyle(size: .large, appearance: appearance)
         let rect = try frame("Hello", style, canvas: size)
-        let fill = render("Hello", style: style).bitmap[rect.minX + 5, rect.midY]
+        let fill = render("Hello", style: style).bitmap[bottomLeft: rect.minX + 5, rect.midY]
         #expect(fill.allSatisfy { appearance == .pill ? $0 < 130 : $0 > 200 }, "\(fill)")
     }
 
@@ -306,7 +261,7 @@ struct CaptionRenderingTests {
             let bitmap = render("Hello", style: style, color: CIColor(red: level, green: level, blue: level)).bitmap
             let reference = render(nil, color: CIColor(red: level, green: level, blue: level)).bitmap
             // There's no panel behind it.
-            let corner = bitmap[rect.minX + 1, rect.maxY - 1]
+            let corner = bitmap[bottomLeft: rect.minX + 1, rect.maxY - 1]
             #expect(corner.allSatisfy { abs($0 - Int(level * 255)) < 40 }, "\(corner)")
             #expect(!bitmap.difference(from: reference).isNull)
         }
@@ -383,7 +338,7 @@ struct CaptionRenderingTests {
             var columns: [Int] = []
             for x in Int(rect.minX) + 4..<Int(rect.maxX) - 4 {
                 let isText = stride(from: range.lowerBound, to: range.upperBound, by: 1).contains { y in
-                    bitmap[CGFloat(x), y].allSatisfy { $0 > 200 }
+                    bitmap[bottomLeft: CGFloat(x), y].allSatisfy { $0 > 200 }
                 }
                 if isText { columns.append(x) }
             }
@@ -453,7 +408,7 @@ struct CaptionRenderingTests {
         // Below the gap, the picture is exactly that of the caption alone.
         let captionOnly = render("Hello").bitmap
         for y in stride(from: caption.minY + 1, to: caption.maxY, by: 1) {
-            #expect(both[caption.midX, y] == captionOnly[caption.midX, y])
+            #expect(both[bottomLeft: caption.midX, y] == captionOnly[bottomLeft: caption.midX, y])
         }
         let badge = try #require(KeystrokeOverlayRenderer().badge(text: "⌘⇧P", style: .default, canvasSize: size))
         let changed = both.difference(from: none)
@@ -484,10 +439,8 @@ struct CaptionRenderingTests {
 
 @Suite("RecordingProject captions")
 struct RecordingProjectCaptionTests {
-    private let project = RecordingProject(
+    private let project = makeTestProject(
         sourceVideoURL: URL(fileURLWithPath: "/tmp/video.mov"),
-        videoDuration: 10,
-        videoSize: CGSize(width: 1920, height: 1080),
         recordingAreaSize: CGSize(width: 960, height: 540),
         captions: [cue(1, 2, "Hello\n你好"), cue(3, 4.5, "Bye")],
         captionStyle: CaptionStyle(enabled: false, position: .top, size: .large, appearance: .outline),

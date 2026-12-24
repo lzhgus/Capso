@@ -1,6 +1,7 @@
 // Packages/SpeechKit/Tests/SpeechKitTests/LocalSpeechTranscriberTests.swift
 
 import AVFoundation
+import CapsoTestSupport
 import EditorKit
 import Foundation
 import os
@@ -163,160 +164,68 @@ struct LocalSpeechTranscriberTests {
 
     @Test("AVAudioTrackExtractor downmixes 48kHz stereo input to 16kHz mono PCM buffers")
     func avAudioTrackExtractorProduces16kMonoPCMStream() async throws {
-        let sourceURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-stereo-48k-\(UUID().uuidString).wav")
-        defer { try? FileManager.default.removeItem(at: sourceURL) }
+        try await withTemporaryDirectory(prefix: "capso-stereo-48k") { dir in
+            let sourceURL = try makeWAVFile(
+                url: dir.url(named: "stereo-48k.wav"),
+                sampleRate: 48_000,
+                channels: 2,
+                duration: 0.5,
+                frequency: 440,
+                amplitude: 0.25
+            )
 
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: 48_000.0,
-            AVNumberOfChannelsKey: 2,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-        ]
-        guard let format = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: 48_000.0,
-            channels: 2,
-            interleaved: false
-        ) else {
-            Issue.record("Failed to create 48kHz stereo format")
-            return
-        }
-
-        let file = try AVAudioFile(
-            forWriting: sourceURL,
-            settings: settings,
-            commonFormat: .pcmFormatFloat32,
-            interleaved: false
-        )
-        let frameCount: AVAudioFrameCount = 24_000 // 0.5s
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount)!
-        buffer.frameLength = frameCount
-        for ch in 0..<2 {
-            let ptr = buffer.floatChannelData![ch]
-            for i in 0..<Int(frameCount) {
-                ptr[i] = 0.25 * Float(sin(2.0 * Double.pi * 440.0 * Double(i) / 48_000.0))
+            let extractor = AVAudioTrackExtractor()
+            let streamedStats = OSAllocatedUnfairLock(initialState: (frames: 0, sampleRates: Set<Double>(), channels: Set<AVAudioChannelCount>()))
+            let decodeResult = try await extractor.streamMono16kAudio(
+                from: sourceURL,
+                selection: .microphone,
+                captureEnvelope: false
+            ) { buf in
+                let frames = Int(buf.frameLength)
+                let sampleRate = buf.format.sampleRate
+                let channels = buf.format.channelCount
+                streamedStats.withLock { s in
+                    s.frames += frames
+                    s.sampleRates.insert(sampleRate)
+                    s.channels.insert(channels)
+                }
             }
-        }
-        try file.write(from: buffer)
-        file.close()
 
-        let extractor = AVAudioTrackExtractor()
-        let streamedStats = OSAllocatedUnfairLock(initialState: (frames: 0, sampleRates: Set<Double>(), channels: Set<AVAudioChannelCount>()))
-        let decodeResult = try await extractor.streamMono16kAudio(
-            from: sourceURL,
-            selection: .microphone,
-            captureEnvelope: false
-        ) { buf in
-            let frames = Int(buf.frameLength)
-            let sampleRate = buf.format.sampleRate
-            let channels = buf.format.channelCount
-            streamedStats.withLock { s in
-                s.frames += frames
-                s.sampleRates.insert(sampleRate)
-                s.channels.insert(channels)
-            }
+            let stats = streamedStats.withLock { $0 }
+            #expect(stats.sampleRates == [16_000.0])
+            #expect(stats.channels == [1])
+            #expect(abs(Double(stats.frames) / 16_000.0 - 0.5) < 0.05)
+            #expect(abs(decodeResult.totalDuration - 0.5) < 0.05)
         }
-
-        let stats = streamedStats.withLock { $0 }
-        #expect(stats.sampleRates == [16_000.0])
-        #expect(stats.channels == [1])
-        #expect(abs(Double(stats.frames) / 16_000.0 - 0.5) < 0.05)
-        #expect(abs(decodeResult.totalDuration - 0.5) < 0.05)
     }
 
     @Test("AVAudioTrackExtractor selects microphone (track 1), system (track 0), or mixed on dual-track MOV")
     func multiTrackSelectionOnMOV() async throws {
-        // Create two 0.5s mono WAV sources: silent system track and 440Hz tone mic track.
-        func makeMonoWAV(amplitude: Float) throws -> URL {
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("capso-track-\(UUID().uuidString).wav")
-            let settings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatLinearPCM,
-                AVSampleRateKey: 16_000.0,
-                AVNumberOfChannelsKey: 1,
-                AVLinearPCMBitDepthKey: 16,
-                AVLinearPCMIsFloatKey: false,
-                AVLinearPCMIsBigEndianKey: false,
-            ]
-            let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000.0, channels: 1, interleaved: false)!
-            let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
-            let frames: AVAudioFrameCount = 8_000
-            let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
-            buf.frameLength = frames
-            let ptr = buf.floatChannelData![0]
-            for i in 0..<Int(frames) {
-                ptr[i] = amplitude * Float(sin(2.0 * Double.pi * 440.0 * Double(i) / 16_000.0))
-            }
-            try file.write(from: buf)
-            file.close()
-            return url
+        try await withTemporaryDirectory(prefix: "capso-dualtrack") { dir in
+            // Track 0 = silent system audio, Track 1 = 440Hz tone microphone audio.
+            let movURL = try await makeVideoFile(
+                url: dir.url(named: "dualtrack.mov"),
+                duration: 0.5,
+                audioConfig: VideoAudioConfig(tracks: [
+                    AudioTrackFixtureConfig(sampleRate: 48_000, channels: 1, signal: .silence),
+                    AudioTrackFixtureConfig(sampleRate: 48_000, channels: 1, signal: .sine(frequency: 440, amplitude: 0.5)),
+                ])
+            )
+
+            let extractor = AVAudioTrackExtractor()
+
+            let micResult = try await extractor.streamMono16kAudio(from: movURL, selection: .microphone, captureEnvelope: true) { _ in }
+            let sysResult = try await extractor.streamMono16kAudio(from: movURL, selection: .system, captureEnvelope: true) { _ in }
+            let mixResult = try await extractor.streamMono16kAudio(from: movURL, selection: .mixed, captureEnvelope: true) { _ in }
+
+            let micPeak = micResult.envelopeDBFS.max() ?? -120
+            let sysPeak = sysResult.envelopeDBFS.max() ?? -120
+            let mixPeak = mixResult.envelopeDBFS.max() ?? -120
+
+            #expect(micPeak > -15)     // Track 1 has the 440Hz tone (~ -9 dBFS)
+            #expect(sysPeak < -100)    // Track 0 is silent (-120 dBFS)
+            #expect(mixPeak > -20)     // Mixed includes the mic tone
         }
-
-        let sysWAV = try makeMonoWAV(amplitude: 0.0)
-        let micWAV = try makeMonoWAV(amplitude: 0.5)
-        let movURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-dualtrack-\(UUID().uuidString).mov")
-        defer {
-            try? FileManager.default.removeItem(at: sysWAV)
-            try? FileManager.default.removeItem(at: micWAV)
-            try? FileManager.default.removeItem(at: movURL)
-        }
-
-        // Mux both tracks into a QuickTime .mov (track 0 = system, track 1 = microphone).
-        let writer = try AVAssetWriter(outputURL: movURL, fileType: .mov)
-        let aacSettings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: 16_000.0,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false,
-        ]
-        let sysInput = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
-        let micInput = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
-        writer.add(sysInput)
-        writer.add(micInput)
-        #expect(writer.startWriting())
-        writer.startSession(atSourceTime: .zero)
-
-        func feed(_ wavURL: URL, into input: AVAssetWriterInput) async throws {
-            let asset = AVURLAsset(url: wavURL)
-            let track = try await asset.loadTracks(withMediaType: .audio)[0]
-            let reader = try AVAssetReader(asset: asset)
-            let out = AVAssetReaderTrackOutput(track: track, outputSettings: aacSettings)
-            reader.add(out)
-            reader.startReading()
-            while let sb = out.copyNextSampleBuffer() {
-                while !input.isReadyForMoreMediaData {
-                    try await Task.sleep(for: .milliseconds(2))
-                }
-                input.append(sb)
-            }
-            input.markAsFinished()
-        }
-
-        try await feed(sysWAV, into: sysInput)
-        try await feed(micWAV, into: micInput)
-        await writer.finishWriting()
-        #expect(writer.status == .completed)
-
-        let extractor = AVAudioTrackExtractor()
-
-        let micResult = try await extractor.streamMono16kAudio(from: movURL, selection: .microphone, captureEnvelope: true) { _ in }
-        let sysResult = try await extractor.streamMono16kAudio(from: movURL, selection: .system, captureEnvelope: true) { _ in }
-        let mixResult = try await extractor.streamMono16kAudio(from: movURL, selection: .mixed, captureEnvelope: true) { _ in }
-
-        let micPeak = micResult.envelopeDBFS.max() ?? -120
-        let sysPeak = sysResult.envelopeDBFS.max() ?? -120
-        let mixPeak = mixResult.envelopeDBFS.max() ?? -120
-
-        #expect(micPeak > -15)     // Track 1 has the 440Hz tone (~ -9 dBFS)
-        #expect(sysPeak < -100)    // Track 0 is silent (-120 dBFS)
-        #expect(mixPeak > -20)     // Mixed includes the mic tone
     }
 
     @Test("normalizedSpeechLocaleID maps macOS locale identifiers to curated BCP-47 picker options")
@@ -420,18 +329,17 @@ struct LocalSpeechTranscriberTests {
         // 3. Cancel when recognizer never calls back resumes immediately and drops late callbacks.
         let activeCancelCount = OSAllocatedUnfairLock(initialState: 0)
         let capturedCoordinator = OSAllocatedUnfairLock<SpeechRecognitionCancellationCoordinator<String>?>(initialState: nil)
+        let started = AsyncSignal()
         let runningTask = Task {
             try await SpeechRecognitionCancellationCoordinator<String>.run { coordinator in
                 capturedCoordinator.withLock { $0 = coordinator }
+                started.signal()
                 return {
                     activeCancelCount.withLock { $0 += 1 }
                 }
             }
         }
-        // Wait briefly for start to run.
-        while capturedCoordinator.withLock({ $0 == nil }) {
-            await Task.yield()
-        }
+        try await started.wait()
         runningTask.cancel()
         do {
             _ = try await runningTask.value

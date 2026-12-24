@@ -1,7 +1,7 @@
 import AVFoundation
+import CapsoTestSupport
 import EffectsKit
 import Foundation
-import ImageIO
 import SharedKit
 import Testing
 
@@ -52,29 +52,6 @@ struct KeystrokeExportTests {
         }
     }
 
-    private func delay(of index: Int, in gif: CGImageSource) throws -> Double {
-        let properties = CGImageSourceCopyPropertiesAtIndex(gif, index, nil) as? [CFString: Any]
-        let info = try #require(properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any])
-        return info[kCGImagePropertyGIFUnclampedDelayTime] as? Double ?? 0
-    }
-
-    private func image(in url: URL, at time: Double) async throws -> CGImage {
-        if url.pathExtension == "gif" {
-            let gif = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
-            var index = 0
-            var end = try delay(of: 0, in: gif)
-            while end <= time, index + 1 < CGImageSourceGetCount(gif) {
-                index += 1
-                end += try delay(of: index, in: gif)
-            }
-            return try #require(CGImageSourceCreateImageAtIndex(gif, index, nil))
-        }
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        return try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
-    }
-
     /// Brightness just inside the left edge of the badge for `text`; the recording itself is black.
     private func brightness(in url: URL, at time: Double, text: String) async throws -> Int {
         let badge = try #require(KeystrokeOverlayRenderer().badge(
@@ -83,18 +60,13 @@ struct KeystrokeExportTests {
         let origin = KeystrokeOverlayRenderer.badgeOrigin(
             badgeSize: badge.size, canvasSize: Self.size, position: .bottomCenter
         )
-        let image = try await image(in: url, at: time)
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let context = try #require(CGContext(
-            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        context.draw(image, in: CGRect(
-            x: -(origin.x + 5).rounded(), y: -(origin.y + badge.size.height / 2).rounded(),
-            width: CGFloat(image.width), height: CGFloat(image.height)
-        ))
-        return Int(pixel[1])
+        let image = try await extractMediaFrame(from: url, at: time)
+        let pixel = samplePixelBottomLeft(
+            image,
+            x: (origin.x + 5).rounded(),
+            y: (origin.y + badge.size.height / 2).rounded()
+        )
+        return Int(pixel.g)
     }
 
     private func expect(

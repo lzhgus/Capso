@@ -1,7 +1,7 @@
 import AVFoundation
+import CapsoTestSupport
 import CoreImage
 import Foundation
-import ImageIO
 import SharedKit
 import Testing
 
@@ -58,7 +58,7 @@ struct SpeedSegmentExportTests {
     }
 
     private func duration(of url: URL) async throws -> Double {
-        try await AVURLAsset(url: url).load(.duration).seconds
+        try await videoTrackInfo(url: url).duration
     }
 
     /// Relative to the first frame, as compressed samples carry the encoder's reordering delay.
@@ -81,25 +81,11 @@ struct SpeedSegmentExportTests {
 
     /// Mono samples at 48 kHz.
     private func samples(of url: URL, from start: Double, to end: Double) async throws -> [Float] {
-        let asset = AVURLAsset(url: url)
-        let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
-            AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false,
-        ])
-        reader.add(output)
-        reader.timeRange = CMTimeRange(
+        let range = CMTimeRange(
             start: CMTime(seconds: start, preferredTimescale: 48_000),
             end: CMTime(seconds: end, preferredTimescale: 48_000)
         )
-        #expect(reader.startReading())
-        var samples: [Float] = []
-        while let buffer = output.copyNextSampleBuffer() {
-            guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
-            samples += try block.dataBytes().withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-        }
+        let samples = try await readAudioPCMSamples(of: url, channels: 1, sampleRate: 48_000, timeRange: range)
         try #require(!samples.isEmpty)
         return samples
     }
@@ -113,42 +99,9 @@ struct SpeedSegmentExportTests {
         return Double(rises) / (Double(samples.count) / 48_000)
     }
 
-    private func image(in url: URL, at time: Double) async throws -> CGImage {
-        if url.pathExtension == "gif" {
-            let gif = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
-            let delays = try gifDelays(url)
-            var index = 0
-            var end = delays[0]
-            while end <= time, index + 1 < delays.count {
-                index += 1
-                end += delays[index]
-            }
-            return try #require(CGImageSourceCreateImageAtIndex(gif, index, nil))
-        }
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        generator.appliesPreferredTrackTransform = true
-        return try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
-    }
-
-    private func gifDelays(_ url: URL) throws -> [Double] {
-        let gif = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
-        return try (0..<CGImageSourceGetCount(gif)).map { index in
-            let properties = CGImageSourceCopyPropertiesAtIndex(gif, index, nil) as? [CFString: Any]
-            let info = try #require(properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any])
-            return info[kCGImagePropertyGIFUnclampedDelayTime] as? Double ?? 0
-        }
-    }
-
     /// RGB pixels from the top left, row by row.
     private func pixels(of image: CGImage) throws -> [(r: Int, g: Int, b: Int)] {
-        var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
-        let context = try #require(CGContext(
-            data: &bytes, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let bytes = try rasterizeRGBA(image)
         var result: [(r: Int, g: Int, b: Int)] = []
         result.reserveCapacity(bytes.count / 4)
         for index in stride(from: 0, to: bytes.count, by: 4) {
@@ -158,8 +111,8 @@ struct SpeedSegmentExportTests {
     }
 
     private func isCenterRed(_ url: URL, at time: Double) async throws -> Bool {
-        let image = try await image(in: url, at: time)
-        let center = try pixels(of: image)[image.height / 2 * image.width + image.width / 2]
+        let image = try await extractMediaFrame(from: url, at: time)
+        let center = sampleCenterRGBA(image)
         #expect(max(center.r, center.b) > 190 && min(center.r, center.b) < 80, "\(center)")
         return center.r > center.b
     }
@@ -312,14 +265,14 @@ struct SpeedSegmentExportTests {
                 source: source, project: project, cursorTimeline: cursorTimeline, zoomInterpolator: zoom,
                 cursorImage: square, destination: destination, quality: .maximum
             )
-            #expect(abs(try gifDelays(destination).reduce(0, +) - 3) < 0.1)
+            #expect(abs(try readGIFDelays(from: destination).reduce(0, +) - 3) < 0.1)
         case .m4a:
             preconditionFailure("Expected video format")
         }
 
         // Output 1.4 s is source 1.8 s, 1.6 s is 2.2 s, and 2.4 s is 3.4 s.
         for (time, isMoved, isZoomed) in [(1.4, false, false), (1.6, true, false), (2.4, true, true)] {
-            let image = try await image(in: destination, at: time)
+            let image = try await extractMediaFrame(from: destination, at: time)
             let pixels = try pixels(of: image)
             let black = pixels.indices.filter { pixels[$0].r < 60 && pixels[$0].g < 60 && pixels[$0].b < 60 }
             try #require(!black.isEmpty)
@@ -341,7 +294,7 @@ struct SpeedSegmentExportTests {
             source: source, trimRegions: [], speedSegments: [speed(1, 3, 2)], quality: .maximum,
             destination: destination
         )
-        #expect(abs(try gifDelays(destination).reduce(0, +) - 3) < 0.1)
+        #expect(abs(try readGIFDelays(from: destination).reduce(0, +) - 3) < 0.1)
         #expect(try await isCenterRed(destination, at: 1.4))
         #expect(try await !isCenterRed(destination, at: 1.6))
     }

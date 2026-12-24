@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import EffectsKit
 import Foundation
 import Testing
@@ -5,24 +6,19 @@ import Testing
 
 @Suite("CapsoProjectBundle")
 final class CapsoProjectBundleTests {
-    private let root: URL
+    private let tempDir: TemporaryTestDirectory
+    private var root: URL { tempDir.url }
     private let video: URL
     private let cursor: URL
     private let bundle: URL
 
     init() throws {
-        root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-bundle-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        video = root.appendingPathComponent("recording.mov")
-        cursor = root.appendingPathComponent("telemetry.json")
-        bundle = root.appendingPathComponent("Demo.capso", isDirectory: true)
+        tempDir = try TemporaryTestDirectory(prefix: "capso-bundle")
+        video = tempDir.url(named: "recording.mov")
+        cursor = tempDir.url(named: "telemetry.json")
+        bundle = tempDir.url(named: "Demo.capso")
         try Data("video".utf8).write(to: video)
         try Data("cursor".utf8).write(to: cursor)
-    }
-
-    deinit {
-        try? FileManager.default.removeItem(at: root)
     }
 
     private func makeManifest(source: URL? = nil) -> CapsoProjectManifest {

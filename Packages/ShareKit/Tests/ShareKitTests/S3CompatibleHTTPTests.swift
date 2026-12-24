@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import CryptoKit
 import Foundation
 import Testing
@@ -357,49 +358,49 @@ struct S3CompatibleHTTPTests {
 
     @Test("chunked sha256File matches Data(contentsOf:) for small files")
     func sha256FileMatchesDataSmall() throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-sha-small-\(UUID().uuidString).bin")
-        let data = Data("small-recording-bytes".utf8)
-        try data.write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
+        try withTemporaryDirectory(prefix: "capso-sha-small") { dir in
+            let url = dir.url(named: "small.bin")
+            let data = Data("small-recording-bytes".utf8)
+            try data.write(to: url)
 
-        let hashed = try S3CompatibleHTTP.sha256File(url)
-        #expect(hashed.size == data.count)
-        #expect(hashed.hash == Self.sha256Hex(data))
+            let hashed = try S3CompatibleHTTP.sha256File(url)
+            #expect(hashed.size == data.count)
+            #expect(hashed.hash == Self.sha256Hex(data))
+        }
     }
 
     @Test("chunked sha256File matches Data(contentsOf:) across 1MB boundaries")
     func sha256FileMatchesDataLarge() throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-sha-large-\(UUID().uuidString).bin")
-        var data = Data(count: 1_500_000)
-        for i in data.indices {
-            data[i] = UInt8(i % 251)
-        }
-        try data.write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
+        try withTemporaryDirectory(prefix: "capso-sha-large") { dir in
+            let url = dir.url(named: "large.bin")
+            var data = Data(count: 1_500_000)
+            for i in data.indices {
+                data[i] = UInt8(i % 251)
+            }
+            try data.write(to: url)
 
-        let hashed = try S3CompatibleHTTP.sha256File(url)
-        #expect(hashed.size == data.count)
-        #expect(hashed.hash == Self.sha256Hex(data))
+            let hashed = try S3CompatibleHTTP.sha256File(url)
+            #expect(hashed.size == data.count)
+            #expect(hashed.hash == Self.sha256Hex(data))
+        }
     }
 
     @Test("sha256File checks task cancellation and throws CancellationError")
     func sha256FileChecksCancellation() async throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-sha-cancel-\(UUID().uuidString).bin")
-        try Data(repeating: 0xAA, count: 4096).write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
+        try await withTemporaryDirectory(prefix: "capso-sha-cancel") { dir in
+            let url = dir.url(named: "cancel.bin")
+            try Data(repeating: 0xAA, count: 4096).write(to: url)
 
-        let task = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try S3CompatibleHTTP.sha256File(url)
-        }
-        do {
-            _ = try await task.value
-            Issue.record("Expected CancellationError")
-        } catch {
-            #expect(error is CancellationError)
+            let task = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try S3CompatibleHTTP.sha256File(url)
+            }
+            do {
+                _ = try await task.value
+                Issue.record("Expected CancellationError")
+            } catch {
+                #expect(error is CancellationError)
+            }
         }
     }
 
@@ -414,40 +415,40 @@ struct S3CompatibleHTTPTests {
 
     @Test("chunked file hash produces the same PUT signature as in-memory payload")
     func fileHashSignatureMatchesPayloadSignature() throws {
-        let payload = Data(repeating: 0x5A, count: 4096)
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-sig-\(UUID().uuidString).bin")
-        try payload.write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
+        try withTemporaryDirectory(prefix: "capso-sig") { dir in
+            let payload = Data(repeating: 0x5A, count: 4096)
+            let url = dir.url(named: "sig.bin")
+            try payload.write(to: url)
 
-        let target = S3CompatibleHTTP.Target(
-            scheme: "https",
-            host: "bucket.s3.us-east-1.amazonaws.com",
-            canonicalURI: "/clip.mp4"
-        )
-        let fileDigest = try S3CompatibleHTTP.sha256File(url)
-        let fromFile = try S3CompatibleHTTP.signedPutRequest(
-            target: target,
-            region: "us-east-1",
-            accessKeyId: "AKID",
-            secretAccessKey: "SECRET",
-            payloadHash: fileDigest.hash,
-            contentLength: fileDigest.size,
-            contentType: "video/mp4",
-            now: Self.fixedDate
-        )
-        let fromMemory = try S3CompatibleHTTP.signedPutRequest(
-            target: target,
-            region: "us-east-1",
-            accessKeyId: "AKID",
-            secretAccessKey: "SECRET",
-            payload: payload,
-            contentType: "video/mp4",
-            now: Self.fixedDate
-        )
-        #expect(fromFile.value(forHTTPHeaderField: "Authorization") == fromMemory.value(forHTTPHeaderField: "Authorization"))
-        #expect(fromFile.value(forHTTPHeaderField: "X-Amz-Content-Sha256") == fromMemory.value(forHTTPHeaderField: "X-Amz-Content-Sha256"))
-        #expect(fromFile.value(forHTTPHeaderField: "Content-Length") == fromMemory.value(forHTTPHeaderField: "Content-Length"))
+            let target = S3CompatibleHTTP.Target(
+                scheme: "https",
+                host: "bucket.s3.us-east-1.amazonaws.com",
+                canonicalURI: "/clip.mp4"
+            )
+            let fileDigest = try S3CompatibleHTTP.sha256File(url)
+            let fromFile = try S3CompatibleHTTP.signedPutRequest(
+                target: target,
+                region: "us-east-1",
+                accessKeyId: "AKID",
+                secretAccessKey: "SECRET",
+                payloadHash: fileDigest.hash,
+                contentLength: fileDigest.size,
+                contentType: "video/mp4",
+                now: Self.fixedDate
+            )
+            let fromMemory = try S3CompatibleHTTP.signedPutRequest(
+                target: target,
+                region: "us-east-1",
+                accessKeyId: "AKID",
+                secretAccessKey: "SECRET",
+                payload: payload,
+                contentType: "video/mp4",
+                now: Self.fixedDate
+            )
+            #expect(fromFile.value(forHTTPHeaderField: "Authorization") == fromMemory.value(forHTTPHeaderField: "Authorization"))
+            #expect(fromFile.value(forHTTPHeaderField: "X-Amz-Content-Sha256") == fromMemory.value(forHTTPHeaderField: "X-Amz-Content-Sha256"))
+            #expect(fromFile.value(forHTTPHeaderField: "Content-Length") == fromMemory.value(forHTTPHeaderField: "Content-Length"))
+        }
     }
 
     // MARK: - Error mapping
@@ -531,18 +532,19 @@ struct S3CompatibleHTTPTests {
 
     // MARK: - Helpers
 
-    private static let fixedDate = ISO8601DateFormatter().date(from: "2026-07-30T12:00:00Z")!
+    static let fixedDate = ISO8601DateFormatter().date(from: "2026-07-30T12:00:00Z")!
 
-    private static func sha256Hex(_ data: Data) -> String {
+    static func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     /// Second implementation of the same SigV4 Authorization string — catches accidental
     /// drift in the production signer, not a shared helper call.
-    private static func independentAuthorization(
+    static func independentAuthorization(
         method: String,
         host: String,
         canonicalURI: String,
+        canonicalQuery: String = "",
         region: String,
         accessKeyId: String,
         secretAccessKey: String,
@@ -578,7 +580,7 @@ struct S3CompatibleHTTPTests {
         let canonicalRequest = [
             method,
             canonicalURI,
-            "",
+            canonicalQuery,
             canonicalHeaders,
             signedHeaders,
             payloadHash,

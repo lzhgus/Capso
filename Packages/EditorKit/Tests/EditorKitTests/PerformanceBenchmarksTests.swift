@@ -1,6 +1,7 @@
 // Packages/EditorKit/Tests/EditorKitTests/PerformanceBenchmarksTests.swift
 
 import AVFoundation
+import CapsoTestSupport
 import CoreGraphics
 import CoreImage
 import EffectsKit
@@ -11,34 +12,17 @@ import Testing
 @Suite("EditorKit Performance Benchmarks")
 struct EditorKitPerformanceBenchmarksTests {
 
-    @inline(never)
-    private static func blackHole<T>(_ value: T) {
-        withExtendedLifetime(value) {}
-    }
-
     private static func measureMillis(
         warmup: Int = 2,
         iterations: Int = 5,
         _ body: () throws -> Double
     ) rethrows -> (medianMs: Double, checksum: Double) {
         var checksum = 0.0
-        for _ in 0..<warmup {
+        let medianUs = try measureMedianMicroseconds(warmup: warmup, iterations: iterations) {
             checksum += try body()
         }
-        let clock = ContinuousClock()
-        var samples: [Double] = []
-        samples.reserveCapacity(iterations)
-        for _ in 0..<iterations {
-            let start = clock.now
-            checksum += try body()
-            let elapsed = start.duration(to: clock.now)
-            let ms = Double(elapsed.components.seconds) * 1_000.0
-                + Double(elapsed.components.attoseconds) / 1e15
-            samples.append(ms)
-        }
-        samples.sort()
-        blackHole(checksum)
-        return (samples[samples.count / 2], checksum)
+        blackBox(checksum)
+        return (medianUs / 1_000.0, checksum)
     }
 
     // MARK: - 1. CursorSmoother
@@ -136,11 +120,9 @@ struct EditorKitPerformanceBenchmarksTests {
             return map.outputDuration + Double(map.slices.count)
         }
 
-        var project = RecordingProject(
+        var project = makeTestProject(
             sourceVideoURL: URL(fileURLWithPath: "/tmp/bench.mov"),
             videoDuration: 1000.0,
-            videoSize: CGSize(width: 1920, height: 1080),
-            recordingAreaSize: CGSize(width: 1920, height: 1080),
             speedSegments: speeds
         )
         project.effectSegments = (0..<200).map { i in

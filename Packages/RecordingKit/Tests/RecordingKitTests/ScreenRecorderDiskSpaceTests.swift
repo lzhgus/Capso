@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import Testing
 import Foundation
 import os
@@ -76,11 +77,13 @@ struct ScreenRecorderDiskSpaceTests {
         #expect((available ?? 0) > 0)
     }
     @Test("Background disk space check runs off-main and ignores stale sessions")
-    func backgroundDiskSpaceCheckGuardsSessionID() async {
+    func backgroundDiskSpaceCheckGuardsSessionID() async throws {
         let recorder = ScreenRecorder()
         recorder.state = .recording
-        let started = DispatchSemaphore(value: 0)
+        let started = AsyncSignal()
         let release = DispatchSemaphore(value: 0)
+        var didRelease = false
+        defer { if !didRelease { release.signal() } }
         let ranOffMain = OSAllocatedUnfairLock(initialState: false)
         recorder.availableDiskBytes = { _ in
             ranOffMain.withLock { $0 = !Thread.isMainThread }
@@ -93,15 +96,11 @@ struct ScreenRecorderDiskSpaceTests {
 
         recorder.scheduleDiskSpaceCheckIfDue(elapsed: ScreenRecorder.diskSpaceCheckInterval)
         // Wait for background check to start without blocking async executor.
-        let startedOK: Bool = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: started.wait(timeout: .now() + 2) == .success)
-            }
-        }
-        #expect(startedOK)
+        #expect(try await started.wait(timeout: .seconds(2)))
 
         // End recording before background check finishes -> stale callback must be ignored.
         recorder.state = .idle
+        didRelease = true
         release.signal()
         await recorder.waitForPendingDiskSpaceCheckForTesting()
 
@@ -130,39 +129,40 @@ struct ScreenRecorderDiskSpaceTests {
     }
 
     @Test("A directory that doesn't exist yet uses the volume of its parent")
-    func missingDirectory() {
-        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)/a/b")
-        #expect((DiskSpace.availableBytes(at: missing) ?? 0) > 0)
+    func missingDirectory() throws {
+        try withTemporaryDirectory(prefix: "capso-disk-missing") { dir in
+            let missing = dir.url(named: "a/b")
+            #expect((DiskSpace.availableBytes(at: missing) ?? 0) > 0)
+        }
     }
 
     @Test("Recordings fall back to the temporary directory when theirs can't be created")
     func directoryFallback() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let usable = root.appendingPathComponent("Capso/InProgress")
-        #expect(ScreenRecorder.recordingDirectory(preferred: usable) == usable)
-        #expect(FileManager.default.fileExists(atPath: usable.path))
+        try withTemporaryDirectory(prefix: "capso-disk-fallback") { dir in
+            let usable = dir.url(named: "Capso/InProgress")
+            #expect(ScreenRecorder.recordingDirectory(preferred: usable) == usable)
+            #expect(FileManager.default.fileExists(atPath: usable.path))
 
-        let file = root.appendingPathComponent("file")
-        try Data().write(to: file)
-        #expect(
-            ScreenRecorder.recordingDirectory(preferred: file.appendingPathComponent("InProgress"))
-                == FileManager.default.temporaryDirectory
-        )
+            let file = dir.url(named: "file")
+            try Data().write(to: file)
+            #expect(
+                ScreenRecorder.recordingDirectory(preferred: file.appendingPathComponent("InProgress"))
+                    == FileManager.default.temporaryDirectory
+            )
+        }
     }
 
     @Test("Only old leftovers are deleted")
     func staleFiles() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let old = dir.appendingPathComponent("old.mov"), new = dir.appendingPathComponent("new.mov")
-        try Data().write(to: old)
-        try Data().write(to: new)
-        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -1000)], ofItemAtPath: old.path)
+        try withTemporaryDirectory(prefix: "capso-stale-files") { dir in
+            let old = dir.url(named: "old.mov"), new = dir.url(named: "new.mov")
+            try Data().write(to: old)
+            try Data().write(to: new)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -1000)], ofItemAtPath: old.path)
 
-        ScreenRecorder.removeStaleRecordings(in: dir, before: Date(timeIntervalSinceNow: -500))
-        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["new.mov"])
+            ScreenRecorder.removeStaleRecordings(in: dir.url, before: Date(timeIntervalSinceNow: -500))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: dir.url.path) == ["new.mov"])
+        }
     }
 
     @Test("Pausing and resuming report the same host time the video is cut at")

@@ -1,4 +1,5 @@
 // Packages/AnnotationKit/Tests/AnnotationKitTests/AnnotationObjectTests.swift
+import CapsoTestSupport
 import Testing
 import Foundation
 import CoreGraphics
@@ -97,7 +98,7 @@ struct TextObjectTests {
     }
 
     @Test("Text trace preserves the foreground color")
-    func tracePreservesForegroundColor() {
+    func tracePreservesForegroundColor() throws {
         let text = TextObject(
             text: "傅师大发生的",
             origin: CGPoint(x: 20, y: 20),
@@ -107,7 +108,7 @@ struct TextObjectTests {
             style: StrokeStyle(color: .yellow)
         )
 
-        let counts = renderColorCounts(text)
+        let counts = try renderColorCounts(text)
 
         #expect(counts.yellow > counts.white)
     }
@@ -159,34 +160,20 @@ struct TextObjectTests {
         #expect(rect == CGRect(x: 30, y: 30, width: 80, height: 40))
     }
 
-    private func renderColorCounts(_ text: TextObject) -> (yellow: Int, white: Int) {
+    private func renderColorCounts(_ text: TextObject) throws -> (yellow: Int, white: Int) {
         let width = 420
         let height = 140
-        let bytesPerPixel = 4
-        var pixels = [UInt8](repeating: 0, count: width * height * bytesPerPixel)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        let context = try makeBitmapContext(width: width, height: height)
 
-        guard let context = CGContext(
-            data: &pixels,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * bytesPerPixel,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo
-        ) else {
-            Issue.record("Could not create bitmap context")
-            return (0, 0)
-        }
-
-        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        context.setFillColor(TestRGBA.black.cgColor)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         text.render(in: context)
 
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        let totalBytes = width * height * 4
         var yellow = 0
         var white = 0
-        for index in stride(from: 0, to: pixels.count, by: bytesPerPixel) {
+        for index in stride(from: 0, to: totalBytes, by: 4) {
             let r = pixels[index]
             let g = pixels[index + 1]
             let b = pixels[index + 2]

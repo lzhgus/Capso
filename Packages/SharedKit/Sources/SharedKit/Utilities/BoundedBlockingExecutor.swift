@@ -37,15 +37,18 @@ public actor BoundedBlockingExecutor {
         public let activeOperations: Int
         public let peakConcurrentOperations: Int
         public let totalExecutedOperations: Int
+        public let queuedWaiters: Int
 
         public init(
             activeOperations: Int,
             peakConcurrentOperations: Int,
-            totalExecutedOperations: Int
+            totalExecutedOperations: Int,
+            queuedWaiters: Int = 0
         ) {
             self.activeOperations = activeOperations
             self.peakConcurrentOperations = peakConcurrentOperations
             self.totalExecutedOperations = totalExecutedOperations
+            self.queuedWaiters = queuedWaiters
         }
     }
 
@@ -78,7 +81,8 @@ public actor BoundedBlockingExecutor {
         Stats(
             activeOperations: activeOperations,
             peakConcurrentOperations: peakConcurrentOperations,
-            totalExecutedOperations: totalExecutedOperations
+            totalExecutedOperations: totalExecutedOperations,
+            queuedWaiters: waiters.count
         )
     }
 

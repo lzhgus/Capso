@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import Testing
 import Foundation
 @testable import RecordingKit
@@ -72,24 +73,24 @@ struct ScreenRecorderInterruptionTests {
 
     @Test("Stopping with no captured frames removes the temporary output file")
     func stopWithNoFramesDeletesTempFile() async throws {
-        let recorder = ScreenRecorder()
-        let tempFile = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso_test_empty_\(UUID().uuidString).mov")
-        try Data([0x01, 0x02]).write(to: tempFile)
-        defer { try? FileManager.default.removeItem(at: tempFile) }
+        try await withTemporaryDirectory(prefix: "capso-empty-stop") { dir in
+            let recorder = ScreenRecorder()
+            let tempFile = dir.url(named: "empty.mov")
+            try Data([0x01, 0x02]).write(to: tempFile)
 
-        recorder.state = .recording
-        recorder.outputFileURL = tempFile
+            recorder.state = .recording
+            recorder.outputFileURL = tempFile
 
-        do {
-            _ = try await recorder.stopRecording()
-            Issue.record("Expected stopRecording to throw noFramesCaptured")
-        } catch RecordingError.noFramesCaptured {
-            // Expected.
+            do {
+                _ = try await recorder.stopRecording()
+                Issue.record("Expected stopRecording to throw noFramesCaptured")
+            } catch RecordingError.noFramesCaptured {
+                // Expected.
+            }
+
+            #expect(!FileManager.default.fileExists(atPath: tempFile.path))
+            #expect(recorder.outputFileURL == nil)
+            #expect(recorder.state == .idle)
         }
-
-        #expect(!FileManager.default.fileExists(atPath: tempFile.path))
-        #expect(recorder.outputFileURL == nil)
-        #expect(recorder.state == .idle)
     }
 }

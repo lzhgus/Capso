@@ -1,6 +1,7 @@
 // Packages/SpeechKit/Tests/SpeechKitTests/UnifiedStreamingSpeechTests.swift
 
 @preconcurrency import AVFoundation
+import CapsoTestSupport
 import EditorKit
 import Foundation
 import os
@@ -31,66 +32,20 @@ private struct MockStreamingSpeechEngine: StreamingSpeechRecognitionEngine {
 
 @Suite("Unified Streaming Speech & Single-Pass Envelope", .serialized)
 struct UnifiedStreamingSpeechTests {
-    private static func makeWAVFixture(
-        sampleRate: Double = 48_000,
-        channels: AVAudioChannelCount = 1,
-        segments: [(duration: TimeInterval, amplitude: Float, frequency: Double)]
-    ) throws -> URL {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-stream-test-\(UUID().uuidString).wav")
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: sampleRate,
-            AVNumberOfChannelsKey: Int(channels),
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-        ]
-        let format = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: sampleRate,
-            channels: channels,
-            interleaved: false
-        )!
-        let file = try AVAudioFile(
-            forWriting: url,
-            settings: settings,
-            commonFormat: .pcmFormatFloat32,
-            interleaved: false
-        )
-        for seg in segments {
-            let frames = Int((seg.duration * sampleRate).rounded())
-            let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))!
-            buf.frameLength = AVAudioFrameCount(frames)
-            for ch in 0..<Int(channels) {
-                let ptr = buf.floatChannelData![ch]
-                for i in 0..<frames {
-                    ptr[i] = seg.amplitude > 0
-                        ? seg.amplitude * Float(sin(2.0 * .pi * seg.frequency * Double(i) / sampleRate))
-                        : 0
-                }
-            }
-            try file.write(from: buf)
-        }
-        file.close()
-        return url
-    }
-
-    private static func makeAACFixture(duration: TimeInterval) async throws -> URL {
-        let wavURL = try makeWAVFixture(
+    private static func makeAACFixture(in dir: TemporaryTestDirectory, duration: TimeInterval) async throws -> URL {
+        let wavURL = try makeWAVFile(
+            url: dir.url(named: "source.wav"),
             sampleRate: 48_000,
             channels: 2,
             segments: (0..<Int(duration / 3.0)).flatMap { _ in
                 [
-                    (duration: 1.5, amplitude: Float(0.35), frequency: 440.0),
-                    (duration: 1.5, amplitude: Float(0.0), frequency: 0.0),
+                    AudioToneSegment.tone(duration: 1.5, frequency: 440, amplitude: 0.35),
+                    AudioToneSegment.silence(duration: 1.5),
                 ]
             }
         )
-        defer { try? FileManager.default.removeItem(at: wavURL) }
 
-        let m4aURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-stream-bench-\(UUID().uuidString).m4a")
+        let m4aURL = dir.url(named: "bench.m4a")
         let asset = AVURLAsset(url: wavURL)
         let session = try #require(AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A))
         try await session.export(to: m4aURL, as: .m4a)
@@ -99,368 +54,266 @@ struct UnifiedStreamingSpeechTests {
 
     @Test("streamMono16kAudio produces bit-for-bit identical 10ms RMS envelope to AcousticEditAnalyzer")
     func streamingEnvelopeMatchesAcousticAnalyzerBitForBit() async throws {
-        let wavURL = try Self.makeWAVFixture(
-            sampleRate: 48_000,
-            channels: 2,
-            segments: [
-                (0.8, 0.35, 440),
-                (1.2, 0.0, 0),
-                (0.8, 0.25, 660),
-            ]
-        )
-        defer { try? FileManager.default.removeItem(at: wavURL) }
+        try await withTemporaryDirectory(prefix: "capso-stream-test") { dir in
+            let wavURL = try makeWAVFile(
+                url: dir.url(named: "envelope.wav"),
+                sampleRate: 48_000,
+                channels: 2,
+                segments: [
+                    .tone(duration: 0.8, frequency: 440, amplitude: 0.35),
+                    .silence(duration: 1.2),
+                    .tone(duration: 0.8, frequency: 660, amplitude: 0.25),
+                ]
+            )
 
-        let analyzer = AcousticEditAnalyzer()
-        let baseline = try await analyzer.analyze(mediaURL: wavURL)
+            let analyzer = AcousticEditAnalyzer()
+            let baseline = try await analyzer.analyze(mediaURL: wavURL)
 
-        let streamedFrames = OSAllocatedUnfairLock(initialState: 0)
-        let extractor = AVAudioTrackExtractor()
-        let decodeResult = try await extractor.streamMono16kAudio(
-            from: wavURL,
-            selection: .microphone,
-            captureEnvelope: true,
-            envelopeFrameDuration: 0.01
-        ) { buffer in
-            #expect(buffer.format.sampleRate == 16_000.0)
-            #expect(buffer.format.channelCount == 1)
-            streamedFrames.withLock { $0 += Int(buffer.frameLength) }
-        }
+            let streamedFrames = OSAllocatedUnfairLock(initialState: 0)
+            let extractor = AVAudioTrackExtractor()
+            let decodeResult = try await extractor.streamMono16kAudio(
+                from: wavURL,
+                selection: .microphone,
+                captureEnvelope: true,
+                envelopeFrameDuration: 0.01
+            ) { buffer in
+                #expect(buffer.format.sampleRate == 16_000.0)
+                #expect(buffer.format.channelCount == 1)
+                streamedFrames.withLock { $0 += Int(buffer.frameLength) }
+            }
 
-        #expect(streamedFrames.withLock { $0 } == decodeResult.totalSamplesRead)
-        #expect(decodeResult.envelopeDBFS == baseline.envelopeDBFS)
+            #expect(streamedFrames.withLock { $0 } == decodeResult.totalSamplesRead)
+            #expect(decodeResult.envelopeDBFS == baseline.envelopeDBFS)
 
-        let fromStream = analyzer.analyze(decodeResult: decodeResult)
-        #expect(fromStream.candidates.count == baseline.candidates.count)
-        for (a, b) in zip(fromStream.candidates, baseline.candidates) {
-            #expect(a.kind == b.kind)
-            #expect(abs(a.startTime - b.startTime) < 1e-6)
-            #expect(abs(a.endTime - b.endTime) < 1e-6)
+            let fromStream = analyzer.analyze(decodeResult: decodeResult)
+            #expect(fromStream.candidates.count == baseline.candidates.count)
+            for (a, b) in zip(fromStream.candidates, baseline.candidates) {
+                #expect(a.kind == b.kind)
+                #expect(abs(a.startTime - b.startTime) < 1e-6)
+                #expect(abs(a.endTime - b.endTime) < 1e-6)
+            }
         }
     }
 
     @Test("transcribeAndAnalyzeAcoustics runs ONE single AVAssetReader pass with zero temp WAV files")
     func singlePassTranscribeAndAnalyzeAcoustics() async throws {
-        let wavURL = try Self.makeWAVFixture(
-            sampleRate: 16_000,
-            channels: 1,
-            segments: [
-                (0.6, 0.4, 440),
-                (1.0, 0.0, 0),
-                (0.6, 0.4, 440),
+        try await withTemporaryDirectory(prefix: "capso-stream-test") { dir in
+            let wavURL = try makeWAVFile(
+                url: dir.url(named: "single-pass.wav"),
+                sampleRate: 16_000,
+                channels: 1,
+                segments: [
+                    .tone(duration: 0.6, frequency: 440, amplitude: 0.4),
+                    .silence(duration: 1.0),
+                    .tone(duration: 0.6, frequency: 440, amplitude: 0.4),
+                ]
+            )
+
+            let tempDir = FileManager.default.temporaryDirectory
+            let wavFilesBefore = Set(
+                (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path))?
+                    .filter { $0.hasPrefix("capso-speech-") && $0.hasSuffix(".wav") } ?? []
+            )
+
+            let executor = BoundedBlockingExecutor(maxConcurrentOperations: 2)
+            let extractor = AVAudioTrackExtractor(pcmExecutor: executor)
+            let words = [
+                TranscriptWord(text: "um", startTime: 0.05, endTime: 0.25),
+                TranscriptWord(text: "hello", startTime: 0.30, endTime: 0.55),
+                TranscriptWord(text: "world.", startTime: 1.70, endTime: 2.10),
             ]
-        )
-        defer { try? FileManager.default.removeItem(at: wavURL) }
+            let mockEngine = MockStreamingSpeechEngine(words: words, formattedText: "um hello world.")
+            let transcriber = LocalSpeechTranscriber(extractor: extractor, engine: mockEngine)
 
-        let tempDir = FileManager.default.temporaryDirectory
-        let wavFilesBefore = Set(
-            (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path))?
-                .filter { $0.hasPrefix("capso-speech-") && $0.hasSuffix(".wav") } ?? []
-        )
+            let (transcription, acoustic) = try await transcriber.transcribeAndAnalyzeAcoustics(
+                mediaURL: wavURL,
+                transcriptionOptions: SpeechTranscriptionOptions(localeIdentifier: "en-US"),
+                acousticConfig: AcousticAnalysisConfig(detectSilencePauses: true, detectFillerWords: true, detectRepeatedTakes: false)
+            )
 
-        let executor = BoundedBlockingExecutor(maxConcurrentOperations: 2)
-        let extractor = AVAudioTrackExtractor(pcmExecutor: executor)
-        let words = [
-            TranscriptWord(text: "um", startTime: 0.05, endTime: 0.25),
-            TranscriptWord(text: "hello", startTime: 0.30, endTime: 0.55),
-            TranscriptWord(text: "world.", startTime: 1.70, endTime: 2.10),
-        ]
-        let mockEngine = MockStreamingSpeechEngine(words: words, formattedText: "um hello world.")
-        let transcriber = LocalSpeechTranscriber(extractor: extractor, engine: mockEngine)
+            let wavFilesAfter = Set(
+                (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path))?
+                    .filter { $0.hasPrefix("capso-speech-") && $0.hasSuffix(".wav") } ?? []
+            )
+            #expect(wavFilesAfter == wavFilesBefore, "Streaming path must never create capso-speech-*.wav temp files")
 
-        let (transcription, acoustic) = try await transcriber.transcribeAndAnalyzeAcoustics(
-            mediaURL: wavURL,
-            transcriptionOptions: SpeechTranscriptionOptions(localeIdentifier: "en-US"),
-            acousticConfig: AcousticAnalysisConfig(detectSilencePauses: true, detectFillerWords: true, detectRepeatedTakes: false)
-        )
-
-        let wavFilesAfter = Set(
-            (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path))?
-                .filter { $0.hasPrefix("capso-speech-") && $0.hasSuffix(".wav") } ?? []
-        )
-        #expect(wavFilesAfter == wavFilesBefore, "Streaming path must never create capso-speech-*.wav temp files")
-
-        // Verify SpeechPCMExecutor executed exactly 1 PCM decode pass for BOTH transcription + acoustics.
-        let stats = await executor.stats()
-        #expect(stats.totalExecutedOperations == 1)
-        #expect(mockEngine.receivedFrames.withLock { $0 } >= 34_000)
-        #expect(transcription.words.count == 3)
-        #expect(acoustic.candidates.contains { $0.kind == .silencePause })
-        #expect(acoustic.candidates.contains { $0.kind == .fillerWord })
+            // Verify SpeechPCMExecutor executed exactly 1 PCM decode pass for BOTH transcription + acoustics.
+            let stats = await executor.stats()
+            #expect(stats.totalExecutedOperations == 1)
+            #expect(mockEngine.receivedFrames.withLock { $0 } >= 34_000)
+            #expect(transcription.words.count == 3)
+            #expect(acoustic.candidates.contains { $0.kind == .silencePause })
+            #expect(acoustic.candidates.contains { $0.kind == .fillerWord })
+        }
     }
 
     @Test("Mix-aware streamMono16kAudio respects AudioTrackMix mutes and throws noAudioTrack when all muted")
     func mixAwareStreaming() async throws {
-        let wavURL = try Self.makeWAVFixture(
-            sampleRate: 48_000,
-            channels: 1,
-            segments: [(0.5, 0.4, 440)]
-        )
-        defer { try? FileManager.default.removeItem(at: wavURL) }
+        try await withTemporaryDirectory(prefix: "capso-stream-test") { dir in
+            let wavURL = try makeWAVFile(
+                url: dir.url(named: "mix-aware.wav"),
+                sampleRate: 48_000,
+                channels: 1,
+                duration: 0.5,
+                frequency: 440,
+                amplitude: 0.4
+            )
 
-        let extractor = AVAudioTrackExtractor()
-        let count = OSAllocatedUnfairLock(initialState: 0)
-        let res = try await extractor.streamMono16kAudio(
-            from: wavURL,
-            audioTracks: [AudioTrackMix(id: 0, label: "Audio", volume: 0.5, isMuted: false)],
-            captureEnvelope: true
-        ) { buf in
-            count.withLock { $0 += Int(buf.frameLength) }
-        }
-        #expect(count.withLock { $0 } > 7_000)
-        #expect(!res.envelopeDBFS.isEmpty)
-
-        await #expect(throws: SpeechTranscriptionError.noAudioTrack) {
-            _ = try await extractor.streamMono16kAudio(
+            let extractor = AVAudioTrackExtractor()
+            let count = OSAllocatedUnfairLock(initialState: 0)
+            let res = try await extractor.streamMono16kAudio(
                 from: wavURL,
-                audioTracks: [AudioTrackMix(id: 0, label: "Audio", volume: 1.0, isMuted: true)]
-            ) { _ in }
+                audioTracks: [AudioTrackMix(id: 0, label: "Audio", volume: 0.5, isMuted: false)],
+                captureEnvelope: true
+            ) { buf in
+                count.withLock { $0 += Int(buf.frameLength) }
+            }
+            #expect(count.withLock { $0 } > 7_000)
+            #expect(!res.envelopeDBFS.isEmpty)
+
+            await #expect(throws: SpeechTranscriptionError.noAudioTrack) {
+                _ = try await extractor.streamMono16kAudio(
+                    from: wavURL,
+                    audioTracks: [AudioTrackMix(id: 0, label: "Audio", volume: 1.0, isMuted: true)]
+                ) { _ in }
+            }
         }
     }
 
     @Test("AcousticEditAnalyzer.analyze(unifiedAudio:) reuses EditorKit UnifiedAudioAnalyzer envelope with zero extra decode")
     func analyzeFromUnifiedAudioResult() async throws {
-        let wavURL = try Self.makeWAVFixture(
-            sampleRate: 48_000,
-            channels: 1,
-            segments: [
-                (0.7, 0.35, 440),
-                (1.1, 0.0, 0),
-                (0.7, 0.35, 440),
-            ]
-        )
-        defer { try? FileManager.default.removeItem(at: wavURL) }
+        try await withTemporaryDirectory(prefix: "capso-stream-test") { dir in
+            let wavURL = try makeWAVFile(
+                url: dir.url(named: "unified.wav"),
+                sampleRate: 48_000,
+                channels: 1,
+                segments: [
+                    .tone(duration: 0.7, frequency: 440, amplitude: 0.35),
+                    .silence(duration: 1.1),
+                    .tone(duration: 0.7, frequency: 440, amplitude: 0.35),
+                ]
+            )
 
-        let unified = try await UnifiedAudioAnalyzer.analyze(url: wavURL)
-        let acoustic = AcousticEditAnalyzer().analyze(unifiedAudio: unified)
-        let silenceCuts = acoustic.candidates.filter { $0.kind == .silencePause }
-        #expect(silenceCuts.count == 1)
-        #expect(abs(silenceCuts[0].startTime - 0.78) < 0.08)
-        #expect(abs(silenceCuts[0].endTime - 1.72) < 0.08)
+            let unified = try await UnifiedAudioAnalyzer.analyze(url: wavURL)
+            let acoustic = AcousticEditAnalyzer().analyze(unifiedAudio: unified)
+            let silenceCuts = acoustic.candidates.filter { $0.kind == .silencePause }
+            #expect(silenceCuts.count == 1)
+            #expect(abs(silenceCuts[0].startTime - 0.78) < 0.08)
+            #expect(abs(silenceCuts[0].endTime - 1.72) < 0.08)
+        }
     }
 
     @Test("Benchmark 1-pass streaming + envelope + acoustic analysis on 30s AAC")
     func benchmarkUnifiedStreaming() async throws {
-        let m4aURL = try await Self.makeAACFixture(duration: 30.0)
-        defer { try? FileManager.default.removeItem(at: m4aURL) }
+        try await withTemporaryDirectory(prefix: "capso-stream-bench") { dir in
+            let m4aURL = try await Self.makeAACFixture(in: dir, duration: 30.0)
 
-        let extractor = AVAudioTrackExtractor()
-        let analyzer = AcousticEditAnalyzer()
+            let extractor = AVAudioTrackExtractor()
+            let analyzer = AcousticEditAnalyzer()
 
-        // Warmup
-        _ = try await extractor.streamMono16kAudio(from: m4aURL, selection: .microphone, captureEnvelope: true) { _ in }
-
-        let iterations = 3
-        let clock = ContinuousClock()
-        let start = clock.now
-        var totalFrames = 0
-        for _ in 0..<iterations {
-            let streamed = OSAllocatedUnfairLock(initialState: 0)
-            let decodeResult = try await extractor.streamMono16kAudio(
-                from: m4aURL,
-                selection: .microphone,
-                captureEnvelope: true
-            ) { buf in
-                streamed.withLock { $0 &+= Int(buf.frameLength) }
+            var totalFrames = 0
+            let medianUs = try await measureMedianMicroseconds(warmup: 1, iterations: 3) {
+                let streamed = OSAllocatedUnfairLock(initialState: 0)
+                let decodeResult = try await extractor.streamMono16kAudio(
+                    from: m4aURL,
+                    selection: .microphone,
+                    captureEnvelope: true
+                ) { buf in
+                    streamed.withLock { $0 &+= Int(buf.frameLength) }
+                }
+                let acoustic = analyzer.analyze(decodeResult: decodeResult)
+                totalFrames &+= streamed.withLock { $0 } &+ acoustic.envelopeDBFS.count
             }
-            let acoustic = analyzer.analyze(decodeResult: decodeResult)
-            totalFrames &+= streamed.withLock { $0 } &+ acoustic.envelopeDBFS.count
+            blackBox(totalFrames)
+            print(String(format: "[BENCH][SpeechKit][UnifiedStream] 30s AAC (1-pass stream + 10ms envelope + acoustic): %.2f ms", medianUs / 1_000.0))
+            #expect(totalFrames > 0)
         }
-        let elapsed = clock.now - start
-        let avgMs = (Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15) / Double(iterations)
-        print(String(format: "[BENCH][SpeechKit][UnifiedStream] 30s AAC (1-pass stream + 10ms envelope + acoustic): %.2f ms", avgMs))
-        #expect(totalFrames > 0)
     }
 
     // MARK: - Delayed-Start Track & Acoustic Fallback Regression Tests
 
-    private static func makePCM16SampleBuffer(
-        sampleRate: Double,
-        duration: TimeInterval,
-        ptsSeconds: TimeInterval,
-        amplitude: Float,
-        frequency: Double
-    ) throws -> CMSampleBuffer {
-        let frameCount = Int((duration * sampleRate).rounded())
-        var asbd = AudioStreamBasicDescription(
-            mSampleRate: sampleRate,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: 2,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 2,
-            mChannelsPerFrame: 1,
-            mBitsPerChannel: 16,
-            mReserved: 0
-        )
-        var formatDesc: CMAudioFormatDescription?
-        let fmtStatus = CMAudioFormatDescriptionCreate(
-            allocator: kCFAllocatorDefault,
-            asbd: &asbd,
-            layoutSize: 0,
-            layout: nil,
-            magicCookieSize: 0,
-            magicCookie: nil,
-            extensions: nil,
-            formatDescriptionOut: &formatDesc
-        )
-        #expect(fmtStatus == noErr)
-        let formatDescription = try #require(formatDesc)
-
-        var samples = [Int16](repeating: 0, count: frameCount)
-        if amplitude > 0 {
-            let peak = Double(Int16.max) * Double(amplitude)
-            for i in 0..<frameCount {
-                let val = sin(2.0 * .pi * frequency * Double(i) / sampleRate) * peak
-                samples[i] = Int16(clamping: Int(val.rounded()))
-            }
-        }
-
-        let byteCount = frameCount * MemoryLayout<Int16>.size
-        var blockBuffer: CMBlockBuffer?
-        let allocStatus = CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault,
-            memoryBlock: nil,
-            blockLength: byteCount,
-            blockAllocator: kCFAllocatorDefault,
-            customBlockSource: nil,
-            offsetToData: 0,
-            dataLength: byteCount,
-            flags: 0,
-            blockBufferOut: &blockBuffer
-        )
-        #expect(allocStatus == kCMBlockBufferNoErr)
-        let block = try #require(blockBuffer)
-        let copyStatus = samples.withUnsafeBytes { raw in
-            CMBlockBufferReplaceDataBytes(
-                with: raw.baseAddress!,
-                blockBuffer: block,
-                offsetIntoDestination: 0,
-                dataLength: byteCount
-            )
-        }
-        #expect(copyStatus == kCMBlockBufferNoErr)
-
-        var sampleBuffer: CMSampleBuffer?
-        let pts = CMTime(seconds: ptsSeconds, preferredTimescale: CMTimeScale(sampleRate))
-        let sbStatus = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
-            allocator: kCFAllocatorDefault,
-            dataBuffer: block,
-            formatDescription: formatDescription,
-            sampleCount: frameCount,
-            presentationTimeStamp: pts,
-            packetDescriptions: nil,
-            sampleBufferOut: &sampleBuffer
-        )
-        #expect(sbStatus == noErr)
-        return try #require(sampleBuffer)
-    }
-
     private static func makeTwoTrackDelayedMicMOV(
+        in dir: TemporaryTestDirectory,
         track0Duration: TimeInterval = 2.0,
         track0Amplitude: Float = 0.35,
         track1Delay: TimeInterval = 1.0,
         track1Duration: TimeInterval = 1.0,
         track1Amplitude: Float = 0.45
     ) async throws -> URL {
-        let sampleRate = 16_000.0
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-delayed-mic-\(UUID().uuidString).mov")
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let outputSettings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: sampleRate,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false,
-        ]
-
-        let input0 = AVAssetWriterInput(mediaType: .audio, outputSettings: outputSettings)
-        input0.expectsMediaDataInRealTime = false
-        let input1 = AVAssetWriterInput(mediaType: .audio, outputSettings: outputSettings)
-        input1.expectsMediaDataInRealTime = false
-        writer.add(input0)
-        writer.add(input1)
-
-        #expect(writer.startWriting())
-        writer.startSession(atSourceTime: .zero)
-
-        let sb0 = try makePCM16SampleBuffer(
-            sampleRate: sampleRate,
-            duration: track0Duration,
-            ptsSeconds: 0.0,
-            amplitude: track0Amplitude,
-            frequency: 880.0
+        let totalDuration = max(track0Duration, track1Delay + track1Duration)
+        return try await makeVideoFile(
+            url: dir.url(named: "delayed-mic.mov"),
+            duration: totalDuration,
+            audioConfig: VideoAudioConfig(tracks: [
+                AudioTrackFixtureConfig(
+                    sampleRate: 48_000,
+                    channels: 1,
+                    signal: .sine(frequency: 880, amplitude: track0Amplitude),
+                    timeRange: 0...track0Duration
+                ),
+                AudioTrackFixtureConfig(
+                    sampleRate: 48_000,
+                    channels: 1,
+                    signal: .sine(frequency: 440, amplitude: track1Amplitude),
+                    timeRange: track1Delay...(track1Delay + track1Duration)
+                ),
+            ])
         )
-        let sb1 = try makePCM16SampleBuffer(
-            sampleRate: sampleRate,
-            duration: track1Duration,
-            ptsSeconds: track1Delay,
-            amplitude: track1Amplitude,
-            frequency: 440.0
-        )
-
-        #expect(input0.append(sb0))
-        input0.markAsFinished()
-        #expect(input1.append(sb1))
-        input1.markAsFinished()
-        await writer.finishWriting()
-        #expect(writer.status == .completed)
-        return url
     }
 
     @Test("Delayed-start single track pads leading silence so timestamps stay aligned and all-muted throws noAudioTrack")
     func delayedStartTrackPreservesLeadingSilenceAndTimestamps() async throws {
-        let movURL = try await Self.makeTwoTrackDelayedMicMOV(
-            track0Duration: 2.0,
-            track0Amplitude: 0.35,
-            track1Delay: 1.0,
-            track1Duration: 1.0,
-            track1Amplitude: 0.45
-        )
-        defer { try? FileManager.default.removeItem(at: movURL) }
+        try await withTemporaryDirectory(prefix: "capso-delayed-mic") { dir in
+            let movURL = try await Self.makeTwoTrackDelayedMicMOV(
+                in: dir,
+                track0Duration: 2.0,
+                track0Amplitude: 0.35,
+                track1Delay: 1.0,
+                track1Duration: 1.0,
+                track1Amplitude: 0.45
+            )
 
-        let extractor = AVAudioTrackExtractor()
-        let collectedSamples = OSAllocatedUnfairLock(initialState: [Float]())
-        let decodeResult = try await extractor.streamMono16kAudio(
-            from: movURL,
-            audioTracks: [
-                AudioTrackMix(id: 0, label: "System", volume: 1.0, isMuted: true),
-                AudioTrackMix(id: 1, label: "Microphone", volume: 1.0, isMuted: false),
-            ],
-            captureEnvelope: true
-        ) { buffer in
-            guard let channel = buffer.floatChannelData?[0] else { return }
-            let count = Int(buffer.frameLength)
-            let chunk = Array(UnsafeBufferPointer(start: channel, count: count))
-            collectedSamples.withLock {
-                $0.append(contentsOf: chunk)
-            }
-        }
-
-        let samples = collectedSamples.withLock { $0 }
-        #expect(samples.count == decodeResult.totalSamplesRead)
-        // Total duration ~2.0s at 16 kHz (~32,000 samples).
-        #expect(samples.count >= 30_000)
-
-        // Around 0.5s (sample 8,000): must be silent leading padding.
-        let peakAtHalfSecond = samples[6_000..<10_000].reduce(Float(0)) { max($0, abs($1)) }
-        #expect(peakAtHalfSecond < 1e-4)
-
-        // Around 1.5s (sample 24,000): must contain audible 440 Hz signal from delayed mic track.
-        let peakAtOneAndHalfSeconds = samples[22_000..<26_000].reduce(Float(0)) { max($0, abs($1)) }
-        #expect(peakAtOneAndHalfSeconds > 0.2)
-
-        // All tracks muted -> must throw SpeechTranscriptionError.noAudioTrack.
-        await #expect(throws: SpeechTranscriptionError.noAudioTrack) {
-            _ = try await extractor.streamMono16kAudio(
+            let extractor = AVAudioTrackExtractor()
+            let collectedSamples = OSAllocatedUnfairLock(initialState: [Float]())
+            let decodeResult = try await extractor.streamMono16kAudio(
                 from: movURL,
                 audioTracks: [
                     AudioTrackMix(id: 0, label: "System", volume: 1.0, isMuted: true),
-                    AudioTrackMix(id: 1, label: "Microphone", volume: 1.0, isMuted: true),
-                ]
-            ) { _ in }
+                    AudioTrackMix(id: 1, label: "Microphone", volume: 1.0, isMuted: false),
+                ],
+                captureEnvelope: true
+            ) { buffer in
+                guard let channel = buffer.floatChannelData?[0] else { return }
+                let count = Int(buffer.frameLength)
+                let chunk = Array(UnsafeBufferPointer(start: channel, count: count))
+                collectedSamples.withLock {
+                    $0.append(contentsOf: chunk)
+                }
+            }
+
+            let samples = collectedSamples.withLock { $0 }
+            #expect(samples.count == decodeResult.totalSamplesRead)
+            // Total duration ~2.0s at 16 kHz (~32,000 samples).
+            #expect(samples.count >= 30_000)
+
+            // Around 0.5s (sample 8,000): must be silent leading padding.
+            let peakAtHalfSecond = samples[6_000..<10_000].reduce(Float(0)) { max($0, abs($1)) }
+            #expect(peakAtHalfSecond < 1e-4)
+
+            // Around 1.5s (sample 24,000): must contain audible 440 Hz signal from delayed mic track.
+            let peakAtOneAndHalfSeconds = samples[22_000..<26_000].reduce(Float(0)) { max($0, abs($1)) }
+            #expect(peakAtOneAndHalfSeconds > 0.2)
+
+            // All tracks muted -> must throw SpeechTranscriptionError.noAudioTrack.
+            await #expect(throws: SpeechTranscriptionError.noAudioTrack) {
+                _ = try await extractor.streamMono16kAudio(
+                    from: movURL,
+                    audioTracks: [
+                        AudioTrackMix(id: 0, label: "System", volume: 1.0, isMuted: true),
+                        AudioTrackMix(id: 1, label: "Microphone", volume: 1.0, isMuted: true),
+                    ]
+                ) { _ in }
+            }
         }
     }
 
@@ -482,64 +335,66 @@ struct UnifiedStreamingSpeechTests {
 
     @Test("transcribeAndAnalyzeAcoustics falls back to analyzer.analyze(mediaURL:) when trackSelection differs or envelope is empty")
     func transcribeAndAnalyzeAcousticsFallbackOnTrackMismatchOrEmptyEnvelope() async throws {
-        // Track 0 (system) is continuous loud tone 0..2s; Track 1 (mic) has 1.0s silence followed by 1.0s tone.
-        let movURL = try await Self.makeTwoTrackDelayedMicMOV(
-            track0Duration: 2.0,
-            track0Amplitude: 0.4,
-            track1Delay: 1.0,
-            track1Duration: 1.0,
-            track1Amplitude: 0.4
-        )
-        defer { try? FileManager.default.removeItem(at: movURL) }
-
-        let extractor = AVAudioTrackExtractor()
-        let mockEngine = MockStreamingSpeechEngine(words: [], formattedText: "")
-        let transcriber = LocalSpeechTranscriber(extractor: extractor, engine: mockEngine)
-
-        // 1. Mismatched trackSelection: transcription uses .system (no silence), acoustics requests .microphone (1.0s silence).
-        let (_, mismatchAcoustic) = try await transcriber.transcribeAndAnalyzeAcoustics(
-            mediaURL: movURL,
-            transcriptionOptions: SpeechTranscriptionOptions(localeIdentifier: "en-US", trackSelection: .system),
-            acousticConfig: AcousticAnalysisConfig(
-                minSilenceDuration: 0.45,
-                trackSelection: .microphone,
-                detectSilencePauses: true,
-                detectFillerWords: false,
-                detectRepeatedTakes: false
+        try await withTemporaryDirectory(prefix: "capso-fallback") { dir in
+            // Track 0 (system) is continuous loud tone 0..2s; Track 1 (mic) has 1.0s silence followed by 1.0s tone.
+            let movURL = try await Self.makeTwoTrackDelayedMicMOV(
+                in: dir,
+                track0Duration: 2.0,
+                track0Amplitude: 0.4,
+                track1Delay: 1.0,
+                track1Duration: 1.0,
+                track1Amplitude: 0.4
             )
-        )
-        #expect(!mismatchAcoustic.envelopeDBFS.isEmpty)
-        #expect(mismatchAcoustic.candidates.contains { $0.kind == .silencePause })
 
-        // 2. Empty envelope returned by streaming engine -> falls back to analyzer.analyze(mediaURL:).
-        let wavURL = try Self.makeWAVFixture(
-            sampleRate: 16_000,
-            channels: 1,
-            segments: [
-                (0.5, 0.4, 440),
-                (1.0, 0.0, 0),
-                (0.5, 0.4, 440),
-            ]
-        )
-        defer { try? FileManager.default.removeItem(at: wavURL) }
+            let extractor = AVAudioTrackExtractor()
+            let mockEngine = MockStreamingSpeechEngine(words: [], formattedText: "")
+            let transcriber = LocalSpeechTranscriber(extractor: extractor, engine: mockEngine)
 
-        let emptyEnvelopeTranscriber = LocalSpeechTranscriber(
-            extractor: extractor,
-            engine: EmptyEnvelopeStreamingEngine(words: [])
-        )
-        let (_, fallbackAcoustic) = try await emptyEnvelopeTranscriber.transcribeAndAnalyzeAcoustics(
-            mediaURL: wavURL,
-            transcriptionOptions: SpeechTranscriptionOptions(localeIdentifier: "en-US", trackSelection: .microphone),
-            acousticConfig: AcousticAnalysisConfig(
-                minSilenceDuration: 0.45,
-                trackSelection: .microphone,
-                detectSilencePauses: true,
-                detectFillerWords: false,
-                detectRepeatedTakes: false
+            // 1. Mismatched trackSelection: transcription uses .system (no silence), acoustics requests .microphone (1.0s silence).
+            let (_, mismatchAcoustic) = try await transcriber.transcribeAndAnalyzeAcoustics(
+                mediaURL: movURL,
+                transcriptionOptions: SpeechTranscriptionOptions(localeIdentifier: "en-US", trackSelection: .system),
+                acousticConfig: AcousticAnalysisConfig(
+                    minSilenceDuration: 0.45,
+                    trackSelection: .microphone,
+                    detectSilencePauses: true,
+                    detectFillerWords: false,
+                    detectRepeatedTakes: false
+                )
             )
-        )
-        #expect(!fallbackAcoustic.envelopeDBFS.isEmpty)
-        #expect(fallbackAcoustic.candidates.contains { $0.kind == .silencePause })
+            #expect(!mismatchAcoustic.envelopeDBFS.isEmpty)
+            #expect(mismatchAcoustic.candidates.contains { $0.kind == .silencePause })
+
+            // 2. Empty envelope returned by streaming engine -> falls back to analyzer.analyze(mediaURL:).
+            let wavURL = try makeWAVFile(
+                url: dir.url(named: "fallback.wav"),
+                sampleRate: 16_000,
+                channels: 1,
+                segments: [
+                    .tone(duration: 0.5, frequency: 440, amplitude: 0.4),
+                    .silence(duration: 1.0),
+                    .tone(duration: 0.5, frequency: 440, amplitude: 0.4),
+                ]
+            )
+
+            let emptyEnvelopeTranscriber = LocalSpeechTranscriber(
+                extractor: extractor,
+                engine: EmptyEnvelopeStreamingEngine(words: [])
+            )
+            let (_, fallbackAcoustic) = try await emptyEnvelopeTranscriber.transcribeAndAnalyzeAcoustics(
+                mediaURL: wavURL,
+                transcriptionOptions: SpeechTranscriptionOptions(localeIdentifier: "en-US", trackSelection: .microphone),
+                acousticConfig: AcousticAnalysisConfig(
+                    minSilenceDuration: 0.45,
+                    trackSelection: .microphone,
+                    detectSilencePauses: true,
+                    detectFillerWords: false,
+                    detectRepeatedTakes: false
+                )
+            )
+            #expect(!fallbackAcoustic.envelopeDBFS.isEmpty)
+            #expect(fallbackAcoustic.candidates.contains { $0.kind == .silencePause })
+        }
     }
 
     @Test("StreamingFeederState cancels late-registered task immediately after termination")
@@ -565,7 +420,7 @@ struct UnifiedStreamingSpeechTests {
 
     @Test("Early isFinal followed by deterministic extraction error propagates feeder error when awaiting envelope completion")
     func earlyIsFinalFollowedByExtractionErrorPropagatesError() async {
-        let isFinalFired = AsyncStream<Void>.makeStream()
+        let isFinalFired = AsyncSignal()
         let expectedError = SpeechTranscriptionError.audioExtractionFailed("simulated mid-stream decode failure")
 
         do {
@@ -573,7 +428,7 @@ struct UnifiedStreamingSpeechTests {
                 stream: { _ in
                     // Wait deterministically until recognition has already fired early isFinal,
                     // then fail extraction so the coordinator is already terminated.
-                    for await _ in isFinalFired.stream { break }
+                    try await isFinalFired.wait()
                     throw expectedError
                 },
                 estimatedDuration: 2.0,
@@ -586,8 +441,7 @@ struct UnifiedStreamingSpeechTests {
                             words: [TranscriptWord(text: "hello", startTime: 0.0, endTime: 0.4)],
                             formattedText: "hello"
                         ))
-                        isFinalFired.continuation.yield(())
-                        isFinalFired.continuation.finish()
+                        isFinalFired.signal()
                     }
                     return {}
                 }
@@ -632,13 +486,13 @@ struct UnifiedStreamingSpeechTests {
 
     @Test("ASTRA3-6: late onError after onFinal does not clear pending feeder or suppress feeder extraction error")
     func lateOnErrorAfterOnFinalStillAwaitsAndPropagatesFeederError() async {
-        let gate = AsyncStream<Void>.makeStream()
+        let gate = AsyncSignal()
         let expectedError = SpeechTranscriptionError.audioExtractionFailed("late tail decode failure")
 
         do {
             _ = try await AppleSpeechRecognitionEngine.runCoordinatedStreamRecognition(
                 stream: { _ in
-                    for await _ in gate.stream { break }
+                    try await gate.wait()
                     throw expectedError
                 },
                 estimatedDuration: 2.0,
@@ -653,8 +507,7 @@ struct UnifiedStreamingSpeechTests {
                         ))
                         // Late onError fires after onFinal already won termination.
                         onError(SpeechTranscriptionError.recognitionFailed("stale late error"))
-                        gate.continuation.yield(())
-                        gate.continuation.finish()
+                        gate.signal()
                     }
                     return {}
                 }

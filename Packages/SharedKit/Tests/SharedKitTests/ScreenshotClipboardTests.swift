@@ -1,4 +1,5 @@
 import AppKit
+import CapsoTestSupport
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -10,11 +11,11 @@ import UniformTypeIdentifiers
 struct ScreenshotClipboardTests {
     @Test("Image content copies image data without materializing a file")
     func imageContentCopiesImageWithoutMaterializingFile() throws {
-        let pasteboard = makePasteboard()
+        let pasteboard = makeTestPasteboard(prefix: "ScreenshotClipboardTests")
         var requestedFileURL = false
 
         let copied = ScreenshotClipboard.copy(
-            try makeImage(),
+            try makeSolidImage(width: 4, height: 3, red: 0.2, green: 0.4, blue: 0.8),
             content: .image,
             imageFormat: .png,
             pasteboard: pasteboard
@@ -31,52 +32,46 @@ struct ScreenshotClipboardTests {
 
     @Test("File path content copies a readable absolute path as text")
     func filePathContentCopiesReadableAbsolutePath() throws {
-        let fileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ScreenshotClipboardTests", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-            .appendingPathComponent("Screenshot.png")
-        defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: fileURL)
-        let pasteboard = makePasteboard()
+        try withTemporaryDirectory(prefix: "ScreenshotClipboardTests") { dir in
+            let fileURL = dir.url(named: "Screenshot.png")
+            try Data([0x89, 0x50, 0x4E, 0x47]).write(to: fileURL)
+            let pasteboard = makeTestPasteboard(prefix: "ScreenshotClipboardTests")
 
-        let copied = ScreenshotClipboard.copy(
-            try makeImage(),
-            content: .filePath,
-            imageFormat: .png,
-            pasteboard: pasteboard
-        ) {
-            fileURL
+            let copied = ScreenshotClipboard.copy(
+                try makeSolidImage(width: 4, height: 3, red: 0.2, green: 0.4, blue: 0.8),
+                content: .filePath,
+                imageFormat: .png,
+                pasteboard: pasteboard
+            ) {
+                fileURL
+            }
+
+            #expect(copied)
+            #expect(pasteboard.string(forType: .string) == fileURL.path)
+            #expect(FileManager.default.isReadableFile(atPath: fileURL.path))
+            #expect(pasteboard.data(forType: .png) == nil)
         }
-
-        #expect(copied)
-        #expect(pasteboard.string(forType: .string) == fileURL.path)
-        #expect(FileManager.default.isReadableFile(atPath: fileURL.path))
-        #expect(pasteboard.data(forType: .png) == nil)
     }
 
     @Test("Unreadable file path leaves existing clipboard content unchanged")
     func unreadableFilePathLeavesClipboardUnchanged() throws {
-        let pasteboard = makePasteboard()
-        pasteboard.setString("keep me", forType: .string)
-        let missingURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
-            .appendingPathComponent("Missing.png")
+        try withTemporaryDirectory(prefix: "ScreenshotClipboardTests") { dir in
+            let pasteboard = makeTestPasteboard(prefix: "ScreenshotClipboardTests")
+            pasteboard.setString("keep me", forType: .string)
+            let missingURL = dir.url(named: "Missing.png")
 
-        let copied = ScreenshotClipboard.copy(
-            try makeImage(),
-            content: .filePath,
-            imageFormat: .png,
-            pasteboard: pasteboard
-        ) {
-            missingURL
+            let copied = ScreenshotClipboard.copy(
+                try makeSolidImage(width: 4, height: 3, red: 0.2, green: 0.4, blue: 0.8),
+                content: .filePath,
+                imageFormat: .png,
+                pasteboard: pasteboard
+            ) {
+                missingURL
+            }
+
+            #expect(!copied)
+            #expect(pasteboard.string(forType: .string) == "keep me")
         }
-
-        #expect(!copied)
-        #expect(pasteboard.string(forType: .string) == "keep me")
     }
 
     @Test("Format mapping helpers expose consistent pasteboard types and UTTypes")
@@ -97,7 +92,7 @@ struct ScreenshotClipboardTests {
 
     @Test("prepareImagePayload from CGImage encodes each supported format")
     func prepareImagePayloadFromCGImage() throws {
-        let image = try makeImage(width: 8, height: 6)
+        let image = try makeSolidImage(width: 8, height: 6, red: 0.2, green: 0.4, blue: 0.8)
         let formats: [(ScreenshotClipboardFormat, UTType, NSPasteboard.PasteboardType)] = [
             (.png, .png, .png),
             (.jpeg, .jpeg, NSPasteboard.PasteboardType("public.jpeg")),
@@ -115,123 +110,89 @@ struct ScreenshotClipboardTests {
 
     @Test("prepareImagePayload from file URL passes through matching upright bytes without re-encoding")
     func prepareImagePayloadFromFileURLPassthroughWhenMatchingAndUpright() throws {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ScreenshotClipboardPayloadTests", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try withTemporaryDirectory(prefix: "ScreenshotClipboardPayloadTests") { dir in
+            let image = try makeSolidImage(width: 10, height: 6, red: 0.2, green: 0.4, blue: 0.8)
+            let pngURL = dir.url(named: "upright.png")
+            let originalPNG = try #require(ImageUtilities.pngData(from: image))
+            try originalPNG.write(to: pngURL)
 
-        let image = try makeImage(width: 10, height: 6)
-        let pngURL = tempDir.appendingPathComponent("upright.png")
-        let originalPNG = try #require(ImageUtilities.pngData(from: image))
-        try originalPNG.write(to: pngURL)
-
-        let payload = try #require(ScreenshotClipboard.prepareImagePayload(fromFileURL: pngURL, format: .png))
-        #expect(payload.pasteboardType == .png)
-        #expect(payload.data == originalPNG)
+            let payload = try #require(ScreenshotClipboard.prepareImagePayload(fromFileURL: pngURL, format: .png))
+            #expect(payload.pasteboardType == .png)
+            #expect(payload.data == originalPNG)
+        }
     }
 
     @Test("prepareImagePayload from file URL transcodes when format mismatches or extension is spoofed")
     func prepareImagePayloadFromFileURLTranscodesWhenFormatMismatches() throws {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ScreenshotClipboardTranscodeTests", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try withTemporaryDirectory(prefix: "ScreenshotClipboardTranscodeTests") { dir in
+            let image = try makeSolidImage(width: 10, height: 6, red: 0.2, green: 0.4, blue: 0.8)
+            let pngURL = dir.url(named: "source.png")
+            try #require(ImageUtilities.pngData(from: image)).write(to: pngURL)
 
-        let image = try makeImage(width: 10, height: 6)
-        let pngURL = tempDir.appendingPathComponent("source.png")
-        try #require(ImageUtilities.pngData(from: image)).write(to: pngURL)
+            let tiffPayload = try #require(ScreenshotClipboard.prepareImagePayload(fromFileURL: pngURL, format: .tiff))
+            #expect(tiffPayload.pasteboardType == .tiff)
+            let tiffMeta = try #require(ImageFileReader.containerMetadata(for: tiffPayload.data))
+            #expect(tiffMeta.type.conforms(to: .tiff))
 
-        let tiffPayload = try #require(ScreenshotClipboard.prepareImagePayload(fromFileURL: pngURL, format: .tiff))
-        #expect(tiffPayload.pasteboardType == .tiff)
-        let tiffMeta = try #require(ImageFileReader.containerMetadata(for: tiffPayload.data))
-        #expect(tiffMeta.type.conforms(to: .tiff))
+            // File with `.png` extension containing JPEG bytes must transcode to PNG instead of passing through JPEG bytes.
+            let spoofedURL = dir.url(named: "spoofed.png")
+            let jpegBytes = try #require(ImageUtilities.jpegData(from: image))
+            try jpegBytes.write(to: spoofedURL)
 
-        // File with `.png` extension containing JPEG bytes must transcode to PNG instead of passing through JPEG bytes.
-        let spoofedURL = tempDir.appendingPathComponent("spoofed.png")
-        let jpegBytes = try #require(ImageUtilities.jpegData(from: image))
-        try jpegBytes.write(to: spoofedURL)
-
-        let transcodedPNG = try #require(ScreenshotClipboard.prepareImagePayload(fromFileURL: spoofedURL, format: .png))
-        #expect(transcodedPNG.pasteboardType == .png)
-        #expect(transcodedPNG.data != jpegBytes)
-        let pngMeta = try #require(ImageFileReader.containerMetadata(for: transcodedPNG.data))
-        #expect(pngMeta.type.conforms(to: .png))
+            let transcodedPNG = try #require(ScreenshotClipboard.prepareImagePayload(fromFileURL: spoofedURL, format: .png))
+            #expect(transcodedPNG.pasteboardType == .png)
+            #expect(transcodedPNG.data != jpegBytes)
+            let pngMeta = try #require(ImageFileReader.containerMetadata(for: transcodedPNG.data))
+            #expect(pngMeta.type.conforms(to: .png))
+        }
     }
 
     @Test("prepareImagePayload from file URL re-encodes upright when EXIF orientation is rotated")
     func prepareImagePayloadFromFileURLNormalizesRotatedEXIF() throws {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ScreenshotClipboardEXIFTests", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try withTemporaryDirectory(prefix: "ScreenshotClipboardEXIFTests") { dir in
+            // 10x4 image tagged with EXIF orientation .right (6) -> upright dimensions become 4x10.
+            let rawImage = try makeSolidImage(width: 10, height: 4, red: 0.2, green: 0.4, blue: 0.8)
+            let rotatedData = NSMutableData()
+            let dest = try #require(CGImageDestinationCreateWithData(rotatedData, UTType.jpeg.identifier as CFString, 1, nil))
+            let props: [CFString: Any] = [
+                kCGImagePropertyOrientation: CGImagePropertyOrientation.right.rawValue,
+            ]
+            CGImageDestinationAddImage(dest, rawImage, props as CFDictionary)
+            #expect(CGImageDestinationFinalize(dest))
 
-        // 10x4 image tagged with EXIF orientation .right (6) -> upright dimensions become 4x10.
-        let rawImage = try makeImage(width: 10, height: 4)
-        let rotatedData = NSMutableData()
-        let dest = try #require(CGImageDestinationCreateWithData(rotatedData, UTType.jpeg.identifier as CFString, 1, nil))
-        let props: [CFString: Any] = [
-            kCGImagePropertyOrientation: CGImagePropertyOrientation.right.rawValue,
-        ]
-        CGImageDestinationAddImage(dest, rawImage, props as CFDictionary)
-        #expect(CGImageDestinationFinalize(dest))
+            let jpegURL = dir.url(named: "rotated.jpg")
+            try (rotatedData as Data).write(to: jpegURL)
 
-        let jpegURL = tempDir.appendingPathComponent("rotated.jpg")
-        try (rotatedData as Data).write(to: jpegURL)
+            let payload = try #require(ScreenshotClipboard.prepareImagePayload(fromFileURL: jpegURL, format: .jpeg))
+            #expect(payload.pasteboardType == NSPasteboard.PasteboardType("public.jpeg"))
+            #expect(payload.data != (rotatedData as Data))
 
-        let payload = try #require(ScreenshotClipboard.prepareImagePayload(fromFileURL: jpegURL, format: .jpeg))
-        #expect(payload.pasteboardType == NSPasteboard.PasteboardType("public.jpeg"))
-        #expect(payload.data != (rotatedData as Data))
-
-        let source = try #require(CGImageSourceCreateWithData(payload.data as CFData, nil))
-        let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
-        #expect(decoded.width == 4)
-        #expect(decoded.height == 10)
+            let source = try #require(CGImageSourceCreateWithData(payload.data as CFData, nil))
+            let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            #expect(decoded.width == 4)
+            #expect(decoded.height == 10)
+        }
     }
 
     @Test("prepareImagePayload from missing file URL returns nil")
-    func prepareImagePayloadFromMissingFileReturnsNil() {
-        let missing = FileManager.default.temporaryDirectory
-            .appendingPathComponent("missing-\(UUID().uuidString).png")
-        #expect(ScreenshotClipboard.prepareImagePayload(fromFileURL: missing, format: .png) == nil)
+    func prepareImagePayloadFromMissingFileReturnsNil() throws {
+        try withTemporaryDirectory(prefix: "ScreenshotClipboardMissing") { dir in
+            #expect(ScreenshotClipboard.prepareImagePayload(fromFileURL: dir.url(named: "missing.png"), format: .png) == nil)
+        }
     }
 
     @MainActor
     @Test("writePreparedPayload writes exact data and type onto the pasteboard")
     func writePreparedPayloadWritesDataAndType() throws {
-        let pasteboard = makePasteboard()
+        let pasteboard = makeTestPasteboard(prefix: "ScreenshotClipboardTests")
         pasteboard.setString("previous", forType: .string)
 
-        let payload = try #require(ScreenshotClipboard.prepareImagePayload(from: try makeImage(), format: .png))
+        let image = try makeSolidImage(width: 4, height: 3, red: 0.2, green: 0.4, blue: 0.8)
+        let payload = try #require(ScreenshotClipboard.prepareImagePayload(from: image, format: .png))
         let wrote = ScreenshotClipboard.writePreparedPayload(payload, to: pasteboard)
 
         #expect(wrote)
         #expect(pasteboard.string(forType: .string) == nil)
         #expect(pasteboard.data(forType: .png) == payload.data)
-    }
-
-    private func makePasteboard() -> NSPasteboard {
-        let pasteboard = NSPasteboard(
-            name: NSPasteboard.Name("ScreenshotClipboardTests.\(UUID().uuidString)")
-        )
-        pasteboard.clearContents()
-        return pasteboard
-    }
-
-    private func makeImage(width: Int = 4, height: Int = 3) throws -> CGImage {
-        let context = try #require(CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        context.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        return try #require(context.makeImage())
     }
 }

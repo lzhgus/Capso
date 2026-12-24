@@ -29,9 +29,10 @@ struct MotionBlurTests {
 
     @Test("The level survives a JSON round trip, and older projects default to off")
     func projectCoding() throws {
-        var project = RecordingProject(
-            sourceVideoURL: URL(fileURLWithPath: "/tmp/rec.mov"), videoDuration: 1,
-            videoSize: Self.frameSize, recordingAreaSize: Self.frameSize
+        var project = makeTestProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/rec.mov"),
+            videoDuration: 1,
+            videoSize: Self.frameSize
         )
         #expect(project.motionBlur == .off)
         let original = project
@@ -152,11 +153,7 @@ struct MotionBlurTests {
             frame: stripes, zoomTransform: .identity, cursorPosition: nil, cursorImage: nil, motionBlur: blur
         )
         let side = Int(image.extent.width)
-        var bytes = [UInt8](repeating: 0, count: side * side * 4)
-        CIContext().render(
-            image, toBitmap: &bytes, rowBytes: side * 4, bounds: image.extent,
-            format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()
-        )
+        let bytes = renderCIImageRGBA8(image, bounds: image.extent)
         return (side, bytes)
     }
 
@@ -206,13 +203,11 @@ struct MotionBlurTests {
                 frame: stripes, zoomTransform: step.current, cursorPosition: nil, cursorImage: nil,
                 motionBlur: compute(step.previous, step.current, level, size: extent.size)
             )
-            var bytes = [UInt8](repeating: 0, count: 3840 * 16 * 4)
-            context.render(
-                image, toBitmap: &bytes, rowBytes: 3840 * 4,
+            return renderCIImageRGBA8(
+                image,
                 bounds: CGRect(x: 0, y: 1072, width: 3840, height: 16),
-                format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()
+                context: context
             )
-            return bytes
         }
         for (weaker, stronger) in zip(bands, bands.dropFirst()) {
             let total = zip(weaker, stronger).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }

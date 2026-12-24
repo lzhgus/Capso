@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import CoreGraphics
 import Foundation
 import Testing
@@ -5,57 +6,16 @@ import Testing
 
 @Suite("Cross-Review Regression Tests")
 struct CrossReviewRegressionTests {
-    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-
-    private static func makeBitmapContext(
-        width: Int,
-        height: Int,
-        bgra: Bool = false
-    ) -> CGContext {
-        let info: UInt32 = bgra
-            ? (CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-            : CGImageAlphaInfo.premultipliedLast.rawValue
-        return CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: sRGBColorSpace,
-            bitmapInfo: info
-        )!
-    }
-
-    private static func extractRGBA8(_ image: CGImage) throws -> [UInt8] {
-        let w = image.width
-        let h = image.height
-        var pixels = [UInt8](repeating: 0, count: w * h * 4)
-        let ctx = try pixels.withUnsafeMutableBytes { buf in
-            try #require(CGContext(
-                data: buf.baseAddress,
-                width: w,
-                height: h,
-                bitsPerComponent: 8,
-                bytesPerRow: w * 4,
-                space: sRGBColorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ))
-        }
-        ctx.setBlendMode(.copy)
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        return pixels
-    }
-
     // MARK: - 1. NEON-PKG-19: Uncropped Loupe Track & Outside-Crop Redaction
 
     @Test("NEON-PKG-19: loupe near crop boundary samples uncropped sourceImage pixels and redacts outside-crop secrets")
     func loupeNearCropBoundarySamplesRealSourcePixels() throws {
         // 300x200 image: left half (x < 100) is bright green, right half (x >= 100) is white.
         let w = 300, h = 200
-        let ctx = Self.makeBitmapContext(width: w, height: h)
-        ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        let ctx = try makeBitmapContext(width: w, height: h)
+        ctx.setFillColor(TestRGBA.white.cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        ctx.setFillColor(CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1))
+        ctx.setFillColor(TestRGBA.green.cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: 100, height: h))
         let source = try #require(ctx.makeImage())
 
@@ -63,11 +23,10 @@ struct CrossReviewRegressionTests {
         let loupe = LoupeObject(center: CGPoint(x: 95, y: 100), radius: 50, magnification: 2)
 
         let cpuImg = try #require(AnnotationRenderer.render(sourceImage: source, objects: [loupe], cropRect: cropRect))
-        let cpuPx = try Self.extractRGBA8(cpuImg)
 
         // Output pixel at crop-local x = 3 (image x = 103, y = 100) magnifies image x = 99 (GREEN outside crop!).
-        let off = (100 * 150 + 3) * 4
-        #expect(cpuPx[off + 1] > 230 && cpuPx[off] < 30, "CPU should sample green pixel outside crop")
+        let cpuPx = samplePixel(cpuImg, x: 3, y: 100)
+        #expect(cpuPx.g > 230 && cpuPx.r < 30 && cpuPx.a == 255, "CPU should sample opaque green pixel outside crop")
 
         // Place a solid black redaction over the outside-crop green strip (x = 90..100) AFTER the loupe:
         // render must still redact it inside the loupe.
@@ -78,8 +37,8 @@ struct CrossReviewRegressionTests {
             objects: [loupe, redaction],
             cropRect: cropRect
         ))
-        let redactedPx = try Self.extractRGBA8(redactedImg)
-        #expect(redactedPx[off] < 30 && redactedPx[off + 1] < 30 && redactedPx[off + 2] < 30)
+        let redactedPx = samplePixel(redactedImg, x: 3, y: 100)
+        #expect(redactedPx.r < 30 && redactedPx.g < 30 && redactedPx.b < 30 && redactedPx.a == 255)
     }
 
     // MARK: - 2. ASTRA-PKG-8 / NEON-PKG-21: Duplicate-ID Undo / Lookup / Removal
@@ -135,15 +94,7 @@ struct CrossReviewRegressionTests {
 
         // 1. Circular clip: pixels outside the circular clip MUST stay pure white (255),
         // while pixels inside the circle outside the spotlight hole are dimmed.
-        var clipPixels = [UInt8](repeating: 0, count: size * size * 4)
-        let clipCtx = try #require(CGContext(
-            data: &clipPixels, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        clipCtx.setFillColor(gray: 1, alpha: 1)
-        clipCtx.fill(canvas)
-        clipCtx.translateBy(x: 0, y: CGFloat(size))
-        clipCtx.scaleBy(x: 1, y: -1)
+        let clipCtx = try makeFlippedWhiteCanvas(width: size, height: size)
 
         clipCtx.saveGState()
         clipCtx.addEllipse(in: CGRect(x: 20, y: 20, width: 160, height: 160))
@@ -156,26 +107,16 @@ struct CrossReviewRegressionTests {
         )
         clipCtx.restoreGState()
 
+        let clipImg = try #require(clipCtx.makeImage())
         // Corner (25, 25) is inside bounding box (20..180) of the circle, but OUTSIDE the circle itself!
-        let outsideCircleOff = (25 * size + 25) * 4
-        #expect(clipPixels[outsideCircleOff] == 255, "Circular clip was bypassed by vImage dim!")
+        #expect(samplePixel(clipImg, x: 25, y: 25).r == 255, "Circular clip was bypassed by vImage dim!")
         // Inside circle (60, 100) outside hole must be dimmed.
-        let insideCircleOff = (100 * size + 60) * 4
-        #expect(abs(Int(clipPixels[insideCircleOff]) - Int(255 * (1 - SpotlightObject.dimOpacity))) <= 2)
+        #expect(abs(Int(samplePixel(clipImg, x: 60, y: 100).r) - Int(255 * (1 - SpotlightObject.dimOpacity))) <= 2)
         // Inside spotlight hole (100, 100) stays bright white.
-        let insideHoleOff = (100 * size + 100) * 4
-        #expect(clipPixels[insideHoleOff] == 255)
+        #expect(samplePixel(clipImg, x: 100, y: 100).r == 255)
 
         // 2. Non-normal blend mode (.copy) + global alpha (0.5): must match pure CGContext.fill reference.
-        var actualBlend = [UInt8](repeating: 0, count: size * size * 4)
-        let actCtx = try #require(CGContext(
-            data: &actualBlend, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        actCtx.setFillColor(gray: 1, alpha: 1)
-        actCtx.fill(canvas)
-        actCtx.translateBy(x: 0, y: CGFloat(size))
-        actCtx.scaleBy(x: 1, y: -1)
+        let actCtx = try makeFlippedWhiteCanvas(width: size, height: size)
         actCtx.setBlendMode(.copy)
         actCtx.setAlpha(0.5)
         SpotlightObject.renderDim(
@@ -184,24 +125,13 @@ struct CrossReviewRegressionTests {
             in: actCtx
         )
 
-        var expectedBlend = [UInt8](repeating: 0, count: size * size * 4)
-        let expCtx = try #require(CGContext(
-            data: &expectedBlend, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        expCtx.setFillColor(gray: 1, alpha: 1)
-        expCtx.fill(canvas)
-        expCtx.translateBy(x: 0, y: CGFloat(size))
-        expCtx.scaleBy(x: 1, y: -1)
+        let expCtx = try makeFlippedWhiteCanvas(width: size, height: size)
         expCtx.setBlendMode(.copy)
         expCtx.setAlpha(0.5)
         expCtx.setFillColor(CGColor(gray: 0, alpha: SpotlightObject.dimOpacity))
         expCtx.fill(canvas)
 
-        var maxBlendDiff = 0
-        for i in 0..<actualBlend.count {
-            maxBlendDiff = max(maxBlendDiff, abs(Int(actualBlend[i]) - Int(expectedBlend[i])))
-        }
+        let maxBlendDiff = maxChannelDifference(try #require(actCtx.makeImage()), try #require(expCtx.makeImage()))
         #expect(maxBlendDiff <= 1, "Non-normal blend mode / global alpha diverged by \(maxBlendDiff)")
 
         // 3. Unstandardized (negative size) and zero-size spotlight rects must not crash and must standardize cleanly.
@@ -209,19 +139,12 @@ struct CrossReviewRegressionTests {
             SpotlightObject(rect: CGRect(x: 120, y: 120, width: -60, height: -60)),
             SpotlightObject(rect: CGRect(x: 10, y: 10, width: 0, height: 50)),
         ]
-        var stdPixels = [UInt8](repeating: 0, count: size * size * 4)
-        let stdCtx = try #require(CGContext(
-            data: &stdPixels, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        stdCtx.setFillColor(gray: 1, alpha: 1)
-        stdCtx.fill(canvas)
-        stdCtx.translateBy(x: 0, y: CGFloat(size))
-        stdCtx.scaleBy(x: 1, y: -1)
+        let stdCtx = try makeFlippedWhiteCanvas(width: size, height: size)
         SpotlightObject.renderDim(for: unstandardized, canvas: canvas, in: stdCtx)
+        let stdImg = try #require(stdCtx.makeImage())
         // Standardized hole is (60, 60, 60, 60), so (90, 90) stays bright and (10, 10) is dimmed.
-        #expect(stdPixels[(90 * size + 90) * 4] == 255)
-        #expect(stdPixels[(10 * size + 10) * 4] < 130)
+        #expect(samplePixel(stdImg, x: 90, y: 90).r == 255)
+        #expect(samplePixel(stdImg, x: 10, y: 10).r < 130)
     }
 
     // MARK: - 4. NEON-PKG-20 & ASTRA-APP-7: Shared Render Outset & Loupe-Aware Invalidation

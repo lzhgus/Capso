@@ -20,11 +20,10 @@ struct CursorOverlayProviderTests {
         #expect(provider.clickScale(at: 3.0) == 1.0)
     }
 
-    @Test("Far from any click returns scale 1.0")
-    func farFromClick() {
+    @Test("Outside click window returns scale 1.0", arguments: [0.0, 1.87, 2.2, 10.0])
+    func outsideClickWindow(time: TimeInterval) {
         let provider = CursorOverlayProvider(events: makeClicks())
-        #expect(provider.clickScale(at: 0.0) == 1.0)
-        #expect(provider.clickScale(at: 10.0) == 1.0)
+        #expect(provider.clickScale(at: time) == 1.0)
     }
 
     @Test("At exact click time returns minimum scale")
@@ -35,24 +34,12 @@ struct CursorOverlayProviderTests {
         #expect(scale >= 0.8)
     }
 
-    @Test("Before click window returns 1.0")
-    func beforeClick() {
-        let provider = CursorOverlayProvider(events: makeClicks())
-        #expect(provider.clickScale(at: 1.87) == 1.0)
-    }
-
     @Test("During click shrink returns scale between 0.8 and 1.0")
     func duringClick() {
         let provider = CursorOverlayProvider(events: makeClicks())
         let scale = provider.clickScale(at: 2.05)
         #expect(scale >= 0.8)
         #expect(scale <= 1.0)
-    }
-
-    @Test("After click recovery returns scale 1.0")
-    func afterClickRecovery() {
-        let provider = CursorOverlayProvider(events: makeClicks())
-        #expect(provider.clickScale(at: 2.2) == 1.0)
     }
 
     // MARK: - Idle hiding
@@ -107,9 +94,7 @@ struct CursorOverlayProviderTests {
         let white = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 4, height: 4))
         #expect(provider.styledCursor(white, at: 3.5) == nil)
         let half = provider.styledCursor(white, at: 2.25)!
-        var pixel = [UInt8](repeating: 0, count: 4)
-        CIContext().render(half, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 1, y: 1, width: 1, height: 1),
-                           format: .RGBA8, colorSpace: nil)
+        let pixel = renderCIImageRGBA8(half, bounds: CGRect(x: 1, y: 1, width: 1, height: 1), colorSpace: nil)
         #expect(pixel[3] > 100 && pixel[3] < 155)
     }
 
@@ -304,15 +289,7 @@ struct CursorOverlayProviderTests {
 
             let width = Int(rendered.extent.width.rounded(.up))
             let height = Int(rendered.extent.height.rounded(.up))
-            var bitmap = [UInt8](repeating: 0, count: width * height * 4)
-            context.render(
-                rendered,
-                toBitmap: &bitmap,
-                rowBytes: width * 4,
-                bounds: CGRect(x: 0, y: 0, width: width, height: height),
-                format: .RGBA8,
-                colorSpace: nil
-            )
+            let bitmap = renderCIImageRGBA8(rendered, width: width, height: height, colorSpace: nil, context: context)
             let opaquePixels = stride(from: 3, to: bitmap.count, by: 4).filter { bitmap[$0] > 32 }.count
             #expect(opaquePixels > 20, "Pointer style \(style.rawValue) produced too few visible pixels")
         }
@@ -344,15 +321,7 @@ struct CursorOverlayProviderTests {
         #expect(abs(defaultRadiusImg.extent.width - 72.0) < 0.5)
 
         // Sample center pixel to verify red channel dominates and alpha reflects 0.8 intensity (~204)
-        var redPixel = [UInt8](repeating: 0, count: 4)
-        CIContext().render(
-            defaultRadiusImg,
-            toBitmap: &redPixel,
-            rowBytes: 4,
-            bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-            format: .RGBA8,
-            colorSpace: nil
-        )
+        let redPixel = renderCIImageRGBA8(defaultRadiusImg, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), colorSpace: nil)
         #expect(redPixel[0] > 180)
         #expect(redPixel[2] < 20)
         #expect(redPixel[3] > 180 && redPixel[3] < 225)
@@ -367,15 +336,7 @@ struct CursorOverlayProviderTests {
             )
         )
         let faintImg = try #require(faintProvider.rippleImage(at: 1.5))
-        var faintPixel = [UInt8](repeating: 0, count: 4)
-        CIContext().render(
-            faintImg,
-            toBitmap: &faintPixel,
-            rowBytes: 4,
-            bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-            format: .RGBA8,
-            colorSpace: nil
-        )
+        let faintPixel = renderCIImageRGBA8(faintImg, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), colorSpace: nil)
         #expect(faintPixel[3] < redPixel[3] / 2)
     }
 }

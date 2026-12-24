@@ -1,4 +1,5 @@
 import AVFoundation
+import CapsoTestSupport
 import CoreGraphics
 import CoreImage
 import CoreMedia
@@ -94,40 +95,8 @@ struct CrossReviewFixTests {
     @Test("HTML MP4 export cancels cleanly mid-render without writer race or staging leak", .timeLimit(.minutes(1)))
     func htmlMP4ExternalCancellationDrainsCleanly() async throws {
         final class BlockingHTMLRasterizer: HTMLFrameRasterizing, @unchecked Sendable {
-            private struct State {
-                var reached = false
-                var aborted = false
-                var waiter: CheckedContinuation<Void, Error>?
-            }
-            private let state = OSAllocatedUnfairLock(initialState: State())
-
-            func waitForFirstFrame() async throws {
-                try await withTaskCancellationHandler {
-                    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                        let immediate: Result<Void, Error>? = state.withLock { s in
-                            if s.reached { return .success(()) }
-                            if s.aborted || Task.isCancelled { return .failure(CancellationError()) }
-                            s.waiter = cont
-                            return nil
-                        }
-                        if let immediate {
-                            cont.resume(with: immediate)
-                        }
-                    }
-                } onCancel: {
-                    self.abortWaiter()
-                }
-            }
-
-            func abortWaiter() {
-                let waiter: CheckedContinuation<Void, Error>? = state.withLock { s in
-                    s.aborted = true
-                    let w = s.waiter
-                    s.waiter = nil
-                    return w
-                }
-                waiter?.resume(throwing: CancellationError())
-            }
+            let firstFrameSignal = AsyncSignal()
+            let reached = OSAllocatedUnfairLock(initialState: false)
 
             func renderFrame(
                 payload: HTMLOverlayPayload,
@@ -135,14 +104,8 @@ struct CrossReviewFixTests {
                 duration: TimeInterval,
                 canvasSize: CGSize
             ) async throws -> CIImage {
-                let waiter: CheckedContinuation<Void, Error>? = state.withLock { s in
-                    guard !s.reached else { return nil }
-                    s.reached = true
-                    let w = s.waiter
-                    s.waiter = nil
-                    return w
-                }
-                waiter?.resume()
+                reached.withLock { $0 = true }
+                firstFrameSignal.signal()
                 try await Task.sleep(for: .seconds(30))
                 let rect = CGRect(origin: .zero, size: canvasSize)
                 return CIImage(color: .blue).cropped(to: rect)
@@ -179,7 +142,7 @@ struct CrossReviewFixTests {
 
         let rasterizer = BlockingHTMLRasterizer()
         let exportTask = Task {
-            defer { rasterizer.abortWaiter() }
+            defer { rasterizer.firstFrameSignal.signal() }
             return try await CompositorExporter.export(
                 source: sourceURL,
                 project: project,
@@ -192,7 +155,8 @@ struct CrossReviewFixTests {
             )
         }
 
-        try await rasterizer.waitForFirstFrame()
+        try await rasterizer.firstFrameSignal.wait()
+        #expect(rasterizer.reached.withLock { $0 })
         exportTask.cancel()
 
         do {
@@ -273,72 +237,33 @@ struct CrossReviewFixTests {
         )
         videoFeeder.start()
 
-        final class ReadinessGate: @unchecked Sendable {
-            private let lock = NSLock()
-            private var result: Bool?
-            private var cancelled = false
-            private var continuation: CheckedContinuation<Bool, Never>?
-
-            func signal(backpressureReached: Bool) {
-                let cont: CheckedContinuation<Bool, Never>? = lock.withLock {
-                    guard result == nil else { return nil }
-                    result = backpressureReached
-                    let c = continuation
-                    continuation = nil
-                    return c
-                }
-                cont?.resume(returning: backpressureReached)
-            }
-
-            func cancel() {
-                let cont: CheckedContinuation<Bool, Never>? = lock.withLock {
-                    cancelled = true
-                    let c = continuation
-                    continuation = nil
-                    return c
-                }
-                cont?.resume(returning: false)
-            }
-
-            func wait() async -> Bool {
-                await withTaskCancellationHandler {
-                    await withCheckedContinuation { cont in
-                        let immediate: Bool? = lock.withLock {
-                            if let result { return result }
-                            if cancelled || Task.isCancelled { return false }
-                            continuation = cont
-                            return nil
-                        }
-                        if let immediate {
-                            cont.resume(returning: immediate)
-                        }
-                    }
-                } onCancel: {
-                    self.cancel()
-                }
-            }
+        let backpressureSignal = AsyncSignal()
+        let backpressureState = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        @Sendable func recordBackpressure(_ reached: Bool) {
+            backpressureState.withLock { if $0 == nil { $0 = reached } }
+            backpressureSignal.signal()
         }
 
-        let backpressureGate = ReadinessGate()
         let writerBox = UncheckedSendableBox(writer)
         let audioOutBox = UncheckedSendableBox(audioOutput)
         let audioInBox = UncheckedSendableBox(audioInput)
 
         let drainTask = Task {
-            defer { backpressureGate.signal(backpressureReached: false) }
+            defer { recordBackpressure(false) }
             try await AssetReaderWriterDrainer.drainAudioLane(
                 writer: writerBox.value,
                 output: audioOutBox.value,
                 input: audioInBox.value,
                 readerLock: readerLock,
                 postMixGain: 1.0,
-                onWaitingForReady: { backpressureGate.signal(backpressureReached: true) }
+                onWaitingForReady: { recordBackpressure(true) }
             )
         }
 
         // Wait deterministically until audioInput is suspended on interleaving backpressure
         // (and wake immediately if drainTask terminates early or the test task is cancelled).
-        let reachedBackpressure = await backpressureGate.wait()
+        try await backpressureSignal.wait()
+        let reachedBackpressure = backpressureState.withLock { $0 ?? false }
         #expect(reachedBackpressure, "Audio lane must suspend on video interleaving backpressure before cancellation")
 
         // Cancel the writer WHILE video backpressure is still held (never mark video finished first,
@@ -480,9 +405,7 @@ struct CrossReviewFixTests {
         }
         #expect(stillFailure)
 
-        var pb: CVPixelBuffer?
-        CVPixelBufferCreate(kCFAllocatorDefault, 160, 90, kCVPixelFormatType_32BGRA, nil, &pb)
-        let pixelBuffer = try #require(pb)
+        let pixelBuffer = try makeBGRAPixelBuffer(width: 160, height: 90)
         var enqueueAfterFailRejected = false
         do {
             try await unstartedFeeder.enqueue(SendablePixelBufferFrame(pixelBuffer: pixelBuffer, pts: .zero))
@@ -556,176 +479,152 @@ struct CrossReviewFixTests {
 
     @Test("GIFExporter 10fps source to 15fps target preserves all 10 frames and accurate ImageIO delays", .timeLimit(.minutes(1)))
     func gifExport10fpsSourceTo15fpsTargetImageIOReadback() async throws {
-        // 1.0s @ 10fps (10 frames at 0.0, 0.1, ..., 0.9s) exported at .web (15fps target).
-        var frames: [(Double, (UInt8, UInt8, UInt8, UInt8))] = []
-        frames.reserveCapacity(10)
-        for i in 0..<10 {
-            let b = UInt8(i * 25)
-            let g = UInt8(255 - i * 20)
-            frames.append((Double(i) * 0.1, (b, g, 80, 255)))
-        }
-        let sourceURL = try await makeColoredVFRVideo(
-            width: 160,
-            height: 90,
-            frames: frames,
-            totalDuration: 1.0
-        )
-        let gifURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-10to15-\(UUID().uuidString).gif")
-        defer {
-            try? FileManager.default.removeItem(at: sourceURL)
-            try? FileManager.default.removeItem(at: gifURL)
-        }
+        try await withTemporaryDirectory(prefix: "capso-10to15") { dir in
+            // 1.0s @ 10fps (10 frames at 0.0, 0.1, ..., 0.9s) exported at .web (15fps target).
+            let timestamps = (0..<10).map { Double($0) * 0.1 }
+            let sourceURL = try await makeVideoFile(
+                url: dir.url(named: "source.mov"),
+                width: 160,
+                height: 90,
+                duration: 1.0,
+                frameColor: { i, _ in TestRGBA(r: 80, g: UInt8(255 - i * 20), b: UInt8(i * 25)) },
+                frameTimestamps: timestamps
+            )
+            let gifURL = dir.url(named: "out.gif")
 
-        let outURL = try await GIFExporter.export(
-            source: sourceURL,
-            quality: .web,
-            destination: gifURL
-        )
+            let outURL = try await GIFExporter.export(
+                source: sourceURL,
+                quality: .web,
+                destination: gifURL
+            )
 
-        let (count, delays, totalDelay) = try readGIFTimings(from: outURL)
-        #expect(count == 10, "Expected all 10 source frames to be preserved, got \(count)")
-        for delay in delays {
-            #expect(abs(delay - 0.10) <= 0.015, "Expected ~0.10s per frame delay, got \(delay)")
+            let (count, delays, totalDelay) = try readGIFTimings(from: outURL)
+            #expect(count == 10, "Expected all 10 source frames to be preserved, got \(count)")
+            for delay in delays {
+                #expect(abs(delay - 0.10) <= 0.015, "Expected ~0.10s per frame delay, got \(delay)")
+            }
+            #expect(abs(totalDelay - 1.0) <= 0.02, "Expected total delay ~1.00s, got \(totalDelay)")
         }
-        #expect(abs(totalDelay - 1.0) <= 0.02, "Expected total delay ~1.00s, got \(totalDelay)")
     }
 
     @Test("GIFExporter VFR 5s static + 5s 60fps scroll aligns nextSampleTime and does not truncate tail", .timeLimit(.minutes(1)))
     func gifExportVFRStaticGapFollowedBy60fpsScrollPreservesTail() async throws {
-        // Frame 0 at t=0.0s is pure RED (holds 5.0s static gap).
-        // Frames from t=5.0s..9.0s at 60fps are BLUE.
-        // Frames from t=9.0s..9.983s at 60fps are pure GREEN (tail marker).
-        var frames: [(Double, (UInt8, UInt8, UInt8, UInt8))] = [
-            (0.0, (0, 0, 255, 255)), // BGRA = red
-        ]
-        for i in 0..<300 {
-            let t = 5.0 + Double(i) / 60.0
-            let color: (UInt8, UInt8, UInt8, UInt8) = t >= 9.0
-                ? (0, 255, 0, 255)   // BGRA = green (tail)
-                : (255, 0, 0, 255)   // BGRA = blue (mid scroll)
-            frames.append((t, color))
+        try await withTemporaryDirectory(prefix: "capso-vfr-tail") { dir in
+            // Frame 0 at t=0.0s is pure RED (holds 5.0s static gap).
+            // Frames from t=5.0s..9.0s at 60fps are BLUE.
+            // Frames from t=9.0s..9.983s at 60fps are pure GREEN (tail marker).
+            let timestamps = [0.0] + (0..<300).map { 5.0 + Double($0) / 60.0 }
+            let sourceURL = try await makeVideoFile(
+                url: dir.url(named: "source.mov"),
+                width: 120,
+                height: 80,
+                duration: 10.0,
+                frameColor: { idx, t in
+                    if idx == 0 { return .red }
+                    return t >= 9.0 ? .green : .blue
+                },
+                frameTimestamps: timestamps
+            )
+            let gifURL = dir.url(named: "out.gif")
+
+            // .web = 15fps -> maxFrameCount = 150. Without VFR alignment, the 60fps burst at t=5s
+            // would consume all 149 remaining frames by t=7.48s and truncate the green tail at t=9..10s.
+            let outURL = try await GIFExporter.export(
+                source: sourceURL,
+                quality: .web,
+                destination: gifURL
+            )
+
+            let (count, delays, totalDelay) = try readGIFTimings(from: outURL)
+            #expect(count >= 60 && count <= 85, "Expected ~76 frames (1 static + 5s*15fps), got \(count)")
+            #expect(abs(delays[0] - 5.0) <= 0.05, "First static frame delay should cover 5.0s gap, got \(delays[0])")
+            #expect(abs(totalDelay - 10.0) <= 0.05, "Total GIF delay should match 10.0s, got \(totalDelay)")
+
+            let imageSource = try #require(CGImageSourceCreateWithURL(outURL as CFURL, nil))
+            let lastFrame = try #require(CGImageSourceCreateImageAtIndex(imageSource, count - 1, nil))
+            let tailColor = sampleCenterRGBA(lastFrame)
+            #expect(tailColor.g > 180 && tailColor.r < 60 && tailColor.b < 60,
+                    "Tail frame at t>=9.0s must be green (not truncated), got \(tailColor)")
         }
-
-        let sourceURL = try await makeColoredVFRVideo(
-            width: 120,
-            height: 80,
-            frames: frames,
-            totalDuration: 10.0
-        )
-        let gifURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-vfr-tail-\(UUID().uuidString).gif")
-        defer {
-            try? FileManager.default.removeItem(at: sourceURL)
-            try? FileManager.default.removeItem(at: gifURL)
-        }
-
-        // .web = 15fps -> maxFrameCount = 150. Without VFR alignment, the 60fps burst at t=5s
-        // would consume all 149 remaining frames by t=7.48s and truncate the green tail at t=9..10s.
-        let outURL = try await GIFExporter.export(
-            source: sourceURL,
-            quality: .web,
-            destination: gifURL
-        )
-
-        let (count, delays, totalDelay) = try readGIFTimings(from: outURL)
-        #expect(count >= 60 && count <= 85, "Expected ~76 frames (1 static + 5s*15fps), got \(count)")
-        #expect(abs(delays[0] - 5.0) <= 0.05, "First static frame delay should cover 5.0s gap, got \(delays[0])")
-        #expect(abs(totalDelay - 10.0) <= 0.05, "Total GIF delay should match 10.0s, got \(totalDelay)")
-
-        let imageSource = try #require(CGImageSourceCreateWithURL(outURL as CFURL, nil))
-        let lastFrame = try #require(CGImageSourceCreateImageAtIndex(imageSource, count - 1, nil))
-        let tailColor = sampleCenterRGBA(lastFrame)
-        #expect(tailColor.g > 180 && tailColor.r < 60 && tailColor.b < 60,
-                "Tail frame at t>=9.0s must be green (not truncated), got \(tailColor)")
     }
 
     @Test("Non-integer budget FPS GIF readback matches rational frame count and total delay in standard and HTML paths", .timeLimit(.minutes(1)))
     func gifExportNonIntegerBudgetFpsImageIOReadback() async throws {
-        // 3.0s @ 30fps, constrained to 26 frames (~8.6667 non-integer fps).
-        var frames: [(Double, (UInt8, UInt8, UInt8, UInt8))] = []
-        frames.reserveCapacity(90)
-        for i in 0..<90 {
-            let green = UInt8((i * 2) % 255)
-            frames.append((Double(i) / 30.0, (40, green, 180, 255)))
-        }
-        let sourceURL = try await makeColoredVFRVideo(
-            width: 160,
-            height: 90,
-            frames: frames,
-            totalDuration: 3.0
-        )
-        let standardGIFURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-nonint-std-\(UUID().uuidString).gif")
-        let htmlGIFURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-nonint-html-\(UUID().uuidString).gif")
-        defer {
-            try? FileManager.default.removeItem(at: sourceURL)
-            try? FileManager.default.removeItem(at: standardGIFURL)
-            try? FileManager.default.removeItem(at: htmlGIFURL)
-        }
-
-        let plan = GIFExportPlan.make(
-            sourceSize: CGSize(width: 160, height: 90),
-            quality: .maximum,
-            totalSeconds: 3.0,
-            maxFrames: 26
-        )
-        #expect(plan.maxFrameCount == 26)
-
-        // 1. Standard GIFExporter path
-        let stdOut = try await GIFExporter.export(
-            asset: AVURLAsset(url: sourceURL),
-            videoComposition: nil,
-            quality: .maximum,
-            planOverride: plan,
-            destination: standardGIFURL
-        )
-        let (stdCount, _, stdTotalDelay) = try readGIFTimings(from: stdOut)
-        #expect(stdCount >= 24 && stdCount <= 26, "Expected ~26 frames, got \(stdCount)")
-        #expect(abs(stdTotalDelay - 3.0) <= 0.04, "Standard GIF total delay drift: \(stdTotalDelay)")
-
-        // 2. Async HTML GIF path
-        final class PassThroughRasterizer: HTMLFrameRasterizing, @unchecked Sendable {
-            func renderFrame(
-                payload: HTMLOverlayPayload,
-                localTime: TimeInterval,
-                duration: TimeInterval,
-                canvasSize: CGSize
-            ) async throws -> CIImage {
-                CIImage(color: CIColor(red: 0, green: 0.5, blue: 1, alpha: 0.3))
-                    .cropped(to: CGRect(origin: .zero, size: canvasSize))
-            }
-        }
-
-        var project = RecordingProject(
-            sourceVideoURL: sourceURL,
-            showsCursor: false,
-            videoDuration: 3.0,
-            videoSize: CGSize(width: 160, height: 90),
-            recordingAreaSize: CGSize(width: 160, height: 90),
-            backgroundStyle: BackgroundStyle(enabled: false)
-        )
-        project.effectSegments = [
-            RecordingEffectSegment(
-                startTime: 0.0,
-                endTime: 3.0,
-                payload: .htmlOverlay(HTMLOverlayPayload(templateID: "nonint", rect: .fullFrame))
+        try await withTemporaryDirectory(prefix: "capso-nonint") { dir in
+            // 3.0s @ 30fps, constrained to 26 frames (~8.6667 non-integer fps).
+            let sourceURL = try await makeVideoFile(
+                url: dir.url(named: "source.mov"),
+                width: 160,
+                height: 90,
+                fps: 30,
+                duration: 3.0,
+                frameColor: { i, _ in TestRGBA(r: 180, g: UInt8((i * 2) % 255), b: 40) }
             )
-        ]
+            let standardGIFURL = dir.url(named: "std.gif")
+            let htmlGIFURL = dir.url(named: "html.gif")
 
-        let htmlOut = try await CompositorExporter.exportGIF(
-            source: sourceURL,
-            project: project,
-            applyTrimRegions: true,
-            destination: htmlGIFURL,
-            quality: .maximum,
-            planOverride: plan,
-            htmlRasterizer: PassThroughRasterizer()
-        )
-        let (htmlCount, _, htmlTotalDelay) = try readGIFTimings(from: htmlOut)
-        #expect(htmlCount == 26, "HTML GIF should emit exact 26 frames on single rational timebase, got \(htmlCount)")
-        #expect(abs(htmlTotalDelay - 3.0) <= 0.03, "HTML GIF total delay drift: \(htmlTotalDelay)")
+            let plan = GIFExportPlan.make(
+                sourceSize: CGSize(width: 160, height: 90),
+                quality: .maximum,
+                totalSeconds: 3.0,
+                maxFrames: 26
+            )
+            #expect(plan.maxFrameCount == 26)
+
+            // 1. Standard GIFExporter path
+            let stdOut = try await GIFExporter.export(
+                asset: AVURLAsset(url: sourceURL),
+                videoComposition: nil,
+                quality: .maximum,
+                planOverride: plan,
+                destination: standardGIFURL
+            )
+            let (stdCount, _, stdTotalDelay) = try readGIFTimings(from: stdOut)
+            #expect(stdCount >= 24 && stdCount <= 26, "Expected ~26 frames, got \(stdCount)")
+            #expect(abs(stdTotalDelay - 3.0) <= 0.04, "Standard GIF total delay drift: \(stdTotalDelay)")
+
+            // 2. Async HTML GIF path
+            final class PassThroughRasterizer: HTMLFrameRasterizing, @unchecked Sendable {
+                func renderFrame(
+                    payload: HTMLOverlayPayload,
+                    localTime: TimeInterval,
+                    duration: TimeInterval,
+                    canvasSize: CGSize
+                ) async throws -> CIImage {
+                    CIImage(color: CIColor(red: 0, green: 0.5, blue: 1, alpha: 0.3))
+                        .cropped(to: CGRect(origin: .zero, size: canvasSize))
+                }
+            }
+
+            var project = RecordingProject(
+                sourceVideoURL: sourceURL,
+                showsCursor: false,
+                videoDuration: 3.0,
+                videoSize: CGSize(width: 160, height: 90),
+                recordingAreaSize: CGSize(width: 160, height: 90),
+                backgroundStyle: BackgroundStyle(enabled: false)
+            )
+            project.effectSegments = [
+                RecordingEffectSegment(
+                    startTime: 0.0,
+                    endTime: 3.0,
+                    payload: .htmlOverlay(HTMLOverlayPayload(templateID: "nonint", rect: .fullFrame))
+                )
+            ]
+
+            let htmlOut = try await CompositorExporter.exportGIF(
+                source: sourceURL,
+                project: project,
+                applyTrimRegions: true,
+                destination: htmlGIFURL,
+                quality: .maximum,
+                planOverride: plan,
+                htmlRasterizer: PassThroughRasterizer()
+            )
+            let (htmlCount, _, htmlTotalDelay) = try readGIFTimings(from: htmlOut)
+            #expect(htmlCount == 26, "HTML GIF should emit exact 26 frames on single rational timebase, got \(htmlCount)")
+            #expect(abs(htmlTotalDelay - 3.0) <= 0.03, "HTML GIF total delay drift: \(htmlTotalDelay)")
+        }
     }
 
     @Test("HTML GIF 60fps->15fps uses independent timing and >600s clip matches exact frame count and total delay", .timeLimit(.minutes(1)))
@@ -745,103 +644,95 @@ struct CrossReviewFixTests {
             }
         }
 
-        // Part A: 1.0s @ 60fps -> .web (15fps) HTML GIF
-        var sixtyFrames: [(Double, (UInt8, UInt8, UInt8, UInt8))] = []
-        sixtyFrames.reserveCapacity(60)
-        for i in 0..<60 {
-            sixtyFrames.append((Double(i) / 60.0, (200, 100, 50, 255)))
-        }
-        let source60URL = try await makeColoredVFRVideo(
-            width: 160,
-            height: 90,
-            frames: sixtyFrames,
-            totalDuration: 1.0
-        )
-        let gif15URL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-html-60to15-\(UUID().uuidString).gif")
-
-        // Part B: 650s clip -> 8-frame sub-1fps HTML GIF
-        let source650URL = try await makeColoredVFRVideo(
-            width: 160,
-            height: 90,
-            frames: [(0.0, (40, 40, 40, 255)), (649.5, (40, 200, 40, 255))],
-            totalDuration: 650.0
-        )
-        let gif650URL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-html-650-readback-\(UUID().uuidString).gif")
-
-        defer {
-            try? FileManager.default.removeItem(at: source60URL)
-            try? FileManager.default.removeItem(at: gif15URL)
-            try? FileManager.default.removeItem(at: source650URL)
-            try? FileManager.default.removeItem(at: gif650URL)
-        }
-
-        let rasterizer15 = CountingRasterizer()
-        var project15 = RecordingProject(
-            sourceVideoURL: source60URL,
-            showsCursor: false,
-            videoDuration: 1.0,
-            videoSize: CGSize(width: 160, height: 90),
-            recordingAreaSize: CGSize(width: 160, height: 90),
-            backgroundStyle: BackgroundStyle(enabled: false)
-        )
-        project15.effectSegments = [
-            RecordingEffectSegment(
-                startTime: 0.0,
-                endTime: 1.0,
-                payload: .htmlOverlay(HTMLOverlayPayload(templateID: "60to15", rect: .fullFrame))
+        try await withTemporaryDirectory(prefix: "capso-html-readback") { dir in
+            // Part A: 1.0s @ 60fps -> .web (15fps) HTML GIF
+            let source60URL = try await makeVideoFile(
+                url: dir.url(named: "source60.mov"),
+                width: 160,
+                height: 90,
+                fps: 60,
+                duration: 1.0,
+                color: TestRGBA(r: 50, g: 100, b: 200)
             )
-        ]
+            let gif15URL = dir.url(named: "out15.gif")
 
-        let out15 = try await CompositorExporter.exportGIF(
-            source: source60URL,
-            project: project15,
-            applyTrimRegions: true,
-            destination: gif15URL,
-            quality: .web,
-            htmlRasterizer: rasterizer15
-        )
-        let (count15, _, delay15) = try readGIFTimings(from: out15)
-        #expect(count15 == 15, "Expected exact 15 frames for 1.0s @ 15fps HTML GIF, got \(count15)")
-        #expect(abs(delay15 - 1.0) <= 0.02, "Expected 1.00s total delay, got \(delay15)")
-        #expect(rasterizer15.count.withLock { $0 } == 15)
-
-        let plan650 = GIFExportPlan.make(
-            sourceSize: CGSize(width: 160, height: 90),
-            quality: .web,
-            totalSeconds: 650.0,
-            maxFrames: 8
-        )
-        let rasterizer650 = CountingRasterizer()
-        var project650 = RecordingProject(
-            sourceVideoURL: source650URL,
-            showsCursor: false,
-            videoDuration: 650.0,
-            videoSize: CGSize(width: 160, height: 90),
-            recordingAreaSize: CGSize(width: 160, height: 90),
-            backgroundStyle: BackgroundStyle(enabled: false)
-        )
-        project650.effectSegments = [
-            RecordingEffectSegment(
-                startTime: 0.0,
-                endTime: 650.0,
-                payload: .htmlOverlay(HTMLOverlayPayload(templateID: "650s", rect: .fullFrame))
+            // Part B: 650s clip -> 8-frame sub-1fps HTML GIF
+            let source650URL = try await makeVideoFile(
+                url: dir.url(named: "source650.mov"),
+                width: 160,
+                height: 90,
+                duration: 650.0,
+                frameColor: { idx, _ in idx == 0 ? TestRGBA(r: 40, g: 40, b: 40) : TestRGBA(r: 40, g: 200, b: 40) },
+                frameTimestamps: [0.0, 649.5]
             )
-        ]
+            let gif650URL = dir.url(named: "out650.gif")
 
-        let out650 = try await CompositorExporter.exportGIF(
-            source: source650URL,
-            project: project650,
-            applyTrimRegions: true,
-            destination: gif650URL,
-            quality: .web,
-            planOverride: plan650,
-            htmlRasterizer: rasterizer650
-        )
-        let (count650, _, delay650) = try readGIFTimings(from: out650)
-        #expect(count650 == 8, "Expected exact 8 frames for 650s HTML GIF, got \(count650)")
-        #expect(abs(delay650 - 650.0) <= 0.08, "Expected total delay ~650.00s, got \(delay650)")
+            let rasterizer15 = CountingRasterizer()
+            var project15 = RecordingProject(
+                sourceVideoURL: source60URL,
+                showsCursor: false,
+                videoDuration: 1.0,
+                videoSize: CGSize(width: 160, height: 90),
+                recordingAreaSize: CGSize(width: 160, height: 90),
+                backgroundStyle: BackgroundStyle(enabled: false)
+            )
+            project15.effectSegments = [
+                RecordingEffectSegment(
+                    startTime: 0.0,
+                    endTime: 1.0,
+                    payload: .htmlOverlay(HTMLOverlayPayload(templateID: "60to15", rect: .fullFrame))
+                )
+            ]
+
+            let out15 = try await CompositorExporter.exportGIF(
+                source: source60URL,
+                project: project15,
+                applyTrimRegions: true,
+                destination: gif15URL,
+                quality: .web,
+                htmlRasterizer: rasterizer15
+            )
+            let (count15, _, delay15) = try readGIFTimings(from: out15)
+            #expect(count15 == 15, "Expected exact 15 frames for 1.0s @ 15fps HTML GIF, got \(count15)")
+            #expect(abs(delay15 - 1.0) <= 0.02, "Expected 1.00s total delay, got \(delay15)")
+            #expect(rasterizer15.count.withLock { $0 } == 15)
+
+            let plan650 = GIFExportPlan.make(
+                sourceSize: CGSize(width: 160, height: 90),
+                quality: .web,
+                totalSeconds: 650.0,
+                maxFrames: 8
+            )
+            let rasterizer650 = CountingRasterizer()
+            var project650 = RecordingProject(
+                sourceVideoURL: source650URL,
+                showsCursor: false,
+                videoDuration: 650.0,
+                videoSize: CGSize(width: 160, height: 90),
+                recordingAreaSize: CGSize(width: 160, height: 90),
+                backgroundStyle: BackgroundStyle(enabled: false)
+            )
+            project650.effectSegments = [
+                RecordingEffectSegment(
+                    startTime: 0.0,
+                    endTime: 650.0,
+                    payload: .htmlOverlay(HTMLOverlayPayload(templateID: "650s", rect: .fullFrame))
+                )
+            ]
+
+            let out650 = try await CompositorExporter.exportGIF(
+                source: source650URL,
+                project: project650,
+                applyTrimRegions: true,
+                destination: gif650URL,
+                quality: .web,
+                planOverride: plan650,
+                htmlRasterizer: rasterizer650
+            )
+            let (count650, _, delay650) = try readGIFTimings(from: out650)
+            #expect(count650 == 8, "Expected exact 8 frames for 650s HTML GIF, got \(count650)")
+            #expect(abs(delay650 - 650.0) <= 0.08, "Expected total delay ~650.00s, got \(delay650)")
+        }
     }
 
     // MARK: - STD-3 / SPEC-1 / ARCH-2 / ARCH-V1: AudioAnalysisStore & Non-Contiguous CMBlockBuffer
@@ -952,56 +843,27 @@ struct CrossReviewFixTests {
         final class PCMGate: @unchecked Sendable {
             private let lock = NSLock()
             private let releaseSem = DispatchSemaphore(value: 0)
+            private let firstBufferSignal = AsyncSignal()
             private var shouldPause = true
-            private var entered = false
-            private var aborted = false
-            private var enteredWaiter: CheckedContinuation<Void, Error>?
             private var readCount = 0
 
             func onBufferRead() {
-                let (pauseNow, waiter): (Bool, CheckedContinuation<Void, Error>?) = lock.withLock {
+                let pauseNow: Bool = lock.withLock {
                     readCount += 1
                     if shouldPause && readCount == 1 {
                         shouldPause = false
-                        entered = true
-                        let w = enteredWaiter
-                        enteredWaiter = nil
-                        return (true, w)
+                        return true
                     }
-                    return (false, nil)
+                    return false
                 }
-                waiter?.resume()
                 if pauseNow {
+                    firstBufferSignal.signal()
                     _ = releaseSem.wait(timeout: .now() + .seconds(15))
                 }
             }
 
             func waitUntilFirstBuffer() async throws {
-                try await withTaskCancellationHandler {
-                    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                        let immediate: Result<Void, Error>? = lock.withLock {
-                            if entered { return .success(()) }
-                            if aborted || Task.isCancelled { return .failure(CancellationError()) }
-                            enteredWaiter = cont
-                            return nil
-                        }
-                        if let immediate {
-                            cont.resume(with: immediate)
-                        }
-                    }
-                } onCancel: {
-                    self.abortWaiters()
-                }
-            }
-
-            func abortWaiters() {
-                let waiter: CheckedContinuation<Void, Error>? = lock.withLock {
-                    aborted = true
-                    let w = enteredWaiter
-                    enteredWaiter = nil
-                    return w
-                }
-                waiter?.resume(throwing: CancellationError())
+                try await firstBufferSignal.wait()
             }
 
             func release() {
@@ -1016,16 +878,13 @@ struct CrossReviewFixTests {
                 lock.withLock {
                     readCount = 0
                     shouldPause = true
-                    entered = false
-                    aborted = false
-                    enteredWaiter = nil
                 }
+                firstBufferSignal.reset()
             }
         }
 
         let gate = PCMGate()
         defer {
-            gate.abortWaiters()
             gate.release()
             gate.release()
         }
@@ -1161,122 +1020,5 @@ struct CrossReviewFixTests {
         _ = await store.buildLiveAudioMix(asset: compB, settings: .default)
         let stats2 = await store.stats()
         #expect(stats2.metadataLoadCount == 3)
-    }
-
-    // MARK: - Helpers
-
-    private func readGIFTimings(from url: URL) throws -> (count: Int, delays: [Double], totalDelay: Double) {
-        let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
-        let count = CGImageSourceGetCount(source)
-        var delays: [Double] = []
-        delays.reserveCapacity(count)
-        for i in 0..<count {
-            let props = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [String: Any]
-            let gifProps = props?[kCGImagePropertyGIFDictionary as String] as? [String: Any]
-            let delay = (gifProps?[kCGImagePropertyGIFUnclampedDelayTime as String] as? Double)
-                ?? (gifProps?[kCGImagePropertyGIFDelayTime as String] as? Double)
-                ?? 0.0
-            delays.append(delay)
-        }
-        return (count, delays, delays.reduce(0, +))
-    }
-
-    private func makeColoredVFRVideo(
-        width: Int,
-        height: Int,
-        frames: [(timestamp: Double, bgra: (b: UInt8, g: UInt8, r: UInt8, a: UInt8))],
-        totalDuration: Double
-    ) async throws -> URL {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-cr-vfr-\(UUID().uuidString).mov")
-        try? FileManager.default.removeItem(at: url)
-
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: width,
-            AVVideoHeightKey: height,
-        ])
-        videoInput.expectsMediaDataInRealTime = false
-        writer.add(videoInput)
-
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: videoInput,
-            sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: width,
-                kCVPixelBufferHeightKey as String: height,
-            ]
-        )
-
-        guard writer.startWriting() else { throw DualAudioFixture.FixtureError.writerSetupFailed }
-        writer.startSession(atSourceTime: .zero)
-
-        for frame in frames {
-            var pbOpt: CVPixelBuffer?
-            let status = CVPixelBufferCreate(
-                kCFAllocatorDefault,
-                width,
-                height,
-                kCVPixelFormatType_32BGRA,
-                [kCVPixelBufferCGImageCompatibilityKey: true,
-                 kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
-                &pbOpt
-            )
-            guard status == kCVReturnSuccess, let pb = pbOpt else {
-                throw DualAudioFixture.FixtureError.pixelBufferCreateFailed
-            }
-            CVPixelBufferLockBaseAddress(pb, [])
-            if let base = CVPixelBufferGetBaseAddress(pb)?.assumingMemoryBound(to: UInt8.self) {
-                let bpr = CVPixelBufferGetBytesPerRow(pb)
-                for y in 0..<height {
-                    let row = base.advanced(by: y * bpr)
-                    for x in 0..<width {
-                        let off = x * 4
-                        row[off] = frame.bgra.b
-                        row[off + 1] = frame.bgra.g
-                        row[off + 2] = frame.bgra.r
-                        row[off + 3] = frame.bgra.a
-                    }
-                }
-            }
-            CVPixelBufferUnlockBaseAddress(pb, [])
-
-            while !videoInput.isReadyForMoreMediaData {
-                guard writer.status == .writing else {
-                    throw DualAudioFixture.FixtureError.writerFinishFailed(writer.error)
-                }
-                try await Task.sleep(for: .milliseconds(2))
-            }
-            let pts = CMTime(seconds: frame.timestamp, preferredTimescale: 600)
-            guard adaptor.append(pb, withPresentationTime: pts) else {
-                throw DualAudioFixture.FixtureError.writerFinishFailed(writer.error)
-            }
-        }
-        videoInput.markAsFinished()
-        writer.endSession(atSourceTime: CMTime(seconds: totalDuration, preferredTimescale: 600))
-        await writer.finishWriting()
-        guard writer.status == .completed else {
-            throw DualAudioFixture.FixtureError.writerFinishFailed(writer.error)
-        }
-        return url
-    }
-
-    private func sampleCenterRGBA(_ image: CGImage) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let ctx = CGContext(
-            data: &pixel,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
-        ctx.draw(
-            image,
-            in: CGRect(x: -(image.width / 2), y: -(image.height / 2), width: image.width, height: image.height)
-        )
-        return (pixel[0], pixel[1], pixel[2], pixel[3])
     }
 }

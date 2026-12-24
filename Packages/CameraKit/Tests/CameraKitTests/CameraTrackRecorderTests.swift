@@ -1,4 +1,5 @@
 import AVFoundation
+import CapsoTestSupport
 import Foundation
 import Testing
 @testable import CameraKit
@@ -64,18 +65,8 @@ struct CameraTimestampMapperTests {
 
 @Suite("CameraTrackRecorder", .serialized)
 struct CameraTrackRecorderTests {
-    private func temporaryURL() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("capso-camera-\(UUID().uuidString).mov")
-    }
-
     private func makeFrame(width: Int = 320, height: Int = 180) throws -> CVPixelBuffer {
-        var buffer: CVPixelBuffer?
-        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
-        let frame = try #require(buffer)
-        CVPixelBufferLockBaseAddress(frame, [])
-        memset(CVPixelBufferGetBaseAddress(frame), 0x80, CVPixelBufferGetDataSize(frame))
-        CVPixelBufferUnlockBaseAddress(frame, [])
-        return frame
+        try makeBGRAPixelBuffer(width: width, height: height, r: 0x80, g: 0x80, b: 0x80, a: 0x80)
     }
 
     /// Feeds frames at 30 fps, slowly enough for the real-time encoder to accept all of them.
@@ -106,133 +97,142 @@ struct CameraTrackRecorderTests {
 
     @Test("Frames are written in sync across a pause")
     func recordsAcrossPause() async throws {
-        let url = temporaryURL()
-        defer { try? FileManager.default.removeItem(at: url) }
-        let recorder = CameraTrackRecorder(url: url)
+        try await withTemporaryDirectory(prefix: "capso-camera") { dir in
+            let url = dir.url(named: "pause.mov")
+            let recorder = CameraTrackRecorder(url: url)
 
-        try await feed(recorder, 0..<10)
-        recorder.setOrigin(hostTime: 100 + 9.5 / 30)
-        try await feed(recorder, 10..<40)
-        recorder.pause(at: 100 + 39.5 / 30)
-        try await feed(recorder, 40..<70)
-        recorder.resume(at: 100 + 69.5 / 30)
-        try await feed(recorder, 70..<100)
+            try await feed(recorder, 0..<10)
+            recorder.setOrigin(hostTime: 100 + 9.5 / 30)
+            try await feed(recorder, 10..<40)
+            recorder.pause(at: 100 + 39.5 / 30)
+            try await feed(recorder, 40..<70)
+            recorder.resume(at: 100 + 69.5 / 30)
+            try await feed(recorder, 70..<100)
 
-        #expect(await recorder.finish() == url)
-        let times = try await frameTimes(of: url)
-        // The frame waiting when the origin was set, then 30 before and 30 after the pause.
-        #expect(times.count == 61)
-        #expect(times.first == 0)
-        #expect(zip(times, times.dropFirst()).allSatisfy { $1 > $0 && $1 - $0 < 0.04 }, "\(times)")
-        let duration = try await AVURLAsset(url: url).load(.duration).seconds
-        #expect(abs(duration - 2) < 0.05, "\(duration)")
+            #expect(await recorder.finish() == url)
+            let times = try await frameTimes(of: url)
+            // The frame waiting when the origin was set, then 30 before and 30 after the pause.
+            #expect(times.count == 61)
+            #expect(times.first == 0)
+            #expect(zip(times, times.dropFirst()).allSatisfy { $1 > $0 && $1 - $0 < 0.04 }, "\(times)")
+            let info = try await videoTrackInfo(url: url)
+            #expect(abs(info.duration - 2) < 0.05, "\(info.duration)")
+        }
     }
 
     @Test("The video starts at zero even if the camera's first frame is late")
     func lateFirstFrame() async throws {
-        let url = temporaryURL()
-        defer { try? FileManager.default.removeItem(at: url) }
-        let recorder = CameraTrackRecorder(url: url)
-        recorder.setOrigin(hostTime: 100)
-        try await feed(recorder, 15..<30)
+        try await withTemporaryDirectory(prefix: "capso-camera") { dir in
+            let url = dir.url(named: "late.mov")
+            let recorder = CameraTrackRecorder(url: url)
+            recorder.setOrigin(hostTime: 100)
+            try await feed(recorder, 15..<30)
 
-        #expect(await recorder.finish() == url)
-        let times = try await frameTimes(of: url)
-        #expect(times.count == 15)
-        #expect(times.first == 0)
-        #expect(abs(times[1] - 16.0 / 30) < 0.01)
+            #expect(await recorder.finish() == url)
+            let times = try await frameTimes(of: url)
+            #expect(times.count == 15)
+            #expect(times.first == 0)
+            #expect(abs(times[1] - 16.0 / 30) < 0.01)
+        }
     }
 
     @Test("A frame landing right on the origin after an early frame does not fail with a duplicate zero PTS")
     func frameOnOriginAfterEarlyFrame() async throws {
-        let url = temporaryURL()
-        defer { try? FileManager.default.removeItem(at: url) }
-        let recorder = CameraTrackRecorder(url: url)
+        try await withTemporaryDirectory(prefix: "capso-camera") { dir in
+            let url = dir.url(named: "origin.mov")
+            let recorder = CameraTrackRecorder(url: url)
 
-        recorder.append(try makeFrame(), hostTime: 99.9)
-        recorder.setOrigin(hostTime: 100.0)
-        // Exact same hostTime as origin would compute PTS == 0.
-        recorder.append(try makeFrame(), hostTime: 100.0)
-        try await Task.sleep(for: .milliseconds(5))
-        recorder.append(try makeFrame(), hostTime: 100.0 + 1.0 / 30)
-        try await Task.sleep(for: .milliseconds(5))
+            recorder.append(try makeFrame(), hostTime: 99.9)
+            recorder.setOrigin(hostTime: 100.0)
+            // Exact same hostTime as origin would compute PTS == 0.
+            recorder.append(try makeFrame(), hostTime: 100.0)
+            try await Task.sleep(for: .milliseconds(5))
+            recorder.append(try makeFrame(), hostTime: 100.0 + 1.0 / 30)
+            try await Task.sleep(for: .milliseconds(5))
 
-        #expect(await recorder.finish() == url)
-        let times = try await frameTimes(of: url)
-        #expect(times.count == 2)
-        #expect(times.first == 0)
-        #expect(abs(times[1] - 1.0 / 30) < 0.01)
+            #expect(await recorder.finish() == url)
+            let times = try await frameTimes(of: url)
+            #expect(times.count == 2)
+            #expect(times.first == 0)
+            #expect(abs(times[1] - 1.0 / 30) < 0.01)
+        }
     }
 
     @Test("Odd frame sizes are rounded to even ones")
     func oddSize() async throws {
-        let url = temporaryURL()
-        defer { try? FileManager.default.removeItem(at: url) }
-        let recorder = CameraTrackRecorder(url: url)
-        recorder.setOrigin(hostTime: 100)
-        try await feed(recorder, 0..<3, width: 321, height: 241)
-        #expect(await recorder.finish() == url)
-        let track = try #require(try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first)
-        #expect(try await track.load(.naturalSize) == CGSize(width: 320, height: 240))
+        try await withTemporaryDirectory(prefix: "capso-camera") { dir in
+            let url = dir.url(named: "odd.mov")
+            let recorder = CameraTrackRecorder(url: url)
+            recorder.setOrigin(hostTime: 100)
+            try await feed(recorder, 0..<3, width: 321, height: 241)
+            #expect(await recorder.finish() == url)
+            let info = try await videoTrackInfo(url: url)
+            #expect(info.naturalSize == CGSize(width: 320, height: 240))
+        }
     }
 
     @Test("A recording without frames leaves no file", arguments: [false, true])
     func nothingWritten(receivesEarlyFrames: Bool) async throws {
-        let url = temporaryURL()
-        let recorder = CameraTrackRecorder(url: url)
-        if receivesEarlyFrames { try await feed(recorder, 0..<3) }
-        #expect(await recorder.finish() == nil)
-        #expect(!FileManager.default.fileExists(atPath: url.path))
+        try await withTemporaryDirectory(prefix: "capso-camera") { dir in
+            let url = dir.url(named: "empty.mov")
+            let recorder = CameraTrackRecorder(url: url)
+            if receivesEarlyFrames { try await feed(recorder, 0..<3) }
+            #expect(await recorder.finish() == nil)
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        }
     }
 
     @Test("The manager returns nothing unless frames arrived, and discarding deletes the file")
     @MainActor
     func manager() async throws {
-        let manager = CameraManager()
-        #expect(await manager.stopRecording() == nil)
-        manager.startRecording(to: temporaryURL())
-        manager.setRecordingOrigin(hostTime: 1)
-        #expect(await manager.stopRecording() == nil)
+        try await withTemporaryDirectory(prefix: "capso-camera") { dir in
+            let manager = CameraManager()
+            #expect(await manager.stopRecording() == nil)
+            manager.startRecording(to: dir.url(named: "manager-empty.mov"))
+            manager.setRecordingOrigin(hostTime: 1)
+            #expect(await manager.stopRecording() == nil)
 
-        let url = temporaryURL()
-        let recorder = CameraTrackRecorder(url: url)
-        recorder.setOrigin(hostTime: 100)
-        try await feed(recorder, 0..<3)
-        #expect(FileManager.default.fileExists(atPath: url.path))
-        recorder.discard()
-        #expect(!FileManager.default.fileExists(atPath: url.path))
-        try await feed(recorder, 3..<5)
-        #expect(await recorder.finish() == nil)
+            let url = dir.url(named: "discard.mov")
+            let recorder = CameraTrackRecorder(url: url)
+            recorder.setOrigin(hostTime: 100)
+            try await feed(recorder, 0..<3)
+            #expect(FileManager.default.fileExists(atPath: url.path))
+            recorder.discard()
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+            try await feed(recorder, 3..<5)
+            #expect(await recorder.finish() == nil)
+        }
     }
 
     @Test("Sample buffers on the host clock keep their times")
     func sampleBuffers() async throws {
-        let url = temporaryURL()
-        defer { try? FileManager.default.removeItem(at: url) }
-        let host = CMClockGetHostTimeClock()
-        let recorder = CameraTrackRecorder(url: url)
-        let start = CMClockGetTime(host)
-        recorder.setOrigin(hostTime: start.seconds)
-        for index in 0..<3 {
-            var format: CMVideoFormatDescription?
-            let frame = try makeFrame()
-            CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: frame, formatDescriptionOut: &format)
-            var timing = CMSampleTimingInfo(
-                duration: .invalid,
-                presentationTimeStamp: start + CMTime(value: CMTimeValue(index), timescale: 30),
-                decodeTimeStamp: .invalid
-            )
-            var sample: CMSampleBuffer?
-            CMSampleBufferCreateReadyWithImageBuffer(
-                allocator: nil, imageBuffer: frame, formatDescription: try #require(format),
-                sampleTiming: &timing, sampleBufferOut: &sample
-            )
-            recorder.append(try #require(sample), clock: index == 1 ? nil : host)
-            try await Task.sleep(for: .milliseconds(5))
+        try await withTemporaryDirectory(prefix: "capso-camera") { dir in
+            let url = dir.url(named: "sample-buffers.mov")
+            let host = CMClockGetHostTimeClock()
+            let recorder = CameraTrackRecorder(url: url)
+            let start = CMClockGetTime(host)
+            recorder.setOrigin(hostTime: start.seconds)
+            for index in 0..<3 {
+                var format: CMVideoFormatDescription?
+                let frame = try makeFrame()
+                CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: frame, formatDescriptionOut: &format)
+                var timing = CMSampleTimingInfo(
+                    duration: .invalid,
+                    presentationTimeStamp: start + CMTime(value: CMTimeValue(index), timescale: 30),
+                    decodeTimeStamp: .invalid
+                )
+                var sample: CMSampleBuffer?
+                CMSampleBufferCreateReadyWithImageBuffer(
+                    allocator: nil, imageBuffer: frame, formatDescription: try #require(format),
+                    sampleTiming: &timing, sampleBufferOut: &sample
+                )
+                recorder.append(try #require(sample), clock: index == 1 ? nil : host)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(await recorder.finish() == url)
+            let times = try await frameTimes(of: url)
+            #expect(times.count == 3)
+            #expect(zip(times, [0, 1.0 / 30, 2.0 / 30]).allSatisfy { abs($0 - $1) < 0.01 }, "\(times)")
         }
-        #expect(await recorder.finish() == url)
-        let times = try await frameTimes(of: url)
-        #expect(times.count == 3)
-        #expect(zip(times, [0, 1.0 / 30, 2.0 / 30]).allSatisfy { abs($0 - $1) < 0.01 }, "\(times)")
     }
 }

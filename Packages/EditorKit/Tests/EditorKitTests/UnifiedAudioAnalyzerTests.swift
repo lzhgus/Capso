@@ -1,4 +1,5 @@
 import AVFoundation
+import CapsoTestSupport
 import Foundation
 import Testing
 @testable import EditorKit
@@ -6,21 +7,18 @@ import Testing
 @Suite("UnifiedAudioAnalyzer", .serialized)
 struct UnifiedAudioAnalyzerTests {
 
-    private func mix(_ volumes: [Double]) -> [AudioTrackMix] {
-        volumes.enumerated().map { AudioTrackMix(id: $0, label: "", volume: $1, isMuted: $1 == 0) }
-    }
-
     private func expectRegions(
         _ regions: [TrimRegion],
         _ expected: [TrimRegion],
         tolerance: Double = 0.05,
         sourceLocation: SourceLocation = #_sourceLocation
     ) {
-        #expect(regions.count == expected.count, "Expected \(expected), got \(regions)", sourceLocation: sourceLocation)
-        for (a, b) in zip(regions, expected) {
-            #expect(abs(a.startTime - b.startTime) <= tolerance, "\(a) vs \(b)", sourceLocation: sourceLocation)
-            #expect(abs(a.endTime - b.endTime) <= tolerance, "\(a) vs \(b)", sourceLocation: sourceLocation)
-        }
+        expectTrimRegions(
+            regions,
+            expected.map { ($0.startTime, $0.endTime) },
+            tolerance: tolerance,
+            sourceLocation: sourceLocation
+        )
     }
 
     private func expectWaveformParity(
@@ -105,7 +103,7 @@ struct UnifiedAudioAnalyzerTests {
         )
 
         // Mute track 1 -> track 0 has silence in [1.5, 4.0]
-        let trackMix = mix([1.0, 0.0])
+        let trackMix = makeAudioTrackMix([1.0, 0.0])
         let expectedWaveform = try await UnifiedAudioAnalyzer.analyze(
             url: movie.url,
             options: UnifiedAudioAnalysisOptions(
@@ -140,12 +138,12 @@ struct UnifiedAudioAnalyzerTests {
         // Unmuted track 1 fills the silence gap
         let bothActive = try await UnifiedAudioAnalyzer.analyze(
             url: movie.url,
-            options: UnifiedAudioAnalysisOptions(audioTracks: mix([1.0, 0.5]), waveformBucketCount: 55)
+            options: UnifiedAudioAnalysisOptions(audioTracks: makeAudioTrackMix([1.0, 0.5]), waveformBucketCount: 55)
         )
         #expect(bothActive.silenceRegions.isEmpty)
 
         // Custom keptRanges & timeRange parity
-        let tracksScaled = mix([1.0, 0.25])
+        let tracksScaled = makeAudioTrackMix([1.0, 0.25])
         let kept = [TrimRegion.TimeRange(start: 2.0, end: 3.5)]
         let expectedKeptPlan = try await AudioNormalizer.analyze(
             url: movie.url, audioTracks: tracksScaled, keptRanges: kept
@@ -168,7 +166,7 @@ struct UnifiedAudioAnalyzerTests {
         // All muted -> identity norm, no silences, waveform still populated
         let allMuted = try await UnifiedAudioAnalyzer.analyze(
             url: movie.url,
-            options: UnifiedAudioAnalysisOptions(audioTracks: mix([0, 0]), waveformBucketCount: 55)
+            options: UnifiedAudioAnalysisOptions(audioTracks: makeAudioTrackMix([0, 0]), waveformBucketCount: 55)
         )
         #expect(allMuted.normalizationPlan == .identity)
         #expect(allMuted.silenceRegions.isEmpty)
@@ -374,41 +372,38 @@ struct UnifiedAudioAnalyzerTests {
         // - Dual-channel stereo RMS = sqrt((0.02^2/2 + 0) / 2) = 0.01 -> -40.0 dBFS
         // - Mono downmix (L + R) * 0.5 RMS = 0.5 * 0.02 / sqrt(2) = 0.00707 -> -43.01 dBFS
         // With threshold = -41.5 dBFS, mono downmix classifies [1.5, 3.5] as silent whereas stereo would not!
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-mono-downmix-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let wavURL = dir.appendingPathComponent("left-only.wav")
-        let sampleRate = 48_000.0
-        let duration = 5.0
-        let totalFrames = AVAudioFrameCount(duration * sampleRate)
-        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2))
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: totalFrames))
-        buffer.frameLength = totalFrames
-        let ch = try #require(buffer.floatChannelData)
-        for i in 0..<Int(totalFrames) {
-            let t = Double(i) / sampleRate
-            let s = Float(sin(2.0 * .pi * 440.0 * t))
-            if t < 1.5 || t >= 3.5 {
-                // Loud dual-mono anchors at both ends (~-23 dBFS)
-                ch[0][i] = 0.1 * s
-                ch[1][i] = 0.1 * s
-            } else {
-                // Left-only signal in [1.5, 3.5]: stereo RMS = -40.0 dBFS, (L+R)*0.5 RMS = -43.01 dBFS
-                ch[0][i] = 0.02 * s
-                ch[1][i] = 0.0
+        try await withTemporaryDirectory(prefix: "capso-mono-downmix") { dir in
+            let wavURL = dir.url(named: "left-only.wav")
+            let sampleRate = 48_000.0
+            let duration = 5.0
+            let totalFrames = AVAudioFrameCount(duration * sampleRate)
+            let format = try #require(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2))
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: totalFrames))
+            buffer.frameLength = totalFrames
+            let ch = try #require(buffer.floatChannelData)
+            for i in 0..<Int(totalFrames) {
+                let t = Double(i) / sampleRate
+                let s = Float(sin(2.0 * .pi * 440.0 * t))
+                if t < 1.5 || t >= 3.5 {
+                    // Loud dual-mono anchors at both ends (~-23 dBFS)
+                    ch[0][i] = 0.1 * s
+                    ch[1][i] = 0.1 * s
+                } else {
+                    // Left-only signal in [1.5, 3.5]: stereo RMS = -40.0 dBFS, (L+R)*0.5 RMS = -43.01 dBFS
+                    ch[0][i] = 0.02 * s
+                    ch[1][i] = 0.0
+                }
             }
-        }
-        try AVAudioFile(forWriting: wavURL, settings: format.settings).write(from: buffer)
+            try AVAudioFile(forWriting: wavURL, settings: format.settings).write(from: buffer)
 
-        var config = SilenceDetectionConfig()
-        config.thresholdDecibels = -41.5
-        let result = try await UnifiedAudioAnalyzer.analyze(
-            url: wavURL,
-            options: UnifiedAudioAnalysisOptions(silenceConfig: config)
-        )
-        expectRegions(result.silenceRegions, [TrimRegion(startTime: 1.65, endTime: 3.35)], tolerance: 0.06)
+            var config = SilenceDetectionConfig()
+            config.thresholdDecibels = -41.5
+            let result = try await UnifiedAudioAnalyzer.analyze(
+                url: wavURL,
+                options: UnifiedAudioAnalysisOptions(silenceConfig: config)
+            )
+            expectRegions(result.silenceRegions, [TrimRegion(startTime: 1.65, endTime: 3.35)], tolerance: 0.06)
+        }
     }
 
     @Test("Error handling and task cancellation")
@@ -429,172 +424,75 @@ struct UnifiedAudioAnalyzerTests {
         }
     }
 
-    // MARK: - Helper for AAC Benchmark Fixture
-
-    /// Creates a 2-track AAC-compressed `.mov` (matching real Capso system + mic recordings).
-    private static func makeDualTrackAACMovie(duration: Double) async throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-unified-bench-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("recording.mov")
-
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let sampleRate: Double = 48_000
-        let aacSettings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: sampleRate,
-            AVNumberOfChannelsKey: 2,
-            AVEncoderBitRateKey: 128_000,
-        ]
-        let sysInput = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
-        let micInput = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
-        sysInput.expectsMediaDataInRealTime = false
-        micInput.expectsMediaDataInRealTime = false
-        writer.add(sysInput)
-        writer.add(micInput)
-        #expect(writer.startWriting())
-        writer.startSession(atSourceTime: .zero)
-
-        let totalFrames = Int((duration * sampleRate).rounded())
-        let chunkFrames = 4096
-        let channels = 2
-
-        var asbd = AudioStreamBasicDescription(
-            mSampleRate: sampleRate,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: UInt32(channels * MemoryLayout<Float>.size),
-            mFramesPerPacket: 1,
-            mBytesPerFrame: UInt32(channels * MemoryLayout<Float>.size),
-            mChannelsPerFrame: UInt32(channels),
-            mBitsPerChannel: 32,
-            mReserved: 0
-        )
-        var formatDesc: CMAudioFormatDescription?
-        #expect(CMAudioFormatDescriptionCreate(
-            allocator: kCFAllocatorDefault, asbd: &asbd,
-            layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil,
-            extensions: nil, formatDescriptionOut: &formatDesc
-        ) == noErr)
-        let formatDescription = try #require(formatDesc)
-
-        func makeBuffer(startFrame: Int, frameCount: Int, activeCycleOffset: Int) throws -> CMSampleBuffer {
-            var samples = [Float](repeating: 0, count: frameCount * channels)
-            for i in 0..<frameCount {
-                let globalFrame = startFrame + i
-                let sec = Double(globalFrame) / sampleRate
-                let cycle = Int(sec) + activeCycleOffset
-                let val: Float = (cycle % 4 == 2) ? 0 : (0.25 * Float(sin(2.0 * .pi * 440.0 * sec)))
-                samples[i * 2] = val
-                samples[i * 2 + 1] = val
-            }
-            let byteCount = samples.count * MemoryLayout<Float>.size
-            var blockBuf: CMBlockBuffer?
-            _ = CMBlockBufferCreateWithMemoryBlock(
-                allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: byteCount,
-                blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
-                offsetToData: 0, dataLength: byteCount, flags: 0, blockBufferOut: &blockBuf
-            )
-            let blockBuffer = try #require(blockBuf)
-            _ = samples.withUnsafeBytes { raw in
-                CMBlockBufferReplaceDataBytes(with: raw.baseAddress!, blockBuffer: blockBuffer, offsetIntoDestination: 0, dataLength: byteCount)
-            }
-            var sampleBuf: CMSampleBuffer?
-            _ = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
-                allocator: kCFAllocatorDefault, dataBuffer: blockBuffer, formatDescription: formatDescription,
-                sampleCount: frameCount,
-                presentationTimeStamp: CMTime(value: CMTimeValue(startFrame), timescale: CMTimeScale(sampleRate)),
-                packetDescriptions: nil, sampleBufferOut: &sampleBuf
-            )
-            return try #require(sampleBuf)
-        }
-
-        var sysCursor = 0
-        var micCursor = 0
-        while sysCursor < totalFrames || micCursor < totalFrames {
-            var progressed = false
-            if sysCursor < totalFrames, sysInput.isReadyForMoreMediaData {
-                let count = min(chunkFrames, totalFrames - sysCursor)
-                #expect(sysInput.append(try makeBuffer(startFrame: sysCursor, frameCount: count, activeCycleOffset: 0)))
-                sysCursor += count
-                if sysCursor >= totalFrames { sysInput.markAsFinished() }
-                progressed = true
-            }
-            if micCursor < totalFrames, micInput.isReadyForMoreMediaData {
-                let count = min(chunkFrames, totalFrames - micCursor)
-                #expect(micInput.append(try makeBuffer(startFrame: micCursor, frameCount: count, activeCycleOffset: 0)))
-                micCursor += count
-                if micCursor >= totalFrames { micInput.markAsFinished() }
-                progressed = true
-            }
-            if !progressed {
-                try await Task.sleep(for: .milliseconds(1))
-            }
-        }
-        await writer.finishWriting()
-        #expect(writer.status == .completed)
-        return url
-    }
-
     // MARK: - BEFORE vs AFTER Benchmark
 
     @Test("Benchmark BEFORE (multi-pass: waveform + norm + silence + envelope) vs AFTER (UnifiedAudioAnalyzer 1-pass) on 30s dual-track AAC")
     func benchmarkMultiPassVsUnifiedSinglePass() async throws {
-        let url = try await Self.makeDualTrackAACMovie(duration: 30.0)
-        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-
-        // Warmup
-        _ = try await UnifiedAudioAnalyzer.analyze(url: url)
-
-        let iterations = 3
-        let clock = ContinuousClock()
-
-        // BEFORE: 4 separate asset passes (waveform + normalization + silence + standalone 10ms envelope)
-        let beforeStart = clock.now
-        var beforeChecksum: Double = 0
-        for _ in 0..<iterations {
-            let wf = try await UnifiedAudioAnalyzer.analyze(
-                url: url,
-                options: UnifiedAudioAnalysisOptions(
-                    waveformBucketCount: 240,
-                    includeWaveform: true,
-                    includeNormalization: false,
-                    includeSilence: false,
-                    includeRMSEnvelope: false
-                )
-            ).waveform
-            let norm = try await AudioNormalizer.analyze(url: url)
-            let sil = try await SilenceDetector.detectSilences(in: url)
-            let env = try await UnifiedAudioAnalyzer.analyze(
-                url: url,
-                options: UnifiedAudioAnalysisOptions(
-                    includeWaveform: false,
-                    includeNormalization: false,
-                    includeSilence: false,
-                    includeRMSEnvelope: true
-                )
+        try await withTemporaryDirectory(prefix: "capso-unified-bench") { dir in
+            let periodicTrack = AudioTrackFixtureConfig(
+                sampleRate: 48_000,
+                channels: 2,
+                signal: .custom { sec in
+                    Int(sec) % 4 == 2 ? 0 : (0.25 * Float(sin(2.0 * .pi * 440.0 * sec)))
+                }
             )
-            beforeChecksum += Double(wf.bucketCount) + norm.activeRMSDecibels + Double(sil.count) + Double(env.rmsEnvelopeDBFS.count)
-        }
-        let beforeElapsed = clock.now - beforeStart
-        let beforeMs = (Double(beforeElapsed.components.seconds) * 1000.0 + Double(beforeElapsed.components.attoseconds) / 1e15) / Double(iterations)
-
-        // AFTER: 1 unified single-pass AVAssetReader decode producing all 4 outputs simultaneously
-        let afterStart = clock.now
-        var afterChecksum: Double = 0
-        for _ in 0..<iterations {
-            let res = try await UnifiedAudioAnalyzer.analyze(
-                url: url,
-                options: UnifiedAudioAnalysisOptions(waveformBucketCount: 240)
+            let url = try await makeVideoFile(
+                url: dir.url(named: "recording.mov"),
+                width: 16,
+                height: 16,
+                fps: 1,
+                duration: 30.0,
+                audioConfig: VideoAudioConfig(tracks: [periodicTrack, periodicTrack])
             )
-            afterChecksum += Double(res.waveform.bucketCount) + res.normalizationPlan.activeRMSDecibels + Double(res.silenceRegions.count) + Double(res.rmsEnvelopeDBFS.count)
-        }
-        let afterElapsed = clock.now - afterStart
-        let afterMs = (Double(afterElapsed.components.seconds) * 1000.0 + Double(afterElapsed.components.attoseconds) / 1e15) / Double(iterations)
 
-        let speedup = beforeMs / max(afterMs, 0.001)
-        print(String(format: "[BENCH][EditorKit][UnifiedAudio] 30s dual-track AAC (4 outputs): BEFORE(4-pass)=%.2f ms vs AFTER(1-pass)=%.2f ms (%.2fx speedup)", beforeMs, afterMs, speedup))
-        #expect(abs(beforeChecksum - afterChecksum) < 10.0)
-        #expect(afterMs < beforeMs)
+            // Warmup
+            _ = try await UnifiedAudioAnalyzer.analyze(url: url)
+
+            let iterations = 3
+
+            // BEFORE: 4 separate asset passes (waveform + normalization + silence + standalone 10ms envelope)
+            var beforeChecksum: Double = 0
+            let beforeUs = try await measureMedianMicroseconds(warmup: 0, iterations: iterations) {
+                let wf = try await UnifiedAudioAnalyzer.analyze(
+                    url: url,
+                    options: UnifiedAudioAnalysisOptions(
+                        waveformBucketCount: 240,
+                        includeWaveform: true,
+                        includeNormalization: false,
+                        includeSilence: false,
+                        includeRMSEnvelope: false
+                    )
+                ).waveform
+                let norm = try await AudioNormalizer.analyze(url: url)
+                let sil = try await SilenceDetector.detectSilences(in: url)
+                let env = try await UnifiedAudioAnalyzer.analyze(
+                    url: url,
+                    options: UnifiedAudioAnalysisOptions(
+                        includeWaveform: false,
+                        includeNormalization: false,
+                        includeSilence: false,
+                        includeRMSEnvelope: true
+                    )
+                )
+                beforeChecksum += Double(wf.bucketCount) + norm.activeRMSDecibels + Double(sil.count) + Double(env.rmsEnvelopeDBFS.count)
+            }
+            let beforeMs = beforeUs / 1_000.0
+
+            // AFTER: 1 unified single-pass AVAssetReader decode producing all 4 outputs simultaneously
+            var afterChecksum: Double = 0
+            let afterUs = try await measureMedianMicroseconds(warmup: 0, iterations: iterations) {
+                let res = try await UnifiedAudioAnalyzer.analyze(
+                    url: url,
+                    options: UnifiedAudioAnalysisOptions(waveformBucketCount: 240)
+                )
+                afterChecksum += Double(res.waveform.bucketCount) + res.normalizationPlan.activeRMSDecibels + Double(res.silenceRegions.count) + Double(res.rmsEnvelopeDBFS.count)
+            }
+            let afterMs = afterUs / 1_000.0
+
+            let speedup = beforeMs / max(afterMs, 0.001)
+            print(String(format: "[BENCH][EditorKit][UnifiedAudio] 30s dual-track AAC (4 outputs): BEFORE(4-pass)=%.2f ms vs AFTER(1-pass)=%.2f ms (%.2fx speedup)", beforeMs, afterMs, speedup))
+            #expect(abs(beforeChecksum - afterChecksum) < 10.0)
+            #expect(afterMs < beforeMs)
+        }
     }
 }

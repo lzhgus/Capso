@@ -21,36 +21,22 @@ struct ShareConfigTests {
         #expect(ShareConfig.normalizePrefix("https://x.com") == "https://x.com")
     }
 
-    @Test("validatePrefix rejects http")
-    func rejectsHTTP() {
+    @Test("validatePrefix rejects invalid prefixes", arguments: [
+        "http://x.com",
+        "https://",
+        "https:///",
+        "https://x.com?foo=bar",
+        "https://x.com#frag",
+    ])
+    func rejectsInvalidPrefix(prefix: String) {
         #expect(throws: ShareError.self) {
-            try ShareConfig.validatePrefix("http://x.com")
+            try ShareConfig.validatePrefix(prefix)
         }
     }
 
     @Test("validatePrefix accepts https")
     func acceptsHTTPS() throws {
         try ShareConfig.validatePrefix("https://share.example.com")
-    }
-
-    @Test("validatePrefix rejects hostless URL")
-    func rejectsHostless() {
-        #expect(throws: ShareError.self) {
-            try ShareConfig.validatePrefix("https://")
-        }
-        #expect(throws: ShareError.self) {
-            try ShareConfig.validatePrefix("https:///")
-        }
-    }
-
-    @Test("validatePrefix rejects query strings and fragments")
-    func rejectsQueryFragment() {
-        #expect(throws: ShareError.self) {
-            try ShareConfig.validatePrefix("https://x.com?foo=bar")
-        }
-        #expect(throws: ShareError.self) {
-            try ShareConfig.validatePrefix("https://x.com#frag")
-        }
     }
 
     @Test("normalizePrefix strips multiple trailing slashes")

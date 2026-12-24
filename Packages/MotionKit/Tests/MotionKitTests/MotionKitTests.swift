@@ -1,5 +1,6 @@
 // Packages/MotionKit/Tests/MotionKitTests/MotionKitTests.swift
 
+import CapsoTestSupport
 import CoreGraphics
 import CoreImage
 import EditorKit
@@ -592,26 +593,7 @@ struct MotionKitTests {
 
     @Test("concurrent shutdown fails queued renderFrame waiter promptly without hanging")
     func concurrentShutdownFailsQueuedWaiterPromptly() async throws {
-        @MainActor
-        final class WaiterGate {
-            private var continuation: CheckedContinuation<Void, Never>?
-            private var signalled = false
-
-            func signal() {
-                signalled = true
-                continuation?.resume()
-                continuation = nil
-            }
-
-            func wait() async {
-                if signalled { return }
-                await withCheckedContinuation { continuation in
-                    self.continuation = continuation
-                }
-            }
-        }
-
-        let gate = await MainActor.run { WaiterGate() }
+        let waiterEnqueued = AsyncSignal()
         let precompiledRuleList = try await HTMLMotionValidator.compileOfflineContentRuleList()
 
         let rasterizer = HTMLMotionRasterizer(
@@ -622,7 +604,7 @@ struct MotionKitTests {
                 precompiledRuleList
             },
             onSlotWaiterEnqueued: {
-                gate.signal()
+                waiterEnqueued.signal()
             }
         )
 
@@ -656,7 +638,7 @@ struct MotionKitTests {
         }
 
         // Wait until the second renderFrame is deterministically queued in slotWaiters.
-        await gate.wait()
+        try await waiterEnqueued.wait()
 
         let clock = ContinuousClock()
         let start = clock.now
@@ -681,26 +663,11 @@ struct MotionKitTests {
     @Test("LRUFrameCache enforces hard byte budget, replacement subtraction, and oversized skip")
     @MainActor
     func lruFrameCacheByteBudgetEnforcement() throws {
-        func makeRGBAImage(width: Int, height: Int) throws -> CGImage {
-            let colorSpace = CGColorSpaceCreateDeviceRGB()
-            let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
-            let ctx = try #require(CGContext(
-                data: nil,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: width * 4,
-                space: colorSpace,
-                bitmapInfo: bitmapInfo.rawValue
-            ))
-            return try #require(ctx.makeImage())
-        }
-
         // Each 10x10 RGBA image is 400 bytes; 20x10 is 800 bytes.
-        let smallA = try makeRGBAImage(width: 10, height: 10)
-        let smallB = try makeRGBAImage(width: 10, height: 10)
-        let medium = try makeRGBAImage(width: 20, height: 10)
-        let oversized = try makeRGBAImage(width: 40, height: 10) // 1600 bytes
+        let smallA = try makeSolidImage(width: 10, height: 10, rgba: .clear)
+        let smallB = try makeSolidImage(width: 10, height: 10, rgba: .clear)
+        let medium = try makeSolidImage(width: 20, height: 10, rgba: .clear)
+        let oversized = try makeSolidImage(width: 40, height: 10, rgba: .clear) // 1600 bytes
 
         let costSmall = try #require(HTMLMotionImageNormalizer.imageByteCost(smallA))
         let costMedium = try #require(HTMLMotionImageNormalizer.imageByteCost(medium))
@@ -743,15 +710,12 @@ struct MotionKitTests {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
 
         // 1. Exact RGBA premultipliedLast DeviceRGB image -> zero-copy identical reference.
-        let rgbaCtx = try #require(CGContext(
-            data: nil,
+        let rgbaCtx = try makeBitmapContext(
             width: 32,
             height: 24,
-            bitsPerComponent: 8,
-            bytesPerRow: 32 * 4,
-            space: colorSpace,
+            colorSpace: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
+        )
         let exactImage = try #require(rgbaCtx.makeImage())
         #expect(HTMLMotionImageNormalizer.matchesExactRGBAContract(exactImage, width: 32, height: 24))
         let fastNormalized = try await HTMLMotionImageNormalizer.normalize(exactImage, width: 32, height: 24)
@@ -759,30 +723,24 @@ struct MotionKitTests {
 
         // 1b. Native macOS BGRA8 premultipliedFirst + byteOrder32Little matching dimensions -> zero-copy identical reference.
         let bgraInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        let exactBgraCtx = try #require(CGContext(
-            data: nil,
+        let exactBgraCtx = try makeBitmapContext(
             width: 32,
             height: 24,
-            bitsPerComponent: 8,
-            bytesPerRow: 32 * 4,
-            space: colorSpace,
+            colorSpace: colorSpace,
             bitmapInfo: bgraInfo
-        ))
+        )
         let exactBgraImage = try #require(exactBgraCtx.makeImage())
         #expect(HTMLMotionImageNormalizer.matchesExactRGBAContract(exactBgraImage, width: 32, height: 24))
         let fastBgraNormalized = try await HTMLMotionImageNormalizer.normalize(exactBgraImage, width: 32, height: 24)
         #expect(fastBgraNormalized === exactBgraImage)
 
         // 2. Mismatched 2x dimensions -> normalized to exact 32x24 RGBA8 premultipliedLast.
-        let bgraCtx = try #require(CGContext(
-            data: nil,
+        let bgraCtx = try makeBitmapContext(
             width: 64,
             height: 48,
-            bitsPerComponent: 8,
-            bytesPerRow: 64 * 4,
-            space: colorSpace,
+            colorSpace: colorSpace,
             bitmapInfo: bgraInfo
-        ))
+        )
         let bgraImage = try #require(bgraCtx.makeImage())
         #expect(!HTMLMotionImageNormalizer.matchesExactRGBAContract(bgraImage, width: 32, height: 24))
 
@@ -937,69 +895,16 @@ struct MotionKitTests {
 
     @Test("shutdown during offline rule compilation prevents stale task from creating a WebView slot")
     func shutdownDuringRuleCompilationPreventsSlotCreation() async throws {
-        final class CompilerGate: @unchecked Sendable {
-            private let state = OSAllocatedUnfairLock<(
-                entered: CheckedContinuation<Void, Never>?,
-                didEnter: Bool,
-                resume: CheckedContinuation<Void, Never>?,
-                canResume: Bool
-            )>(initialState: (nil, false, nil, false))
-
-            func markEnteredAndWait() async {
-                let enteredToResume: CheckedContinuation<Void, Never>? = state.withLock { s in
-                    s.didEnter = true
-                    let cont = s.entered
-                    s.entered = nil
-                    return cont
-                }
-                enteredToResume?.resume()
-
-                await withCheckedContinuation { continuation in
-                    let resumeNow = state.withLock { s -> Bool in
-                        if s.canResume {
-                            return true
-                        }
-                        s.resume = continuation
-                        return false
-                    }
-                    if resumeNow {
-                        continuation.resume()
-                    }
-                }
-            }
-
-            func waitUntilEntered() async {
-                await withCheckedContinuation { continuation in
-                    let alreadyEntered = state.withLock { s -> Bool in
-                        if s.didEnter { return true }
-                        s.entered = continuation
-                        return false
-                    }
-                    if alreadyEntered {
-                        continuation.resume()
-                    }
-                }
-            }
-
-            func allowCompletion() {
-                let toResume: CheckedContinuation<Void, Never>? = state.withLock { s in
-                    s.canResume = true
-                    let cont = s.resume
-                    s.resume = nil
-                    return cont
-                }
-                toResume?.resume()
-            }
-        }
-
-        let gate = CompilerGate()
+        let entered = AsyncSignal()
+        let allowCompletion = AsyncSignal()
         let rasterizer = HTMLMotionRasterizer(
             maxCacheEntries: 8,
             maxCacheBytes: 8 * 1024 * 1024,
             quantizationFPS: 60.0,
             maxPoolSize: 1,
             offlineRuleListCompiler: {
-                await gate.markEnteredAndWait()
+                entered.signal()
+                try await allowCompletion.wait()
                 return try await HTMLMotionValidator.compileOfflineContentRuleList()
             }
         )
@@ -1017,10 +922,10 @@ struct MotionKitTests {
             )
         }
 
-        await gate.waitUntilEntered()
+        try await entered.wait()
         // Shut down while rule compilation is still in progress.
         await rasterizer.shutdown()
-        gate.allowCompletion()
+        allowCompletion.signal()
 
         await #expect(throws: HTMLMotionRasterizerError.rasterizerShutDown) {
             _ = try await staleRender.value
@@ -1032,6 +937,7 @@ struct MotionKitTests {
     @Test("cancelling a queued slotWaiter exits immediately with CancellationError without stealing the released slot")
     func cancellingQueuedSlotWaiterDoesNotStealSlot() async throws {
         let waiterEnqueuedCount = OSAllocatedUnfairLock(initialState: 0)
+        let twoWaitersEnqueued = AsyncSignal()
         let rasterizer = HTMLMotionRasterizer(
             maxCacheEntries: 16,
             maxCacheBytes: 16 * 1024 * 1024,
@@ -1041,7 +947,13 @@ struct MotionKitTests {
                 try await HTMLMotionValidator.compileOfflineContentRuleList()
             },
             onSlotWaiterEnqueued: {
-                waiterEnqueuedCount.withLock { $0 += 1 }
+                let count = waiterEnqueuedCount.withLock { current -> Int in
+                    current += 1
+                    return current
+                }
+                if count >= 2 {
+                    twoWaitersEnqueued.signal()
+                }
             }
         )
 
@@ -1071,12 +983,16 @@ struct MotionKitTests {
 
         // Warm up rule list compilation first so the three renders immediately contend on the 1-slot pool.
         _ = try await rasterizer.renderFrame(payload: payload, localTime: 0.0, duration: 5.0, canvasSize: canvasSize)
+        let baselineMisses = rasterizer.statsSnapshotForTesting().cacheMisses
 
         let renderA = Task {
             try await rasterizer.renderFrame(payload: payload, localTime: 1.0, duration: 5.0, canvasSize: canvasSize)
         }
-        // Let renderA acquire the single slot.
-        try await Task.sleep(for: .milliseconds(30))
+        // Deterministically wait until renderA has acquired the single slot and recorded its cache miss.
+        let slotAcquiredByA = try await waitUntil(timeout: .seconds(3)) {
+            rasterizer.statsSnapshotForTesting().cacheMisses > baselineMisses
+        }
+        #expect(slotAcquiredByA)
 
         let renderB = Task {
             try await rasterizer.renderFrame(payload: payload, localTime: 2.0, duration: 5.0, canvasSize: canvasSize)
@@ -1085,11 +1001,9 @@ struct MotionKitTests {
             try await rasterizer.renderFrame(payload: payload, localTime: 3.0, duration: 5.0, canvasSize: canvasSize)
         }
 
-        // Wait until both B and C have enqueued in `slotWaiters`.
-        let deadline = Date(timeIntervalSinceNow: 3.0)
-        while waiterEnqueuedCount.withLock({ $0 }) < 2 && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        // Deterministically wait until both B and C have enqueued in `slotWaiters`.
+        let enqueued = try await twoWaitersEnqueued.wait(timeout: .seconds(3))
+        #expect(enqueued)
         #expect(waiterEnqueuedCount.withLock { $0 } >= 2)
 
         // Cancel renderB while renderA still holds the slot.
@@ -1336,39 +1250,9 @@ struct MotionKitTests {
         }
     }
 
-    private final class OneShotSignal: @unchecked Sendable {
-        private let state = OSAllocatedUnfairLock<(fired: Bool, continuation: CheckedContinuation<Void, Never>?)>(
-            initialState: (false, nil)
-        )
-
-        func signal() {
-            let cont = state.withLock { s -> CheckedContinuation<Void, Never>? in
-                guard !s.fired else { return nil }
-                s.fired = true
-                let c = s.continuation
-                s.continuation = nil
-                return c
-            }
-            cont?.resume()
-        }
-
-        func wait() async {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                let alreadyFired = state.withLock { s -> Bool in
-                    if s.fired { return true }
-                    s.continuation = continuation
-                    return false
-                }
-                if alreadyFired {
-                    continuation.resume()
-                }
-            }
-        }
-    }
-
     @Test("batch renderFrames supports mid-strip cancellation cleanly and releases pooled slot")
     func batchRenderFramesSupportsCancellation() async throws {
-        let firstFrameOrExit = OneShotSignal()
+        let firstFrameOrExit = AsyncSignal()
         let rasterizer = HTMLMotionRasterizer(
             maxCacheEntries: 32,
             quantizationFPS: 60.0,
@@ -1412,7 +1296,7 @@ struct MotionKitTests {
             )
         }
 
-        await firstFrameOrExit.wait()
+        try await firstFrameOrExit.wait()
         batchTask.cancel()
 
         await #expect(throws: CancellationError.self) {
@@ -1440,7 +1324,7 @@ struct MotionKitTests {
 
     @Test("batch renderFrames pre-first-frame failure wakes continuation promptly and surfaces error")
     func batchRenderFramesPreFirstFrameFailureSurfacesErrorPromptly() async throws {
-        let firstFrameOrExit = OneShotSignal()
+        let firstFrameOrExit = AsyncSignal()
         let capturedCount = OSAllocatedUnfairLock(initialState: 0)
         let rasterizer = HTMLMotionRasterizer(
             maxCacheEntries: 32,
@@ -1486,7 +1370,7 @@ struct MotionKitTests {
         }
 
         // Must wake immediately when batchTask fails before capturing any frame (never hang).
-        await firstFrameOrExit.wait()
+        try await firstFrameOrExit.wait()
 
         await #expect(throws: HTMLMotionRasterizerError.self) {
             _ = try await batchTask.value

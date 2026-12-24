@@ -1,4 +1,5 @@
 import AppKit
+import CapsoTestSupport
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -13,7 +14,7 @@ struct ImagePixelScaleTests {
     func retinaImageRecordsDPI(format: ScreenshotOutputFormat) throws {
         guard format.isAvailable else { return }
 
-        let data = try #require(encoder.encode(makeImage(), format: format, quality: 0.85, pixelScale: 2))
+        let data = try #require(encoder.encode(try makeSampleImage(), format: format, quality: 0.85, pixelScale: 2))
 
         #expect(dpi(of: data) == 144)
     }
@@ -21,7 +22,7 @@ struct ImagePixelScaleTests {
     @Test("A 1× image encodes exactly as before, with no DPI added", arguments: ScreenshotOutputFormat.allCases)
     func standardImageIsUnchanged(format: ScreenshotOutputFormat) throws {
         guard format.isAvailable, format != .heic else { return }
-        let image = makeImage()
+        let image = try makeSampleImage()
 
         let scaled = try #require(encoder.encode(image, format: format, quality: 0.85, pixelScale: 1))
         let legacy = try #require(encoder.encode(image, format: format, quality: 0.85))
@@ -48,38 +49,39 @@ struct ImagePixelScaleTests {
 
     @Test("A file's scale is read back from its DPI")
     func readsScaleFromFile() throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let retina = directory.appendingPathComponent("retina.png")
-        let standard = directory.appendingPathComponent("standard.png")
-        try #require(encoder.encode(makeImage(), format: .png, quality: 1, pixelScale: 2)).write(to: retina)
-        try #require(encoder.encode(makeImage(), format: .png, quality: 1)).write(to: standard)
+        try withTemporaryDirectory(prefix: "ImagePixelScaleTests") { dir in
+            let retina = dir.url(named: "retina.png")
+            let standard = dir.url(named: "standard.png")
+            try #require(encoder.encode(try makeSampleImage(), format: .png, quality: 1, pixelScale: 2)).write(to: retina)
+            try #require(encoder.encode(try makeSampleImage(), format: .png, quality: 1)).write(to: standard)
 
-        #expect(ImagePixelScale.ofImageFile(at: retina) == 2)
-        #expect(ImagePixelScale.ofImageFile(at: standard) == 1)
-        #expect(ImagePixelScale.ofImageFile(at: directory.appendingPathComponent("missing.png")) == 1)
+            #expect(ImagePixelScale.ofImageFile(at: retina) == 2)
+            #expect(ImagePixelScale.ofImageFile(at: standard) == 1)
+            #expect(ImagePixelScale.ofImageFile(at: dir.url(named: "missing.png")) == 1)
+        }
     }
 
     @Test("Overwriting an opened file keeps its DPI unless a scale is given")
     func imageFileWriterKeepsDPI() throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("opened.jpg")
-        try #require(encoder.encode(makeImage(), format: .jpeg, quality: 0.85, pixelScale: 2)).write(to: url)
+        try withTemporaryDirectory(prefix: "ImagePixelScaleTests") { dir in
+            let url = dir.url(named: "opened.jpg")
+            let image = try makeSampleImage()
+            try #require(encoder.encode(image, format: .jpeg, quality: 0.85, pixelScale: 2)).write(to: url)
 
-        let kept = try #require(ImageFileWriter.data(from: makeImage(), matchingFormatOf: url))
-        let overridden = try #require(ImageFileWriter.data(from: makeImage(), matchingFormatOf: url, pixelScale: 1))
+            let kept = try #require(ImageFileWriter.data(from: image, matchingFormatOf: url))
+            let overridden = try #require(ImageFileWriter.data(from: image, matchingFormatOf: url, pixelScale: 1))
 
-        #expect(dpi(of: kept) == 144)
-        #expect(dpi(of: overridden) ?? 72 == 72)
+            #expect(dpi(of: kept) == 144)
+            #expect(dpi(of: overridden) ?? 72 == 72)
+        }
     }
 
     @Test("Pasteboard images carry the scale", arguments: [ScreenshotClipboardFormat.png, .jpeg, .tiff])
     func pasteboardImageRecordsDPI(format: ScreenshotClipboardFormat) throws {
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("ImagePixelScaleTests.\(UUID().uuidString)"))
+        let pasteboard = makeTestPasteboard(prefix: "ImagePixelScaleTests")
         defer { pasteboard.releaseGlobally() }
 
-        #expect(ImageUtilities.copyToPasteboard(makeImage(), format: format, pixelScale: 2, pasteboard: pasteboard))
+        #expect(ImageUtilities.copyToPasteboard(try makeSampleImage(), format: format, pixelScale: 2, pasteboard: pasteboard))
 
         let type = try #require(pasteboard.types?.first)
         let data = try #require(pasteboard.data(forType: type))
@@ -88,13 +90,13 @@ struct ImagePixelScaleTests {
 
     @Test("Drag files carry the scale")
     func dragFileRecordsDPI() throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = QuickAccessDragFileStore(directory: directory)
+        try withTemporaryDirectory(prefix: "ImagePixelScaleTests") { dir in
+            let store = QuickAccessDragFileStore(directory: dir.url)
 
-        let url = try store.fileURL(for: makeImage(), id: UUID(), pixelScale: 2)
+            let url = try store.fileURL(for: try makeSampleImage(), id: UUID(), pixelScale: 2)
 
-        #expect(ImagePixelScale.ofImageFile(at: url) == 2)
+            #expect(ImagePixelScale.ofImageFile(at: url) == 2)
+        }
     }
 
     private func dpi(of data: Data) -> CGFloat? {
@@ -104,21 +106,7 @@ struct ImagePixelScaleTests {
         return CGFloat(dpi.doubleValue)
     }
 
-    private func makeDirectory() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ImagePixelScaleTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
-    }
-
-    private func makeImage() -> CGImage {
-        let context = CGContext(
-            data: nil, width: 40, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
-        context.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.9, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
-        return context.makeImage()!
+    private func makeSampleImage() throws -> CGImage {
+        try makeSolidImage(width: 40, height: 20, red: 0.2, green: 0.4, blue: 0.9)
     }
 }

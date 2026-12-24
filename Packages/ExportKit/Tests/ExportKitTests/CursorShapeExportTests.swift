@@ -1,8 +1,8 @@
 import AVFoundation
+import CapsoTestSupport
 import CoreImage
 import EffectsKit
 import Foundation
-import ImageIO
 import SharedKit
 import Testing
 
@@ -48,35 +48,12 @@ struct CursorShapeExportTests {
         }
     }
 
-    private func image(in url: URL, at time: Double) async throws -> CGImage {
-        if url.pathExtension == "gif" {
-            let gif = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
-            var end = 0.0
-            for index in 0..<CGImageSourceGetCount(gif) {
-                let properties = CGImageSourceCopyPropertiesAtIndex(gif, index, nil) as? [CFString: Any]
-                let info = try #require(properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any])
-                end += info[kCGImagePropertyGIFUnclampedDelayTime] as? Double ?? 0
-                if end > time { return try #require(CGImageSourceCreateImageAtIndex(gif, index, nil)) }
-            }
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        return try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
-    }
-
     /// Dark pixels relative to the cursor's position, y pointing down.
     private func darkPixels(in url: URL, at time: Double) async throws -> [(x: Int, y: Int)] {
-        let image = try await image(in: url, at: time)
+        let image = try await extractMediaFrame(from: url, at: time, strictBounds: true)
         let (width, height) = (image.width, image.height)
         #expect(CGSize(width: width, height: height) == Self.size)
-        var bytes = [UInt8](repeating: 0, count: width * height)
-        let context = try #require(CGContext(
-            data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
-            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let bytes = try rasterizeGrayscale(image)
         return bytes.indices.filter { bytes[$0] < 110 }.map { ($0 % width - width / 2, $0 / width - height / 2) }
     }
 

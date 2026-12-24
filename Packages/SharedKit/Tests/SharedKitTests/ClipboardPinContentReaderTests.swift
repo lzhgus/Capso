@@ -1,4 +1,5 @@
 import AppKit
+import CapsoTestSupport
 import Testing
 import Vision
 @testable import SharedKit
@@ -43,24 +44,24 @@ struct ClipboardPinContentReaderTests {
     @Test("renderAsync loads image file URLs off main thread")
     @MainActor
     func renderAsyncLoadsImageFileURL() async throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CapsoClipboardPinAsync-\(UUID().uuidString).png")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let source = try makeImage(width: 17, height: 11)
-        let pngData = try #require(ImageUtilities.pngData(from: source))
-        try pngData.write(to: url)
+        try await withTemporaryDirectory(prefix: "CapsoClipboardPinAsync") { dir in
+            let url = dir.url(named: "sample.png")
+            let source = try makeImage(width: 17, height: 11)
+            let pngData = try #require(ImageUtilities.pngData(from: source))
+            try pngData.write(to: url)
 
-        let pasteboard = makePasteboard()
-        pasteboard.writeObjects([url as NSURL])
+            let pasteboard = makePasteboard()
+            pasteboard.writeObjects([url as NSURL])
 
-        let result = await ClipboardPinContentReader.renderAsync(from: pasteboard)
+            let result = await ClipboardPinContentReader.renderAsync(from: pasteboard)
 
-        guard case let .image(image) = result else {
-            Issue.record("Expected the clipboard file image, got \(result)")
-            return
+            guard case let .image(image) = result else {
+                Issue.record("Expected the clipboard file image, got \(result)")
+                return
+            }
+            #expect(image.width == 17)
+            #expect(image.height == 11)
         }
-        #expect(image.width == 17)
-        #expect(image.height == 11)
     }
 
     @Test("renderAsync does not read newer clipboard image B when clipboard changes mid-decode")
@@ -317,72 +318,70 @@ struct ClipboardPinContentReaderTests {
     @Test("describes every copied file instead of choosing the first one")
     @MainActor
     func describesFileLists() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CapsoClipboardPinTests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let first = directory.appendingPathComponent("notes.txt")
-        let second = directory.appendingPathComponent("archive.zip")
-        try Data("notes".utf8).write(to: first)
-        try Data("archive".utf8).write(to: second)
-        let pasteboard = makePasteboard()
-        pasteboard.writeObjects([first as NSURL, second as NSURL])
+        try withTemporaryDirectory(prefix: "CapsoClipboardPinTests") { dir in
+            let first = dir.url(named: "notes.txt")
+            let second = dir.url(named: "archive.zip")
+            try Data("notes".utf8).write(to: first)
+            try Data("archive".utf8).write(to: second)
+            let pasteboard = makePasteboard()
+            pasteboard.writeObjects([first as NSURL, second as NSURL])
 
-        let text = try #require(ClipboardPinContentReader.fileListText(from: pasteboard))
+            let text = try #require(ClipboardPinContentReader.fileListText(from: pasteboard))
 
-        #expect(text.contains("notes.txt"))
-        #expect(text.contains("archive.zip"))
-        #expect(text.contains(first.path))
-        #expect(text.contains(second.path))
+            #expect(text.contains("notes.txt"))
+            #expect(text.contains("archive.zip"))
+            #expect(text.contains(first.path))
+            #expect(text.contains(second.path))
 
-        guard case .image = ClipboardPinContentReader.render(from: pasteboard) else {
-            Issue.record("Expected the copied file list to render as a pin image")
-            return
+            guard case .image = ClipboardPinContentReader.render(from: pasteboard) else {
+                Issue.record("Expected the copied file list to render as a pin image")
+                return
+            }
         }
     }
 
     @Test("loads an image from a copied plain file path")
     @MainActor
     func loadsImagePathString() throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CapsoClipboardPin-\(UUID().uuidString).png")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let source = try makeImage(width: 13, height: 9)
-        let data = try #require(NSBitmapImageRep(cgImage: source).representation(using: .png, properties: [:]))
-        try data.write(to: url)
-        let pasteboard = makePasteboard()
-        pasteboard.setString(url.path, forType: .string)
+        try withTemporaryDirectory(prefix: "CapsoClipboardPin") { dir in
+            let url = dir.url(named: "sample.png")
+            let source = try makeImage(width: 13, height: 9)
+            let data = try #require(NSBitmapImageRep(cgImage: source).representation(using: .png, properties: [:]))
+            try data.write(to: url)
+            let pasteboard = makePasteboard()
+            pasteboard.setString(url.path, forType: .string)
 
-        let result = ClipboardPinContentReader.render(from: pasteboard)
+            let result = ClipboardPinContentReader.render(from: pasteboard)
 
-        guard case let .image(image) = result else {
-            Issue.record("Expected the copied image path to load, got \(result)")
-            return
+            guard case let .image(image) = result else {
+                Issue.record("Expected the copied image path to load, got \(result)")
+                return
+            }
+            #expect(image.width == 13)
+            #expect(image.height == 9)
         }
-        #expect(image.width == 13)
-        #expect(image.height == 9)
     }
 
     @Test("does not open arbitrary file paths as images")
     @MainActor
     func rejectsUnsupportedImagePathExtension() throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CapsoClipboardPin-\(UUID().uuidString).txt")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let source = try makeImage(width: 13, height: 9)
-        let data = try #require(NSBitmapImageRep(cgImage: source).representation(using: .png, properties: [:]))
-        try data.write(to: url)
-        let pasteboard = makePasteboard()
-        pasteboard.setString(url.path, forType: .string)
+        try withTemporaryDirectory(prefix: "CapsoClipboardPin") { dir in
+            let url = dir.url(named: "sample.txt")
+            let source = try makeImage(width: 13, height: 9)
+            let data = try #require(NSBitmapImageRep(cgImage: source).representation(using: .png, properties: [:]))
+            try data.write(to: url)
+            let pasteboard = makePasteboard()
+            pasteboard.setString(url.path, forType: .string)
 
-        let result = ClipboardPinContentReader.render(from: pasteboard)
+            let result = ClipboardPinContentReader.render(from: pasteboard)
 
-        guard case let .image(image) = result else {
-            Issue.record("Expected the path to render as text, got \(result)")
-            return
+            guard case let .image(image) = result else {
+                Issue.record("Expected the path to render as text, got \(result)")
+                return
+            }
+            #expect(image.width >= 320)
+            #expect(image.height >= 100)
         }
-        #expect(image.width >= 320)
-        #expect(image.height >= 100)
     }
 
     @Test("rejects oversized text clipboard content")
@@ -485,32 +484,17 @@ struct ClipboardPinContentReaderTests {
     }
 
     private func makePasteboard() -> NSPasteboard {
-        let name = NSPasteboard.Name("CapsoClipboardPinContentReaderTests.\(UUID().uuidString)")
-        let pasteboard = NSPasteboard(name: name)
-        pasteboard.clearContents()
-        return pasteboard
+        makeTestPasteboard(prefix: "CapsoClipboardPinContentReaderTests")
     }
 
     private func makeImage(width: Int, height: Int) throws -> CGImage {
-        let context = try #require(CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        context.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        return try #require(context.makeImage())
+        try makeSolidImage(width: width, height: height, red: 0.2, green: 0.4, blue: 0.8)
     }
 
     private func rgbaPixel(in image: CGImage, x: Int, y: Int) throws -> [UInt8] {
         #expect(image.bitsPerPixel == 32)
-        let data = try #require(image.dataProvider?.data as Data?)
-        let offset = y * image.bytesPerRow + x * 4
-        return Array(data[offset..<(offset + 4)])
+        let px = samplePixel(image, x: x, y: y)
+        return [px.r, px.g, px.b, px.a]
     }
 }
 

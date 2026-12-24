@@ -1,25 +1,18 @@
+import CapsoTestSupport
 import Testing
 import CoreGraphics
 @testable import AnnotationKit
 
 @Suite("ImageAutoBalancer")
 struct ImageAutoBalancerTests {
-    private static let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
-    private static let blue = CGColor(red: 0.1, green: 0.2, blue: 0.8, alpha: 1)
-
-    private func context(_ width: Int, _ height: Int) throws -> CGContext {
-        try #require(CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-    }
+    private static let white = TestRGBA.white.cgColor
+    private static let blue = TestRGBA(red: 0.1, green: 0.2, blue: 0.8).cgColor
 
     /// A 100×80 blue block with white borders of the given widths.
     private func makeImage(top: Int, bottom: Int, left: Int, right: Int) throws -> CGImage {
         let width = left + 100 + right
         let height = top + 80 + bottom
-        let ctx = try context(width, height)
+        let ctx = try makeBitmapContext(width: width, height: height)
         ctx.setFillColor(Self.white)
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
         ctx.setFillColor(Self.blue)
@@ -42,7 +35,7 @@ struct ImageAutoBalancerTests {
     @Test("Borders on two sides are removed when the content touches the others")
     func twoSidedBorders() throws {
         // The bottom-right corner must match the border color, so give the content a white notch there.
-        let ctx = try context(130, 130)
+        let ctx = try makeBitmapContext(width: 130, height: 130)
         ctx.setFillColor(Self.white)
         ctx.fill(CGRect(x: 0, y: 0, width: 130, height: 130))
         ctx.setFillColor(Self.blue)
@@ -62,7 +55,7 @@ struct ImageAutoBalancerTests {
 
     @Test("A border on one side only is left alone")
     func singleBorder() throws {
-        let ctx = try context(100, 140)
+        let ctx = try makeBitmapContext(width: 100, height: 140)
         ctx.setFillColor(Self.white)
         ctx.fill(CGRect(x: 0, y: 0, width: 100, height: 140))
         ctx.setFillColor(Self.blue)
@@ -73,21 +66,20 @@ struct ImageAutoBalancerTests {
 
     @Test("Corners of different colors mean there is no flat border")
     func mismatchedCorners() throws {
-        let ctx = try context(200, 200)
-        let gradient = try #require(CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [Self.white, Self.blue] as CFArray, locations: nil
-        ))
-        ctx.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 200, y: 200), options: [])
-        #expect(ImageAutoBalancer.balancedCropRect(in: try #require(ctx.makeImage())) == nil)
+        let image = try makeGradientImage(
+            width: 200,
+            height: 200,
+            startColor: .white,
+            endColor: TestRGBA(red: 0.1, green: 0.2, blue: 0.8)
+        )
+        #expect(ImageAutoBalancer.balancedCropRect(in: image) == nil)
     }
 
     @Test("Solid and tiny images are left alone")
     func degenerateImages() throws {
         for size in [200, 39, 1] {
-            let ctx = try context(size, size)
-            ctx.setFillColor(Self.white)
-            ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
-            #expect(ImageAutoBalancer.balancedCropRect(in: try #require(ctx.makeImage())) == nil)
+            let image = try makeSolidImage(width: size, height: size, rgba: .white)
+            #expect(ImageAutoBalancer.balancedCropRect(in: image) == nil)
         }
     }
 

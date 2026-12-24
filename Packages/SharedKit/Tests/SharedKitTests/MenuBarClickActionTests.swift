@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import Foundation
 import Testing
 @testable import SharedKit
@@ -5,29 +6,23 @@ import Testing
 @Suite("MenuBarClickAction")
 struct MenuBarClickActionTests {
     @Test("Both clicks show the menu by default")
-    func defaultsShowMenu() {
-        let suite = "test.menuBarClickAction.defaults"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-
-        let settings = AppSettings(defaults: defaults)
-        #expect(settings.menuBarLeftClickAction == .showMenu)
-        #expect(settings.menuBarRightClickAction == .showMenu)
+    func defaultsShowMenu() throws {
+        try withIsolatedAppSettings(prefix: "test.menuBarClickAction.defaults") { settings, _ in
+            #expect(settings.menuBarLeftClickAction == .showMenu)
+            #expect(settings.menuBarRightClickAction == .showMenu)
+        }
     }
 
     @Test("Left and right click actions persist independently")
-    func actionsPersist() {
-        let suite = "test.menuBarClickAction.persist"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+    func actionsPersist() throws {
+        try withIsolatedAppSettings(prefix: "test.menuBarClickAction.persist") { first, defaults in
+            first.menuBarLeftClickAction = .allInOne
+            first.menuBarRightClickAction = .screenshotHistory
 
-        let first = AppSettings(defaults: defaults)
-        first.menuBarLeftClickAction = .allInOne
-        first.menuBarRightClickAction = .screenshotHistory
-
-        let second = AppSettings(defaults: defaults)
-        #expect(second.menuBarLeftClickAction == .allInOne)
-        #expect(second.menuBarRightClickAction == .screenshotHistory)
+            let second = AppSettings(defaults: defaults)
+            #expect(second.menuBarLeftClickAction == .allInOne)
+            #expect(second.menuBarRightClickAction == .screenshotHistory)
+        }
     }
 
     @Test("Unknown stored values fall back to showing the menu")

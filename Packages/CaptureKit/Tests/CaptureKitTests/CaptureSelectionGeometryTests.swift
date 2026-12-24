@@ -176,52 +176,29 @@ struct CaptureSelectionGeometryTests {
         #expect(fitted == CGRect(x: 100, y: 55, width: 200, height: 150))
     }
 
-    @Test("Aspect ratio resize from the top edge keeps the bottom edge anchored")
-    func aspectRatioTopEdgeResizeKeepsBottomAnchored() {
+    @Test(
+        "Aspect ratio edge and corner resizes keep opposite anchor fixed",
+        arguments: [
+            (CaptureSelectionResizeHandle.top, CGPoint(x: 160, y: 260), CGRect(x: 80, y: 100, width: 160, height: 160)),
+            (.right, CGPoint(x: 260, y: 160), CGRect(x: 100, y: 80, width: 160, height: 160)),
+            (.topRight, CGPoint(x: 260, y: 280), CGRect(x: 100, y: 100, width: 180, height: 180)),
+        ]
+    )
+    func aspectRatioResizeAnchorsOppositeSide(
+        handle: CaptureSelectionResizeHandle,
+        pointer: CGPoint,
+        expected: CGRect
+    ) {
         let rect = CGRect(x: 100, y: 100, width: 120, height: 120)
-
         let resized = CaptureSelectionGeometry.resize(
             rect,
-            handle: .top,
-            to: CGPoint(x: 160, y: 260),
+            handle: handle,
+            to: pointer,
             in: bounds,
             minSize: minSize,
             aspectRatio: 1
         )
-
-        #expect(resized == CGRect(x: 80, y: 100, width: 160, height: 160))
-    }
-
-    @Test("Aspect ratio resize from the right edge keeps the left edge anchored")
-    func aspectRatioRightEdgeResizeKeepsLeftAnchored() {
-        let rect = CGRect(x: 100, y: 100, width: 120, height: 120)
-
-        let resized = CaptureSelectionGeometry.resize(
-            rect,
-            handle: .right,
-            to: CGPoint(x: 260, y: 160),
-            in: bounds,
-            minSize: minSize,
-            aspectRatio: 1
-        )
-
-        #expect(resized == CGRect(x: 100, y: 80, width: 160, height: 160))
-    }
-
-    @Test("Aspect ratio corner resize keeps the opposite corner anchored")
-    func aspectRatioCornerResizeKeepsOppositeCornerAnchored() {
-        let rect = CGRect(x: 100, y: 100, width: 120, height: 120)
-
-        let resized = CaptureSelectionGeometry.resize(
-            rect,
-            handle: .topRight,
-            to: CGPoint(x: 260, y: 280),
-            in: bounds,
-            minSize: minSize,
-            aspectRatio: 1
-        )
-
-        #expect(resized == CGRect(x: 100, y: 100, width: 180, height: 180))
+        #expect(resized == expected)
     }
 
     @Test("Aspect ratio edge resize clamps before crossing screen bounds")
@@ -327,25 +304,17 @@ struct CaptureSelectionGeometryTests {
 
     // MARK: - Shift-to-square aspect ratio resolution
 
-    @Test("Without square lock a free drag keeps no aspect ratio")
-    func resolverFreeDragHasNoRatio() {
-        #expect(CaptureSelectionGeometry.selectionAspectRatio(presetRatio: nil, squareLock: false) == nil)
-    }
-
-    @Test("Without square lock an active preset ratio passes through")
-    func resolverPresetRatioPassesThrough() {
-        let preset: CGFloat = 16.0 / 9.0
-        #expect(CaptureSelectionGeometry.selectionAspectRatio(presetRatio: preset, squareLock: false) == preset)
-    }
-
-    @Test("Square lock forces a 1:1 ratio with no preset")
-    func resolverSquareLockForcesOneToOne() {
-        #expect(CaptureSelectionGeometry.selectionAspectRatio(presetRatio: nil, squareLock: true) == 1)
-    }
-
-    @Test("Square lock overrides an active preset ratio")
-    func resolverSquareLockOverridesPreset() {
-        #expect(CaptureSelectionGeometry.selectionAspectRatio(presetRatio: 16.0 / 9.0, squareLock: true) == 1)
+    @Test(
+        "selectionAspectRatio resolves free drag, preset passthrough, and Shift square lock",
+        arguments: [
+            (nil as CGFloat?, false, nil as CGFloat?),
+            (CGFloat(16.0 / 9.0), false, CGFloat(16.0 / 9.0)),
+            (nil as CGFloat?, true, CGFloat(1)),
+            (CGFloat(16.0 / 9.0), true, CGFloat(1)),
+        ]
+    )
+    func selectionAspectRatioResolution(preset: CGFloat?, squareLock: Bool, expected: CGFloat?) {
+        #expect(CaptureSelectionGeometry.selectionAspectRatio(presetRatio: preset, squareLock: squareLock) == expected)
     }
 
     @Test("A square-locked up-left drag still produces a square")

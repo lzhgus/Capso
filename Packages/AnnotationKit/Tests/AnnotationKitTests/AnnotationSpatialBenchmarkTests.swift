@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import CoreGraphics
 import Foundation
 import Testing
@@ -5,29 +6,6 @@ import Testing
 
 @Suite("AnnotationKit Spatial Index & Delta Undo Benchmarks", .serialized)
 struct AnnotationSpatialBenchmarkTests {
-    @inline(never)
-    private static func blackBox<T>(_ value: T) {
-        withExtendedLifetime(value) {}
-    }
-
-    private static func measureMedianMicroseconds(
-        warmup: Int = 2,
-        iterations: Int,
-        _ body: () -> Void
-    ) -> Double {
-        for _ in 0..<warmup { body() }
-        let clock = ContinuousClock()
-        var samples: [Double] = []
-        samples.reserveCapacity(iterations)
-        for _ in 0..<iterations {
-            let elapsed = clock.measure { body() }
-            let us = Double(elapsed.components.seconds) * 1_000_000.0
-                + Double(elapsed.components.attoseconds) / 1e12
-            samples.append(us)
-        }
-        samples.sort()
-        return samples[samples.count / 2]
-    }
 
     /// Builds a deterministic 500-object mixed-type 4K canvas.
     private static func make500Objects() -> [any AnnotationObject] {
@@ -147,7 +125,7 @@ struct AnnotationSpatialBenchmarkTests {
             #expect(doc.objectsIntersecting(rect).map(\.id) == expected)
         }
 
-        let linearObjectAt1kUS = Self.measureMedianMicroseconds(warmup: 2, iterations: 11) {
+        let linearObjectAt1kUS = measureMedianMicroseconds(warmup: 2, iterations: 11) {
             var hits = 0
             for pt in queryPoints {
                 for obj in doc.objects.reversed() where obj.hitTest(point: pt, threshold: 8) {
@@ -155,18 +133,18 @@ struct AnnotationSpatialBenchmarkTests {
                     break
                 }
             }
-            Self.blackBox(hits)
+            blackBox(hits)
         }
 
-        let spatialObjectAt1kUS = Self.measureMedianMicroseconds(warmup: 2, iterations: 11) {
+        let spatialObjectAt1kUS = measureMedianMicroseconds(warmup: 2, iterations: 11) {
             var hits = 0
             for pt in queryPoints {
                 if doc.objectAt(point: pt) != nil { hits += 1 }
             }
-            Self.blackBox(hits)
+            blackBox(hits)
         }
 
-        let linearIntersect1kUS = Self.measureMedianMicroseconds(warmup: 2, iterations: 11) {
+        let linearIntersect1kUS = measureMedianMicroseconds(warmup: 2, iterations: 11) {
             var total = 0
             for rect in dirtyRects {
                 var matched: [any AnnotationObject] = []
@@ -175,15 +153,15 @@ struct AnnotationSpatialBenchmarkTests {
                 }
                 total += matched.count
             }
-            Self.blackBox(total)
+            blackBox(total)
         }
 
-        let spatialIntersect1kUS = Self.measureMedianMicroseconds(warmup: 2, iterations: 11) {
+        let spatialIntersect1kUS = measureMedianMicroseconds(warmup: 2, iterations: 11) {
             var total = 0
             for rect in dirtyRects {
                 total += doc.objectsIntersecting(rect).count
             }
-            Self.blackBox(total)
+            blackBox(total)
         }
 
         // Pure 50 single-object move undo pushes on an already-populated 500-object document.
@@ -191,14 +169,14 @@ struct AnnotationSpatialBenchmarkTests {
         moveDoc.addObjects(Self.make500Objects())
         let moveTarget = moveDoc.objects[250]
         moveDoc.selectObject(id: moveTarget.id)
-        let push50MovesUS = Self.measureMedianMicroseconds(warmup: 2, iterations: 11) {
+        let push50MovesUS = measureMedianMicroseconds(warmup: 2, iterations: 11) {
             for i in 0..<50 {
                 moveDoc.beginDrag()
                 let dx: CGFloat = (i % 2 == 0) ? 4 : -4
                 moveTarget.move(by: CGSize(width: dx, height: 1))
                 moveDoc.endDrag()
             }
-            Self.blackBox(moveDoc.canUndo)
+            blackBox(moveDoc.canUndo)
         }
         let retainedSnapshots50Moves = moveDoc.retainedUndoSnapshotCount
         let retainedBytes50Moves = moveDoc.estimatedUndoMemoryBytes
@@ -208,13 +186,13 @@ struct AnnotationSpatialBenchmarkTests {
         // Pure 50 add + remove undo pushes on a 500-object document.
         let addDoc = AnnotationDocument(imageSize: CGSize(width: 3840, height: 2160))
         addDoc.addObjects(Self.make500Objects())
-        let push50AddRemoveUS = Self.measureMedianMicroseconds(warmup: 2, iterations: 11) {
+        let push50AddRemoveUS = measureMedianMicroseconds(warmup: 2, iterations: 11) {
             for i in 0..<25 {
                 let r = RectangleObject(rect: CGRect(x: CGFloat(i * 10), y: 20, width: 40, height: 30))
                 addDoc.addObject(r)
                 addDoc.removeObject(id: r.id)
             }
-            Self.blackBox(addDoc.objects.count)
+            blackBox(addDoc.objects.count)
         }
         let retainedSnapshots50AddRemove = addDoc.retainedUndoSnapshotCount
 
@@ -228,10 +206,10 @@ struct AnnotationSpatialBenchmarkTests {
             rtTarget.move(by: CGSize(width: 2, height: 1))
             rtDoc.endDrag()
         }
-        let undoRedo50RoundTripUS = Self.measureMedianMicroseconds(warmup: 2, iterations: 11) {
+        let undoRedo50RoundTripUS = measureMedianMicroseconds(warmup: 2, iterations: 11) {
             for _ in 0..<50 { rtDoc.undo() }
             for _ in 0..<50 { rtDoc.redo() }
-            Self.blackBox(rtDoc.objects.count)
+            blackBox(rtDoc.objects.count)
         }
 
         print("""
