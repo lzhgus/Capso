@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>/capture/subtitles</title>
+<style>
+:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --red: #ff3b30; --ink: #1f1f1f; --muted: #727272; --rule: #d8d8d8; --glass: rgba(27,31,39,.83); --frost: rgba(248,249,252,.89); --edge: inset 0 0 0 .5px #ffffff40; --shadow: 0 4px 18px #0004; --font: -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; font: 400 13px/1.24 var(--font); color: var(--ink); }
+* { box-sizing: border-box; }
+body, h1, h2, h3, p, figure, ol, ul, li { margin: 0px; padding: 0px; }
+body { background: rgb(228, 231, 237); }
+.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0px auto; background: rgb(214, 225, 232); }
+@media (min-width: 1440px) and (min-height: 901px) {
+  .stage { height: min(100vh, 1024px); }
+}
+@media (max-width: 1439px) {
+  .stage { zoom: calc(100vw / 1440px); }
+}
+button, input, select, kbd { appearance: none; border: 0px; background: none; margin: 0px; padding: 0px; font: inherit; color: inherit; white-space: nowrap; }
+button { display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
+button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
+button:disabled { opacity: 0.36; }
+svg { display: block; flex: 0 0 auto; }
+.row, .center, .lights, .window-title, .palette, .stack { display: flex; align-items: center; }
+.center { justify-content: center; }
+.flex { flex: 1 1 0%; }
+.hud { background: var(--glass); color: white; backdrop-filter: blur(25px) saturate(145%); box-shadow: var(--edge),var(--shadow); border-radius: 13px; }
+.tool { position: relative; width: 30px; height: 30px; border-radius: 7.5px; }
+.label { height: 32px; border-radius: 8px; font-weight: 500; background: rgba(255, 255, 255, 0.15); padding: 0px 14px; }
+.primary { background: var(--blue-dark); color: white; }
+.wallpaper { position: absolute; inset: 0px; background: radial-gradient(at 95% 22%, rgb(157, 189, 201) 0px, transparent 57%), radial-gradient(at 36% 105%, rgb(142, 159, 192) 0px, transparent 56%), linear-gradient(127deg, rgb(48, 68, 101), rgb(97, 124, 147) 52%, rgb(71, 88, 105)); }
+.desktop-menu { position: absolute; left: 0px; right: 0px; top: 0px; background: rgba(244, 248, 253, 0.686); color: rgb(23, 27, 34); height: 28px; display: flex; align-items: center; gap: 22px; padding: 0px 21px; font-size: 13px; backdrop-filter: blur(25px); }
+.desktop-menu svg { margin: 0px -4px; }
+.long-bar { position: absolute; left: 50%; transform: translateX(-50%); bottom: -60px; width: max-content; display: flex; align-items: center; gap: 9px; padding: 8px; }
+.long-bar .show { height: 32px; padding: 0px 7px; gap: 4px; border-radius: 8px; background: rgba(255, 255, 255, 0.16); }
+.long-bar .tool { width: 26px; height: 32px; }
+.long-bar .chip { height: 32px; width: 32px; border-radius: 8px; background: rgba(255, 255, 255, 0.137); }
+.long-bar .seg, .mode { display: flex; align-items: center; gap: 1px; background: rgba(255, 255, 255, 0.11); padding: 2px; border-radius: 8px; }
+.long-bar .seg button, .mode button { height: 24px; padding: 0px 10px; font-size: 12px; border-radius: 6px; }
+.long-bar .seg [aria-pressed="true"] { background: rgba(255, 255, 255, 0.19); }
+.march { position: absolute; left: -3px; top: -3px; pointer-events: none; }
+.long-preview { position: absolute; right: calc(100% + 14px); top: 0px; width: 180px; height: 100%; padding: 8px; display: flex; flex-direction: column; gap: 9px; align-items: stretch; overflow: hidden; background: rgba(21, 23, 28, 0.91); }
+.long-preview small { color: rgba(255, 255, 255, 0.682); font-size: 10px; font-variant-numeric: tabular-nums; }
+.long-preview .sequence { flex-shrink: 0; }
+.cinema { position: absolute; left: 323px; top: 164px; width: 960px; height: 540px; box-shadow: rgba(0, 0, 0, 0.267) 0px 20px 78px; }
+.cinema .long-preview { width: 232px; }
+.film { position: relative; background: rgb(16, 58, 84); container-type: inline-size; width: 100%; }
+.movie { display: block; width: 100%; height: auto; }
+.subtitles, .strip { position: absolute; bottom: 0px; width: 100%; display: flex; align-items: center; justify-content: center; height: 18.3333%; font-size: 3.53cqw; font-weight: 600; line-height: 1.1; color: white; text-align: center; white-space: nowrap; background: rgba(12, 53, 81, 0.64); text-shadow: rgba(0, 0, 0, 0.4) 0px 2px 7px; }
+.sequence { width: 100%; container-type: inline-size; }
+.strip { position: relative; bottom: auto; height: auto; aspect-ratio: 1280 / 132; background: linear-gradient(173deg, rgb(32, 82, 110), rgb(16, 56, 84)); font-size: 3.53cqw; }
+.chosen { box-shadow: inset 0 0 0 2px var(--blue); }
+.order { margin-top: auto; gap: 6px; }
+.order button, .native button { height: 24px; min-width: 32px; background: rgba(0, 0, 0, 0.063); border-radius: 6px; font-size: 12px; padding: 0px 10px; }
+.order .up svg { transform: rotate(90deg); }
+.long-preview .order button { background: rgba(255, 255, 255, 0.114); }
+</style>
+</head>
+<body>
+<main class="stage" aria-label="Capso capture subtitles">
+<div class="wallpaper"></div><div class="desktop-menu"><b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span><span class="flex"></span><span class="center "><img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC"></span><svg class="glyph" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"></path></svg><svg class="glyph" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"></path></svg><span>Sat Jul 18 &nbsp; 9:00 AM</span></div><div class="cinema"><figure class="film"><svg class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
+ <defs><linearGradient id="sky-current" x2="0" y2="1"><stop stop-color="#215374"></stop><stop offset=".32" stop-color="#89a8b3"></stop><stop offset=".68" stop-color="#efbc99"></stop><stop offset="1" stop-color="#ffdb92"></stop></linearGradient>
+ <linearGradient id="water-current" x2=".02" y2="1"><stop stop-color="#f1bc88"></stop><stop offset=".34" stop-color="#638b9d"></stop><stop offset="1" stop-color="#123e5a"></stop></linearGradient></defs>
+ <path fill="url(#sky-current)" d="M0 0h1280v432H0z"></path>
+ <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
+ <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path></g>
+ <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
+ <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
+ <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
+ <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
+ <path fill="url(#water-current)" d="M0 423h1280v297H0z"></path>
+ <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56M21 640h63M58 433h70M95 446h77M132 459h84M169 472h91M206 485h98M243 498h14M280 511h21M317 524h28M354 537h35M391 550h42M428 563h49M465 576h56M502 589h63M539 602h70M576 615h77M613 628h84M650 641h91M687 434h98M724 447h14M761 460h21M798 473h28M835 486h35M872 499h42M909 512h49M946 525h56M983 538h63"></path>
+ <path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46M734 456h50M764 493h54M794 530h14M723 567h18M753 604h22M783 641h26M813 439h30M742 476h34M772 513h38M802 550h42M731 587h46M761 624h50M791 661h54M720 459h14M750 496h18M780 533h22M709 570h26M739 607h30M769 644h34M799 442h38M728 479h42M758 516h46"></path>
+ <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
+ </svg><figcaption class="subtitles">Lights appear on the horizon.</figcaption></figure><svg class="march" viewBox="0 0 966 546" width="966" height="546" aria-hidden="true"><rect x="1.7" y="1.7" width="962.6" height="542.6" fill="none" stroke="#007aff" stroke-opacity=".8" stroke-dasharray="6 4" stroke-width="2.5"></rect></svg><aside class="hud long-preview"><div class="sequence"><figure class="film"><svg class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
+ <defs><linearGradient id="sky-sidebar" x2="0" y2="1"><stop stop-color="#215374"></stop><stop offset=".32" stop-color="#89a8b3"></stop><stop offset=".68" stop-color="#efbc99"></stop><stop offset="1" stop-color="#ffdb92"></stop></linearGradient>
+ <linearGradient id="water-sidebar" x2=".02" y2="1"><stop stop-color="#f1bc88"></stop><stop offset=".34" stop-color="#638b9d"></stop><stop offset="1" stop-color="#123e5a"></stop></linearGradient></defs>
+ <path fill="url(#sky-sidebar)" d="M0 0h1280v432H0z"></path>
+ <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
+ <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path></g>
+ <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
+ <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
+ <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
+ <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
+ <path fill="url(#water-sidebar)" d="M0 423h1280v297H0z"></path>
+ <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56M21 640h63M58 433h70M95 446h77M132 459h84M169 472h91M206 485h98M243 498h14M280 511h21M317 524h28M354 537h35M391 550h42M428 563h49M465 576h56M502 589h63M539 602h70M576 615h77M613 628h84M650 641h91M687 434h98M724 447h14M761 460h21M798 473h28M835 486h35M872 499h42M909 512h49M946 525h56M983 538h63"></path>
+ <path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46M734 456h50M764 493h54M794 530h14M723 567h18M753 604h22M783 641h26M813 439h30M742 476h34M772 513h38M802 550h42M731 587h46M761 624h50M791 661h54M720 459h14M750 496h18M780 533h22M709 570h26M739 607h30M769 644h34M799 442h38M728 479h42M758 516h46"></path>
+ <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
+ </svg><figcaption class="subtitles">Today we’re going to the sea.</figcaption></figure><div class="strip">The wind is coming from far away.</div><div class="strip chosen">Lights appear on the horizon.</div></div><div class="row order"><button type="button" aria-label="Move up" title="Move up" class="tool up"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><button type="button" aria-label="Move down" title="Move down" class="tool up disabled" disabled=""><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"></path></svg></button><span class="flex"></span><button type="button" aria-label="Delete" title="Delete" class="tool "><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7"></path></svg></button></div><small>1280 × 984 px</small></aside><div role="toolbar" aria-label="Long Capture" class="hud long-bar"><button type="button" class="label "><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"></path></svg>Cancel</button><button class="show" aria-label="Preview" aria-pressed="true" type="button"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8h17v14H2ZM5 5h17v14M3 19l5-5 3 3 3-2 4 4M8 2h11"></path></svg>2</button><div class="seg "><button type="button" aria-pressed="true" class="word" aria-label="Manual">Manual</button><button type="button" aria-pressed="false" class="word" aria-label="Automatic">Automatic</button></div><button type="button" aria-label="Subtitle Strip" title="Subtitle Strip" class="tool chip"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2v16h16M2 6h16v16M11 13l10-10"></path></svg></button><button type="button" aria-label="More" title="More" class="tool "><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12h.1m3.9 0h.1m3.9 0h.1"></path></svg></button><button type="button" class="label "><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16M4 12h16"></path></svg>Append Subtitle</button><button type="button" class="label primary"><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 12 6 6L21 5"></path></svg>Done</button></div></div>
+</main>
+
+</body></html>

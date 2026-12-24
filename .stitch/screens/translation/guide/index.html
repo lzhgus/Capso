@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>/translation/guide</title>
+<style>
+:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --red: #ff3b30; --ink: #1f1f1f; --muted: #727272; --rule: #d8d8d8; --glass: rgba(27,31,39,.83); --frost: rgba(248,249,252,.89); --edge: inset 0 0 0 .5px #ffffff40; --shadow: 0 4px 18px #0004; --font: -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; font: 400 13px/1.24 var(--font); color: var(--ink); }
+* { box-sizing: border-box; }
+body, h1, h2, h3, p, figure, ol, ul, li { margin: 0px; padding: 0px; }
+body { background: rgb(228, 231, 237); }
+.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0px auto; background: rgb(214, 225, 232); }
+@media (min-width: 1440px) and (min-height: 901px) {
+  .stage { height: min(100vh, 1024px); }
+}
+@media (max-width: 1439px) {
+  .stage { zoom: calc(100vw / 1440px); }
+}
+button, input, select, kbd { appearance: none; border: 0px; background: none; margin: 0px; padding: 0px; font: inherit; color: inherit; white-space: nowrap; }
+button { display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
+button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
+svg { display: block; flex: 0 0 auto; }
+.row, .center, .lights, .window-title, .palette, .stack { display: flex; align-items: center; }
+.center { justify-content: center; }
+.flex { flex: 1 1 0%; }
+.lights { gap: 8px; }
+.lights i { width: 13px; height: 13px; border-radius: 50%; background: rgb(255, 92, 96); box-shadow: rgba(0, 0, 0, 0.133) 0px 0px 0px 0.5px inset; }
+.lights i + i { background: rgb(250, 200, 0); }
+.lights i:last-child { background: rgb(53, 199, 89); }
+.native-win { overflow: hidden; border-radius: 14px; background: rgb(245, 245, 246); box-shadow: rgba(16, 21, 26, 0.333) 0px 0px 0px 0.5px, rgba(255, 255, 255, 0.867) 0px 0.5px 0px inset, rgba(10, 20, 41, 0.29) 0px 16px 48px, rgba(16, 22, 35, 0.25) 0px 1px 6px; }
+.native-btn, .field { background: rgb(255, 255, 255); color: rgb(38, 38, 39); border-radius: 5px; border: 0.5px solid rgba(0, 0, 0, 0.133); box-shadow: rgba(0, 0, 0, 0.067) 0px 0.5px 1px; min-height: 22px; padding: 2px 9px; font-size: 12px; font-weight: 450; gap: 5px; }
+.native-btn.blue { background: rgb(0, 122, 255); color: white; border-color: rgba(0, 0, 0, 0.067); }
+.scroll-inner::-webkit-scrollbar { width: 6px; }
+.scroll-inner::-webkit-scrollbar-thumb { border-radius: 8px; background: rgba(40, 47, 62, 0.2); }
+.plate { height: 100%; padding: 48px 62px 50px; background: linear-gradient(124deg, rgb(232, 238, 243), rgb(247, 248, 250) 54%, rgb(226, 232, 238)); display: flex; flex-direction: column; color: rgb(26, 37, 52); }
+.plate > header { border-bottom: 1px solid rgba(24, 38, 55, 0.14); padding: 0px 0px 22px; display: flex; align-items: end; justify-content: space-between; margin-bottom: 24px; }
+.plate > header > div > div, .plate > header > b { font: 600 12px / 1.5 ui-monospace, Menlo, monospace; color: rgb(86, 110, 132); letter-spacing: 0.08em; }
+.plate > header > b { letter-spacing: 0.025em; font-size: 13px; font-weight: 500; }
+.plate h1 { font-size: 34px; letter-spacing: -1.1px; line-height: 1.1; margin-top: 7px; }
+.sample-grid { display: grid; grid-template-columns: repeat(2, minmax(0px, 1fr)); grid-auto-rows: 1fr; gap: 20px; flex: 1 1 0%; min-height: 0px; }
+.guide { width: 480px; background: linear-gradient(rgb(250, 250, 251), rgb(238, 240, 243)); }
+.guide .lights, .typed .lights { padding: 11px 13px 0px; }
+.guide .lights i + i, .typed .lights i + i { background: rgb(210, 213, 216); }
+.guide .steps { padding: 24px; display: grid; gap: 20px; }
+.guide h1, .typed h1 { font-size: 18px; line-height: 1.22; letter-spacing: -0.38px; font-weight: 700; }
+.guide-step { display: flex; align-items: start; gap: 14px; }
+.guide-step > span { height: 34px; width: 32px; color: var(--blue); flex: 0 0 auto; }
+.guide-step div { display: grid; gap: 4px; }
+.guide-step p { font-size: 12px; color: rgb(104, 105, 112); line-height: 1.35; }
+.guide-step em { font-size: 12px; font-style: normal; font-weight: 500; }
+.guide-step strong { font-size: 13px; font-weight: 600; }
+.guide .native-btn, .typed .native-btn { font-size: 13px; border-radius: 6px; min-width: 78px; }
+.guide-page .sample-grid { display: flex; justify-content: center; align-items: center; }
+.guide-grid { display: grid; grid-template-columns: repeat(2, 1fr); place-items: center; width: 100%; gap: 22px; }
+.guide-grid .guide:nth-child(1) { grid-row: span 2; transform: scale(1.22); }
+.guide-grid .guide:nth-child(n+2) { transform: scale(0.97); }
+</style>
+</head>
+<body><svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true"><defs><path id="icon-1" d="M13 2h-2L9 5 6 4 4 6l1 3-3 2v2l3 2-1 3 2 2 3-1 2 3h2l2-3 3 1 2-2-1-3 3-2v-2l-3-2 1-3-2-2-3 1zM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"></path><path id="icon-2" d="m9 4 1-1 11 11-1 1-3-1-5 4-1 3-8-8 3-1 4-5zm-2 13-5 5"></path></defs></svg>
+<main class="stage" aria-label="Capso translation guide">
+<div class="plate guide-page"><header><div><div>CAPSO &nbsp; / &nbsp; MACOS</div><h1>Translation guide</h1></div><b>06 &nbsp; / &nbsp; First use</b></header><div class="sample-grid"><div class="guide-grid"><div class="guide native-win"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><div class="steps"><h1>How to use Translate</h1><div class="guide-step"><span class="center"><svg class="glyph" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8V6q0-3 3-3h2m8 0h2q3 0 3 3v2M3 16v2q0 3 3 3h2m8 0h2q3 0 3-3v-2"></path></svg></span><div><strong>Select Area</strong><em>More Capture Tools › Capture &amp; Translate</em><p>Drag crosshair to select the region containing text</p></div></div><div class="guide-step"><span class="center"><svg class="glyph" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-1"></use></svg></span><div><strong>Apple Translation</strong><p>Translation runs on this Mac.</p></div></div><div class="guide-step"><span class="center"><svg class="glyph" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-2"></use></svg></span><div><strong>Read or Pin</strong><p>Use Copy to copy the translation, or pin it to keep it visible.</p></div></div><div class="row " style="gap:8px"><span class="flex"></span><button class="native-btn " type="button">Cancel</button><button class="native-btn blue" type="button">Continue</button></div></div></div><div class="guide native-win"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><div class="steps"><h1>How to use Translate</h1><div class="guide-step"><span class="center"><svg class="glyph" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 19 7 5h1l5 14M4 14h7m4-3q1-2 3-2 4 0 4 4v6m0-6q-8 0-7 4 1 4 7 0"></path></svg></span><div><strong>Translate Selected Text</strong><em>More Capture Tools › Translate Selected Text</em><p>Capso reads the selected text with Accessibility permission.</p></div></div><div class="guide-step"><span class="center"><svg class="glyph" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18a4 4 0 0 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8Z"></path></svg></span><div><strong>OpenRouter</strong><p>Text is sent to the selected translation service for processing.</p></div></div><div class="guide-step"><span class="center"><svg class="glyph" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"></path></svg></span><div><strong>Read or Pin</strong><p>The translation is copied automatically. Pin it to keep it visible.</p></div></div><div class="row " style="gap:8px"><span class="flex"></span><button class="native-btn " type="button">Cancel</button><button class="native-btn blue" type="button">Continue</button></div></div></div><div class="guide native-win"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><div class="steps"><h1>How to use Translate</h1><div class="guide-step"><span class="center"><svg class="glyph" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h20v16H2ZM3 17l6-6 4 4 3-3 5 5M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0"></path></svg></span><div><strong>Current Screenshot</strong><p>Capso uses the screenshot you already captured.</p></div></div><div class="guide-step"><span class="center"><svg class="glyph" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-1"></use></svg></span><div><strong>Apple Translation</strong><p>Translation runs on this Mac.</p></div></div><div class="guide-step"><span class="center"><svg class="glyph" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-2"></use></svg></span><div><strong>Read or Pin</strong><p>Use Copy to copy the translation, or pin it to keep it visible.</p></div></div><div class="row " style="gap:8px"><span class="flex"></span><button class="native-btn " type="button">Cancel</button><button class="native-btn blue" type="button">Continue</button></div></div></div></div></div></div>
+</main>
+
+</body></html>
