@@ -103,10 +103,11 @@ final class RecordingSelectionModeWindow: NSPanel {
             defer: false
         )
 
-        level = .screenSaver + 1
+        level = OverlayWindowLevel.stageCanvas
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
+        sharingType = .none
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         hidesOnDeactivate = false
         isReleasedWhenClosed = false

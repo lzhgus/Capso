@@ -3,9 +3,11 @@ import CaptureKit
 import QuartzCore
 import SharedKit
 
-/// Shared selection-frame `NSPanel` for the screenshot stage that transitions in place across:
+/// Shared selection-frame `NSPanel` that transitions in place across:
 /// - `.liveInteractive` (hollow `0.02`-alpha rim + 8 resize handles; interior/exterior click- & scroll-through)
+/// - `.livePassive` (static white selection frame without handles for window-target pre-recording staging)
 /// - `.marchingAntsPassive` (animated blue dashed border strictly outside `selectionRect` for active long capture)
+/// - `.countdownPassive` (clean 2pt white border strictly outside `selectionRect` for Self-Timer & Recording countdowns)
 /// - `.hidden`
 ///
 /// Always configures `sharingType = .none` and `canBecomeKey = false` so live snapshots
@@ -15,11 +17,15 @@ final class StageSelectionFrameWindow: NSPanel {
     enum Presentation: Equatable {
         case hidden
         case liveInteractive(selectionRect: CGRect)
+        case livePassive(selectionRect: CGRect)
         case marchingAntsPassive(selectionRect: CGRect)
+        case countdownPassive(selectionRect: CGRect)
     }
 
     nonisolated static let marchingAntsLineWidth: CGFloat = 2.5
     nonisolated static let marchingAntsOuterMargin: CGFloat = 0.5
+    nonisolated static let countdownLineWidth: CGFloat = 2.0
+    nonisolated static let countdownOuterMargin: CGFloat = 4.0
 
     private var dragBounds: CGRect
     private(set) var presentation: Presentation = .hidden
@@ -108,33 +114,71 @@ final class StageSelectionFrameWindow: NSPanel {
             frameContentView.applyStyle(.interactiveBorder(padding: SelectionBorderGeometry.padding))
             orderFrontRegardless()
 
-        case .marchingAntsPassive(let rect):
+        case .livePassive(let rect):
             currentSelectionRect = rect
-            let layout = ScrollCaptureGeometry.borderLayout(
-                selectionRect: rect,
-                lineWidth: Self.marchingAntsLineWidth,
-                outerMargin: Self.marchingAntsOuterMargin
-            )
+            let targetFrame = SelectionBorderGeometry.windowFrame(for: rect)
             ignoresMouseEvents = true
             acceptsMouseMovedEvents = false
-            applyWindowFrame(layout.windowFrame)
-            frameContentView.applyStyle(.marchingAnts(
-                lineWidth: Self.marchingAntsLineWidth,
-                outerMargin: Self.marchingAntsOuterMargin
-            ))
-            displayIfNeeded()
+            applyWindowFrame(targetFrame)
+            frameContentView.applyStyle(.passiveBorder(padding: SelectionBorderGeometry.padding))
             orderFrontRegardless()
+
+        case .marchingAntsPassive(let rect):
+            applyPassiveStroke(
+                selectionRect: rect,
+                lineWidth: Self.marchingAntsLineWidth,
+                outerMargin: Self.marchingAntsOuterMargin,
+                style: .marchingAnts(
+                    lineWidth: Self.marchingAntsLineWidth,
+                    outerMargin: Self.marchingAntsOuterMargin
+                )
+            )
+
+        case .countdownPassive(let rect):
+            applyPassiveStroke(
+                selectionRect: rect,
+                lineWidth: Self.countdownLineWidth,
+                outerMargin: Self.countdownOuterMargin,
+                style: .countdown(
+                    lineWidth: Self.countdownLineWidth,
+                    outerMargin: Self.countdownOuterMargin
+                )
+            )
         }
 
         CATransaction.commit()
+    }
+
+    private func applyPassiveStroke(
+        selectionRect rect: CGRect,
+        lineWidth: CGFloat,
+        outerMargin: CGFloat,
+        style: StageSelectionFrameView.Style
+    ) {
+        currentSelectionRect = rect
+        let layout = ScrollCaptureGeometry.borderLayout(
+            selectionRect: rect,
+            lineWidth: lineWidth,
+            outerMargin: outerMargin
+        )
+        ignoresMouseEvents = true
+        acceptsMouseMovedEvents = false
+        applyWindowFrame(layout.windowFrame)
+        frameContentView.applyStyle(style)
+        displayIfNeeded()
+        orderFrontRegardless()
     }
 
     func updateSelectionRect(_ newGlobalRect: CGRect) {
         switch presentation {
         case .liveInteractive:
             apply(.liveInteractive(selectionRect: newGlobalRect))
+        case .livePassive:
+            apply(.livePassive(selectionRect: newGlobalRect))
         case .marchingAntsPassive:
             apply(.marchingAntsPassive(selectionRect: newGlobalRect))
+        case .countdownPassive:
+            apply(.countdownPassive(selectionRect: newGlobalRect))
         case .hidden:
             currentSelectionRect = newGlobalRect
         }
@@ -178,7 +222,9 @@ private final class StageSelectionFrameView: NSView {
     enum Style: Equatable {
         case hidden
         case interactiveBorder(padding: CGFloat)
+        case passiveBorder(padding: CGFloat)
         case marchingAnts(lineWidth: CGFloat, outerMargin: CGFloat)
+        case countdown(lineWidth: CGFloat, outerMargin: CGFloat)
     }
 
     private static let disabledLayerActions: [String: CAAction] = [
@@ -439,7 +485,12 @@ private final class StageSelectionFrameView: NSView {
         case .interactiveBorder(let padding):
             hideStrokeLayer()
             strokeRectForTesting = .zero
-            syncInteractiveBorderLayers(padding: padding, scale: scale)
+            syncBorderLayers(padding: padding, interactive: true, scale: scale)
+
+        case .passiveBorder(let padding):
+            hideStrokeLayer()
+            strokeRectForTesting = .zero
+            syncBorderLayers(padding: padding, interactive: false, scale: scale)
 
         case .marchingAnts(let lineWidth, let outerMargin):
             hideBorderLayers()
@@ -455,6 +506,7 @@ private final class StageSelectionFrameView: NSView {
             strokeShapeLayer.strokeColor = NSColor.systemBlue.withAlphaComponent(0.8).cgColor
             strokeShapeLayer.lineWidth = lineWidth
             strokeShapeLayer.lineDashPattern = [6, 4]
+            strokeShapeLayer.shadowOpacity = 0
             strokeShapeLayer.path = CGPath(rect: strokeRect, transform: nil)
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 if strokeShapeLayer.animation(forKey: "marchingAnts") == nil {
@@ -469,6 +521,27 @@ private final class StageSelectionFrameView: NSView {
             } else {
                 strokeShapeLayer.removeAnimation(forKey: "marchingAnts")
             }
+
+        case .countdown(let lineWidth, let outerMargin):
+            hideBorderLayers()
+            let strokeRect = ScrollCaptureGeometry.borderStrokeRect(
+                in: bounds,
+                lineWidth: lineWidth,
+                outerMargin: outerMargin
+            )
+            strokeRectForTesting = strokeRect
+            strokeShapeLayer.removeAnimation(forKey: "marchingAnts")
+            strokeShapeLayer.isHidden = false
+            strokeShapeLayer.frame = bounds
+            strokeShapeLayer.contentsScale = scale
+            strokeShapeLayer.strokeColor = NSColor.white.withAlphaComponent(0.92).cgColor
+            strokeShapeLayer.lineWidth = lineWidth
+            strokeShapeLayer.lineDashPattern = nil
+            strokeShapeLayer.shadowColor = NSColor.black.cgColor
+            strokeShapeLayer.shadowOpacity = 0.45
+            strokeShapeLayer.shadowRadius = 2.0
+            strokeShapeLayer.shadowOffset = .zero
+            strokeShapeLayer.path = CGPath(rect: strokeRect, transform: nil)
         }
     }
 
@@ -483,9 +556,9 @@ private final class StageSelectionFrameView: NSView {
         strokeShapeLayer.removeAnimation(forKey: "marchingAnts")
     }
 
-    private func syncInteractiveBorderLayers(padding: CGFloat, scale: CGFloat) {
+    private func syncBorderLayers(padding: CGFloat, interactive: Bool, scale: CGFloat) {
         let selectionRect = bounds.insetBy(dx: padding, dy: padding)
-        let isActive = activeDragTarget != nil || hoveredTarget != nil
+        let isActive = interactive && (activeDragTarget != nil || hoveredTarget != nil)
         let handleColor = NSColor.white.withAlphaComponent(isActive ? 0.95 : 0.85).cgColor
         let thinBorderColor = NSColor.white.withAlphaComponent(isActive ? 0.65 : 0.4).cgColor
         let handleLength: CGFloat = 16
@@ -493,27 +566,31 @@ private final class StageSelectionFrameView: NSView {
         let lineWidth: CGFloat = isActive ? 3.0 : 2.5
         let halfLine = lineWidth / 2
 
-        let outerSlop = SelectionBorderGeometry.rimHitSlop
-        let innerSlop = inwardHitSlop
-        let bandThickness = outerSlop + innerSlop
-        let sideHeight = max(0, selectionRect.height - innerSlop * 2)
-        let rimRects: [CGRect] = [
-            // Top rim
-            CGRect(x: selectionRect.minX - outerSlop, y: selectionRect.maxY - innerSlop, width: selectionRect.width + outerSlop * 2, height: bandThickness),
-            // Bottom rim
-            CGRect(x: selectionRect.minX - outerSlop, y: selectionRect.minY - outerSlop, width: selectionRect.width + outerSlop * 2, height: bandThickness),
-            // Left rim
-            CGRect(x: selectionRect.minX - outerSlop, y: selectionRect.minY + innerSlop, width: bandThickness, height: sideHeight),
-            // Right rim
-            CGRect(x: selectionRect.maxX - innerSlop, y: selectionRect.minY + innerSlop, width: bandThickness, height: sideHeight),
-        ]
-        for (strip, rect) in zip(rimStripLayers, rimRects) {
-            if rect.width > 0 && rect.height > 0 {
-                strip.isHidden = false
-                if strip.frame != rect { strip.frame = rect }
-            } else {
-                strip.isHidden = true
+        if interactive {
+            let outerSlop = SelectionBorderGeometry.rimHitSlop
+            let innerSlop = inwardHitSlop
+            let bandThickness = outerSlop + innerSlop
+            let sideHeight = max(0, selectionRect.height - innerSlop * 2)
+            let rimRects: [CGRect] = [
+                // Top rim
+                CGRect(x: selectionRect.minX - outerSlop, y: selectionRect.maxY - innerSlop, width: selectionRect.width + outerSlop * 2, height: bandThickness),
+                // Bottom rim
+                CGRect(x: selectionRect.minX - outerSlop, y: selectionRect.minY - outerSlop, width: selectionRect.width + outerSlop * 2, height: bandThickness),
+                // Left rim
+                CGRect(x: selectionRect.minX - outerSlop, y: selectionRect.minY + innerSlop, width: bandThickness, height: sideHeight),
+                // Right rim
+                CGRect(x: selectionRect.maxX - innerSlop, y: selectionRect.minY + innerSlop, width: bandThickness, height: sideHeight),
+            ]
+            for (strip, rect) in zip(rimStripLayers, rimRects) {
+                if rect.width > 0 && rect.height > 0 {
+                    strip.isHidden = false
+                    if strip.frame != rect { strip.frame = rect }
+                } else {
+                    strip.isHidden = true
+                }
             }
+        } else {
+            for strip in rimStripLayers { strip.isHidden = true }
         }
 
         borderLayer.isHidden = false
@@ -523,6 +600,11 @@ private final class StageSelectionFrameView: NSView {
         }
         borderLayer.borderColor = thinBorderColor
         borderLayer.contentsScale = scale
+
+        guard interactive else {
+            for bar in handleBarLayers { bar.isHidden = true }
+            return
+        }
 
         let minX = selectionRect.minX
         let maxX = selectionRect.maxX

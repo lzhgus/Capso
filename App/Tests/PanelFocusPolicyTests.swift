@@ -19,7 +19,7 @@ final class PanelFocusPolicyTests: XCTestCase {
             ("RecordingControlsWindow", makeRecordingControlsWindow(context)),
             ("RecordingBorderWindow", RecordingBorderWindow(frame: context.sampleRect, screen: context.screen)),
             ("CountdownWindow", CountdownWindow(selectionRect: context.sampleRect, screen: context.screen)),
-            ("SelectionBorderWindow", SelectionBorderWindow(selectionRect: context.sampleRect, screen: context.screen)),
+            ("StageSelectionFrameWindow", StageSelectionFrameWindow(screen: context.screen, level: OverlayWindowLevel.selectionOverlay)),
             ("CameraPiPWindow", makeCameraPiPWindow(context)),
             ("ToastWindow", ToastWindow(message: "Copied", screen: context.screen)),
             ("ClickHighlightWindow", ClickHighlightWindow(displayID: context.screen.displayID)),
@@ -52,7 +52,7 @@ final class PanelFocusPolicyTests: XCTestCase {
         let keyWindowBefore = NSApp.keyWindow
 
         let controls = makeRecordingControlsWindow(context)
-        let selectionBorder = SelectionBorderWindow(selectionRect: context.sampleRect, screen: context.screen)
+        let selectionBorder = StageSelectionFrameWindow(screen: context.screen, level: OverlayWindowLevel.selectionOverlay)
         let countdown = CountdownWindow(selectionRect: context.sampleRect, screen: context.screen)
         let preview = makeRecordingPreviewWindow(context)
         let cameraPiP = makeCameraPiPWindow(context)
@@ -67,7 +67,7 @@ final class PanelFocusPolicyTests: XCTestCase {
         }
 
         controls.show()
-        selectionBorder.show()
+        selectionBorder.apply(.liveInteractive(selectionRect: context.sampleRect), dragBounds: context.screen.frame)
         countdown.runCountdown {}
         XCTAssertTrue(preview.canBecomeKey, "Explicit focus enables the same shortcuts as screenshot previews")
         XCTAssertTrue(preview.styleMask.contains(.nonactivatingPanel))
@@ -77,7 +77,7 @@ final class PanelFocusPolicyTests: XCTestCase {
 
         let overlays: [(String, NSPanel)] = [
             ("RecordingControlsWindow", controls),
-            ("SelectionBorderWindow", selectionBorder),
+            ("StageSelectionFrameWindow", selectionBorder),
             ("CountdownWindow", countdown),
             ("RecordingPreviewWindow", preview),
             ("CameraPiPWindow", cameraPiP),

@@ -21,7 +21,7 @@ final class CameraPiPWindow: NSPanel {
     private var isResizing = false
     private var containerView: CameraPiPContainerView?
     private var pipView: CameraPiPView?
-    private let recordingFrame: CGRect?
+    private var recordingFrame: CGRect?
     private var isPresentationMode = false
     private var isPresentationTransitioning = false
     private var allowsPresentationFrameOutsideVisibleArea = false
@@ -31,6 +31,7 @@ final class CameraPiPWindow: NSPanel {
     /// The press that may start a window drag once the pointer passes `clickThreshold`.
     private var dragStartEvent: NSEvent?
     private var isWindowDragging = false
+    private var isSuppressingCornerSnap = false
     private var isPointerInside = false
     private var isOptionModifierHeld = false
     private var isContextMenuOpen = false
@@ -270,8 +271,11 @@ final class CameraPiPWindow: NSPanel {
             self.animator().setFrame(targetFrame, display: false)
         } completionHandler: {
             MainActor.assumeIsolated {
-                self.updateContentAppearance()
                 self.isPresentationTransitioning = false
+                if self.isPresentationMode, let latestFrame = self.recordingFrame, self.frame != latestFrame {
+                    self.setFrame(latestFrame, display: false, animate: false)
+                }
+                self.updateContentAppearance()
                 self.updateHoverInteraction(animated: false)
             }
         }
@@ -501,7 +505,7 @@ final class CameraPiPWindow: NSPanel {
     }
 
     @objc private func handleWindowMoved() {
-        guard !isPresentationMode && !isPresentationTransitioning && !isWindowDragging else { return }
+        guard !isPresentationMode && !isPresentationTransitioning && !isWindowDragging && !isSuppressingCornerSnap else { return }
 
         // Skip snap if Cmd is held
         let modifiers = NSEvent.modifierFlags
@@ -609,6 +613,61 @@ final class CameraPiPWindow: NSPanel {
         }
         updateContentAppearance()
         updateHoverInteraction(animated: true)
+    }
+
+    /// Updates the associated recording area when the user reselects or resizes the recording region
+    /// while keeping the Camera PiP live across `Change Area`.
+    func updateRecordingFrame(_ newFrame: CGRect?, reposition: Bool = true) {
+        guard recordingFrame != newFrame else { return }
+        recordingFrame = newFrame
+
+        guard let newFrame else {
+            if isPresentationMode {
+                exitPresentationMode()
+            } else {
+                updateContentAppearance()
+            }
+            return
+        }
+
+        let targetScreen = Self.placementScreen(for: newFrame)
+            ?? self.screen
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+
+        if isPresentationMode {
+            if reposition, let visibleFrame = targetScreen?.visibleFrame {
+                let pipSize = storedPiPFrame?.size
+                    ?? Self.windowSize(shape: settings.cameraShape, settings: settings)
+                storedPiPFrame = CameraPiPPlacement.frame(
+                    restoredFrame: nil,
+                    defaultSize: pipSize,
+                    recordingFrame: newFrame,
+                    visibleFrame: visibleFrame
+                )
+            }
+            if !isPresentationTransitioning {
+                setFrame(newFrame, display: false, animate: false)
+            }
+            updateContentAppearance()
+            return
+        }
+
+        if reposition, let visibleFrame = targetScreen?.visibleFrame {
+            let targetFrame = CameraPiPPlacement.frame(
+                restoredFrame: nil,
+                defaultSize: frame.size,
+                recordingFrame: newFrame,
+                visibleFrame: visibleFrame
+            )
+            if targetFrame != frame {
+                isSuppressingCornerSnap = true
+                defer { isSuppressingCornerSnap = false }
+                setFrame(targetFrame, display: false, animate: false)
+            }
+            syncPointerAndModifiers(optionHeld: NSEvent.modifierFlags.contains(.option))
+        }
+        updateContentAppearance()
     }
 
     /// Compute the window content size for the given shape, honoring custom size override.

@@ -61,6 +61,8 @@ final class CaptureOverlayView: NSView {
     private var lastRawEnd: NSPoint = .zero
     private var currentMouseLocation: NSPoint?
     private var isPointerOverPanel = false
+    var isPointerOverPanelForTesting: Bool { isPointerOverPanel }
+    var isCursorHiddenForTesting: Bool { cursorHidden }
 
     /// The currently active capture preset. Starts from settings and can be
     /// changed at runtime via R-key cycling or the right-click context menu.
@@ -535,8 +537,9 @@ final class CaptureOverlayView: NSView {
         // In window selection mode, keep the normal cursor visible so
         // the user can see where they're pointing.
         if case .area = mode {
-            if activePreset.isFixedSize {
-                // Fixed-size mode: keep system cursor visible (the rectangle replaces the reticle)
+            if isPointerOverPanel || activePreset.isFixedSize {
+                // Keep system cursor visible when pointer rests on a floating mode rail
+                // or fixed-size preview (avoiding reticle bleed behind the panel).
                 restoreCursorIfNeeded()
             } else if !cursorHidden {
                 NSCursor.hide()
@@ -582,7 +585,7 @@ final class CaptureOverlayView: NSView {
     /// starts with the crosshair under the cursor even before the first
     /// mouse-moved event arrives.
     private func syncCurrentMouseLocation() {
-        guard let window else {
+        guard !isPointerOverPanel, let window else {
             currentMouseLocation = nil
             return
         }

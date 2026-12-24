@@ -78,6 +78,8 @@ final class CaptureCoordinator {
     private var isAllInOneActionInFlight = false
     private var isInAtomicWindowSwap = false
     private var selfTimerHUD: SelfTimerHUD?
+    private var selfTimerReturnTask: Task<Void, Never>?
+    private var selfTimerReturnToken: UInt64 = 0
     private(set) var toastWindow: ToastWindow?
 
     var isCaptureSelectionActive: Bool {
@@ -85,6 +87,7 @@ final class CaptureCoordinator {
             || !overlayWindows.isEmpty
             || allInOneToolbarWindow != nil
             || selfTimerHUD != nil
+            || selfTimerReturnTask != nil
             || longCaptureOverlay != nil
             || isOpeningSubtitles
     }
@@ -707,6 +710,7 @@ final class CaptureCoordinator {
         pendingAction = .default
         pendingSourceApplication = nil
         ColorPanelLease.dismissIfOwnedByStage()
+        cancelSelfTimerReturnTask()
         selfTimerHUD?.dismiss()
         selfTimerHUD = nil
         if let liveSubtitles = longCaptureOverlay?.model.subtitles {
@@ -724,10 +728,15 @@ final class CaptureCoordinator {
         dismissOverlay()
     }
 
-    private func releaseCaptureOverlayArbiterIfInactive() {
-        guard !isCaptureSelectionActive, let handle = arbiterHandle else { return }
+    private func releaseCaptureOverlayArbiter() {
+        guard let handle = arbiterHandle else { return }
         arbiterHandle = nil
         overlaySessionArbiter?.release(handle)
+    }
+
+    private func releaseCaptureOverlayArbiterIfInactive() {
+        guard !isCaptureSelectionActive else { return }
+        releaseCaptureOverlayArbiter()
     }
 
     func markOverlayDismissNeedsCommitWait() {
@@ -1392,6 +1401,7 @@ final class CaptureCoordinator {
         selectionGeneration &+= 1
         pendingSelectionTask?.cancel()
         pendingSelectionTask = nil
+        cancelSelfTimerReturnTask()
         windowEnumerationTask?.cancel()
         windowEnumerationTask = nil
         dismissSelectionOverlays()
@@ -1825,7 +1835,8 @@ final class CaptureCoordinator {
                     rect: rect,
                     screen: screen,
                     seconds: self.settings.selfTimerDurationSeconds,
-                    metadataSnapshot: metadata
+                    metadataSnapshot: metadata,
+                    returnToStillOnCancel: true
                 )
                 self.dismissAllInOneSession(flush: false)
             }
@@ -1859,10 +1870,23 @@ final class CaptureCoordinator {
         }
         if recordingCoordinator?.canStartRecordingFlow == true {
             toolbar.onRecording = { [weak self] rect in
-                guard let self, !self.isAllInOneActionInFlight, let recordingCoordinator, recordingCoordinator.canStartRecordingFlow else { return }
-                self.dismissAllInOneSession()
-                self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-                recordingCoordinator.startRecordingFlow(withSelectedArea: rect, screen: screen)
+                guard let self, !self.isAllInOneActionInFlight,
+                      let recordingCoordinator = self.recordingCoordinator,
+                      recordingCoordinator.canStartRecordingFlow,
+                      self.overlaySessionArbiter?.isModalBlocked() != true else { return }
+                self.withAtomicWindowSwap {
+                    self.releaseCaptureOverlayArbiter()
+                    let didStartRecording = recordingCoordinator.startRecordingFlow(
+                        withSelectedArea: rect,
+                        screen: screen
+                    )
+                    if didStartRecording {
+                        self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+                        self.dismissAllInOneSession(flush: false)
+                    } else {
+                        _ = self.acquireCaptureOverlayArbiterSlot()
+                    }
+                }
             }
         }
         toolbar.onAnnotate = areaAction(.annotate)
@@ -1979,15 +2003,30 @@ final class CaptureCoordinator {
     func dismissAllInOneForTesting() {
         dismissAllInOneSession()
     }
+
+    var selfTimerHUDForTesting: SelfTimerHUD? { selfTimerHUD }
+    var allInOneToolbarWindowForTesting: CaptureAllInOneToolbarWindow? { allInOneToolbarWindow }
 #endif
+
+    private func cancelSelfTimerReturnTask() {
+        selfTimerReturnToken &+= 1
+        selfTimerReturnTask?.cancel()
+        selfTimerReturnTask = nil
+    }
 
     /// Show the Self-Timer HUD on the screen the user just selected an area
     /// on, then fire the capture once the countdown finishes. Esc / click on
-    /// the HUD cancels the capture entirely (no fallback capture).
+    /// the HUD cancels the capture (or returns to editable Still staging when
+    /// launched from the All-in-One Still stage).
     private func runSelfTimerThenCapture(
-        rect: CGRect, screen: NSScreen, seconds: Int, metadataSnapshot: CaptureMetadataSnapshot? = nil
+        rect: CGRect,
+        screen: NSScreen,
+        seconds: Int,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        returnToStillOnCancel: Bool = false
     ) {
-        // Tear down any stale HUD first (defensive — there shouldn't be one).
+        // Tear down any stale HUD or return task first (defensive — there shouldn't be one).
+        cancelSelfTimerReturnTask()
         selfTimerHUD?.dismiss()
 
         let hud = SelfTimerHUD()
@@ -2007,11 +2046,66 @@ final class CaptureCoordinator {
                 self?.performAreaCapture(rect: rect, screen: screen, metadataSnapshot: metadataSnapshot)
             },
             onCancel: { [weak self] in
-                self?.selfTimerHUD = nil
-                if metadataSnapshot == nil { self?.pendingAction = .default }
-                self?.releaseCaptureOverlayArbiterIfInactive()
+                guard let self else { return }
+                self.selfTimerHUD = nil
+                if returnToStillOnCancel {
+                    self.returnToStillAfterSelfTimerCancel(
+                        rect: rect,
+                        screen: screen,
+                        metadataSnapshot: metadataSnapshot
+                    )
+                    return
+                }
+                if metadataSnapshot == nil { self.pendingAction = .default }
+                self.releaseCaptureOverlayArbiterIfInactive()
             }
         )
+    }
+
+    /// Re-enters editable All-in-One Still staging with a fresh live snapshot after
+    /// the user cancels a Self-Timer that was started from Still staging.
+    private func returnToStillAfterSelfTimerCancel(
+        rect: CGRect,
+        screen: NSScreen,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) {
+        cancelSelfTimerReturnTask()
+        let returnToken = selfTimerReturnToken
+        let expectedGeneration = selectionGeneration
+        selfTimerReturnTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.selfTimerReturnToken == returnToken {
+                    self.selfTimerReturnTask = nil
+                    self.releaseCaptureOverlayArbiterIfInactive()
+                }
+            }
+            let freshSnapshot = await self.withQuickAccessHidden {
+                self.captureLiveDisplaySnapshot(screen)
+            }
+            guard !Task.isCancelled,
+                  self.selfTimerReturnToken == returnToken,
+                  self.selectionGeneration == expectedGeneration,
+                  !self.isSelectionFlowStarting,
+                  !self.isOpeningSubtitles,
+                  self.allInOneToolbarWindow == nil,
+                  self.longCaptureOverlay == nil,
+                  self.overlayWindows.isEmpty,
+                  self.selfTimerHUD == nil else { return }
+            guard let freshSnapshot else { return }
+            guard self.acquireCaptureOverlayArbiterSlot() else { return }
+            self.withAtomicWindowSwap {
+                self.showFreezeWindows([(screen, freshSnapshot)], flush: false)
+                self.showAllInOneToolbar(
+                    selectionRect: rect,
+                    screen: screen,
+                    frozenImage: freshSnapshot,
+                    flush: false,
+                    metadataOverride: metadataSnapshot
+                )
+                self.showSecondaryDimOverlays(excluding: screen)
+            }
+        }
     }
 
     /// Two-window freeze architecture for preserving popups/dropdowns:
@@ -2565,6 +2659,7 @@ final class CaptureCoordinator {
         pendingSelectionWorkItem = nil
         pendingSelectionTask?.cancel()
         pendingSelectionTask = nil
+        cancelSelfTimerReturnTask()
         windowEnumerationTask?.cancel()
         windowEnumerationTask = nil
         isSelectionFlowStarting = false

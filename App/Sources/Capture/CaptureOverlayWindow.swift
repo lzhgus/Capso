@@ -323,6 +323,9 @@ final class CaptureOverlayWindow: NSPanel {
         overlayView.setPointerOverPanel(isOver)
     }
 
+    var isPointerOverPanelForTesting: Bool { overlayView.isPointerOverPanelForTesting }
+    var isCursorHiddenForTesting: Bool { overlayView.isCursorHiddenForTesting }
+
     /// Freeze interaction on outgoing overlays while an async destination
     /// handoff runs so duplicate clicks or shortcuts cannot fire a second capture.
     func lockForHandoff() {
