@@ -244,7 +244,7 @@ final class PanelFocusPolicyTests: XCTestCase {
         }
     }
 
-    func testChangingTheConfiguredRouteRequiresAnotherGuideConfirmation() throws {
+    func testImageTranslationStartsImmediatelyWithoutPreFlightGuide() throws {
         let context = try makeTestContext()
         defer { context.cleanUp() }
         let settings = context.settings
@@ -252,24 +252,14 @@ final class PanelFocusPolicyTests: XCTestCase {
         settings.translationProvider = .openAICompatible
         settings.translationProviderEndpoint = "https://one.example.test/path"
         let coordinator = TranslationCoordinator(settings: settings)
-        defer { coordinator.onboardingWindow?.close() }
+        defer { coordinator.resultWindow?.close() }
+
         coordinator.translate(image: try makeCGImage())
 
-        func guide() throws -> CaptureGuideView {
-            try XCTUnwrap((coordinator.onboardingWindow?.contentView as? NSHostingView<CaptureGuideView>)?.rootView)
-        }
-        let first = try guide()
-        settings.translationProviderEndpoint = "https://two.example.test/path"
-        first.onContinue()
-        let second = try guide()
-        XCTAssertNotEqual(first.guide.steps[1], second.guide.steps[1])
-        let secondPanel = coordinator.onboardingWindow
-        settings.translationProviderEndpoint = "https://two.example.test/different-path"
-        second.onContinue()
-        XCTAssertNotNil(coordinator.onboardingWindow)
-        XCTAssertFalse(coordinator.onboardingWindow === secondPanel)
-        XCTAssertFalse(settings.translationOnboardingShown)
-        XCTAssertNil(coordinator.resultWindow)
+        let resultWindow = try XCTUnwrap(coordinator.resultWindow)
+        XCTAssertTrue(resultWindow.isVisible)
+        XCTAssertTrue(resultWindow.panelState.showExternalProviderNotice)
+        XCTAssertTrue(NSApp.windows.compactMap { $0 as? CaptureGuideWindow }.filter(\.isVisible).isEmpty)
     }
 
     func testImageTranslationKeepsTheAcceptedProviderAndCopyPolicyDuringOCR() async throws {
@@ -291,7 +281,8 @@ final class PanelFocusPolicyTests: XCTestCase {
         }
         coordinator.translate(image: try makeCGImage(), anchorScreen: context.screen)
         for _ in 0..<100 {
-            if let host = coordinator.resultWindow?.contentView as? NSHostingView<TranslationResultView> {
+            if let host = coordinator.resultWindow?.contentView as? NSHostingView<TranslationResultView>,
+               host.rootView.state.mode == .translating {
                 XCTAssertEqual(settings.translationProvider, .custom)
                 XCTAssertEqual(host.rootView.provider, .apple)
                 XCTAssertEqual(host.rootView.target, "ja")

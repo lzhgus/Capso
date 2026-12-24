@@ -8,8 +8,9 @@ final class PinnedScreenshotChromeWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    init(frame: CGRect, activatesApp: Bool = true) {
+    init(frame: CGRect, activatesApp: Bool = true, initiallyPinned: Bool = true) {
         chromeView = PinnedScreenshotChromeView(frame: NSRect(origin: .zero, size: frame.size))
+        chromeView.isPinned = initiallyPinned
 
         super.init(
             contentRect: frame,
@@ -18,7 +19,7 @@ final class PinnedScreenshotChromeWindow: NSPanel {
             defer: false
         )
 
-        level = .floating
+        level = initiallyPinned ? .floating : .normal
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
@@ -33,9 +34,18 @@ final class PinnedScreenshotChromeWindow: NSPanel {
         chromeView.closeButton.nextKeyView = chromeView.lockButton
     }
 
+    func setPinned(_ pinned: Bool) {
+        chromeView.isPinned = pinned
+        level = pinned ? .floating : .normal
+    }
+
     func focusControls(backwards: Bool) {
         makeKey()
-        makeFirstResponder(backwards ? chromeView.closeButton : chromeView.lockButton)
+        if chromeView.lockButton.isHidden {
+            makeFirstResponder(chromeView.closeButton)
+        } else {
+            makeFirstResponder(backwards ? chromeView.closeButton : chromeView.lockButton)
+        }
     }
 
     override func cancelOperation(_ sender: Any?) {

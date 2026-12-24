@@ -62,12 +62,16 @@ final class OCRWindow: NSPanel {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let escape = modifiers.isEmpty && event.keyCode == 53
         let copy = modifiers == .command && (event.keyCode == 36 || event.keyCode == 76)
-        guard escape || copy else { return false }
-        // The input method owns Escape and Return while composing a character.
+        let translate = modifiers == .command && event.keyCode == 17
+        guard escape || copy || translate else { return false }
+        // The input method owns Escape, Return, and shortcuts while composing a character.
         guard (firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
         guard !event.isARepeat else { return true }
         if escape {
             close()
+        } else if translate {
+            session.translate()
+            return true
         } else {
             session.copy()
             guard !isVisible else { return true }

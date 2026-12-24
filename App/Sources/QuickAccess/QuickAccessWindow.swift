@@ -11,7 +11,9 @@ import ShareKit
 final class QuickAccessPreferredFileState {
     var url: URL?
     var isAutoSavePending: Bool
+    var canShowInFinder: Bool = false
     var dragPreparationRequestCount: UInt64 = 0
+    var uploadRequestCount: UInt64 = 0
 
     init(url: URL?, isAutoSavePending: Bool) {
         self.url = url
@@ -27,22 +29,30 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
     var onTranslate: (() -> Void)?
     var onPin: (() -> Void)?
     var onPreview: (() -> Void)?
-    var canShowInFinder: () -> Bool = { true }
+    var canShowInFinder: () -> Bool = { true } {
+        didSet { syncShowInFinderAvailability() }
+    }
     var onShowInFinder: (() -> Void)? {
-        didSet { updateShowInFinderMenuVisibility() }
+        didSet { syncShowInFinderAvailability() }
     }
     var onDismissedUnused: (() -> Void)?
 
     let delivery = CaptureDelivery()
     private let preferredFileState: QuickAccessPreferredFileState
-    private var showInFinderMenuItem: NSMenuItem?
-    private var showInFinderSeparator: NSMenuItem?
-    private var closeMenuItem: NSMenuItem?
-    private var isShowingFinderMenuItem = false
+    private let sharingAvailable: Bool
+    private let targetLanguageDisplay: String?
 
     var preferredFileURL: URL? {
         get { preferredFileState.url }
-        set { preferredFileState.url = newValue }
+        set {
+            preferredFileState.url = newValue
+            syncShowInFinderAvailability()
+        }
+    }
+
+    func triggerUpload() {
+        guard sharingAvailable else { return }
+        preferredFileState.uploadRequestCount &+= 1
     }
 
     func finishAutoSave(url: URL?, failureReason: String?) {
@@ -107,15 +117,13 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         dragFileStore: QuickAccessDragFileStore = .shared
     ) {
         let resolvedCardSize = stackCardSize ?? settings.quickAccessCardSize
+        self.sharingAvailable = shareCoordinator != nil
+        self.targetLanguageDisplay = Self.targetLanguageDisplay(settings: settings)
         self.preferredFileState = QuickAccessPreferredFileState(
             url: preferredFileURL,
             isAutoSavePending: isAutoSavePending
         )
         super.init(settings: settings, screen: screen, allowsAutoDismiss: true, cardSize: resolvedCardSize)
-        // Prefer a background-generated thumbnail so init never blocks the main
-        // thread with full-resolution `.high` downsampling. When callers omit a
-        // precomputed thumbnail (e.g. direct construction in tests), fall back
-        // to lightweight low-interpolation downsampling.
         let displayScale = max(2, targetScreen.backingScaleFactor)
         let thumbnail = precomputedThumbnail ?? Self.makeThumbnail(
             from: result.image,
@@ -129,7 +137,6 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         ))
 
         let dimensions = "\(result.image.width) × \(result.image.height) px"
-        let targetDisplay = Self.targetLanguageDisplay(settings: settings)
 
         let view = QuickAccessView(
             cardSize: resolvedCardSize,
@@ -142,7 +149,7 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
             sourceWindowTitle: result.windowName,
             screenshotOutput: settings.screenshotOutputOptions,
             screenshotFilenameTemplate: settings.screenshotFilenameTemplate,
-            targetLanguageDisplay: targetDisplay,
+            targetLanguageDisplay: targetLanguageDisplay,
             shareCoordinator: shareCoordinator,
             autoUpload: autoUpload,
             onCopy:      { [weak self] in self?.onCopy?() },
@@ -153,9 +160,13 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
             onTranslate: { [weak self] in self?.onTranslate?() },
             onPin:       { [weak self] in self?.onPin?() },
             onPreview:   { [weak self] in self?.onPreview?() },
+            onShowInFinder: { [weak self] in self?.onShowInFinder?() },
             onDragStarted: { [weak self] in self?.hideDuringExternalDrag() },
             onDragEnded:   { [weak self] dropped in self?.finishExternalDrag(dropped: dropped) },
             onHoverChanged: { [weak self] hovering in self?.hoverChanged(hovering) },
+            onUploadAutoDismissHoldChanged: { [weak self] held in
+                self?.setUploadAutoDismissHeld(held)
+            },
             onClose:     { [weak self] in self?.onClose?() },
             dragFileStore: dragFileStore,
             preferredFileState: preferredFileState,
@@ -177,61 +188,58 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         rebuildContextMenu()
     }
 
-    private func rebuildContextMenu() {
-        guard let menu = contentView?.menu else { return }
-        if closeMenuItem != nil {
-            updateShowInFinderMenuVisibility()
-            return
-        }
-        menu.removeAllItems()
-        func add(_ title: String, _ action: Selector) -> NSMenuItem {
-            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
-            item.target = self
-            return item
-        }
-
-        _ = add(String(localized: "Copy"), #selector(menuCopy))
-        _ = add(String(localized: "Save"), #selector(menuSave))
-        _ = add(String(localized: "Save As…"), #selector(menuSaveAs))
-        menu.addItem(.separator())
-        _ = add(String(localized: "Annotate"), #selector(menuAnnotate))
-        _ = add(String(localized: "Extract Text"), #selector(menuOCR))
-        _ = add(String(localized: "Translate"), #selector(menuTranslate))
-        _ = add(String(localized: "Pin to Screen"), #selector(menuPin))
-        menu.addItem(.separator())
-
-        let finderItem = NSMenuItem(title: String(localized: "Show in Finder"), action: #selector(menuShowInFinder), keyEquivalent: "")
-        finderItem.target = self
-        self.showInFinderMenuItem = finderItem
-        self.showInFinderSeparator = NSMenuItem.separator()
-        self.isShowingFinderMenuItem = false
-
-        self.closeMenuItem = add(String(localized: "Close"), #selector(menuClose))
-        updateShowInFinderMenuVisibility()
+    private func syncShowInFinderAvailability() {
+        preferredFileState.canShowInFinder = onShowInFinder != nil && canShowInFinder()
+        rebuildContextMenu()
     }
 
-    private func updateShowInFinderMenuVisibility() {
-        guard let menu = contentView?.menu,
-              let finderItem = showInFinderMenuItem,
-              let finderSep = showInFinderSeparator,
-              let closeItem = closeMenuItem else { return }
-        let shouldShow = onShowInFinder != nil && canShowInFinder()
-        guard shouldShow != isShowingFinderMenuItem else { return }
-        if shouldShow {
-            let closeIndex = menu.index(of: closeItem)
-            guard closeIndex >= 0 else { return }
-            menu.insertItem(finderItem, at: closeIndex)
-            menu.insertItem(finderSep, at: closeIndex + 1)
-        } else {
-            if finderItem.menu === menu { menu.removeItem(finderItem) }
-            if finderSep.menu === menu { menu.removeItem(finderSep) }
+    private func rebuildContextMenu() {
+        guard let menu = contentView?.menu else { return }
+        let canReveal = onShowInFinder != nil && canShowInFinder()
+        preferredFileState.canShowInFinder = canReveal
+        let sections = QuickAccessMenuAction.contextMenuSections(
+            sharingAvailable: sharingAvailable,
+            canShowInFinder: canReveal
+        )
+
+        menu.removeAllItems()
+        for (sectionIndex, section) in sections.enumerated() {
+            if sectionIndex > 0 {
+                menu.addItem(.separator())
+            }
+            for action in section {
+                let item = NSMenuItem(
+                    title: action.title(targetLanguageDisplay: targetLanguageDisplay, includeTargetLanguage: false),
+                    action: selector(for: action),
+                    keyEquivalent: action.keyEquivalent
+                )
+                item.keyEquivalentModifierMask = action.nsModifiers
+                item.image = NSImage(systemSymbolName: action.symbol, accessibilityDescription: nil)
+                item.target = self
+                menu.addItem(item)
+            }
         }
-        isShowingFinderMenuItem = shouldShow
+    }
+
+    private func selector(for action: QuickAccessMenuAction) -> Selector {
+        switch action {
+        case .copy: #selector(menuCopy)
+        case .save: #selector(menuSave)
+        case .saveAs: #selector(menuSaveAs)
+        case .upload: #selector(menuUpload)
+        case .annotate: #selector(menuAnnotate)
+        case .ocr: #selector(menuOCR)
+        case .translate: #selector(menuTranslate)
+        case .pin: #selector(menuPin)
+        case .showInFinder: #selector(menuShowInFinder)
+        case .close: #selector(menuClose)
+        }
     }
 
     @objc private func menuCopy() { onCopy?() }
     @objc private func menuSave() { onSave?() }
     @objc private func menuSaveAs() { onSaveAs?() }
+    @objc private func menuUpload() { triggerUpload() }
     @objc private func menuAnnotate() { onAnnotate?() }
     @objc private func menuOCR() { onOCR?() }
     @objc private func menuTranslate() { onTranslate?() }
@@ -240,7 +248,7 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
     @objc private func menuClose() { onClose?() }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        updateShowInFinderMenuVisibility()
+        rebuildContextMenu()
     }
 
     func menuWillOpen(_ menu: NSMenu) {

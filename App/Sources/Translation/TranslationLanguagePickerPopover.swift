@@ -6,12 +6,19 @@ struct TranslationLanguagePickerPopover: View {
     let current: String
     let available: [String]   // BCP-47 codes
     let onPick: (String) -> Void
+    var onOpenSettings: () -> Void = {}
     private let sortedLanguages: [(String, String)]
 
-    init(current: String, available: [String], onPick: @escaping (String) -> Void) {
+    init(
+        current: String,
+        available: [String],
+        onPick: @escaping (String) -> Void,
+        onOpenSettings: @escaping () -> Void = {}
+    ) {
         self.current = current
         self.available = available
         self.onPick = onPick
+        self.onOpenSettings = onOpenSettings
         self.sortedLanguages = LanguagePreference.sortedLanguages(from: available).map { ($0.code, $0.name) }
     }
 
@@ -52,11 +59,21 @@ struct TranslationLanguagePickerPopover: View {
     private var footer: some View {
         VStack(spacing: 0) {
             Divider()
-            Text("Change default in Preferences")
-                .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
+            Button(action: onOpenSettings) {
+                HStack(spacing: 4) {
+                    Text("Open Settings")
+                    Spacer(minLength: 4)
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color.accentColor)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(Text("Open Settings"))
         }
     }
 

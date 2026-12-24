@@ -429,13 +429,47 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(titles(), groups + [close])
         window.onShowInFinder = { calls.append("finder") }
         XCTAssertEqual(titles(), groups + [String(localized: "Show in Finder"), nil, close])
+        XCTAssertEqual(menu.item(withTitle: String(localized: "Copy"))?.keyEquivalent, "c")
+        XCTAssertEqual(menu.item(withTitle: String(localized: "Save As…"))?.keyEquivalent, "s")
         for (index, item) in menu.items.enumerated() {
-            XCTAssertEqual(item.keyEquivalent, "")
             if !item.isSeparatorItem { menu.performActionForItem(at: index) }
         }
         XCTAssertEqual(calls, ["copy", "save", "saveAs", "annotate", "ocr", "translate", "pin", "finder", "close"])
         window.onShowInFinder = nil
         XCTAssertEqual(titles(), groups + [close])
+
+        // Shared action model excludes the redundant Drag button and aligns Upload + Show in Finder across menus.
+        XCTAssertFalse(QuickAccessMenuAction.visibleToolbarActions(sharingAvailable: true).contains(.drag))
+        XCTAssertFalse(QuickAccessMenuAction.visibleToolbarActions(sharingAvailable: false).contains(.drag))
+        let overflowWithShare = QuickAccessMenuAction.overflowMenuSections(sharingAvailable: true, canShowInFinder: true).flatMap { $0 }
+        let contextWithShare = QuickAccessMenuAction.contextMenuSections(sharingAvailable: true, canShowInFinder: true).flatMap { $0 }
+        XCTAssertTrue(overflowWithShare.contains(.upload))
+        XCTAssertTrue(overflowWithShare.contains(.showInFinder))
+        XCTAssertTrue(contextWithShare.contains(.upload))
+        XCTAssertTrue(contextWithShare.contains(.showInFinder))
+    }
+
+    func testUploadHoldPreventsAutoDismissDuringUploadingAndFailureAndResumesOnClear() throws {
+        let (window, defaultsSuiteName) = try makeWindow(autoClose: true, interval: 1)
+        defer {
+            window.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName)
+        }
+        var closeCount = 0
+        window.onClose = { closeCount += 1 }
+        window.pointerLocation = { NSPoint(x: -10_000, y: -10_000) }
+
+        window.show()
+        settleRunLoop(for: 0.4)
+        window.setUploadAutoDismissHeld(true)
+        XCTAssertFalse(window.canFollowPointer)
+        settleRunLoop(for: 1.2)
+        XCTAssertEqual(closeCount, 0, "Auto-dismiss must stay suspended during upload/failure")
+        XCTAssertTrue(window.isVisible)
+
+        window.setUploadAutoDismissHeld(false)
+        settleRunLoop(for: 1.2)
+        XCTAssertEqual(closeCount, 1, "Auto-dismiss must resume cleanly once upload completes or error is dismissed")
     }
 
     func testContextClickAnywhereOnTheCardOpensTheMenu() throws {

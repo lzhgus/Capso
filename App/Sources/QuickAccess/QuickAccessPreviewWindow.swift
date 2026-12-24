@@ -1,58 +1,91 @@
 import AppKit
 import SharedKit
 
+/// Redirects Quick Access screenshot previews to the unified floating screenshot
+/// experience (`PinnedScreenshotController` in unpinned inspection mode) with
+/// zoom, Pin toggle, hover quick actions, dark-mode-adaptive chrome, and Esc close.
 @MainActor
-final class QuickAccessPreviewWindow: NSPanel {
+final class QuickAccessPreviewWindow {
     var onClose: (() -> Void)?
+    private var controller: PinnedScreenshotController?
 
-    init(image: CGImage, anchorScreen: NSScreen?) {
-        let screen = anchorScreen ?? NSScreen.main ?? NSScreen.screens.first!
-        let imageSize = CGSize(width: image.width, height: image.height)
-        let previewSize = QuickAccessPreviewGeometry.contentSize(
-            imagePixelSize: imageSize,
-            availableSize: screen.visibleFrame.size,
-            maxViewportFraction: 0.82
+    internal var floatingControllerForTesting: PinnedScreenshotController? {
+        controller
+    }
+
+    init(
+        image: CGImage,
+        anchorScreen: NSScreen?,
+        onCopy: (() -> Void)? = nil,
+        onSave: (() -> Void)? = nil,
+        onAnnotate: ((CGImage, NSScreen?) -> Void)? = nil,
+        onOCR: ((CGImage, NSScreen?) -> Void)? = nil,
+        onTranslate: ((CGImage, NSScreen?) -> Void)? = nil
+    ) {
+        let defaultCopy: () -> Void = {
+            Self.copyImageToPasteboard(image)
+            ToastPresenter.shared.show(message: String(localized: "Copied"), screen: anchorScreen)
+        }
+        let defaultSave: () -> Void = {
+            let settings = AppDelegate.shared?.settings ?? AppSettings()
+            ScreenshotSavePanel.save(
+                image,
+                output: settings.screenshotOutputOptions,
+                pixelScale: anchorScreen?.backingScaleFactor ?? 2,
+                date: Date(),
+                sourceAppName: nil,
+                sourceWindowTitle: nil,
+                template: settings.screenshotFilenameTemplate
+            ) { savedURL in
+                if savedURL != nil {
+                    ToastPresenter.shared.show(message: String(localized: "Saved"), screen: anchorScreen)
+                }
+            }
+        }
+        let resolvedOCR: ((CGImage, NSScreen?) -> Void)? = onOCR ?? { img, screen in
+            AppDelegate.shared?.ocrCoordinator?.startOCR(image: img, anchorScreen: screen ?? anchorScreen)
+        }
+        let resolvedTranslate: ((CGImage, NSScreen?) -> Void)? = onTranslate ?? { img, screen in
+            AppDelegate.shared?.translationCoordinator?.translate(image: img, anchorScreen: screen ?? anchorScreen)
+        }
+
+        controller = PinnedScreenshotController(
+            image: image,
+            anchorRect: nil,
+            anchorScreen: anchorScreen,
+            initiallyPinned: false,
+            activatesApp: true,
+            onCopy: onCopy ?? defaultCopy,
+            onSave: onSave ?? defaultSave,
+            onAnnotate: onAnnotate,
+            onOCR: resolvedOCR,
+            onTranslate: resolvedTranslate,
+            onDidClose: { [weak self] _ in
+                guard let self else { return }
+                self.controller = nil
+                self.onClose?()
+            }
         )
-        let contentWidth = max(320, previewSize.width)
-        let contentHeight = max(220, previewSize.height)
-        let contentRect = NSRect(
-            x: screen.visibleFrame.midX - contentWidth / 2,
-            y: screen.visibleFrame.midY - contentHeight / 2,
-            width: contentWidth,
-            height: contentHeight
-        )
-
-        super.init(
-            contentRect: contentRect,
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
-            backing: .buffered,
-            defer: false
-        )
-
-        self.title = String(localized: "Preview")
-        self.level = .normal
-        self.hidesOnDeactivate = false
-        self.isReleasedWhenClosed = false
-        self.isRestorable = false
-        self.minSize = NSSize(width: 320, height: 220)
-        self.collectionBehavior = [.canJoinAllSpaces]
-
-        let imageView = NSImageView(frame: NSRect(origin: .zero, size: contentRect.size))
-        imageView.image = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-        imageView.imageScaling = .scaleProportionallyUpOrDown
-        imageView.autoresizingMask = [.width, .height]
-        imageView.wantsLayer = true
-        imageView.layer?.backgroundColor = NSColor.black.cgColor
-        self.contentView = imageView
     }
 
     func show() {
-        makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        controller?.show()
     }
 
-    override func close() {
-        onClose?()
-        super.close()
+    func close() {
+        controller?.close()
+        controller = nil
+    }
+
+    private static func copyImageToPasteboard(_ image: CGImage) {
+        let rep = NSBitmapImageRep(cgImage: image)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        if let png = rep.representation(using: .png, properties: [:]) {
+            pb.setData(png, forType: .png)
+        }
+        if let tiff = rep.tiffRepresentation {
+            pb.setData(tiff, forType: .tiff)
+        }
     }
 }

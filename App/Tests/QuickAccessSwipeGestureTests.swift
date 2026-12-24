@@ -193,7 +193,7 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
         let scroll = try XCTUnwrap(panel.contentView?.firstSubview(of: NSScrollView.self))
         let frame = scroll.convert(scroll.bounds, to: nil)
         XCTAssertLessThanOrEqual(frame.maxY, panel.frame.height - 8 - 40)
-        XCTAssertGreaterThanOrEqual(frame.minY, 8 + 34 + 8 + 8 + 24)
+        XCTAssertGreaterThanOrEqual(frame.minY, 8 + 24)
         let restingFrame = panel.frame
         let screenHeight = try XCTUnwrap(NSScreen.screens.first).frame.height
         // These synthetic events have no window, so supply the local point in Quartz coordinates.

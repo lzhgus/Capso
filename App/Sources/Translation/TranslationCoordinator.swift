@@ -1,6 +1,5 @@
 // App/Sources/Translation/TranslationCoordinator.swift
 import AppKit
-import KeyboardShortcuts
 import SwiftUI
 import Foundation
 import Observation
@@ -19,6 +18,18 @@ struct TranslationRequestOptions {
     let config: TranslationProviderConfiguration
     let autoCopy: Bool
     var target: String
+
+    init(
+        connection: TranslationConnection,
+        config: TranslationProviderConfiguration,
+        autoCopy: Bool,
+        target: String
+    ) {
+        self.connection = connection
+        self.config = config
+        self.autoCopy = autoCopy
+        self.target = target
+    }
 
     @MainActor
     init(settings: AppSettings, networkPolicy: NetworkPolicy = .process) {
@@ -59,13 +70,19 @@ final class TranslationCoordinator {
     private let settings: AppSettings
     private let networkPolicy: NetworkPolicy
     private var overlayWindows: [CaptureOverlayWindow] = []
-    private(set) var onboardingWindow: CaptureGuideWindow?
-    private var typedInputWindow: TypedTranslationInputWindow?
-    private(set) var resultWindow: TranslationResultWindow?
+    private(set) var resultWindow: TranslationPanel?
+    weak var ocrCoordinator: OCRCoordinator?
+
     @ObservationIgnored var recognizeText: (CGImage) async throws -> [TextRegion] = {
         try await OCRProcessFallback.recognize(image: $0, detectURLs: false)
     }
-    private var toastWindow: ToastWindow?
+    @ObservationIgnored var isAccessibilityTrusted: () -> Bool = { AXIsProcessTrusted() }
+    @ObservationIgnored var readSelectedText: () async -> String? = { await SelectedTextReader.readSelectedText() }
+    @ObservationIgnored var openAccessibilitySettings: () -> Void = {
+        NSWorkspace.shared.open(PermissionKind.accessibility.settingsURL)
+    }
+    @ObservationIgnored var onOpenInOCR: ((CGImage, NSScreen?) -> Void)?
+
     private var translationTask: Task<Void, Never>?
     private var translationGeneration = TranslationRequestGeneration()
 
@@ -81,29 +98,41 @@ final class TranslationCoordinator {
     // MARK: - Entry points
 
     func startCaptureAndTranslate() {
-        prepareTranslation(.capture) { [weak self] in self?.beginCaptureFlow(options: $0) }
+        let options = TranslationRequestOptions(settings: settings, networkPolicy: networkPolicy)
+        beginCaptureFlow(options: options)
     }
 
     func translateSelectedText() {
-        prepareTranslation(.selection) { [weak self] in self?.beginSelectedTextFlow(options: $0) }
+        let options = TranslationRequestOptions(settings: settings, networkPolicy: networkPolicy)
+        beginSelectedTextFlow(options: options)
     }
 
     func translateTypedText() {
-        typedInputWindow?.close()
-        let window = TypedTranslationInputWindow(
-            onSubmit: { [weak self] text in
-                self?.submitTypedText(text)
-            },
-            onCancel: { [weak self] in
-                self?.typedInputWindow?.close()
-                self?.typedInputWindow = nil
-            },
-            onClose: { [weak self] in
-                self?.typedInputWindow = nil
-            }
+        let options = TranslationRequestOptions(settings: settings, networkPolicy: networkPolicy)
+        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
+            ?? NSScreen.main
+        _ = beginTranslationRequest()
+        let panel = makeResultWindow(anchor: nil, anchorScreen: screen, options: options)
+        panel.onSubmitCompose = { [weak self, weak panel] text in
+            guard let self, let panel, self.resultWindow === panel else { return }
+            self.submitTypedText(text, in: panel, options: options)
+        }
+        panel.showCompose(initialText: "", options: options)
+    }
+
+    /// Direct text handoff (e.g. from `OCRWindow` via `Translate (⌘T)`).
+    func translate(text: String, anchorScreen: NSScreen? = nil) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let options = TranslationRequestOptions(settings: settings, networkPolicy: networkPolicy)
+        _ = beginTranslationRequest()
+        let region = TextRegion(text: text, boundingBox: .zero, confidence: 1)
+        showTranslation(
+            regions: [region],
+            options: options,
+            anchor: nil,
+            anchorScreen: anchorScreen ?? NSScreen.main
         )
-        typedInputWindow = window
-        window.show()
     }
 
     /// - Parameter anchorScreen: The screen where the capture came from.
@@ -111,13 +140,15 @@ final class TranslationCoordinator {
     ///   translating a screenshot taken on a secondary screen would bounce the
     ///   card back to the primary.
     func translate(image: CGImage, anchorScreen: NSScreen? = nil) {
-        prepareTranslation(.image) { [weak self] options in
-            guard let self else { return }
-            let requestID = beginTranslationRequest()
-            performTranslation(
-                image: image, anchor: nil, anchorScreen: anchorScreen, requestID: requestID, options: options
-            )
-        }
+        let options = TranslationRequestOptions(settings: settings, networkPolicy: networkPolicy)
+        let requestID = beginTranslationRequest()
+        performTranslation(
+            image: image,
+            anchor: nil,
+            anchorScreen: anchorScreen,
+            requestID: requestID,
+            options: options
+        )
     }
 
     // MARK: - Capture flow
@@ -158,8 +189,6 @@ final class TranslationCoordinator {
                     rect: screenRect,
                     displayID: screen.displayID
                 )
-                // Convert the overlay-local rect to screen-absolute coordinates
-                // so the card can be positioned on the correct screen.
                 let screenAnchor = NSRect(
                     x: screen.frame.origin.x + rect.origin.x,
                     y: screen.frame.origin.y + rect.origin.y,
@@ -178,22 +207,53 @@ final class TranslationCoordinator {
                 guard translationGeneration.isCurrent(requestID), !Task.isCancelled else { return }
                 translationTask = nil
                 translationGeneration.invalidate()
-                showToast(String(localized: "Translation: \(error.localizedDescription)"), icon: "exclamationmark.triangle", iconColor: .recoveryWarning, screen: screen)
+                showToast(
+                    String(localized: "Translation: \(error.localizedDescription)"),
+                    icon: "exclamationmark.triangle",
+                    iconColor: .recoveryWarning,
+                    screen: screen
+                )
             }
         }
     }
 
-    // MARK: - Translation (OCR only; actual translation runs in the card)
+    // MARK: - Translation (OCR only; actual translation runs in the unified panel)
 
     private func performTranslation(
         image: CGImage,
         anchor: NSRect?,
         anchorScreen: NSScreen?,
         requestID: UUID,
-        options: TranslationRequestOptions
+        options: TranslationRequestOptions,
+        reusing existingWindow: TranslationPanel? = nil
     ) {
         guard translationGeneration.isCurrent(requestID) else { return }
-        let window = makeResultWindow(anchor: anchor, anchorScreen: anchorScreen)
+        let window = existingWindow ?? makeResultWindow(anchor: anchor, anchorScreen: anchorScreen, options: options)
+        window.onRetryOCR = { [weak self, weak window] in
+            guard let self, let window, self.resultWindow === window else { return }
+            let retryID = self.translationGeneration.begin()
+            self.translationTask?.cancel()
+            var latestOptions = options
+            latestOptions.target = window.panelState.target
+            self.performTranslation(
+                image: image,
+                anchor: anchor,
+                anchorScreen: anchorScreen,
+                requestID: retryID,
+                options: latestOptions,
+                reusing: window
+            )
+        }
+        window.onOpenInOCR = { [weak self, weak window] in
+            guard let self, let window, self.resultWindow === window else { return }
+            let screen = anchorScreen ?? window.screen
+            self.closeResultWindow(window)
+            if let onOpenInOCR = self.onOpenInOCR {
+                onOpenInOCR(image, screen)
+            } else if let ocr = self.ocrCoordinator ?? AppDelegate.shared?.ocrCoordinator {
+                ocr.startOCR(image: image, anchorScreen: screen)
+            }
+        }
         window.showRecognizing()
 
         translationTask = Task { [weak self, weak window] in
@@ -203,47 +263,45 @@ final class TranslationCoordinator {
                 guard let window,
                       translationGeneration.isCurrent(requestID),
                       resultWindow === window else { return }
+                translationTask = nil
                 if regions.isEmpty {
-                    closeResultWindow(window)
-                    showToast(
-                        String(localized: "No text detected"),
-                        icon: "info.circle.fill",
-                        iconColor: .systemYellow,
-                        screen: anchorScreen
-                    )
+                    // Keep the panel open with inline Retry + Open in OCR instead of closing to a toast.
+                    window.showOCREmpty()
                     return
                 }
+                var currentOptions = options
+                currentOptions.target = window.panelState.target
                 showTranslation(
                     in: window,
                     regions: regions,
-                    options: options,
+                    options: currentOptions,
                     anchor: anchor,
                     anchorScreen: anchorScreen
                 )
-                translationTask = nil
             } catch {
                 guard let window,
                       translationGeneration.isCurrent(requestID),
                       resultWindow === window,
                       !Task.isCancelled else { return }
-                closeResultWindow(window)
-                showToast(
-                    String(localized: "OCR failed: \(error.localizedDescription)"),
-                    icon: "exclamationmark.triangle",
-                    iconColor: .recoveryWarning,
-                    screen: anchorScreen
-                )
+                translationTask = nil
+                // Keep OCR failures inside the panel with inline Retry + Open in OCR.
+                window.showOCRFailed(message: String(localized: "OCR failed: \(error.localizedDescription)"))
                 logger.error("OCR error: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
 
-    private func makeResultWindow(anchor: NSRect?, anchorScreen: NSScreen?) -> TranslationResultWindow {
+    private func makeResultWindow(
+        anchor: NSRect?,
+        anchorScreen: NSScreen?,
+        options: TranslationRequestOptions? = nil
+    ) -> TranslationPanel {
         resultWindow?.close()
-        let window = TranslationResultWindow(
+        let window = TranslationPanel(
             settings: settings,
             anchor: anchor,
-            anchorScreen: anchorScreen
+            anchorScreen: anchorScreen,
+            options: options
         )
         window.onClose = { [weak self, weak window] in
             guard let self, let window, self.resultWindow === window else { return }
@@ -251,57 +309,24 @@ final class TranslationCoordinator {
         }
         window.onPinChanged = { [weak self, weak window] isPinned in
             guard let self, let window, self.resultWindow === window else { return }
-            // `.screenSaver` floats above everything — including other apps'
-            // windows — making the translation card genuinely always-on-top
-            // when pinned. Unpinning returns to regular floating level.
             window.setPinned(isPinned)
-            window.level = isPinned ? .screenSaver : .floating
         }
         resultWindow = window
         return window
     }
 
     private func showTranslation(
-        in existingWindow: TranslationResultWindow? = nil,
+        in existingWindow: TranslationPanel? = nil,
         regions: [TextRegion],
         options: TranslationRequestOptions,
         anchor: NSRect?,
         anchorScreen: NSScreen?
     ) {
-        let window = existingWindow ?? makeResultWindow(anchor: anchor, anchorScreen: anchorScreen)
-        window.onChangeLanguage = { [weak self, weak window] in
-            guard let self, let window, self.resultWindow === window else { return }
-            Task { @MainActor [weak self, weak window] in
-                guard let self, let window, self.resultWindow === window else { return }
-                let supportedCodes = await LanguagePreference.loadSupportedLanguageCodes()
-                guard self.resultWindow === window else { return }
-                let popover = NSPopover()
-                let picker = TranslationLanguagePickerPopover(
-                    current: options.target,
-                    available: supportedCodes
-                ) { [weak self, weak window] newCode in
-                    popover.performClose(nil)
-                    guard let self, let window, self.resultWindow === window else { return }
-                    _ = self.beginTranslationRequest()
-                    var updated = options
-                    updated.target = newCode
-                    self.showTranslation(regions: regions, options: updated, anchor: anchor, anchorScreen: anchorScreen)
-                }
-                popover.contentViewController = NSHostingController(rootView: picker)
-                popover.behavior = .transient
-                if let contentView = window.contentView {
-                    popover.show(
-                        relativeTo: contentView.bounds,
-                        of: contentView,
-                        preferredEdge: .maxY
-                    )
-                }
-            }
-        }
+        let window = existingWindow ?? makeResultWindow(anchor: anchor, anchorScreen: anchorScreen, options: options)
         window.showTranslation(regions: regions, options: options)
     }
 
-    private func closeResultWindow(_ window: TranslationResultWindow) {
+    private func closeResultWindow(_ window: TranslationPanel) {
         guard resultWindow === window else { return }
         translationTask?.cancel()
         translationTask = nil
@@ -310,24 +335,45 @@ final class TranslationCoordinator {
         resultWindow = nil
     }
 
-    private func beginSelectedTextFlow(options: TranslationRequestOptions) {
-        let requestID = beginTranslationRequest()
-        translationTask = Task { [weak self] in
+    private func beginSelectedTextFlow(
+        options: TranslationRequestOptions,
+        reusing existingWindow: TranslationPanel? = nil
+    ) {
+        let requestID = existingWindow == nil ? beginTranslationRequest() : translationGeneration.begin()
+        translationTask?.cancel()
+        translationTask = Task { [weak self, weak existingWindow] in
             guard let self else { return }
-            guard AXIsProcessTrusted() else {
-                let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-                _ = AXIsProcessTrustedWithOptions(options)
-                NotificationCenter.default.post(name: .openPreferencesTab, object: PreferencesTab.permissions)
-                NSWorkspace.shared.open(PermissionKind.accessibility.settingsURL)
-                showToast(String(localized: "Allow Accessibility to translate selected text"), icon: "lock.fill", iconColor: .systemYellow)
+            guard isAccessibilityTrusted() else {
+                // Single calm inline recovery inside the panel — eliminates the 4-window permission storm.
+                let (anchor, screen) = Self.mouseAnchor()
+                let panel = existingWindow ?? makeResultWindow(anchor: anchor, anchorScreen: screen, options: options)
+                panel.onOpenAccessibilitySettings = { [weak self] in
+                    self?.openAccessibilitySettings()
+                }
+                panel.onRetryPermission = { [weak self, weak panel] in
+                    guard let self, let panel, self.resultWindow === panel else { return }
+                    var updated = options
+                    updated.target = panel.panelState.target
+                    self.beginSelectedTextFlow(options: updated, reusing: panel)
+                }
+                panel.showPermissionRequired(
+                    message: String(localized: "Allow Accessibility to translate selected text")
+                )
                 finishTranslationRequest(requestID)
                 return
             }
 
-            guard let text = await SelectedTextReader.readSelectedText(),
+            guard let text = await readSelectedText(),
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 guard translationGeneration.isCurrent(requestID), !Task.isCancelled else { return }
-                showToast(String(localized: "No selected text found"), icon: "text.cursor", iconColor: .systemYellow)
+                if let existingWindow {
+                    closeResultWindow(existingWindow)
+                }
+                showToast(
+                    String(localized: "No selected text found"),
+                    icon: "text.cursor",
+                    iconColor: .recoveryWarning
+                )
                 finishTranslationRequest(requestID)
                 return
             }
@@ -335,9 +381,14 @@ final class TranslationCoordinator {
             guard translationGeneration.isCurrent(requestID), !Task.isCancelled else { return }
             let region = TextRegion(text: text, boundingBox: .zero, confidence: 1)
             let (anchor, screen) = Self.mouseAnchor()
+            var updated = options
+            if let existingWindow {
+                updated.target = existingWindow.panelState.target
+            }
             showTranslation(
+                in: existingWindow,
                 regions: [region],
-                options: options,
+                options: updated,
                 anchor: anchor,
                 anchorScreen: screen
             )
@@ -345,20 +396,24 @@ final class TranslationCoordinator {
         }
     }
 
-    private func submitTypedText(_ text: String) {
+    private func submitTypedText(
+        _ text: String,
+        in panel: TranslationPanel,
+        options: TranslationRequestOptions
+    ) {
         do {
             let region = try TypedTranslationInput(rawText: text).makeTextRegion()
-            typedInputWindow?.close()
-            typedInputWindow = nil
-            _ = beginTranslationRequest()
+            var updated = options
+            updated.target = panel.panelState.target
             showTranslation(
+                in: panel,
                 regions: [region],
-                options: TranslationRequestOptions(settings: settings, networkPolicy: networkPolicy),
+                options: updated,
                 anchor: nil,
-                anchorScreen: NSScreen.main
+                anchorScreen: panel.screen ?? NSScreen.main
             )
         } catch {
-            showToast(error.localizedDescription, icon: "text.cursor", iconColor: .systemYellow)
+            showToast(error.localizedDescription, icon: "text.cursor", iconColor: .recoveryWarning)
         }
     }
 
@@ -383,50 +438,6 @@ final class TranslationCoordinator {
         return (NSRect(x: point.x, y: point.y, width: 1, height: 1), screen)
     }
 
-    // MARK: - Onboarding
-
-    private func guide(
-        for input: CaptureGuide.TextInput
-    ) -> (connection: TranslationConnection, guide: CaptureGuide) {
-        let shortcut: KeyboardShortcuts.Name? = switch input {
-        case .capture: .captureAndTranslate
-        case .selection: .translateSelectedText
-        case .image: nil
-        }
-        let connection = TranslationConnection(
-            effectiveTranslationProvider,
-            endpoint: networkPolicy.isOffline ? "" : settings.translationProviderEndpoint
-        )
-        return (connection, .translation(
-            input, connection: connection, autoCopy: settings.translationAutoCopy,
-            shortcut: shortcut.flatMap { KeyboardShortcuts.getShortcut(for: $0)?.description }
-        ))
-    }
-
-    private func prepareTranslation(
-        _ input: CaptureGuide.TextInput, then action: @escaping @MainActor (TranslationRequestOptions) -> Void
-    ) {
-        onboardingWindow?.close()
-        if settings.translationOnboardingShown {
-            action(TranslationRequestOptions(settings: settings, networkPolicy: networkPolicy))
-            return
-        }
-        let current = guide(for: input)
-        let window = CaptureGuideWindow(guide: current.guide) { [weak self] in
-            guard let self else { return }
-            guard current == guide(for: input) else {
-                prepareTranslation(input, then: action)
-                return
-            }
-            let options = TranslationRequestOptions(settings: settings, networkPolicy: networkPolicy)
-            settings.translationOnboardingShown = true
-            DispatchQueue.main.async { action(options) }
-        }
-        window.onClose = { [weak self] in self?.onboardingWindow = nil }
-        onboardingWindow = window
-        window.show()
-    }
-
     // MARK: - Helpers
 
     private func dismissOverlay() {
@@ -440,8 +451,11 @@ final class TranslationCoordinator {
         iconColor: NSColor = .systemGreen,
         screen: NSScreen? = nil
     ) {
-        toastWindow?.orderOut(nil)
-        toastWindow = ToastWindow(message: message, icon: icon, iconColor: iconColor, screen: screen)
-        toastWindow?.show()
+        ToastPresenter.shared.show(
+            message: message,
+            icon: icon,
+            iconColor: iconColor,
+            screen: screen
+        )
     }
 }

@@ -203,6 +203,93 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertFalse(content.isVisible)
     }
 
+    func testUserOpacityPersistsAcrossLockUnlockAndShowsCheckmarksInMenu() throws {
+        let pin = PinnedScreenshotController(
+            image: try makeImage(),
+            anchorRect: nil,
+            activatesApp: false,
+            onCopy: {},
+            onSave: {},
+            onDidClose: { _ in }
+        )
+        pin.show()
+        defer { pin.close() }
+
+        let content = pin.contentWindowForTesting
+        let chrome = pin.chromeWindowForTesting
+
+        // Select 50% opacity via the Opacity submenu and verify checkmarks.
+        let menu = try XCTUnwrap(content.contentView?.menu)
+        let opacityParent = try XCTUnwrap(menu.item(withTitle: String(localized: "Opacity")))
+        let opacityMenu = try XCTUnwrap(opacityParent.submenu)
+        content.menuNeedsUpdate(opacityMenu)
+        XCTAssertEqual(opacityMenu.item(withTitle: "100%")?.state, .on)
+        XCTAssertEqual(opacityMenu.item(withTitle: "50%")?.state, .off)
+
+        let fiftyIndex = try XCTUnwrap(opacityMenu.items.firstIndex { $0.title == "50%" })
+        opacityMenu.performActionForItem(at: fiftyIndex)
+        XCTAssertEqual(content.userOpacity, 0.5, accuracy: 0.001)
+        XCTAssertEqual(content.alphaValue, 0.5, accuracy: 0.001)
+        content.menuNeedsUpdate(opacityMenu)
+        XCTAssertEqual(opacityMenu.item(withTitle: "50%")?.state, .on)
+        XCTAssertEqual(opacityMenu.item(withTitle: "100%")?.state, .off)
+
+        // Lock then unlock — custom 50% opacity must be preserved instead of reset to 100%.
+        _ = chrome.chromeView.lockButton.accessibilityPerformPress()
+        XCTAssertTrue(chrome.chromeView.isLocked)
+        XCTAssertLessThanOrEqual(content.alphaValue, 0.5 + 0.001)
+
+        _ = chrome.chromeView.lockButton.accessibilityPerformPress()
+        XCTAssertFalse(chrome.chromeView.isLocked)
+        XCTAssertEqual(content.alphaValue, 0.5, accuracy: 0.001)
+        XCTAssertEqual(content.userOpacity, 0.5, accuracy: 0.001)
+    }
+
+    func testUnpinnedInspectionStateAndQuickAccessPreviewRedirect() throws {
+        let preview = QuickAccessPreviewWindow(image: try makeImage(), anchorScreen: NSScreen.main)
+        preview.show()
+        defer { preview.close() }
+
+        let controller = try XCTUnwrap(preview.floatingControllerForTesting)
+        let content = controller.contentWindowForTesting
+        let chrome = controller.chromeWindowForTesting
+
+        XCTAssertFalse(controller.isPinned)
+        XCTAssertEqual(content.level, .normal)
+        XCTAssertEqual(chrome.level, .normal)
+        XCTAssertTrue(chrome.chromeView.lockButton.isHidden)
+
+        // Toggling Pin upgrades the inspection window to an always-on-top pin.
+        controller.togglePin()
+        XCTAssertTrue(controller.isPinned)
+        XCTAssertEqual(content.level, .floating)
+        XCTAssertEqual(chrome.level, .floating)
+        XCTAssertFalse(chrome.chromeView.lockButton.isHidden)
+
+        // Locking and then unpinning must automatically unlock so clicks aren't trapped.
+        _ = chrome.chromeView.lockButton.accessibilityPerformPress()
+        XCTAssertTrue(content.ignoresMouseEvents)
+        controller.togglePin()
+        XCTAssertFalse(controller.isPinned)
+        XCTAssertFalse(content.ignoresMouseEvents)
+        XCTAssertEqual(content.level, .normal)
+    }
+
+    func testFloatingChromeButtonAdaptsToDarkMode() {
+        let button = FloatingChromeButton(frame: NSRect(x: 0, y: 0, width: 32, height: 32))
+        button.appearance = NSAppearance(named: .aqua)
+        button.updateAppearanceColors()
+        let lightBG = button.layer?.backgroundColor
+
+        button.appearance = NSAppearance(named: .darkAqua)
+        button.updateAppearanceColors()
+        let darkBG = button.layer?.backgroundColor
+
+        XCTAssertNotNil(lightBG)
+        XCTAssertNotNil(darkBG)
+        XCTAssertNotEqual(lightBG, darkBG, "Floating chrome must adapt between light and dark appearances")
+    }
+
     private func makeImage() throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
             data: nil,

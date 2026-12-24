@@ -2,15 +2,28 @@
 import AppKit
 import SwiftUI
 
-/// A reusable Liquid Glass toast notification that slides up from bottom-center.
+/// Thin delegating shim over `ToastPresenter.shared` so all existing callers
+/// automatically share a single non-overlapping toast presenter with adaptive
+/// contrast, Reduce Motion support, VoiceOver announcements, and `.animationBehavior = .none`.
 @MainActor
 final class ToastWindow: NSPanel {
-    private var dismissTimer: Timer?
+    let toastMessage: String
+    let resolvedIconColor: NSColor
+    private var suppressPresenterNotification = false
 
-    init(message: String, icon: String = "checkmark.circle.fill", iconColor: NSColor = .systemGreen, screen: NSScreen? = nil) {
+    init(
+        message: String,
+        icon: String = "checkmark.circle.fill",
+        iconColor: NSColor = .systemGreen,
+        screen: NSScreen? = nil
+    ) {
+        let normalizedColor = ToastPresenter.resolvedIconColor(iconColor)
+        self.toastMessage = message
+        self.resolvedIconColor = normalizedColor
+
         let targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first!
         let screenFrame = targetScreen.visibleFrame
-        let view = ToastView(message: message, icon: icon, iconColor: Color(nsColor: iconColor))
+        let view = ToastView(message: message, icon: icon, iconColor: Color(nsColor: normalizedColor))
         let hostingView = NSHostingView(rootView: view)
         let availableWidth = max(1, min(560, screenFrame.width - 24))
         var size = hostingView.fittingSize
@@ -33,19 +46,49 @@ final class ToastWindow: NSPanel {
         self.hasShadow = false
         self.collectionBehavior = [.canJoinAllSpaces, .transient]
         self.isMovableByWindowBackground = false
-        self.animationBehavior = .utilityWindow
+        self.animationBehavior = .none
         self.hidesOnDeactivate = false
+        self.isReleasedWhenClosed = false
 
         installContent(hostingView)
     }
 
     func show(autoDismissAfter: TimeInterval = 1.5) {
+        ToastPresenter.shared.present(self, autoDismissAfter: autoDismissAfter)
+    }
+
+    override func orderOut(_ sender: Any?) {
+        if !suppressPresenterNotification {
+            ToastPresenter.shared.dismissIfCurrent(self)
+        }
+        super.orderOut(sender)
+    }
+
+    override func close() {
+        if !suppressPresenterNotification {
+            ToastPresenter.shared.dismissIfCurrent(self)
+        }
+        super.close()
+    }
+
+    func orderOutWithoutNotifyingPresenter() {
+        suppressPresenterNotification = true
+        super.orderOut(nil)
+        suppressPresenterNotification = false
+    }
+
+    func performShowPresentation(reduceMotion: Bool) {
         let finalFrame = frame
+        if reduceMotion {
+            alphaValue = 1
+            orderFrontRegardless()
+            return
+        }
+
         var startFrame = finalFrame
         startFrame.origin.y -= 20
         setFrame(startFrame, display: false)
         alphaValue = 0
-
         orderFrontRegardless()
 
         NSAnimationContext.runAnimationGroup { ctx in
@@ -54,22 +97,26 @@ final class ToastWindow: NSPanel {
             self.animator().setFrame(finalFrame, display: true)
             self.animator().alphaValue = 1
         }
-
-        dismissTimer = Timer.scheduledTimer(withTimeInterval: autoDismissAfter, repeats: false) { [weak self] _ in
-            Task { @MainActor in
-                self?.dismiss()
-            }
-        }
     }
 
-    private func dismiss() {
-        dismissTimer?.invalidate()
-        dismissTimer = nil
+    func performDismissPresentation(
+        reduceMotion: Bool,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        if reduceMotion {
+            orderOutWithoutNotifyingPresenter()
+            completion()
+            return
+        }
+
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.25
             self.animator().alphaValue = 0
-        }, completionHandler: {
-            Task { @MainActor in self.orderOut(nil) }
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                self?.orderOutWithoutNotifyingPresenter()
+                completion()
+            }
         })
     }
 }
