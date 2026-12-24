@@ -265,30 +265,83 @@ struct ProjectReconciliationTests {
             ResolvedAudioMixChannel(id: "track-0-mic", kind: .role(.microphone, trackID: 0, label: "Built-in Microphone")),
         ])
 
-        // Reversed explicit order + 3rd extra track
+        // Reversed explicit 2-track order preserves 1-to-1 role controls
+        let reversedTwoTrack = RecordingProject.resolveAudioChannels(audioTracks: [
+            AudioTrackMix(id: 0, label: "Microphone"),
+            AudioTrackMix(id: 1, label: "System Audio"),
+        ])
+        #expect(reversedTwoTrack == [
+            ResolvedAudioMixChannel(id: "track-0-mic", kind: .role(.microphone, trackID: 0, label: "Microphone")),
+            ResolvedAudioMixChannel(id: "track-1-system", kind: .role(.system, trackID: 1, label: "System Audio")),
+        ])
+
+        // Reversed explicit order + 3rd untagged track: pipeline maps both track 0 and track 2
+        // to .microphone, so both stay isolated per-track while unique System Audio keeps .role(.system).
+        let micTrack = AudioTrackMix(id: 0, label: "Microphone")
         let extraTrack = AudioTrackMix(id: 2, label: "Audio Track 3", volume: 0.7)
         let multiTrack = RecordingProject.resolveAudioChannels(audioTracks: [
-            AudioTrackMix(id: 0, label: "Microphone"),
+            micTrack,
             AudioTrackMix(id: 1, label: "System Audio"),
             extraTrack,
         ])
         #expect(multiTrack == [
-            ResolvedAudioMixChannel(id: "track-0-mic", kind: .role(.microphone, trackID: 0, label: "Microphone")),
+            ResolvedAudioMixChannel(id: "track-0-extra", kind: .extraTrack(micTrack)),
             ResolvedAudioMixChannel(id: "track-1-system", kind: .role(.system, trackID: 1, label: "System Audio")),
             ResolvedAudioMixChannel(id: "track-2-extra", kind: .extraTrack(extraTrack)),
         ])
 
-        // Unlabeled positional fallback: 0 -> system, 1 -> microphone, 2 -> extra
-        let unlabeledExtra = AudioTrackMix(id: 2, label: "Track C")
+        // 3 untagged tracks: track 0 is uniquely .system; tracks 1 & 2 share fallback .microphone
+        // in AudioMixHelper.resolveTrackRoles, so both must remain isolated per-track controls.
+        let trackB = AudioTrackMix(id: 1, label: "Track B")
+        let trackC = AudioTrackMix(id: 2, label: "Track C")
         let positional = RecordingProject.resolveAudioChannels(audioTracks: [
             AudioTrackMix(id: 0, label: "Track A"),
-            AudioTrackMix(id: 1, label: "Track B"),
-            unlabeledExtra,
+            trackB,
+            trackC,
         ])
         #expect(positional == [
             ResolvedAudioMixChannel(id: "track-0-system", kind: .role(.system, trackID: 0, label: "Track A")),
-            ResolvedAudioMixChannel(id: "track-1-mic", kind: .role(.microphone, trackID: 1, label: "Track B")),
-            ResolvedAudioMixChannel(id: "track-2-extra", kind: .extraTrack(unlabeledExtra)),
+            ResolvedAudioMixChannel(id: "track-1-extra", kind: .extraTrack(trackB)),
+            ResolvedAudioMixChannel(id: "track-2-extra", kind: .extraTrack(trackC)),
         ])
+    }
+
+    @Test("Isolated multi-track edits stay scoped to the selected track and materialize shared role state")
+    func isolatedMultiTrackScopingAndLegacyMaterialization() {
+        var project = makeProject(
+            audioMix: AudioMixSettings(systemVolume: 1.0, systemMuted: false, microphoneVolume: 1.0, microphoneMuted: false),
+            audioTracks: [
+                AudioTrackMix(id: 0, label: "Track A", volume: 1.0, isMuted: false),
+                AudioTrackMix(id: 1, label: "Track B", volume: 1.0, isMuted: false),
+                AudioTrackMix(id: 2, label: "Track C", volume: 1.0, isMuted: false),
+            ]
+        )
+
+        // Muting Track B writes only Track B and leaves audioMix.microphoneMuted false so Track C stays unmuted.
+        let mutedTrackB = project.setIsolatedAudioTrackMuted(id: 1, isMuted: true)
+        #expect(mutedTrackB)
+        #expect(project.audioMix.microphoneMuted == false)
+        #expect(project.effectiveIsolatedAudioTrackMuted(id: 1) == true)
+        #expect(project.effectiveIsolatedAudioTrackMuted(id: 2) == false)
+
+        // If a legacy project has shared microphoneMuted = true and microphoneVolume = 0.5,
+        // both shared-role tracks reflect it and unmuting Track C pushes the shared state down
+        // onto Track B while unmuting only Track C.
+        project.audioMix.microphoneMuted = true
+        project.audioMix.microphoneVolume = 0.5
+        project.audioTracks[1].isMuted = false
+        project.audioTracks[2].isMuted = false
+        #expect(project.effectiveIsolatedAudioTrackMuted(id: 1) == true)
+        #expect(project.effectiveIsolatedAudioTrackMuted(id: 2) == true)
+        #expect(abs(project.effectiveIsolatedAudioTrackVolume(id: 2) - 0.5) < 1e-6)
+
+        let unmutedTrackC = project.setIsolatedAudioTrackMuted(id: 2, isMuted: false)
+        #expect(unmutedTrackC)
+        #expect(project.audioMix.microphoneMuted == false)
+        #expect(project.audioMix.microphoneVolume == 1.0)
+        #expect(project.effectiveIsolatedAudioTrackMuted(id: 1) == true)
+        #expect(project.effectiveIsolatedAudioTrackMuted(id: 2) == false)
+        #expect(abs(project.effectiveIsolatedAudioTrackVolume(id: 1) - 0.5) < 1e-6)
+        #expect(abs(project.effectiveIsolatedAudioTrackVolume(id: 2) - 0.5) < 1e-6)
     }
 }

@@ -71,11 +71,13 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
             )
 
         case .extraTrack(let track):
+            let volume = coordinator.effectiveIsolatedAudioTrackVolume(id: track.id)
+            let isMuted = coordinator.effectiveIsolatedAudioTrackMuted(id: track.id)
             audioMixChannelRow(
                 labelText: trackLabelText(for: track.label),
-                volume: track.volume,
+                volume: volume,
                 range: 0...1.0,
-                isMuted: track.isMuted,
+                isMuted: isMuted,
                 activeIcon: "waveform",
                 mutedIcon: "waveform.slash",
                 activeButtonIcon: "speaker.wave.1",
@@ -83,7 +85,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                 muteHelp: "Mute",
                 unmuteHelp: "Unmute",
                 volumeBinding: Binding(
-                    get: { coordinator.audioSlice.audioTracks.first { $0.id == track.id }?.volume ?? 1.0 },
+                    get: { coordinator.effectiveIsolatedAudioTrackVolume(id: track.id) },
                     set: { coordinator.setAudioTrackVolume(id: track.id, volume: $0) }
                 ),
                 onEditingChanged: { editing in
@@ -94,7 +96,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                     }
                 },
                 toggleMute: {
-                    coordinator.setAudioTrackMuted(id: track.id, isMuted: !track.isMuted)
+                    coordinator.setAudioTrackMuted(id: track.id, isMuted: !isMuted)
                 }
             )
         }

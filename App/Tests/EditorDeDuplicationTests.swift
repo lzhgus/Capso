@@ -158,6 +158,29 @@ final class EditorDeDuplicationTests: XCTestCase {
         // Verify AudioSettingsSectionView hosts dynamic 3-track layout without issues.
         let view = NSHostingView(rootView: AudioSettingsSectionView(coordinator: coordinator).frame(width: 282))
         XCTAssertGreaterThan(view.fittingSize.height, 0)
+
+        // For 3 untagged audio tracks, muting Track 2 stays scoped to Track 2 and never mutes Track 3.
+        let threeTrackCoordinator = makeCoordinator(
+            source: source,
+            audioTracks: [
+                AudioTrackMix(id: 0, label: "Audio Track 1", volume: 1.0, isMuted: false),
+                AudioTrackMix(id: 1, label: "Audio Track 2", volume: 1.0, isMuted: false),
+                AudioTrackMix(id: 2, label: "Audio Track 3", volume: 1.0, isMuted: false),
+            ]
+        )
+        defer { threeTrackCoordinator.closeEditor() }
+
+        let resolved = RecordingProject.resolveAudioChannels(audioTracks: threeTrackCoordinator.project.audioTracks)
+        XCTAssertEqual(resolved.count, 3)
+        if case .extraTrack = resolved[1].kind {
+            // Expected isolated per-track control for shared fallback role
+        } else {
+            XCTFail("Expected track 1 to use isolated .extraTrack when sharing fallback .microphone role with track 2")
+        }
+        threeTrackCoordinator.setAudioTrackMuted(id: 1, isMuted: true)
+        XCTAssertFalse(threeTrackCoordinator.project.audioMix.microphoneMuted)
+        XCTAssertTrue(threeTrackCoordinator.effectiveIsolatedAudioTrackMuted(id: 1))
+        XCTAssertFalse(threeTrackCoordinator.effectiveIsolatedAudioTrackMuted(id: 2))
     }
 
     func testOpeningLegacyCapsoProjectMigratesCaptionsIntoSubtitleCuesAndPreventsGhostBurn() throws {

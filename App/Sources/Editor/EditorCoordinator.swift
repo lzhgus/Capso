@@ -967,6 +967,22 @@ final class EditorCoordinator {
         mutateProject { $0.toggleUnifiedAudioChannelMute(role: role, trackID: trackID) }
     }
 
+    func effectiveIsolatedAudioTrackVolume(id: Int) -> Double {
+        RecordingProject.effectiveIsolatedAudioTrackVolume(
+            id: id,
+            audioMix: audioSlice.audioMix,
+            audioTracks: audioSlice.audioTracks
+        )
+    }
+
+    func effectiveIsolatedAudioTrackMuted(id: Int) -> Bool {
+        RecordingProject.effectiveIsolatedAudioTrackMuted(
+            id: id,
+            audioMix: audioSlice.audioMix,
+            audioTracks: audioSlice.audioTracks
+        )
+    }
+
     /// Single canonical loudness normalization toggle reconciling `audioMix.normalizeLoudness`
     /// with legacy `project.normalizeAudio`.
     var unifiedNormalizeLoudness: Bool {
@@ -2247,15 +2263,13 @@ final class EditorCoordinator {
 
     func setAudioTrackMuted(id: Int, isMuted: Bool) {
         mutateProject { project in
-            guard let index = project.audioTracks.firstIndex(where: { $0.id == id }) else { return }
-            project.audioTracks[index].isMuted = isMuted
+            project.setIsolatedAudioTrackMuted(id: id, isMuted: isMuted)
         }
     }
 
     func setAudioTrackVolume(id: Int, volume: Double) {
         updateProject { project in
-            guard let index = project.audioTracks.firstIndex(where: { $0.id == id }) else { return }
-            project.audioTracks[index].volume = max(0, min(1, volume))
+            project.setIsolatedAudioTrackVolume(id: id, volume: volume)
         }
     }
 
