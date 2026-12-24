@@ -5639,74 +5639,21 @@ final class EditorCoordinator {
 
     func formatTime(_ seconds: TimeInterval) -> String {
         // Round once up front so 0.9999… reads 1.0 and 59.99 carries into the minute.
-        let totalTenths = max(0, Int((seconds * 10).rounded()))
+        let totalTenths: Int64
+        if seconds.isFinite && seconds > 0 {
+            let scaled = (seconds * 10).rounded()
+            let maxTenths: Int64 = 1 << 62
+            totalTenths = scaled >= Double(maxTenths) ? maxTenths : Int64(scaled)
+        } else {
+            totalTenths = 0
+        }
         let mins = totalTenths / 600
         let secs = (totalTenths % 600) / 10
         let tenths = totalTenths % 10
-        let useHours = ownsSourceFile && mins >= 60
-        return Self.formatTimeASCII(mins: mins, secs: secs, tenths: tenths, includeHours: useHours)
-    }
-
-    private nonisolated static func formatTimeASCII(
-        mins: Int,
-        secs: Int,
-        tenths: Int,
-        includeHours: Bool
-    ) -> String {
-        let zero: UInt8 = 48 // '0'
-        let colon: UInt8 = 58 // ':'
-        let dot: UInt8 = 46 // '.'
-        return String(unsafeUninitializedCapacity: 24) { buffer in
-            var idx = 0
-            @inline(__always)
-            func writeInt(_ value: Int) {
-                if value < 10 {
-                    buffer[idx] = zero &+ UInt8(value)
-                    idx += 1
-                    return
-                }
-                if value < 100 {
-                    buffer[idx] = zero &+ UInt8(value / 10)
-                    buffer[idx + 1] = zero &+ UInt8(value % 10)
-                    idx += 2
-                    return
-                }
-                var tmp = value
-                let start = idx
-                repeat {
-                    buffer[idx] = zero &+ UInt8(tmp % 10)
-                    idx += 1
-                    tmp /= 10
-                } while tmp > 0
-                var lo = start
-                var hi = idx - 1
-                while lo < hi {
-                    let c = buffer[lo]
-                    buffer[lo] = buffer[hi]
-                    buffer[hi] = c
-                    lo += 1
-                    hi -= 1
-                }
-            }
-
-            if includeHours {
-                writeInt(mins / 60)
-                buffer[idx] = colon
-                idx += 1
-                let remMins = mins % 60
-                buffer[idx] = zero &+ UInt8(remMins / 10)
-                buffer[idx + 1] = zero &+ UInt8(remMins % 10)
-                idx += 2
-            } else {
-                writeInt(mins)
-            }
-            buffer[idx] = colon
-            buffer[idx + 1] = zero &+ UInt8(secs / 10)
-            buffer[idx + 2] = zero &+ UInt8(secs % 10)
-            buffer[idx + 3] = dot
-            buffer[idx + 4] = zero &+ UInt8(tenths)
-            return idx + 5
+        if ownsSourceFile && mins >= 60 {
+            return String(format: "%lld:%02lld:%02lld.%lld", mins / 60, mins % 60, secs, tenths)
         }
+        return String(format: "%lld:%02lld.%lld", mins, secs, tenths)
     }
 
     // MARK: - Private

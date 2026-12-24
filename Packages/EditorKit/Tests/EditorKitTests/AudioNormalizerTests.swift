@@ -131,7 +131,17 @@ struct AudioNormalizerTests {
     func failures() async throws {
         let missing = URL(fileURLWithPath: "/nonexistent.mov")
         await #expect(throws: (any Error).self) { try await AudioNormalizer.analyze(url: missing) }
-        await #expect(throws: (any Error).self) { try await AudioWaveformExtractor.extract(from: missing) }
+        await #expect(throws: (any Error).self) {
+            _ = try await UnifiedAudioAnalyzer.analyze(
+                url: missing,
+                options: UnifiedAudioAnalysisOptions(
+                    includeWaveform: true,
+                    includeNormalization: false,
+                    includeSilence: false,
+                    includeRMSEnvelope: false
+                )
+            )
+        }
 
         let movie = try await ToneMovie(tracks: [[0...1]], duration: 1)
         let url = movie.url
@@ -149,7 +159,16 @@ struct AudioNormalizerTests {
         let movie = try await ToneMovie(
             tracks: [[0...1], [2...3]], duration: 4, amplitude: 0.2, channels: channels
         )
-        let data = try await AudioWaveformExtractor.extract(from: movie.url, bucketCount: 40)
+        let data = try await UnifiedAudioAnalyzer.analyze(
+            url: movie.url,
+            options: UnifiedAudioAnalysisOptions(
+                waveformBucketCount: 40,
+                includeWaveform: true,
+                includeNormalization: false,
+                includeSilence: false,
+                includeRMSEnvelope: false
+            )
+        ).waveform
         #expect(data.bucketCount == 40 && data.trackPeaks.map(\.count) == [40, 40])
         #expect(abs(data.duration - 4) < 0.01)
         for (track, sound) in [0..<10, 20..<30].enumerated() {
@@ -174,7 +193,17 @@ struct AudioNormalizerTests {
         #expect(AudioWaveformData.empty.isEmpty)
         #expect(AudioWaveformData.empty.mixedAmplitudes(audioTracks: []).isEmpty)
         let movie = try await ToneMovie(tracks: [[0...1]], duration: 1)
-        #expect(try await AudioWaveformExtractor.extract(from: movie.url, bucketCount: 0) == .empty)
+        let empty = try await UnifiedAudioAnalyzer.analyze(
+            url: movie.url,
+            options: UnifiedAudioAnalysisOptions(
+                waveformBucketCount: 0,
+                includeWaveform: true,
+                includeNormalization: false,
+                includeSilence: false,
+                includeRMSEnvelope: false
+            )
+        ).waveform
+        #expect(empty == .empty)
     }
 
     @Test("Display height rises with the amplitude")

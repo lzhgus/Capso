@@ -105,7 +105,16 @@ final class EditorCaptionTests: XCTestCase {
 
     /// The level of a file's only audio track around `time`.
     private func level(of url: URL, at time: Double) async throws -> Float {
-        let data = try await AudioWaveformExtractor.extract(from: url, bucketCount: 40)
+        let data = try await UnifiedAudioAnalyzer.analyze(
+            url: url,
+            options: UnifiedAudioAnalysisOptions(
+                waveformBucketCount: 40,
+                includeWaveform: true,
+                includeNormalization: false,
+                includeSilence: false,
+                includeRMSEnvelope: false
+            )
+        ).waveform
         let duration = try await AVURLAsset(url: url).load(.duration).seconds
         let amplitudes = data.mixedAmplitudes(audioTracks: [], gain: 1, applyLimiter: false)
         return amplitudes[min(39, Int(time / duration * 40))]

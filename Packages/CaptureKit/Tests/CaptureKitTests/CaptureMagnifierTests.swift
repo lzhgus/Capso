@@ -1,5 +1,4 @@
 import CoreGraphics
-import CoreVideo
 import Testing
 @testable import CaptureKit
 
@@ -237,22 +236,25 @@ struct CaptureMagnifierTests {
             }
         }
 
-        // 3. Direct CVPixelBuffer (32BGRA) sampling
-        var pb: CVPixelBuffer?
-        let status = CVPixelBufferCreate(kCFAllocatorDefault, 2, 1, kCVPixelFormatType_32BGRA, nil, &pb)
-        #expect(status == kCVReturnSuccess)
-        let buffer = try #require(pb)
-        CVPixelBufferLockBaseAddress(buffer, [])
-        let base = try #require(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
-        // Pixel 0: #1E293B -> B=59, G=41, R=30, A=255
-        base[0] = 59; base[1] = 41; base[2] = 30; base[3] = 255
-        // Pixel 1: premultiplied half-alpha (R=100, G=50, B=0, A=128)
-        base[4] = 0; base[5] = 50; base[6] = 100; base[7] = 128
-        CVPixelBufferUnlockBaseAddress(buffer, [])
-
-        let pbSampler = try #require(CaptureMagnifierSampler(pixelBuffer: buffer))
-        #expect(pbSampler.samplePixel(x: 0, y: 0)?.formatted(as: .hex) == "#1E293B")
-        let half = try #require(pbSampler.sample(x: 1, y: 0))
+        // 3. Premultiplied BGRA (little-endian) sRGB CGImage channel order & unpremultiplication
+        let sRGB = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let bgraPixels: [UInt8] = [
+            // Pixel 0: #1E293B -> B=59, G=41, R=30, A=255
+            59, 41, 30, 255,
+            // Pixel 1: premultiplied half-alpha (B=0, G=50, R=100, A=128)
+            0, 50, 100, 128,
+        ]
+        let bgraData = try #require(CFDataCreate(nil, bgraPixels, bgraPixels.count))
+        let bgraProvider = try #require(CGDataProvider(data: bgraData))
+        let bgraImage = try #require(CGImage(
+            width: 2, height: 1, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 8,
+            space: sRGB,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+            provider: bgraProvider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        ))
+        let bgraSampler = CaptureMagnifierSampler(image: bgraImage)
+        #expect(bgraSampler.samplePixel(x: 0, y: 0)?.formatted(as: .hex) == "#1E293B")
+        let half = try #require(bgraSampler.sample(x: 1, y: 0))
         #expect(abs(half.r - 199) <= 1)
         #expect(abs(half.g - 100) <= 1)
         #expect(half.b == 0)
@@ -266,8 +268,8 @@ struct CaptureMagnifierTests {
         #expect((0...255).contains(clamped.b))
     }
 
-    @Test("CaptureMagnifierSampler converts CVPixelBuffer with AdobeRGB or unnamed calibrated profile via fallback sRGB CGContext")
-    func pixelBufferNonSRGBColorSpaceFallback() throws {
+    @Test("CaptureMagnifierSampler converts CGImage with AdobeRGB or unnamed calibrated profile via fallback sRGB CGContext")
+    func nonSRGBColorSpaceFallback() throws {
         // Test 1: AdobeRGB 1998 (named, non-sRGB, non-P3)
         // Test 2: Unnamed calibrated RGB with wide primaries / gamma != sRGB (name == nil)
         let adobeRGB = try #require(CGColorSpace(name: CGColorSpace.adobeRGB1998))
@@ -287,16 +289,6 @@ struct CaptureMagnifierTests {
         #expect(unnamedCalibrated.name == nil)
 
         for space in [adobeRGB, unnamedCalibrated] {
-            var pb: CVPixelBuffer?
-            #expect(CVPixelBufferCreate(kCFAllocatorDefault, 1, 1, kCVPixelFormatType_32BGRA, nil, &pb) == kCVReturnSuccess)
-            let buffer = try #require(pb)
-            CVPixelBufferLockBaseAddress(buffer, [])
-            let base = try #require(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
-            // BGRA raw bytes: B=40, G=160, R=180, A=255
-            base[0] = 40; base[1] = 160; base[2] = 180; base[3] = 255
-            CVPixelBufferUnlockBaseAddress(buffer, [])
-
-            // Reference 1x1 BGRA CGImage in the same color space sampled via CoreGraphics
             let refBytes: [UInt8] = [40, 160, 180, 255]
             let refData = try #require(CFDataCreate(nil, refBytes, 4))
             let refProvider = try #require(CGDataProvider(data: refData))
@@ -310,7 +302,7 @@ struct CaptureMagnifierTests {
             // Sanity check that the color space actually transforms the raw bytes
             #expect(expected != MagnifierPixelSample(r: 180, g: 160, b: 40))
 
-            let sampler = try #require(CaptureMagnifierSampler(pixelBuffer: buffer, colorSpace: space))
+            let sampler = CaptureMagnifierSampler(image: refImage)
             let actual = try #require(sampler.samplePixel(x: 0, y: 0))
             #expect(actual == expected)
         }

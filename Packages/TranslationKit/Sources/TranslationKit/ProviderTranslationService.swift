@@ -366,7 +366,6 @@ private final class StreamingSSEDelegate: NSObject, URLSessionDataDelegate, @unc
         var streamedUTF8Bytes = 0
         var errorStatusCode: Int?
         var errorBody = Data()
-        var completedCleanly = false
         var finished = false
     }
 
@@ -377,10 +376,6 @@ private final class StreamingSSEDelegate: NSObject, URLSessionDataDelegate, @unc
     init(maximumResponseBytes: Int, continuation: AsyncThrowingStream<String, Error>.Continuation) {
         self.maximumResponseBytes = maximumResponseBytes
         self.continuation = continuation
-    }
-
-    var completedCleanly: Bool {
-        state.withLock { $0.completedCleanly }
     }
 
     func urlSession(
@@ -461,7 +456,6 @@ private final class StreamingSSEDelegate: NSObject, URLSessionDataDelegate, @unc
                 return .failed(error)
             }
             if reachedDone {
-                s.completedCleanly = true
                 s.finished = true
                 return .done(deltas)
             }
@@ -504,8 +498,6 @@ private final class StreamingSSEDelegate: NSObject, URLSessionDataDelegate, @unc
             if let error {
                 return .fail(error)
             }
-            // Clean HTTP EOF without a recognized terminal signal ([DONE] / message_stop):
-            // completedCleanly stays false so callers do not poison the cache with truncated text.
             return .finish
         }
 
@@ -535,45 +527,12 @@ public enum ProviderTranslationService {
         return URLSession(configuration: configuration)
     }()
 
-    /// Computes the canonical cache key `(provider, resolvedModel, targetLanguage, normalizedTextHash, endpoint)`
-    /// for use with ``TranslationResponseCache``.
-    public static func cacheKey(
-        text: String,
-        target: String,
-        provider: TranslationProviderKind,
-        config: TranslationProviderConfiguration
-    ) -> TranslationCacheKey {
-        TranslationCacheKey(
-            provider: provider,
-            model: resolvedModel(provider: provider, config: config),
-            targetLanguage: target,
-            text: text,
-            endpoint: resolvedCacheEndpoint(provider: provider, config: config)
-        )
-    }
-
-    private static func resolvedCacheEndpoint(
-        provider: TranslationProviderKind,
-        config: TranslationProviderConfiguration
-    ) -> String {
-        if provider == .deepL {
-            return trimWhitespaceAndNewlines(
-                resolvedDeepLEndpoint(
-                    config: config,
-                    apiKey: trimWhitespaceAndNewlines(config.apiKey)
-                )
-            )
-        }
-        return trimWhitespaceAndNewlines(provider.resolvedEndpoint(config.endpoint))
-    }
-
     public static func translationUpdates(
         text: String,
         target: String,
         provider: TranslationProviderKind,
         config: TranslationProviderConfiguration,
-        networkPolicy: NetworkPolicy = .process,
-        cache: TranslationResponseCache? = nil
+        networkPolicy: NetworkPolicy = .process
     ) -> AsyncThrowingStream<ProviderTranslationResult, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -581,22 +540,13 @@ public enum ProviderTranslationService {
                     guard !networkPolicy.isOffline else {
                         throw ProviderTranslationError.offline
                     }
-                    let key = cache.map { _ in
-                        cacheKey(text: text, target: target, provider: provider, config: config)
-                    }
-                    if let cache, let key, let cached = cache.get(key) {
-                        continuation.yield(cached)
-                        continuation.finish()
-                        return
-                    }
                     guard provider.supportsStreaming else {
                         continuation.yield(try await translate(
                             text: text,
                             target: target,
                             provider: provider,
                             config: config,
-                            networkPolicy: networkPolicy,
-                            cache: cache
+                            networkPolicy: networkPolicy
                         ))
                         continuation.finish()
                         return
@@ -609,13 +559,10 @@ public enum ProviderTranslationService {
                         config: config,
                         stream: true
                     )
-                    let (deltaStream, didCompleteCleanly) = streamSSE(request: request)
+                    let deltaStream = streamSSE(request: request)
                     try await collectStreamingTranslationUpdates(
                         text: text,
                         deltaStream: deltaStream,
-                        didCompleteCleanly: didCompleteCleanly,
-                        cache: cache,
-                        cacheKey: key,
                         continuation: continuation
                     )
                     continuation.finish()
@@ -630,8 +577,6 @@ public enum ProviderTranslationService {
     static func streamingTranslationUpdates(
         text: String,
         request: URLRequest,
-        cache: TranslationResponseCache? = nil,
-        cacheKey: TranslationCacheKey? = nil,
         session: URLSession = networkSession,
         onTaskFinished: (@Sendable () -> Void)? = nil
     ) -> AsyncThrowingStream<ProviderTranslationResult, Error> {
@@ -639,18 +584,10 @@ public enum ProviderTranslationService {
             let task = Task {
                 defer { onTaskFinished?() }
                 do {
-                    if let cache, let cacheKey, let cached = cache.get(cacheKey) {
-                        continuation.yield(cached)
-                        continuation.finish()
-                        return
-                    }
-                    let (deltaStream, didCompleteCleanly) = streamSSE(request: request, session: session)
+                    let deltaStream = streamSSE(request: request, session: session)
                     try await collectStreamingTranslationUpdates(
                         text: text,
                         deltaStream: deltaStream,
-                        didCompleteCleanly: didCompleteCleanly,
-                        cache: cache,
-                        cacheKey: cacheKey,
                         continuation: continuation
                     )
                     continuation.finish()
@@ -665,9 +602,6 @@ public enum ProviderTranslationService {
     static func collectStreamingTranslationUpdates(
         text: String,
         deltaStream: AsyncThrowingStream<String, Error>,
-        didCompleteCleanly: @escaping @Sendable () -> Bool = { true },
-        cache: TranslationResponseCache?,
-        cacheKey: TranslationCacheKey?,
         continuation: AsyncThrowingStream<ProviderTranslationResult, Error>.Continuation
     ) async throws {
         let detectedSource = LanguageDetection.detect(text)
@@ -701,9 +635,6 @@ public enum ProviderTranslationService {
         )
         let rawCount = accumulator.text.utf8.count
         if !finalText.isEmpty {
-            if !Task.isCancelled, didCompleteCleanly(), let cache, let cacheKey {
-                cache.set(finalResult, for: cacheKey)
-            }
             if rawCount != lastPublishedUTF8Count || finalText.utf8.count != rawCount {
                 continuation.yield(finalResult)
             }
@@ -715,166 +646,11 @@ public enum ProviderTranslationService {
         target: String,
         provider: TranslationProviderKind,
         config: TranslationProviderConfiguration,
-        networkPolicy: NetworkPolicy = .process,
-        cache: TranslationResponseCache? = nil
-    ) async throws -> ProviderTranslationResult {
-        guard !networkPolicy.isOffline else {
-            throw ProviderTranslationError.offline
-        }
-        let key: TranslationCacheKey?
-        if let cache {
-            let computed = cacheKey(text: text, target: target, provider: provider, config: config)
-            if let cached = cache.get(computed) {
-                return cached
-            }
-            key = computed
-        } else {
-            key = nil
-        }
-
-        let result = try await translateUncached(
-            text: text,
-            target: target,
-            provider: provider,
-            config: config
-        )
-        if let cache, let key {
-            cache.set(result, for: key)
-        }
-        return result
-    }
-
-    /// Translates multiple text regions in input order, coalescing identical normalized strings
-    /// into a single provider call, reusing opt-in LRU cache hits, and executing unique misses
-    /// with bounded concurrency.
-    public static func translateBatch(
-        _ texts: [String],
-        target: String,
-        provider: TranslationProviderKind,
-        config: TranslationProviderConfiguration,
-        maxConcurrency: Int = 4,
-        cache: TranslationResponseCache? = nil,
         networkPolicy: NetworkPolicy = .process
-    ) async throws -> [ProviderTranslationResult] {
+    ) async throws -> ProviderTranslationResult {
         guard !networkPolicy.isOffline else {
             throw ProviderTranslationError.offline
         }
-        guard !texts.isEmpty else { return [] }
-
-        let model = resolvedModel(provider: provider, config: config)
-        let endpoint = resolvedCacheEndpoint(provider: provider, config: config)
-        let concurrency = max(1, maxConcurrency)
-
-        struct UniqueWork: Sendable {
-            let key: TranslationCacheKey
-            let text: String
-            var indices: [Int]
-        }
-
-        var results = [ProviderTranslationResult?](repeating: nil, count: texts.count)
-        var uniqueWork: [UniqueWork] = []
-        var workIndexByKey: [TranslationCacheKey: Int] = [:]
-        uniqueWork.reserveCapacity(texts.count)
-        workIndexByKey.reserveCapacity(texts.count)
-
-        for idx in texts.indices {
-            let text = texts[idx]
-            let key = TranslationCacheKey(
-                provider: provider,
-                model: model,
-                targetLanguage: target,
-                text: text,
-                endpoint: endpoint
-            )
-            if let cache, let cached = cache.get(key) {
-                results[idx] = cached
-                continue
-            }
-            if let workIdx = workIndexByKey[key] {
-                uniqueWork[workIdx].indices.append(idx)
-            } else {
-                workIndexByKey[key] = uniqueWork.count
-                uniqueWork.append(UniqueWork(key: key, text: text, indices: [idx]))
-            }
-        }
-
-        if !uniqueWork.isEmpty {
-            if concurrency == 1 || uniqueWork.count == 1 {
-                for work in uniqueWork {
-                    try Task.checkCancellation()
-                    let translated = try await translateUncached(
-                        text: work.text,
-                        target: target,
-                        provider: provider,
-                        config: config
-                    )
-                    cache?.set(translated, for: work.key)
-                    for idx in work.indices {
-                        results[idx] = translated
-                    }
-                }
-            } else {
-                let frozenWork = uniqueWork
-                try await withThrowingTaskGroup(of: (Int, ProviderTranslationResult).self) { group in
-                    var nextSubmit = 0
-                    let initialWindow = min(concurrency, frozenWork.count)
-                    while nextSubmit < initialWindow {
-                        let workIdx = nextSubmit
-                        let workText = frozenWork[workIdx].text
-                        nextSubmit += 1
-                        group.addTask {
-                            try Task.checkCancellation()
-                            let translated = try await translateUncached(
-                                text: workText,
-                                target: target,
-                                provider: provider,
-                                config: config
-                            )
-                            return (workIdx, translated)
-                        }
-                    }
-
-                    do {
-                        for try await (workIdx, translated) in group {
-                            let work = frozenWork[workIdx]
-                            cache?.set(translated, for: work.key)
-                            for idx in work.indices {
-                                results[idx] = translated
-                            }
-                            if nextSubmit < frozenWork.count {
-                                try Task.checkCancellation()
-                                let submitIdx = nextSubmit
-                                let submitText = frozenWork[submitIdx].text
-                                nextSubmit += 1
-                                group.addTask {
-                                    try Task.checkCancellation()
-                                    let nextTranslated = try await translateUncached(
-                                        text: submitText,
-                                        target: target,
-                                        provider: provider,
-                                        config: config
-                                    )
-                                    return (submitIdx, nextTranslated)
-                                }
-                            }
-                        }
-                    } catch {
-                        group.cancelAll()
-                        throw error
-                    }
-                }
-            }
-        }
-
-        return results.map { $0 ?? ProviderTranslationResult(text: "", detectedSource: nil) }
-    }
-
-    private static func translateUncached(
-        text: String,
-        target: String,
-        provider: TranslationProviderKind,
-        config: TranslationProviderConfiguration
-    ) async throws -> ProviderTranslationResult {
         let request = try makeRequest(text: text, target: target, provider: provider, config: config)
         let (data, response) = try await loadBoundedResponse(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -933,14 +709,12 @@ public enum ProviderTranslationService {
     static func streamSSE(
         request: URLRequest,
         session: URLSession = networkSession
-    ) -> (stream: AsyncThrowingStream<String, Error>, didCompleteCleanly: @Sendable () -> Bool) {
-        let delegateBox = OSAllocatedUnfairLock<StreamingSSEDelegate?>(initialState: nil)
-        let stream = AsyncThrowingStream<String, Error> { continuation in
+    ) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream<String, Error> { continuation in
             let delegate = StreamingSSEDelegate(
                 maximumResponseBytes: maximumResponseBytes,
                 continuation: continuation
             )
-            delegateBox.withLock { $0 = delegate }
             let dataTask = session.dataTask(with: request)
             dataTask.delegate = delegate
             continuation.onTermination = { _ in
@@ -948,7 +722,6 @@ public enum ProviderTranslationService {
             }
             dataTask.resume()
         }
-        return (stream, { delegateBox.withLock { $0?.completedCleanly ?? false } })
     }
 
     public static func makeRequest(

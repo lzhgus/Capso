@@ -41,9 +41,9 @@ struct EditorKitPerformanceBenchmarksTests {
         return (samples[samples.count / 2], checksum)
     }
 
-    // MARK: - 1. Spring2D + CursorSmoother
+    // MARK: - 1. CursorSmoother
 
-    @Test("Benchmark: Spring2D & CursorSmoother (10-min 60fps)")
+    @Test("Benchmark: CursorSmoother (10-min 60fps)")
     func benchCursorSmoother() throws {
         // 10-minute 60fps cursor stream = 36,000 events -> 36,001 smoothed samples (x2 passes).
         let duration: TimeInterval = 600.0
@@ -67,24 +67,8 @@ struct EditorKitPerformanceBenchmarksTests {
             return p.x + p.y + Double(timeline.sampleCount)
         }
 
-        let springRes = Self.measureMillis(warmup: 1, iterations: 5) {
-            var spring = Spring2D(stiffness: 800, damping: 56, mass: 1.0)
-            spring.reset(x: 0.1, y: 0.2)
-            let dt = 1.0 / 60.0
-            var acc = 0.0
-            for i in 0..<100_000 {
-                let targetX = Double(i & 255) / 255.0
-                let targetY = Double((i * 7) & 255) / 255.0
-                let pos = spring.step(towardX: targetX, y: targetY, deltaTime: dt)
-                acc += pos.x + pos.y
-            }
-            return acc
-        }
-
         print(String(format: "[BENCH][EditorKit] CursorSmoother (36k samples, 2-pass): %.3f ms (chk=%.2f)", smootherRes.medianMs, smootherRes.checksum))
-        print(String(format: "[BENCH][EditorKit] Spring2D (100k steps, const dt): %.3f ms (chk=%.2f)", springRes.medianMs, springRes.checksum))
         #expect(smootherRes.checksum.isFinite)
-        #expect(springRes.checksum.isFinite)
     }
 
     // MARK: - 2. TimelineSpeedMap

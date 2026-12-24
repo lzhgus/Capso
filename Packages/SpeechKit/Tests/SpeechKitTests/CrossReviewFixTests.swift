@@ -296,10 +296,9 @@ struct SpeechCrossReviewFixTests {
                     }
                 } else {
                     group.addTask {
-                        let extracted = try await AVAudioTrackExtractor(pcmExecutor: executor)
-                            .extractMono16kAudio(from: wavURL, selection: .microphone)
-                        defer { try? FileManager.default.removeItem(at: extracted) }
-                        return 1
+                        let decode = try await AVAudioTrackExtractor(pcmExecutor: executor)
+                            .streamMono16kAudio(from: wavURL, selection: .microphone, captureEnvelope: true) { _ in }
+                        return decode.envelopeDBFS.count
                     }
                 }
             }
@@ -333,7 +332,7 @@ struct SpeechCrossReviewFixTests {
         )
 
         let extractTask = Task {
-            try await extractor.extractMono16kAudio(from: wavURL, selection: .microphone)
+            try await extractor.streamMono16kAudio(from: wavURL, selection: .microphone, captureEnvelope: true) { _ in }
         }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             DispatchQueue.global().async {
@@ -345,8 +344,7 @@ struct SpeechCrossReviewFixTests {
         releaseSem.signal()
 
         do {
-            let url = try await extractTask.value
-            try? FileManager.default.removeItem(at: url)
+            _ = try await extractTask.value
             Issue.record("Expected SpeechTranscriptionError.cancelled")
         } catch let error as SpeechTranscriptionError {
             #expect(error == .cancelled)

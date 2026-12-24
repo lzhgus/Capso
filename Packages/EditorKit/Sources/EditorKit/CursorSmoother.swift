@@ -110,7 +110,7 @@ public struct SortedCursorTelemetry: Sendable {
 /// `CursorSmoother` can:
 /// - Look up raw (unsmoothed) cursor positions at arbitrary times via binary search + lerp.
 /// - Build a `SmoothedCursorTimeline` whose positions lag the raw cursor in a physically
-///   plausible way — using `Spring2D` for independent X/Y spring simulation.
+///   plausible way — using `SpringSimulator.TransitionMatrix` for independent X/Y spring simulation.
 public final class CursorSmoother: Sendable {
 
     // MARK: - Stored properties
@@ -200,7 +200,7 @@ public final class CursorSmoother: Sendable {
     private static let cancellationCheckStride = 512
 
     /// Precomputes a `SmoothedCursorTimeline` by stepping through the recording at `1/fps`
-    /// intervals and feeding the raw position as the target into a `Spring2D` simulator,
+    /// intervals and feeding the raw position as the target into an analytical 2D spring step,
     /// periodically polling `isCancelled` (defaults to `Task.isCancelled`) and throwing
     /// `CancellationError` promptly.
     ///

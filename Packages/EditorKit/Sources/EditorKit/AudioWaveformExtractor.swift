@@ -57,17 +57,3 @@ public struct AudioWaveformData: Sendable, Equatable {
         return pow(Double(min(1, amplitude)), 0.6)
     }
 }
-
-public enum AudioWaveformExtractor {
-    /// - Returns: `.empty` if the recording has no audio.
-    public static func extract(from assetURL: URL, bucketCount: Int = 240) async throws -> AudioWaveformData {
-        let options = UnifiedAudioAnalysisOptions(
-            waveformBucketCount: bucketCount,
-            includeWaveform: true,
-            includeNormalization: false,
-            includeSilence: false,
-            includeRMSEnvelope: false
-        )
-        return try await UnifiedAudioAnalyzer.analyze(url: assetURL, options: options).waveform
-    }
-}

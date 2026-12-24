@@ -65,17 +65,6 @@ struct SpringSimulatorTests {
         #expect(maxPosition > 1.0)
     }
 
-    @Test("Spring 2D converges both dimensions")
-    func spring2DConvergesBothDimensions() {
-        var spring = Spring2D(stiffness: 100, damping: 20, mass: 1)
-        spring.reset(x: 0.0, y: 0.0)
-        for _ in 0..<100 {
-            spring.step(towardX: 1.0, y: 0.5, deltaTime: 1.0 / 60.0)
-        }
-        #expect(abs(spring.x - 1.0) < 0.01)
-        #expect(abs(spring.y - 0.5) < 0.01)
-    }
-
     @Test("Spring reset clears state")
     func springResetClearsState() {
         var spring = SpringSimulator(stiffness: 100, damping: 10, mass: 1)

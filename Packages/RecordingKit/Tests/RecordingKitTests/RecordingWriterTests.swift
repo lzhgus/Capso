@@ -273,136 +273,78 @@ struct RecordingWriterTests {
         #expect(try await title(in: source.items) == expected)
     }
 
-    @Test("AudioBlockBufferPool reuses backing blocks across sequential audio chunks and respects CoreMedia ownership lifetimes")
-    func audioBlockBufferPoolReuseAndLifetimes() throws {
-        let pool = RecordingWriter.AudioBlockBufferPool(maxSlotsPerBucket: 4, maxTotalPooledBytes: 64 * 1024)
+    @Test("createCleanAudioBuffer produces independent CoreMedia-owned buffers with exact planar ABL layout")
+    func cleanAudioBufferOwnershipAndPlanarLayout() throws {
         let source = try makeAudio(at: .zero, frames: 1024, planar: true)
         let format = try #require(CMSampleBufferGetFormatDescription(source))
         let asbd = try #require(CMAudioFormatDescriptionGetStreamBasicDescription(format)).pointee
-        let seg = PauseTimeline.AudioSegment(sampleRange: 0..<1024, presentationTime: CMTime(value: 1, timescale: 1))
 
-        // 1. Sequential creation & release hits the pool after the first miss.
-        for _ in 0..<20 {
-            autoreleasepool {
-                let clean = RecordingWriter.createCleanAudioBuffer(source, segment: seg, formatDesc: format, asbd: asbd, pool: pool)
-                #expect(clean != nil)
+        // Simultaneous retention hands out distinct backing pointers without aliasing.
+        var retained: [CMSampleBuffer] = []
+        var pointers = Set<UInt>()
+        for i in 0..<6 {
+            let pts = CMTime(value: Int64(i * 1024), timescale: 48_000)
+            let clean = try #require(RecordingWriter.createCleanAudioBuffer(
+                source, segment: .init(sampleRange: 0..<1024, presentationTime: pts), formatDesc: format, asbd: asbd
+            ))
+            let block = try #require(CMSampleBufferGetDataBuffer(clean))
+            #expect(CMBlockBufferGetDataLength(block) == 1024 * 2 * 4)
+            var lenAtOffset = 0
+            var totalLen = 0
+            var ptr: UnsafeMutablePointer<CChar>?
+            #expect(CMBlockBufferGetDataPointer(
+                block, atOffset: 0, lengthAtOffsetOut: &lenAtOffset, totalLengthOut: &totalLen, dataPointerOut: &ptr
+            ) == noErr)
+            #expect(lenAtOffset == 8192)
+            #expect(totalLen == 8192)
+            if let ptr {
+                pointers.insert(UInt(bitPattern: ptr))
+            } else {
+                Issue.record("Expected non-nil data pointer")
             }
+            retained.append(clean)
         }
-        let seqStats = pool.stats
-        #expect(seqStats.misses == 1)
-        #expect(seqStats.hits == 19)
-        #expect(seqStats.inFlightCount == 0)
-        #expect(seqStats.pooledCount == 1)
+        #expect(pointers.count == 6)
 
-        // 2. Simultaneous retention hands out distinct backing pointers without aliasing, and recycles all on release.
-        do {
-            var retained: [CMSampleBuffer] = []
-            var pointers = Set<UInt>()
-            for i in 0..<6 {
-                let pts = CMTime(value: Int64(i * 1024), timescale: 48_000)
-                let clean = try #require(RecordingWriter.createCleanAudioBuffer(
-                    source, presentationTimeStamp: pts, pool: pool
-                ))
-                let block = try #require(CMSampleBufferGetDataBuffer(clean))
-                #expect(CMBlockBufferGetDataLength(block) == 1024 * 2 * 4)
-                var lenAtOffset = 0
-                var totalLen = 0
-                var ptr: UnsafeMutablePointer<CChar>?
-                #expect(CMBlockBufferGetDataPointer(
-                    block, atOffset: 0, lengthAtOffsetOut: &lenAtOffset, totalLengthOut: &totalLen, dataPointerOut: &ptr
-                ) == noErr)
-                #expect(lenAtOffset == 8192)
-                #expect(totalLen == 8192)
-                if let ptr {
-                    pointers.insert(UInt(bitPattern: ptr))
-                } else {
-                    Issue.record("Expected non-nil data pointer")
-                }
-                retained.append(clean)
-            }
-            #expect(pointers.count == 6)
-            #expect(pool.stats.inFlightCount == 6)
+        // Verify CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer succeeds with exact byte sizes.
+        var ablSize = 0
+        CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            retained[0], bufferListSizeNeededOut: &ablSize, bufferListOut: nil,
+            bufferListSize: 0, blockBufferAllocator: nil, blockBufferMemoryAllocator: nil,
+            flags: 0, blockBufferOut: nil
+        )
+        let rawABL = UnsafeMutableRawPointer.allocate(byteCount: ablSize, alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { rawABL.deallocate() }
+        var retainedBlock: CMBlockBuffer?
+        let ablStatus = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            retained[0], bufferListSizeNeededOut: nil,
+            bufferListOut: rawABL.assumingMemoryBound(to: AudioBufferList.self),
+            bufferListSize: ablSize, blockBufferAllocator: nil, blockBufferMemoryAllocator: nil,
+            flags: 0, blockBufferOut: &retainedBlock
+        )
+        #expect(ablStatus == noErr)
+        #expect(retainedBlock != nil)
+        let ablPtr = UnsafeMutableAudioBufferListPointer(rawABL.assumingMemoryBound(to: AudioBufferList.self))
+        #expect(ablPtr.count == 2)
+        #expect(ablPtr[0].mDataByteSize == 4096)
+        #expect(ablPtr[1].mDataByteSize == 4096)
+        retainedBlock = nil
+        retained.removeAll()
 
-            // Verify CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer succeeds with exact byte sizes.
-            var ablSize = 0
-            CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-                retained[0], bufferListSizeNeededOut: &ablSize, bufferListOut: nil,
-                bufferListSize: 0, blockBufferAllocator: nil, blockBufferMemoryAllocator: nil,
-                flags: 0, blockBufferOut: nil
-            )
-            let rawABL = UnsafeMutableRawPointer.allocate(byteCount: ablSize, alignment: MemoryLayout<AudioBufferList>.alignment)
-            defer { rawABL.deallocate() }
-            var retainedBlock: CMBlockBuffer?
-            let ablStatus = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-                retained[0], bufferListSizeNeededOut: nil,
-                bufferListOut: rawABL.assumingMemoryBound(to: AudioBufferList.self),
-                bufferListSize: ablSize, blockBufferAllocator: nil, blockBufferMemoryAllocator: nil,
-                flags: 0, blockBufferOut: &retainedBlock
-            )
-            #expect(ablStatus == noErr)
-            #expect(retainedBlock != nil)
-            let ablPtr = UnsafeMutableAudioBufferListPointer(rawABL.assumingMemoryBound(to: AudioBufferList.self))
-            #expect(ablPtr.count == 2)
-            #expect(ablPtr[0].mDataByteSize == 4096)
-            #expect(ablPtr[1].mDataByteSize == 4096)
-            retainedBlock = nil
-            retained.removeAll()
-        }
-        // Bounded cap: 6 buffers were freed, maxSlotsPerBucket == 4 so at most 4 remain pooled.
-        #expect(pool.stats.inFlightCount == 0)
-        #expect(pool.stats.pooledCount == 4)
-
-        // 3. Oversized allocation (> 64 KB) bypasses pool and frees cleanly on deallocation.
-        do {
-            let big = try #require(pool.makeBlockBuffer(dataLength: 80_000))
-            #expect(CMBlockBufferGetDataLength(big.blockBuffer) == 80_000)
-            #expect(pool.stats.inFlightCount == 1)
-            #expect(pool.stats.oversizedCount == 1)
-        }
-        #expect(pool.stats.inFlightCount == 0)
-        #expect(pool.stats.pooledCount == 4)
-
-        // 4. Pool outlives caller reference when a CMSampleBuffer is still alive (no use-after-free),
-        //    and deallocates cleanly with zero retain cycle once the final buffer is released.
-        final class DeinitFlag: @unchecked Sendable { var called = false }
-        let coreDeinitFlag = DeinitFlag()
-        var orphanSample: CMSampleBuffer?
-        do {
-            let ephemeralPool = RecordingWriter.AudioBlockBufferPool(
-                maxSlotsPerBucket: 2,
-                onCoreDeinitForTesting: { coreDeinitFlag.called = true }
-            )
-            orphanSample = RecordingWriter.createCleanAudioBuffer(
-                source, segment: .init(sampleRange: 10..<20, presentationTime: .zero),
-                formatDesc: format, asbd: asbd, pool: ephemeralPool
-            )
-        }
-        #expect(!coreDeinitFlag.called)
-        do {
-            let orphan = try #require(orphanSample)
-            let orphanBlock = try #require(CMSampleBufferGetDataBuffer(orphan))
-            #expect(CMBlockBufferGetDataLength(orphanBlock) == 80)
-            var checkSamples = [Float](repeating: -1, count: 20)
-            #expect(CMBlockBufferCopyDataBytes(orphanBlock, atOffset: 0, dataLength: 80, destination: &checkSamples) == noErr)
-            #expect(checkSamples[0] == 10)
-            #expect(checkSamples[10] == 10_010)
-        }
-        orphanSample = nil
-        #expect(coreDeinitFlag.called)
-
-        // 5. Direct CFAllocatorAllocate on bucket deallocator returns nil without touching inFlightCount.
-        let directAlloc = CFAllocatorAllocate(pool.bucketAllocatorsForTesting[0], 123, 0)
-        #expect(directAlloc == nil)
-        #expect(pool.stats.inFlightCount == 0)
-
-        pool.drain()
-        #expect(pool.stats.pooledCount == 0)
-        #expect(pool.stats.pooledBytes == 0)
+        // Large (> 64 KB) audio chunk copies cleanly without truncation.
+        let largeSource = try makeAudio(at: .zero, frames: 10_000, planar: true)
+        let largeFormat = try #require(CMSampleBufferGetFormatDescription(largeSource))
+        let largeASBD = try #require(CMAudioFormatDescriptionGetStreamBasicDescription(largeFormat)).pointee
+        let largeClean = try #require(RecordingWriter.createCleanAudioBuffer(
+            largeSource, segment: .init(sampleRange: 0..<10_000, presentationTime: .zero),
+            formatDesc: largeFormat, asbd: largeASBD
+        ))
+        let largeBlock = try #require(CMSampleBufferGetDataBuffer(largeClean))
+        #expect(CMBlockBufferGetDataLength(largeBlock) == 80_000)
     }
 
-    @Test("AudioBlockBufferPool handles concurrent multi-thread acquire and release without races or leaks")
-    func audioBlockBufferPoolConcurrentStress() async throws {
-        let pool = RecordingWriter.AudioBlockBufferPool(maxSlotsPerBucket: 8, maxTotalPooledBytes: 256 * 1024)
+    @Test("createCleanAudioBuffer handles concurrent multi-thread creation without races")
+    func cleanAudioBufferConcurrentStress() async throws {
         let source = try makeAudio(at: .zero, frames: 512, planar: false)
         let format = try #require(CMSampleBufferGetFormatDescription(source))
         let asbd = try #require(CMAudioFormatDescriptionGetStreamBasicDescription(format)).pointee
@@ -416,7 +358,7 @@ struct RecordingWriterTests {
                     var ok = 0
                     for _ in 0..<100 {
                         if let buf = RecordingWriter.createCleanAudioBuffer(
-                            sharedSource, segment: seg, formatDesc: sharedFormat, asbd: asbd, pool: pool
+                            sharedSource, segment: seg, formatDesc: sharedFormat, asbd: asbd
                         ), CMSampleBufferGetNumSamples(buf) == 512 {
                             ok += 1
                         }
@@ -428,8 +370,5 @@ struct RecordingWriterTests {
             for await c in group { total += c }
             #expect(total == 800)
         }
-        #expect(pool.stats.inFlightCount == 0)
-        #expect(pool.stats.hits > 0)
-        #expect(pool.stats.pooledCount <= 8)
     }
 }

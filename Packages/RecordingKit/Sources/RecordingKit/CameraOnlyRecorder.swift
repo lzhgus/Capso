@@ -4,7 +4,6 @@
 import CoreMedia
 import CoreVideo
 import Foundation
-import Synchronization
 import enum SharedKit.RecordingResolution
 
 // MARK: - Camera Format Selection
@@ -177,7 +176,7 @@ final class CameraCapturePipeline: @unchecked Sendable {
         outputURL: URL,
         config: RecordingConfig,
         dimensions: RecordingVideoDimensions,
-        pauseTimeline: PauseTimeline? = nil,
+        pauseTimeline: PauseTimeline = PauseTimeline(),
         onFirstVideoFrame: (@Sendable (TimeInterval) -> Void)? = nil
     ) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
@@ -209,11 +208,6 @@ final class CameraCapturePipeline: @unchecked Sendable {
                 cont.resume()
             }
         }
-    }
-
-    func setPaused(_ paused: Bool) {
-        let delegate = lock.withLock { outputDelegate }
-        delegate?.setPaused(paused)
     }
 
     func stopRunning() async {
@@ -442,18 +436,13 @@ private final class CameraCaptureOutput: NSObject,
 {
     var onVideo: ((CMSampleBuffer) -> Void)?
     var onAudio: ((CMSampleBuffer) -> Void)?
-    private let pausedFlag = Atomic<Bool>(false)
-
-    func setPaused(_ paused: Bool) {
-        pausedFlag.store(paused, ordering: .releasing)
-    }
 
     func captureOutput(
         _ output: AVCaptureOutput,
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        guard !pausedFlag.load(ordering: .acquiring), sampleBuffer.isValid else { return }
+        guard sampleBuffer.isValid else { return }
         if output is AVCaptureVideoDataOutput {
             onVideo?(sampleBuffer)
         } else if output is AVCaptureAudioDataOutput {

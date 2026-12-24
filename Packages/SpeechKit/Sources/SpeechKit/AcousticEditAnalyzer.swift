@@ -510,9 +510,7 @@ public struct AcousticEditAnalyzer: Sendable {
 
     // MARK: - Adaptive Noise-Floor Estimation
 
-    /// Computes exact 15th-percentile noise floor and 90th-percentile speech peak in O(N) time
-    /// using a 0.1 dB histogram + exact bucket quickselect (bit-for-bit identical to sorting the
-    /// entire envelope, with zero O(N) array copy).
+    /// Computes exact 15th-percentile noise floor and 90th-percentile speech peak using Accelerate `vDSP_vsort`.
     static func estimateSilenceThreshold(
         envelopeDBFS: [Float],
         config: AcousticAnalysisConfig
@@ -526,11 +524,20 @@ public struct AcousticEditAnalyzer: Sendable {
         let noiseIdx = min(count - 1, max(0, Int(Double(count - 1) * 0.15)))
         let speechIdx = min(count - 1, max(0, Int(Double(count - 1) * 0.90)))
 
-        let (noiseFloor, speechPeak) = selectTwoQuantiles(
-            in: envelopeDBFS,
-            lowRank: noiseIdx,
-            highRank: speechIdx
-        )
+        let (noiseFloor, speechPeak): (Float, Float)
+        if count == 1 {
+            noiseFloor = envelopeDBFS[0]
+            speechPeak = envelopeDBFS[0]
+        } else {
+            var sorted = envelopeDBFS
+            if sorted.contains(where: \.isNaN) {
+                sorted.sort()
+            } else {
+                vDSP_vsort(&sorted, vDSP_Length(count), 1)
+            }
+            noiseFloor = sorted[noiseIdx]
+            speechPeak = sorted[speechIdx]
+        }
 
         if let fixed = config.fixedSilenceThresholdDBFS {
             return (noiseFloor, fixed)
@@ -548,172 +555,6 @@ public struct AcousticEditAnalyzer: Sendable {
         let belowSpeechCap = min(rawThreshold, speechPeak - 6.0)
         let clamped = min(config.maxAdaptiveThresholdDBFS, max(config.minAdaptiveThresholdDBFS, belowSpeechCap))
         return (noiseFloor, clamped)
-    }
-
-    @inline(__always)
-    private static func dbfsHistogramBin(_ v: Float) -> Int {
-        if v < -120.0 { return 0 }
-        if v > 0.0 { return 1201 }
-        let idx = Int((v + 120.0) * 10.0) + 1
-        return idx > 1200 ? 1200 : idx
-    }
-
-    private static func selectTwoQuantiles(
-        in values: [Float],
-        lowRank: Int,
-        highRank: Int
-    ) -> (Float, Float) {
-        let count = values.count
-        if count <= 64 {
-            let sorted = values.sorted()
-            return (sorted[lowRank], sorted[highRank])
-        }
-
-        let binCount = 1202
-        var counts = [Int](repeating: 0, count: binCount)
-        var hasNaN = false
-
-        // Single branch-light histogram pass (no min/max writes in hot loop).
-        values.withUnsafeBufferPointer { buf in
-            guard let base = buf.baseAddress else { return }
-            counts.withUnsafeMutableBufferPointer { cBuf in
-                let cPtr = cBuf.baseAddress!
-                for i in 0..<count {
-                    let v = base[i]
-                    if v >= -120.0 && v <= 0.0 {
-                        let b = Int((v + 120.0) * 10.0) &+ 1
-                        cPtr[b > 1200 ? 1200 : b] &+= 1
-                    } else if v < -120.0 {
-                        cPtr[0] &+= 1
-                    } else if v > 0.0 {
-                        cPtr[1201] &+= 1
-                    } else {
-                        hasNaN = true
-                        return
-                    }
-                }
-            }
-        }
-
-        if hasNaN {
-            let sorted = values.sorted()
-            return (sorted[lowRank], sorted[highRank])
-        }
-
-        var cumulative = 0
-        var lowBin = 0
-        var lowLocalRank = 0
-        var foundLow = false
-        var highBin = 0
-        var highLocalRank = 0
-
-        for b in 0..<binCount {
-            let c = counts[b]
-            guard c > 0 else { continue }
-            let nextCum = cumulative &+ c
-            if !foundLow && lowRank < nextCum {
-                lowBin = b
-                lowLocalRank = lowRank - cumulative
-                foundLow = true
-            }
-            if highRank < nextCum {
-                highBin = b
-                highLocalRank = highRank - cumulative
-                break
-            }
-            cumulative = nextCum
-        }
-
-        // Exact float range pre-filter for Pass 2 so >99% of elements skip Int conversion!
-        @inline(__always)
-        func binBounds(_ bin: Int) -> (lo: Float, hi: Float) {
-            if bin == 0 { return (-.infinity, -120.0) }
-            if bin == 1201 { return (0.0, .infinity) }
-            let lo = Float(bin - 1) * 0.1 - 120.0 - 0.001
-            let hi = (bin == 1200) ? 0.001 : (Float(bin) * 0.1 - 120.0 + 0.001)
-            return (lo, hi)
-        }
-
-        let (lowLo, lowHi) = binBounds(lowBin)
-        let (highLo, highHi) = binBounds(highBin)
-
-        if lowBin == highBin {
-            var bucket: [Float] = []
-            bucket.reserveCapacity(counts[lowBin])
-            values.withUnsafeBufferPointer { buf in
-                guard let base = buf.baseAddress else { return }
-                for i in 0..<count {
-                    let v = base[i]
-                    if v >= lowLo && v <= lowHi && dbfsHistogramBin(v) == lowBin {
-                        bucket.append(v)
-                    }
-                }
-            }
-            let lowVal = quickselect(&bucket, left: 0, right: bucket.count - 1, k: lowLocalRank)
-            let highVal = quickselect(&bucket, left: lowLocalRank, right: bucket.count - 1, k: highLocalRank)
-            return (lowVal, highVal)
-        }
-
-        var lowBucket: [Float] = []
-        var highBucket: [Float] = []
-        lowBucket.reserveCapacity(counts[lowBin])
-        highBucket.reserveCapacity(counts[highBin])
-
-        values.withUnsafeBufferPointer { buf in
-            guard let base = buf.baseAddress else { return }
-            for i in 0..<count {
-                let v = base[i]
-                if v >= lowLo && v <= lowHi && dbfsHistogramBin(v) == lowBin {
-                    lowBucket.append(v)
-                } else if v >= highLo && v <= highHi && dbfsHistogramBin(v) == highBin {
-                    highBucket.append(v)
-                }
-            }
-        }
-
-        let lowVal = quickselect(&lowBucket, left: 0, right: lowBucket.count - 1, k: lowLocalRank)
-        let highVal = quickselect(&highBucket, left: 0, right: highBucket.count - 1, k: highLocalRank)
-        return (lowVal, highVal)
-    }
-
-    /// In-place 3-way Dutch National Flag quickselect (O(N) expected, handles duplicates in O(N)).
-    private static func quickselect(_ array: inout [Float], left: Int, right: Int, k: Int) -> Float {
-        var lo = left
-        var hi = right
-        while lo < hi {
-            // Median-of-three pivot
-            let mid = lo + ((hi - lo) >> 1)
-            let a = array[lo], b = array[mid], c = array[hi]
-            let pivot: Float
-            if (a <= b && b <= c) || (c <= b && b <= a) { pivot = b }
-            else if (b <= a && a <= c) || (c <= a && a <= b) { pivot = a }
-            else { pivot = c }
-
-            var lt = lo
-            var i = lo
-            var gt = hi
-            while i <= gt {
-                let v = array[i]
-                if v < pivot {
-                    array.swapAt(lt, i)
-                    lt &+= 1
-                    i &+= 1
-                } else if v > pivot {
-                    array.swapAt(i, gt)
-                    gt &-= 1
-                } else {
-                    i &+= 1
-                }
-            }
-            if k < lt {
-                hi = lt &- 1
-            } else if k > gt {
-                lo = gt &+ 1
-            } else {
-                return pivot
-            }
-        }
-        return array[lo]
     }
 
     // MARK: - Silence Pause Detection
@@ -1308,120 +1149,21 @@ public struct AcousticEditAnalyzer: Sendable {
         return result
     }
 
-    @inline(__always)
-    private static func isASCIIWhitespaceOrPunct(_ b: UInt8) -> Bool {
-        // ASCII whitespace (<= 0x20) or ASCII punctuation (excluding symbols $+<=>^`|~ which are Sm/Sk, not P*)
-        if b <= 0x20 { return b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C }
-        if b >= 0x30 && b <= 0x39 { return false } // 0-9
-        if b >= 0x41 && b <= 0x5A { return false } // A-Z
-        if b >= 0x61 && b <= 0x7A { return false } // a-z
-        // Remaining ASCII punctuation matching Unicode General Category P*:
-        // ! " # % & ' ( ) * , - . / : ; ? @ [ \ ] _ { }
-        switch b {
-        case 0x21, 0x22, 0x23, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A,
-             0x2C, 0x2D, 0x2E, 0x2F, 0x3A, 0x3B, 0x3F, 0x40,
-             0x5B, 0x5C, 0x5D, 0x5F, 0x7B, 0x7D:
-            return true
-        default:
-            return false
-        }
-    }
-
-    @inline(__always)
-    private static func isScalarWhitespaceOrPunct(_ scalar: Unicode.Scalar) -> Bool {
-        if scalar.value < 0x80 {
-            return isASCIIWhitespaceOrPunct(UInt8(scalar.value))
-        }
-        if scalar.properties.isWhitespace { return true }
-        return SubtitleCueSegmenter.isPunctuationScalar(scalar)
+    private static func isTokenBoundary(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.isWhitespace || SubtitleCueSegmenter.isPunctuationScalar(scalar)
     }
 
     private static func normalizeToken(_ raw: String) -> String {
-        guard !raw.isEmpty else { return "" }
-        let utf8 = raw.utf8
-        var start = utf8.startIndex
-        var end = utf8.endIndex
-
-        while start < end {
-            let b = utf8[start]
-            if b < 0x80 {
-                if isASCIIWhitespaceOrPunct(b) {
-                    start = utf8.index(after: start)
-                } else {
-                    break
-                }
-            } else if isScalarWhitespaceOrPunct(raw.unicodeScalars[start]) {
-                start = raw.unicodeScalars.index(after: start)
-            } else {
-                break
-            }
+        let scalars = raw.unicodeScalars
+        var start = scalars.startIndex
+        var end = scalars.endIndex
+        while start < end, isTokenBoundary(scalars[start]) {
+            start = scalars.index(after: start)
         }
         while end > start {
-            let prev = utf8.index(before: end)
-            let b = utf8[prev]
-            if b < 0x80 {
-                if isASCIIWhitespaceOrPunct(b) {
-                    end = prev
-                } else {
-                    break
-                }
-            } else {
-                let sIdx = raw.unicodeScalars.index(before: end)
-                if isScalarWhitespaceOrPunct(raw.unicodeScalars[sIdx]) {
-                    end = sIdx
-                } else {
-                    break
-                }
-            }
+            let prev = scalars.index(before: end)
+            if isTokenBoundary(scalars[prev]) { end = prev } else { break }
         }
-        guard start < end else { return "" }
-
-        // Check if slice needs lowercasing (avoids allocating for already-lowercase ASCII or CJK!).
-        var hasUppercaseASCII = false
-        var hasNonASCII = false
-        var scan = start
-        while scan < end {
-            let b = utf8[scan]
-            if b >= 0x41 && b <= 0x5A {
-                hasUppercaseASCII = true
-            } else if b >= 0x80 {
-                hasNonASCII = true
-                break
-            }
-            scan = utf8.index(after: scan)
-        }
-
-        if hasNonASCII {
-            // CJK characters have no case; check if any scalar actually has uppercase mapping.
-            var needsLower = false
-            for scalar in raw[start..<end].unicodeScalars {
-                if scalar.properties.isUppercase || scalar.properties.generalCategory == .titlecaseLetter {
-                    needsLower = true
-                    break
-                }
-            }
-            if !needsLower {
-                return (start == raw.startIndex && end == raw.endIndex) ? raw : String(raw[start..<end])
-            }
-            return raw[start..<end].lowercased()
-        }
-
-        if !hasUppercaseASCII {
-            return (start == raw.startIndex && end == raw.endIndex) ? raw : String(raw[start..<end])
-        }
-
-        // Fast ASCII lowercase directly into UTF-8 buffer.
-        let count = utf8.distance(from: start, to: end)
-        return String(unsafeUninitializedCapacity: count) { dst in
-            var idx = start
-            var outPos = 0
-            while idx < end {
-                let b = utf8[idx]
-                dst[outPos] = (b >= 0x41 && b <= 0x5A) ? (b | 0x20) : b
-                outPos &+= 1
-                idx = utf8.index(after: idx)
-            }
-            return outPos
-        }
+        return start < end ? raw[start..<end].lowercased() : ""
     }
 }

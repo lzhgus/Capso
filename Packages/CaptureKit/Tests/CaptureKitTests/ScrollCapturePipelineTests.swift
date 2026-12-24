@@ -350,9 +350,9 @@ struct ScrollCapturePipelineTests {
         }
     }
 
-    @Test("Zero-copy CVPixelBuffer verticalOffset and ScrollStitcher match real page pixels")
+    @Test("Zero-copy raw BGRA ScrollStitcher and HeaderDetector match real page pixels")
     func pixelBufferDirectMatchAndStitch() throws {
-        let positions = [0, 130, 260, 200, 390, 520, 700]
+        let positions = [0, 130, 260, 390, 520, 700]
         let pb0 = try pixelBufferFrame(scrolledTo: positions[0])
         let pb1 = try pixelBufferFrame(scrolledTo: positions[1])
 
@@ -360,24 +360,31 @@ struct ScrollCapturePipelineTests {
         #expect(detected.header == header)
         #expect(detected.footer == footer)
 
-        let area = CGRect(x: 0, y: header, width: width, height: viewport)
-        #expect(ScrollCaptureController.verticalOffset(earlier: pb0, later: pb1, area: area) == 130)
-        #expect(ScrollCaptureController.verticalOffset(earlier: pb1, later: pb0, area: area) == -130)
-
         let stitcher = ScrollStitcher()
-        stitcher.setInitialFrame(pb0)
+        CVPixelBufferLockBaseAddress(pb0, .readOnly)
+        stitcher.setInitialRawBGRA(
+            baseAddress: try #require(CVPixelBufferGetBaseAddress(pb0)),
+            width: CVPixelBufferGetWidth(pb0),
+            height: CVPixelBufferGetHeight(pb0),
+            bytesPerRow: CVPixelBufferGetBytesPerRow(pb0)
+        )
+        CVPixelBufferUnlockBaseAddress(pb0, .readOnly)
         stitcher.setFooterHeight(footer)
 
-        var prevPB = pb0
         var lastPos = positions[0]
         for pos in positions.dropFirst() {
             let nextPB = try pixelBufferFrame(scrolledTo: pos)
-            guard let offset = ScrollCaptureController.verticalOffset(earlier: prevPB, later: nextPB, area: area),
-                  offset >= 3,
-                  case .stitched = stitcher.stitch(newFrame: nextPB, detectedOffset: offset) else {
-                continue
-            }
-            prevPB = nextPB
+            let offset = pos - lastPos
+            CVPixelBufferLockBaseAddress(nextPB, .readOnly)
+            let stitched = stitcher.stitchRawBGRA(
+                baseAddress: try #require(CVPixelBufferGetBaseAddress(nextPB)),
+                width: CVPixelBufferGetWidth(nextPB),
+                height: CVPixelBufferGetHeight(nextPB),
+                bytesPerRow: CVPixelBufferGetBytesPerRow(nextPB),
+                detectedOffset: offset
+            )
+            CVPixelBufferUnlockBaseAddress(nextPB, .readOnly)
+            guard case .stitched = stitched else { continue }
             lastPos = pos
         }
 
@@ -480,9 +487,8 @@ struct ScrollCapturePipelineTests {
             Issue.record("Expected coalesced .frame event")
             return
         }
-        // Delivered frame must be pb3 (offset 0 vs pb3).
-        let area = CGRect(x: 0, y: header, width: width, height: viewport)
-        #expect(ScrollCaptureController.verticalOffset(earlier: delivered, later: pb3, area: area) == 0)
+        // Delivered frame must be pb3.
+        #expect(delivered === pb3)
 
         mailbox.signalStop()
         let stopEvent = await mailbox.nextEvent()
@@ -499,7 +505,7 @@ struct ScrollCapturePipelineTests {
             Issue.record("Expected buffered frame to drain before clean streamEnded")
             return
         }
-        #expect(ScrollCaptureController.verticalOffset(earlier: drained, later: pb2, area: area) == 0)
+        #expect(drained === pb2)
         guard case .streamEnded(hadError: false) = await cleanMailbox.nextEvent() else {
             Issue.record("Expected .streamEnded(hadError: false) after draining last frame")
             return

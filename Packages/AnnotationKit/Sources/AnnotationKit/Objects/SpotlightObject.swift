@@ -1,7 +1,6 @@
 // Packages/AnnotationKit/Sources/AnnotationKit/Objects/SpotlightObject.swift
 import Accelerate
 import CoreGraphics
-import CoreImage
 import Foundation
 import Synchronization
 
@@ -22,8 +21,6 @@ public final class SpotlightObject: AnnotationObject, TrackedAnnotationObject, @
     private static let dimAlphaLUT: [Pixel_8] = (0..<256).map { v in
         Pixel_8((Double(v) * (1.0 - Double(dimOpacity)) + 255.0 * Double(dimOpacity)).rounded())
     }
-    private static let dimCIColor = CIColor(red: 0, green: 0, blue: 0, alpha: dimOpacity)
-    private static let whiteCIColor = CIColor(red: 1, green: 1, blue: 1, alpha: 1)
 
     public let id = ObjectID()
     internal let spatialTag = AnnotationMutationTracker.allocateTag()
@@ -74,95 +71,6 @@ public final class SpotlightObject: AnnotationObject, TrackedAnnotationObject, @
 
     public func copy() -> any AnnotationObject {
         SpotlightObject(rect: rect, style: style)
-    }
-
-    // MARK: - GPU Core Image Compositing
-
-    /// Builds a GPU `CIImage` dim overlay in Core Image bottom-left coordinates matching
-    /// `canvas` (given in top-left image coordinates). Overlapping holes are naturally
-    /// unioned in a single fused Metal pass with zero offscreen transparency layers.
-    public static func dimOverlayCIImage(
-        for objects: [any AnnotationObject],
-        extra: CGRect? = nil,
-        canvas: CGRect
-    ) -> CIImage? {
-        var hasSpotlights = extra != nil
-        var holes: [CGRect] = []
-        for object in objects {
-            if let spot = object as? SpotlightObject {
-                hasSpotlights = true
-                let std = spot.rect.standardized
-                if std.width > 0, std.height > 0 {
-                    holes.append(std)
-                }
-            }
-        }
-        if let extra {
-            let std = extra.standardized
-            if std.width > 0, std.height > 0 {
-                holes.append(std)
-            }
-        }
-        guard hasSpotlights else { return nil }
-
-        let ciExtent = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
-        guard !ciExtent.isEmpty else { return nil }
-
-        let dimLayer = CIImage(color: dimCIColor).cropped(to: ciExtent)
-
-        var unionMask: CIImage?
-        for hole in holes {
-            guard hole.intersects(canvas), hole.width > 0, hole.height > 0 else { continue }
-            let r = min(cornerRadius, hole.width / 2, hole.height / 2)
-            // Convert top-left image coordinates to bottom-left canvas-local CI coordinates.
-            let ciHole = CGRect(
-                x: hole.minX - canvas.minX,
-                y: canvas.maxY - hole.maxY,
-                width: hole.width,
-                height: hole.height
-            )
-            guard let gen = CIFilter(
-                name: "CIRoundedRectangleGenerator",
-                parameters: [
-                    "inputExtent": CIVector(cgRect: ciHole),
-                    "inputRadius": r,
-                    "inputColor": whiteCIColor,
-                ]
-            )?.outputImage else {
-                continue
-            }
-            if let existing = unionMask {
-                unionMask = gen.composited(over: existing)
-            } else {
-                unionMask = gen
-            }
-        }
-
-        guard let holesMask = unionMask else {
-            return dimLayer
-        }
-
-        // Source-out removes the union of all spotlight holes from the dim overlay.
-        return CIFilter(
-            name: "CISourceOutCompositing",
-            parameters: [
-                kCIInputImageKey: dimLayer,
-                kCIInputBackgroundImageKey: holesMask,
-            ]
-        )?.outputImage?.cropped(to: ciExtent) ?? dimLayer
-    }
-
-    /// GPU-composites spotlight dimming over `source` (whose extent is `(0, 0, canvas.width, canvas.height)`).
-    public static func compositeDimCIImage(
-        over source: CIImage,
-        objects: [any AnnotationObject],
-        extra: CGRect? = nil,
-        canvas: CGRect
-    ) -> CIImage {
-        guard let overlay = dimOverlayCIImage(for: objects, extra: extra, canvas: canvas) else {
-            return source
-        }
-        return overlay.composited(over: source).cropped(to: source.extent)
     }
 
     // MARK: - CGContext Rendering (NEON Outer-Band Acceleration + Scoped Holes)

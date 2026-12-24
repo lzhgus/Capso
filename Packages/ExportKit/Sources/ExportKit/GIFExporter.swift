@@ -103,6 +103,14 @@ public struct GIFExportPlan: Sendable, Equatable {
         return tOverflow ? .max : total
     }
 
+    static func qualityLimits(for quality: ExportQuality) -> (fps: Double, maxDimension: Int, maxPixelsPerFrame: UInt64) {
+        switch quality {
+        case .maximum: (25.0, 1920, 1920 * 1200)
+        case .social: (20.0, 1080, 1080 * 1080)
+        case .web: (15.0, 720, 720 * 720)
+        }
+    }
+
     public static func make(
         sourceSize: CGSize,
         quality: ExportQuality,
@@ -110,27 +118,9 @@ public struct GIFExportPlan: Sendable, Equatable {
         maxFrames: Int = defaultMaxFrames,
         maxUncompressedBytes: UInt64 = defaultMaxUncompressedBytes
     ) -> GIFExportPlan {
-        let baseFps: Double
-        let maxWidth: Int
-        let maxHeight: Int
-        let maxPixelsPerFrame: UInt64
-        switch quality {
-        case .maximum:
-            baseFps = 25.0
-            maxWidth = 1920
-            maxHeight = 1920
-            maxPixelsPerFrame = 1920 * 1200
-        case .social:
-            baseFps = 20.0
-            maxWidth = 1080
-            maxHeight = 1080
-            maxPixelsPerFrame = 1080 * 1080
-        case .web:
-            baseFps = 15.0
-            maxWidth = 720
-            maxHeight = 720
-            maxPixelsPerFrame = 720 * 720
-        }
+        let (baseFps, maxDimension, maxPixelsPerFrame) = qualityLimits(for: quality)
+        let maxWidth = maxDimension
+        let maxHeight = maxDimension
 
         let safeDuration = (totalSeconds.isFinite && totalSeconds > 0) ? totalSeconds : 0.001
         let srcW = (sourceSize.width.isFinite && abs(sourceSize.width) > 0) ? abs(Double(sourceSize.width)) : Double(maxWidth)

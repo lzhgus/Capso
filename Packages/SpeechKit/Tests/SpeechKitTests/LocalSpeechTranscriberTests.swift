@@ -7,16 +7,24 @@ import os
 import Testing
 @testable import SpeechKit
 
-private struct FakeAudioExtractor: AudioTrackExtracting {
-    let createdURL: URL
-
-    func extractMono16kAudio(from mediaURL: URL, selection: AudioTrackSelection) async throws -> URL {
-        try Data("fake-wav".utf8).write(to: createdURL)
-        return createdURL
+private struct FakeAudioExtractor: StreamingAudioTrackExtracting {
+    func streamMono16kAudio(
+        from mediaURL: URL,
+        selection: AudioTrackSelection,
+        captureEnvelope: Bool,
+        envelopeFrameDuration: TimeInterval,
+        onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void
+    ) async throws -> StreamingPCMDecodeResult {
+        StreamingPCMDecodeResult(
+            envelopeDBFS: [],
+            frameDuration: envelopeFrameDuration,
+            totalDuration: 0.7,
+            totalSamplesRead: 11_200
+        )
     }
 }
 
-private struct FakeSpeechEngine: SpeechRecognitionEngine {
+private struct FakeSpeechEngine: StreamingSpeechRecognitionEngine {
     enum Mode: Sendable {
         case words([TranscriptWord], formatted: String)
         case onDeviceUnavailable(String)
@@ -25,15 +33,16 @@ private struct FakeSpeechEngine: SpeechRecognitionEngine {
     let mode: Mode
 
     func recognize(
-        audioFileURL: URL,
+        stream: @escaping @Sendable (@escaping @Sendable (AVAudioPCMBuffer) -> Void) async throws -> StreamingPCMDecodeResult,
         options: SpeechTranscriptionOptions,
         progress: (@Sendable (Double) -> Void)?
-    ) async throws -> SpeechRecognitionOutput {
+    ) async throws -> (output: SpeechRecognitionOutput, decodeResult: StreamingPCMDecodeResult) {
+        let decodeResult = try await stream { _ in }
         switch mode {
         case .words(let words, let formatted):
             progress?(0.5)
             progress?(1.0)
-            return SpeechRecognitionOutput(words: words, formattedText: formatted)
+            return (SpeechRecognitionOutput(words: words, formattedText: formatted), decodeResult)
         case .onDeviceUnavailable(let locale):
             throw SpeechTranscriptionError.onDeviceRecognitionUnavailable(localeIdentifier: locale)
         }
@@ -105,10 +114,8 @@ struct LocalSpeechTranscriberTests {
         #expect(cues[2].primaryText == "After pause")
     }
 
-    @Test("pipeline cleans up temp audio on success and failure and surfaces on-device error")
+    @Test("pipeline reports progress, segments words, and surfaces on-device error")
     func pipelineLifecycleAndCleanup() async throws {
-        let tempAudio1 = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-fake-1-\(UUID().uuidString).wav")
         let dummyMedia = FileManager.default.temporaryDirectory
             .appendingPathComponent("dummy.mov")
 
@@ -118,7 +125,7 @@ struct LocalSpeechTranscriberTests {
         ]
 
         let transcriber = LocalSpeechTranscriber(
-            extractor: FakeAudioExtractor(createdURL: tempAudio1),
+            extractor: FakeAudioExtractor(),
             engine: FakeSpeechEngine(mode: .words(words, formatted: "Local speech."))
         )
 
@@ -133,16 +140,13 @@ struct LocalSpeechTranscriberTests {
         #expect(result.words.count == 2)
         #expect(result.cues.count == 1)
         #expect(result.cues[0].primaryText == "Local speech.")
-        #expect(!FileManager.default.fileExists(atPath: tempAudio1.path))
 
         let reported = progressEvents.withLock { $0 }
         #expect(reported.last == 1.0)
 
-        // Verify clear error reporting + cleanup when locale lacks on-device recognition.
-        let tempAudio2 = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-fake-2-\(UUID().uuidString).wav")
+        // Verify clear error reporting when locale lacks on-device recognition.
         let failingTranscriber = LocalSpeechTranscriber(
-            extractor: FakeAudioExtractor(createdURL: tempAudio2),
+            extractor: FakeAudioExtractor(),
             engine: FakeSpeechEngine(mode: .onDeviceUnavailable("xx-XX"))
         )
 
@@ -155,11 +159,10 @@ struct LocalSpeechTranscriberTests {
         } catch let error as SpeechTranscriptionError {
             #expect(error == .onDeviceRecognitionUnavailable(localeIdentifier: "xx-XX"))
         }
-        #expect(!FileManager.default.fileExists(atPath: tempAudio2.path))
     }
 
-    @Test("AVAudioTrackExtractor downmixes 48kHz stereo input to 16kHz mono PCM WAV")
-    func avAudioTrackExtractorProduces16kMonoWAV() async throws {
+    @Test("AVAudioTrackExtractor downmixes 48kHz stereo input to 16kHz mono PCM buffers")
+    func avAudioTrackExtractorProduces16kMonoPCMStream() async throws {
         let sourceURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-stereo-48k-\(UUID().uuidString).wav")
         defer { try? FileManager.default.removeItem(at: sourceURL) }
@@ -201,13 +204,27 @@ struct LocalSpeechTranscriberTests {
         file.close()
 
         let extractor = AVAudioTrackExtractor()
-        let extractedURL = try await extractor.extractMono16kAudio(from: sourceURL, selection: .microphone)
-        defer { try? FileManager.default.removeItem(at: extractedURL) }
+        let streamedStats = OSAllocatedUnfairLock(initialState: (frames: 0, sampleRates: Set<Double>(), channels: Set<AVAudioChannelCount>()))
+        let decodeResult = try await extractor.streamMono16kAudio(
+            from: sourceURL,
+            selection: .microphone,
+            captureEnvelope: false
+        ) { buf in
+            let frames = Int(buf.frameLength)
+            let sampleRate = buf.format.sampleRate
+            let channels = buf.format.channelCount
+            streamedStats.withLock { s in
+                s.frames += frames
+                s.sampleRates.insert(sampleRate)
+                s.channels.insert(channels)
+            }
+        }
 
-        let extractedFile = try AVAudioFile(forReading: extractedURL)
-        #expect(extractedFile.fileFormat.sampleRate == 16_000.0)
-        #expect(extractedFile.fileFormat.channelCount == 1)
-        #expect(abs(Double(extractedFile.length) / 16_000.0 - 0.5) < 0.05)
+        let stats = streamedStats.withLock { $0 }
+        #expect(stats.sampleRates == [16_000.0])
+        #expect(stats.channels == [1])
+        #expect(abs(Double(stats.frames) / 16_000.0 - 0.5) < 0.05)
+        #expect(abs(decodeResult.totalDuration - 0.5) < 0.05)
     }
 
     @Test("AVAudioTrackExtractor selects microphone (track 1), system (track 0), or mixed on dual-track MOV")
@@ -288,20 +305,10 @@ struct LocalSpeechTranscriberTests {
         #expect(writer.status == .completed)
 
         let extractor = AVAudioTrackExtractor()
-        let analyzer = AcousticEditAnalyzer()
 
-        let micExtracted = try await extractor.extractMono16kAudio(from: movURL, selection: .microphone)
-        let sysExtracted = try await extractor.extractMono16kAudio(from: movURL, selection: .system)
-        let mixExtracted = try await extractor.extractMono16kAudio(from: movURL, selection: .mixed)
-        defer {
-            try? FileManager.default.removeItem(at: micExtracted)
-            try? FileManager.default.removeItem(at: sysExtracted)
-            try? FileManager.default.removeItem(at: mixExtracted)
-        }
-
-        let micResult = try await analyzer.analyze(mediaURL: micExtracted)
-        let sysResult = try await analyzer.analyze(mediaURL: sysExtracted)
-        let mixResult = try await analyzer.analyze(mediaURL: mixExtracted)
+        let micResult = try await extractor.streamMono16kAudio(from: movURL, selection: .microphone, captureEnvelope: true) { _ in }
+        let sysResult = try await extractor.streamMono16kAudio(from: movURL, selection: .system, captureEnvelope: true) { _ in }
+        let mixResult = try await extractor.streamMono16kAudio(from: movURL, selection: .mixed, captureEnvelope: true) { _ in }
 
         let micPeak = micResult.envelopeDBFS.max() ?? -120
         let sysPeak = sysResult.envelopeDBFS.max() ?? -120
@@ -335,42 +342,38 @@ struct LocalSpeechTranscriberTests {
 
     @Test("LocalSpeechTranscriber passes nil progress to engine when caller omits progress handler")
     func transcriberOmitsEngineProgressWhenCallerPassesNil() async throws {
-        final class ProgressSpyEngine: SpeechRecognitionEngine, @unchecked Sendable {
+        final class ProgressSpyEngine: StreamingSpeechRecognitionEngine, @unchecked Sendable {
             let receivedProgressFlags = OSAllocatedUnfairLock(initialState: [Bool]())
 
             func recognize(
-                audioFileURL: URL,
+                stream: @escaping @Sendable (@escaping @Sendable (AVAudioPCMBuffer) -> Void) async throws -> StreamingPCMDecodeResult,
                 options: SpeechTranscriptionOptions,
                 progress: (@Sendable (Double) -> Void)?
-            ) async throws -> SpeechRecognitionOutput {
+            ) async throws -> (output: SpeechRecognitionOutput, decodeResult: StreamingPCMDecodeResult) {
                 receivedProgressFlags.withLock { $0.append(progress != nil) }
-                return SpeechRecognitionOutput(
-                    words: [TranscriptWord(text: "hello", startTime: 0, endTime: 0.3)],
-                    formattedText: "hello"
+                let decodeResult = try await stream { _ in }
+                return (
+                    SpeechRecognitionOutput(
+                        words: [TranscriptWord(text: "hello", startTime: 0, endTime: 0.3)],
+                        formattedText: "hello"
+                    ),
+                    decodeResult
                 )
             }
         }
 
-        let tempAudio1 = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-spy-1-\(UUID().uuidString).wav")
-        let tempAudio2 = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-spy-2-\(UUID().uuidString).wav")
         let dummyMedia = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-spy-dummy.mov")
-        defer {
-            try? FileManager.default.removeItem(at: tempAudio1)
-            try? FileManager.default.removeItem(at: tempAudio2)
-        }
 
         let spyEngine = ProgressSpyEngine()
         let transcriber1 = LocalSpeechTranscriber(
-            extractor: FakeAudioExtractor(createdURL: tempAudio1),
+            extractor: FakeAudioExtractor(),
             engine: spyEngine
         )
         _ = try await transcriber1.transcribe(mediaURL: dummyMedia)
 
         let transcriber2 = LocalSpeechTranscriber(
-            extractor: FakeAudioExtractor(createdURL: tempAudio2),
+            extractor: FakeAudioExtractor(),
             engine: spyEngine
         )
         _ = try await transcriber2.transcribe(mediaURL: dummyMedia) { _ in }

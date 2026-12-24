@@ -104,7 +104,7 @@ public enum SpeechTranscriptionError: Error, Sendable, Equatable, LocalizedError
     }
 }
 
-/// Raw word-level output produced by a ``SpeechRecognitionEngine``.
+/// Raw word-level output produced by a ``StreamingSpeechRecognitionEngine``.
 public struct SpeechRecognitionOutput: Sendable, Equatable {
     public let words: [TranscriptWord]
     public let formattedText: String
@@ -179,16 +179,6 @@ public struct SpeechTranscriptionWithEnvelopeResult: Sendable, Equatable {
     }
 }
 
-/// Abstraction for extracting a temporary 16kHz mono PCM audio file from a video or audio URL.
-public protocol AudioTrackExtracting: Sendable {
-    /// Extracts the requested audio track(s) into a temporary 16kHz mono PCM audio file.
-    /// The caller is responsible for deleting the returned temporary file when finished.
-    func extractMono16kAudio(
-        from mediaURL: URL,
-        selection: AudioTrackSelection
-    ) async throws -> URL
-}
-
 /// Streaming single-pass PCM extractor that yields 16 kHz mono Float32 `AVAudioPCMBuffer`s directly
 /// to callers (eliminating temp `.wav` disk I/O) while optionally capturing a `vDSP` RMS dBFS envelope.
 public protocol StreamingAudioTrackExtracting: Sendable {
@@ -199,16 +189,6 @@ public protocol StreamingAudioTrackExtracting: Sendable {
         envelopeFrameDuration: TimeInterval,
         onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void
     ) async throws -> StreamingPCMDecodeResult
-}
-
-/// Abstraction over macOS `SFSpeechRecognizer` so transcription pipelines are unit-testable
-/// without requiring live microphone/Speech Recognition entitlements.
-public protocol SpeechRecognitionEngine: Sendable {
-    func recognize(
-        audioFileURL: URL,
-        options: SpeechTranscriptionOptions,
-        progress: (@Sendable (Double) -> Void)?
-    ) async throws -> SpeechRecognitionOutput
 }
 
 /// Streaming speech recognition engine accepting decoded `AVAudioPCMBuffer`s directly via
@@ -273,7 +253,7 @@ enum AudioTrackSelector {
 // MARK: - AVFoundation 16kHz Mono Audio Extractor
 
 /// Extracts or streams target audio track(s) from a video or audio URL as 16 kHz mono PCM.
-public struct AVAudioTrackExtractor: AudioTrackExtracting, StreamingAudioTrackExtracting, Sendable {
+public struct AVAudioTrackExtractor: StreamingAudioTrackExtracting, Sendable {
     private static let sampleRate: Double = 16_000.0
 
     private let pcmExecutor: SpeechPCMExecutor
@@ -638,213 +618,6 @@ public struct AVAudioTrackExtractor: AudioTrackExtracting, StreamingAudioTrackEx
             totalSamplesRead: totalSamplesRead
         )
     }
-
-    public func extractMono16kAudio(
-        from mediaURL: URL,
-        selection: AudioTrackSelection
-    ) async throws -> URL {
-        if Task.isCancelled {
-            throw SpeechTranscriptionError.cancelled
-        }
-
-        let asset = AVURLAsset(url: mediaURL)
-        let audioTracks: [AVAssetTrack]
-        do {
-            audioTracks = try await asset.loadTracks(withMediaType: .audio)
-        } catch is CancellationError {
-            throw SpeechTranscriptionError.cancelled
-        }
-        let selectedTracks = await AudioTrackSelector.selectTracks(from: audioTracks, selection: selection)
-        if Task.isCancelled {
-            throw SpeechTranscriptionError.cancelled
-        }
-        guard !selectedTracks.isEmpty else {
-            throw SpeechTranscriptionError.noAudioTrack
-        }
-
-        let context = SendableExtractionContext(
-            asset: asset,
-            selectedTracks: selectedTracks,
-            audioMix: nil,
-            estimatedDuration: 0
-        )
-        let onSampleBufferRead = self.onSampleBufferRead
-        do {
-            return try await pcmExecutor.run { flag in
-                try Self.extractSynchronously(
-                    context: context,
-                    cancellationFlag: flag,
-                    onSampleBufferRead: onSampleBufferRead
-                )
-            }
-        } catch is CancellationError {
-            throw SpeechTranscriptionError.cancelled
-        } catch let error as SpeechTranscriptionError {
-            throw error
-        } catch {
-            throw SpeechTranscriptionError.audioExtractionFailed(error.localizedDescription)
-        }
-    }
-
-    private static func extractSynchronously(
-        context: SendableExtractionContext,
-        cancellationFlag: SpeechCancellationFlag,
-        onSampleBufferRead: (@Sendable () -> Void)?
-    ) throws -> URL {
-        try cancellationFlag.checkCancellation()
-
-        let reader: AVAssetReader
-        do {
-            reader = try AVAssetReader(asset: context.asset)
-        } catch {
-            throw SpeechTranscriptionError.audioExtractionFailed(error.localizedDescription)
-        }
-
-        let readerSettings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: 16_000.0,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 32,
-            AVLinearPCMIsFloatKey: true,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false,
-        ]
-
-        let output: AVAssetReaderOutput
-        if context.selectedTracks.count == 1 {
-            let trackOutput = AVAssetReaderTrackOutput(
-                track: context.selectedTracks[0],
-                outputSettings: readerSettings
-            )
-            trackOutput.alwaysCopiesSampleData = false
-            output = trackOutput
-        } else {
-            let mixOutput = AVAssetReaderAudioMixOutput(
-                audioTracks: context.selectedTracks,
-                audioSettings: readerSettings
-            )
-            mixOutput.alwaysCopiesSampleData = false
-            output = mixOutput
-        }
-
-        guard reader.canAdd(output) else {
-            throw SpeechTranscriptionError.audioExtractionFailed("Unable to attach AVAssetReaderAudioMixOutput.")
-        }
-        reader.add(output)
-
-        guard reader.startReading() else {
-            let reason = reader.error?.localizedDescription ?? "Unknown AVAssetReader start failure."
-            throw SpeechTranscriptionError.audioExtractionFailed(reason)
-        }
-        defer {
-            if reader.status == .reading {
-                reader.cancelReading()
-            }
-        }
-
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-speech-\(UUID().uuidString)")
-            .appendingPathExtension("wav")
-
-        let fileSettings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: 16_000.0,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-        ]
-
-        guard let processingFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: 16_000.0,
-            channels: 1,
-            interleaved: false
-        ) else {
-            throw SpeechTranscriptionError.audioExtractionFailed("Could not create 16kHz mono AVAudioFormat.")
-        }
-
-        let audioFile: AVAudioFile
-        do {
-            audioFile = try AVAudioFile(
-                forWriting: tempURL,
-                settings: fileSettings,
-                commonFormat: .pcmFormatFloat32,
-                interleaved: false
-            )
-        } catch {
-            throw SpeechTranscriptionError.audioExtractionFailed(error.localizedDescription)
-        }
-
-        var reusablePCMBuffer: AVAudioPCMBuffer?
-
-        do {
-            while reader.status == .reading {
-                try cancellationFlag.checkCancellation()
-                let hasMore: Bool = try autoreleasepool {
-                    guard let sampleBuffer = output.copyNextSampleBuffer() else { return false }
-                    onSampleBufferRead?()
-                    guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return true }
-                    let byteLength = CMBlockBufferGetDataLength(blockBuffer)
-                    let sampleCount = byteLength / MemoryLayout<Float>.size
-                    guard sampleCount > 0 else { return true }
-
-                    let frameCount = AVAudioFrameCount(sampleCount)
-                    let pcmBuffer: AVAudioPCMBuffer
-                    if let existing = reusablePCMBuffer, existing.frameCapacity >= frameCount {
-                        pcmBuffer = existing
-                    } else if let allocated = AVAudioPCMBuffer(
-                        pcmFormat: processingFormat,
-                        frameCapacity: frameCount
-                    ) {
-                        reusablePCMBuffer = allocated
-                        pcmBuffer = allocated
-                    } else {
-                        return true
-                    }
-
-                    guard let channelData = pcmBuffer.floatChannelData else { return true }
-                    pcmBuffer.frameLength = frameCount
-                    let copyStatus = CMBlockBufferCopyDataBytes(
-                        blockBuffer,
-                        atOffset: 0,
-                        dataLength: byteLength,
-                        destination: channelData[0]
-                    )
-                    guard copyStatus == kCMBlockBufferNoErr else {
-                        throw SpeechTranscriptionError.audioExtractionFailed("CMBlockBufferCopyDataBytes failed (\(copyStatus)).")
-                    }
-
-                    try audioFile.write(from: pcmBuffer)
-                    return true
-                }
-                try cancellationFlag.checkCancellation()
-                if !hasMore { break }
-            }
-            audioFile.close()
-        } catch is CancellationError {
-            audioFile.close()
-            reader.cancelReading()
-            try? FileManager.default.removeItem(at: tempURL)
-            throw SpeechTranscriptionError.cancelled
-        } catch {
-            audioFile.close()
-            reader.cancelReading()
-            try? FileManager.default.removeItem(at: tempURL)
-            if let transcriptionError = error as? SpeechTranscriptionError {
-                throw transcriptionError
-            }
-            throw SpeechTranscriptionError.audioExtractionFailed(error.localizedDescription)
-        }
-
-        if reader.status == .failed {
-            try? FileManager.default.removeItem(at: tempURL)
-            let reason = reader.error?.localizedDescription ?? "AVAssetReader failed while reading audio."
-            throw SpeechTranscriptionError.audioExtractionFailed(reason)
-        }
-
-        return tempURL
-    }
 }
 
 // MARK: - Cancellation State Machine
@@ -1057,9 +830,9 @@ final class StreamingFeederState<Success: Sendable>: @unchecked Sendable {
 
 // MARK: - Apple Speech Recognition Engine
 
-/// Production macOS `SFSpeechRecognizer` engine preferring on-device recognition.
-/// Supports both legacy file-based recognition and zero-temp-file `SFSpeechAudioBufferRecognitionRequest` streaming.
-public struct AppleSpeechRecognitionEngine: SpeechRecognitionEngine, StreamingSpeechRecognitionEngine, Sendable {
+/// Production macOS `SFSpeechRecognizer` engine preferring on-device recognition
+/// via zero-temp-file `SFSpeechAudioBufferRecognitionRequest` streaming.
+public struct AppleSpeechRecognitionEngine: StreamingSpeechRecognitionEngine, Sendable {
     public init() {}
 
     public func recognize(
@@ -1254,85 +1027,6 @@ public struct AppleSpeechRecognitionEngine: SpeechRecognitionEngine, StreamingSp
             totalSamplesRead: 0
         )
         return (output, decodeResult)
-    }
-
-    public func recognize(
-        audioFileURL: URL,
-        options: SpeechTranscriptionOptions,
-        progress: (@Sendable (Double) -> Void)?
-    ) async throws -> SpeechRecognitionOutput {
-        if Task.isCancelled {
-            throw SpeechTranscriptionError.cancelled
-        }
-
-        guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
-            throw SpeechTranscriptionError.permissionDenied
-        }
-
-        let locale = Locale(identifier: options.localeIdentifier)
-        guard let recognizer = SFSpeechRecognizer(locale: locale) else {
-            throw SpeechTranscriptionError.unsupportedLocale(options.localeIdentifier)
-        }
-
-        if options.requireOnDevice && !recognizer.supportsOnDeviceRecognition {
-            throw SpeechTranscriptionError.onDeviceRecognitionUnavailable(
-                localeIdentifier: options.localeIdentifier
-            )
-        }
-
-        guard recognizer.isAvailable else {
-            throw SpeechTranscriptionError.recognizerUnavailable(localeIdentifier: options.localeIdentifier)
-        }
-
-        let totalDuration: Double
-        if progress != nil {
-            let asset = AVURLAsset(url: audioFileURL)
-            totalDuration = (try? await asset.load(.duration).seconds) ?? 0
-        } else {
-            totalDuration = 0
-        }
-
-        if Task.isCancelled {
-            throw SpeechTranscriptionError.cancelled
-        }
-
-        let request = SFSpeechURLRecognitionRequest(url: audioFileURL)
-        request.requiresOnDeviceRecognition = options.requireOnDevice
-            ? true
-            : recognizer.supportsOnDeviceRecognition
-        request.addsPunctuation = options.addsPunctuation
-        request.shouldReportPartialResults = (progress != nil)
-
-        return try await SpeechRecognitionCancellationCoordinator<SpeechRecognitionOutput>.run { coordinator in
-            let task = recognizer.recognitionTask(with: request) { result, error in
-                if let result {
-                    guard coordinator.isActive else { return }
-
-                    if let progress, totalDuration > 0, let lastSegment = result.bestTranscription.segments.last {
-                        let ratio = min(0.99, max(0, (lastSegment.timestamp + lastSegment.duration) / totalDuration))
-                        progress(ratio)
-                    }
-
-                    if result.isFinal {
-                        let output = Self.extractOutput(from: result.bestTranscription)
-                        coordinator.finish(returning: output) {
-                            progress?(1.0)
-                        }
-                    }
-                    return
-                }
-
-                if let error {
-                    coordinator.finish(
-                        throwing: SpeechTranscriptionError.recognitionFailed(error.localizedDescription)
-                    )
-                }
-            }
-
-            return {
-                task.cancel()
-            }
-        }
     }
 
     /// Maps `SFTranscription.segments` into `[TranscriptWord]` and preserves trailing punctuation
@@ -1825,12 +1519,12 @@ public enum SubtitleCueSegmenter: Sendable {
 /// High-level on-device speech transcriber coordinating audio extraction, macOS `Speech`
 /// recognition, and smart subtitle cue segmentation.
 public final class LocalSpeechTranscriber: Sendable {
-    private let extractor: any AudioTrackExtracting
-    private let engine: any SpeechRecognitionEngine
+    private let extractor: any StreamingAudioTrackExtracting
+    private let engine: any StreamingSpeechRecognitionEngine
 
     public init(
-        extractor: any AudioTrackExtracting = AVAudioTrackExtractor(),
-        engine: any SpeechRecognitionEngine = AppleSpeechRecognitionEngine()
+        extractor: any StreamingAudioTrackExtracting = AVAudioTrackExtractor(),
+        engine: any StreamingSpeechRecognitionEngine = AppleSpeechRecognitionEngine()
     ) {
         self.extractor = extractor
         self.engine = engine
@@ -1902,72 +1596,20 @@ public final class LocalSpeechTranscriber: Sendable {
         return availableIDs.first ?? "en-US"
     }
 
-    /// Transcribes `mediaURL` into word timestamps and segmented `[SubtitleCue]`.
-    ///
-    /// Automatically uses zero-disk-I/O `AVAudioPCMBuffer` streaming into `SFSpeechAudioBufferRecognitionRequest`
-    /// when both the extractor and engine support streaming; falls back to temp `.wav` extraction for
-    /// legacy `AudioTrackExtracting` / `SpeechRecognitionEngine` implementations.
+    /// Transcribes `mediaURL` into word timestamps and segmented `[SubtitleCue]` using
+    /// zero-disk-I/O `AVAudioPCMBuffer` streaming into `SFSpeechAudioBufferRecognitionRequest`.
     public func transcribe(
         mediaURL: URL,
         options: SpeechTranscriptionOptions = SpeechTranscriptionOptions(),
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> SpeechTranscriptionResult {
-        if extractor is any StreamingAudioTrackExtracting,
-           engine is any StreamingSpeechRecognitionEngine {
-            let combined = try await transcribeWithEnvelope(
-                mediaURL: mediaURL,
-                options: options,
-                captureEnvelope: false,
-                envelopeFrameDuration: 0.01,
-                progress: progress
-            )
-            return combined.transcription
-        }
-
-        try Task.checkCancellation()
-        progress?(0.05)
-
-        let extractedAudioURL = try await extractor.extractMono16kAudio(
-            from: mediaURL,
-            selection: options.trackSelection
-        )
-        defer {
-            try? FileManager.default.removeItem(at: extractedAudioURL)
-        }
-
-        try Task.checkCancellation()
-        progress?(0.2)
-
-        let engineProgress: (@Sendable (Double) -> Void)?
-        if let progress {
-            engineProgress = { engineFraction in
-                let clamped = min(1.0, max(0.0, engineFraction))
-                progress(0.2 + clamped * 0.75)
-            }
-        } else {
-            engineProgress = nil
-        }
-
-        let recognitionOutput = try await engine.recognize(
-            audioFileURL: extractedAudioURL,
+        try await transcribeWithEnvelope(
+            mediaURL: mediaURL,
             options: options,
-            progress: engineProgress
-        )
-
-        try Task.checkCancellation()
-
-        let cues = SubtitleCueSegmenter.segment(
-            words: recognitionOutput.words,
-            options: options.segmentation
-        )
-
-        progress?(1.0)
-        return SpeechTranscriptionResult(
-            words: recognitionOutput.words,
-            cues: cues,
-            localeIdentifier: options.localeIdentifier,
-            formattedText: recognitionOutput.formattedText
-        )
+            captureEnvelope: false,
+            envelopeFrameDuration: 0.01,
+            progress: progress
+        ).transcription
     }
 
     /// Streams decoded 16 kHz mono `AVAudioPCMBuffer`s directly into `SFSpeechAudioBufferRecognitionRequest`
@@ -1983,86 +1625,75 @@ public final class LocalSpeechTranscriber: Sendable {
         try Task.checkCancellation()
         progress?(0.05)
 
-        if let streamingExtractor = extractor as? any StreamingAudioTrackExtracting,
-           let streamingEngine = engine as? any StreamingSpeechRecognitionEngine {
-            let engineProgress: (@Sendable (Double) -> Void)?
-            if let progress {
-                engineProgress = { engineFraction in
-                    let clamped = min(1.0, max(0.0, engineFraction))
-                    progress(0.15 + clamped * 0.80)
-                }
-            } else {
-                engineProgress = nil
+        let engineProgress: (@Sendable (Double) -> Void)?
+        if let progress {
+            engineProgress = { engineFraction in
+                let clamped = min(1.0, max(0.0, engineFraction))
+                progress(0.15 + clamped * 0.80)
             }
+        } else {
+            engineProgress = nil
+        }
 
-            let recognitionOutput: SpeechRecognitionOutput
-            let decodeResult: StreamingPCMDecodeResult
-            if let appleEngine = streamingEngine as? AppleSpeechRecognitionEngine {
-                let estimatedDuration: TimeInterval
-                if progress != nil {
-                    let loaded = (try? await AVURLAsset(url: mediaURL).load(.duration).seconds) ?? 0
-                    estimatedDuration = (loaded.isFinite && loaded > 0) ? loaded : 0
-                } else {
-                    estimatedDuration = 0
-                }
-                (recognitionOutput, decodeResult) = try await appleEngine.recognize(
-                    stream: { onBuffer in
-                        try await streamingExtractor.streamMono16kAudio(
-                            from: mediaURL,
-                            selection: options.trackSelection,
-                            captureEnvelope: captureEnvelope,
-                            envelopeFrameDuration: envelopeFrameDuration,
-                            onBuffer: onBuffer
-                        )
-                    },
-                    options: options,
-                    estimatedDuration: estimatedDuration,
-                    awaitStreamCompletionForEnvelope: captureEnvelope,
-                    progress: engineProgress
-                )
+        let extractor = self.extractor
+        let recognitionOutput: SpeechRecognitionOutput
+        let decodeResult: StreamingPCMDecodeResult
+        if let appleEngine = engine as? AppleSpeechRecognitionEngine {
+            let estimatedDuration: TimeInterval
+            if progress != nil {
+                let loaded = (try? await AVURLAsset(url: mediaURL).load(.duration).seconds) ?? 0
+                estimatedDuration = (loaded.isFinite && loaded > 0) ? loaded : 0
             } else {
-                (recognitionOutput, decodeResult) = try await streamingEngine.recognize(
-                    stream: { onBuffer in
-                        try await streamingExtractor.streamMono16kAudio(
-                            from: mediaURL,
-                            selection: options.trackSelection,
-                            captureEnvelope: captureEnvelope,
-                            envelopeFrameDuration: envelopeFrameDuration,
-                            onBuffer: onBuffer
-                        )
-                    },
-                    options: options,
-                    progress: engineProgress
-                )
+                estimatedDuration = 0
             }
-
-            try Task.checkCancellation()
-            let cues = SubtitleCueSegmenter.segment(
-                words: recognitionOutput.words,
-                options: options.segmentation
+            (recognitionOutput, decodeResult) = try await appleEngine.recognize(
+                stream: { onBuffer in
+                    try await extractor.streamMono16kAudio(
+                        from: mediaURL,
+                        selection: options.trackSelection,
+                        captureEnvelope: captureEnvelope,
+                        envelopeFrameDuration: envelopeFrameDuration,
+                        onBuffer: onBuffer
+                    )
+                },
+                options: options,
+                estimatedDuration: estimatedDuration,
+                awaitStreamCompletionForEnvelope: captureEnvelope,
+                progress: engineProgress
             )
-            progress?(1.0)
-            let transcription = SpeechTranscriptionResult(
-                words: recognitionOutput.words,
-                cues: cues,
-                localeIdentifier: options.localeIdentifier,
-                formattedText: recognitionOutput.formattedText
-            )
-            return SpeechTranscriptionWithEnvelopeResult(
-                transcription: transcription,
-                envelopeDBFS: decodeResult.envelopeDBFS,
-                envelopeFrameDuration: decodeResult.frameDuration,
-                totalDuration: decodeResult.totalDuration
+        } else {
+            (recognitionOutput, decodeResult) = try await engine.recognize(
+                stream: { onBuffer in
+                    try await extractor.streamMono16kAudio(
+                        from: mediaURL,
+                        selection: options.trackSelection,
+                        captureEnvelope: captureEnvelope,
+                        envelopeFrameDuration: envelopeFrameDuration,
+                        onBuffer: onBuffer
+                    )
+                },
+                options: options,
+                progress: engineProgress
             )
         }
 
-        // Legacy fallback when non-streaming test doubles are injected.
-        let transcription = try await transcribe(mediaURL: mediaURL, options: options, progress: progress)
+        try Task.checkCancellation()
+        let cues = SubtitleCueSegmenter.segment(
+            words: recognitionOutput.words,
+            options: options.segmentation
+        )
+        progress?(1.0)
+        let transcription = SpeechTranscriptionResult(
+            words: recognitionOutput.words,
+            cues: cues,
+            localeIdentifier: options.localeIdentifier,
+            formattedText: recognitionOutput.formattedText
+        )
         return SpeechTranscriptionWithEnvelopeResult(
             transcription: transcription,
-            envelopeDBFS: [],
-            envelopeFrameDuration: envelopeFrameDuration,
-            totalDuration: transcription.words.map(\.endTime).max() ?? 0
+            envelopeDBFS: decodeResult.envelopeDBFS,
+            envelopeFrameDuration: decodeResult.frameDuration,
+            totalDuration: decodeResult.totalDuration
         )
     }
 
