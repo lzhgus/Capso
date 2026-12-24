@@ -14,12 +14,12 @@ struct SubtitlePanelView: EditorInspectorStyling {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             transcriptionSection
-            smartCutSection
             bilingualSection
             srtSection
             styleSection
             cueEditorSection
         }
+        .disabled(coordinator.isExporting)
     }
 
     // MARK: - On-Device Speech Transcription
@@ -79,31 +79,6 @@ struct SubtitlePanelView: EditorInspectorStyling {
                         }
                     }
                 }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-        }
-    }
-
-    // MARK: - Acoustic Smart Cut
-
-    private var smartCutSection: some View {
-        inspectorCardSection("Smart Cut") {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(coordinator.recordingText("Detect long pauses, breaths, and filler words to trim in one click."))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-
-                Button {
-                    coordinator.showingAcousticTrimSheet = true
-                    coordinator.startAcousticAnalysis()
-                } label: {
-                    Label(coordinator.recordingText("Review Pauses & Fillers…"), systemImage: "scissors.badge.ellipsis")
-                        .font(.system(size: 12, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -333,7 +308,9 @@ struct SubtitlePanelView: EditorInspectorStyling {
         panel.allowedContentTypes = [UTType(filenameExtension: "srt") ?? .plainText]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        if panel.runModal() == .OK, let url = panel.url {
+        SavePanelPresentation.presentOpenPanel(panel) { urls in
+            defer { coordinator.onRestoreFocus?() }
+            guard let url = urls.first else { return }
             do {
                 try coordinator.importSRT(from: url)
                 srtStatusMessage = coordinator.recordingText("Imported %lld cues.", coordinator.project.subtitleCues.count)
@@ -349,6 +326,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
         panel.nameFieldStringValue = "Subtitles.srt"
         panel.canCreateDirectories = true
         SavePanelPresentation.present(panel) { url in
+            defer { coordinator.onRestoreFocus?() }
             guard let url else { return }
             do {
                 try coordinator.exportSRT(to: url)

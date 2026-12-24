@@ -901,6 +901,125 @@ final class EditorCoordinator {
         }
     }
 
+    // MARK: - Unified Inspector Controls (Legacy .capso Reconciliation)
+
+    /// Single canonical aspect ratio reconciling `project.aspectRatio` (`CanvasAspectRatio`)
+    /// with legacy `project.backgroundStyle.aspectRatio` (`VideoAspectRatio`).
+    var unifiedAspectRatio: CanvasAspectRatio {
+        if canvasSlice.aspectRatio != .auto {
+            return canvasSlice.aspectRatio
+        }
+        switch canvasSlice.backgroundStyle.aspectRatio {
+        case .auto: return .auto
+        case .widescreen16x9: return .ratio16x9
+        case .vertical9x16: return .ratio9x16
+        case .square1x1: return .ratio1x1
+        case .portrait4x5: return .custom(width: 4, height: 5)
+        case .classic4x3: return .ratio4x3
+        }
+    }
+
+    func setUnifiedAspectRatio(_ ratio: CanvasAspectRatio) {
+        guard unifiedAspectRatio != ratio || project.backgroundStyle.aspectRatio != .auto else { return }
+        mutateProject { project in
+            project.aspectRatio = ratio
+            project.backgroundStyle.aspectRatio = .auto
+        }
+    }
+
+    /// Single canonical cursor size multiplier reconciling `project.cursorScale` and legacy `project.cursorStyle.scale`.
+    var unifiedCursorScale: Double {
+        let combined = cursorSlice.clampedCursorScale * cursorSlice.cursorStyle.scale
+        return min(
+            max(RecordingProject.cursorScaleRange.lowerBound, combined),
+            RecordingProject.cursorScaleRange.upperBound
+        )
+    }
+
+    func setUnifiedCursorScale(_ scale: Double) {
+        let clamped = min(
+            max(RecordingProject.cursorScaleRange.lowerBound, scale),
+            RecordingProject.cursorScaleRange.upperBound
+        )
+        guard project.cursorScale != clamped || project.cursorStyle.scale != 1.0 else { return }
+        if !undoStack.isCoalescing || isImplicitOwnedUndoGroup {
+            recordUndoSnapshot()
+        }
+        var updated = project
+        updated.cursorScale = clamped
+        updated.cursorStyle.scale = 1.0
+        project = updated
+    }
+
+    /// Effective volume (`0...2.0`) for a role-bound audio channel, incorporating any legacy
+    /// per-track volume override from an older `.capso` project.
+    func effectiveAudioChannelVolume(role: AudioTrackRole, trackID: Int?) -> Double {
+        let baseVolume = role == .system ? audioSlice.audioMix.systemVolume : audioSlice.audioMix.microphoneVolume
+        let legacyTrackMultiplier = trackID.flatMap { id in
+            audioSlice.audioTracks.first { $0.id == id }?.volume
+        } ?? 1.0
+        return min(2.0, max(0.0, baseVolume * legacyTrackMultiplier))
+    }
+
+    /// Effective mute state for a role-bound audio channel, incorporating any legacy per-track mute.
+    func effectiveAudioChannelMuted(role: AudioTrackRole, trackID: Int?) -> Bool {
+        let roleMuted = role == .system ? audioSlice.audioMix.systemMuted : audioSlice.audioMix.microphoneMuted
+        let legacyTrackMuted = trackID.flatMap { id in
+            audioSlice.audioTracks.first { $0.id == id }?.isMuted
+        } ?? false
+        return roleMuted || legacyTrackMuted
+    }
+
+    func setUnifiedAudioChannelVolume(role: AudioTrackRole, trackID: Int?, volume: Double) {
+        let clamped = min(2.0, max(0.0, volume))
+        let needsLegacyReset = trackID.flatMap { id in
+            project.audioTracks.first { $0.id == id }.map { $0.volume != 1.0 }
+        } ?? false
+        let currentRoleVolume = role == .system ? project.audioMix.systemVolume : project.audioMix.microphoneVolume
+        guard currentRoleVolume != clamped || needsLegacyReset else { return }
+        if !undoStack.isCoalescing || isImplicitOwnedUndoGroup {
+            recordUndoSnapshot()
+        }
+        var updated = project
+        switch role {
+        case .system: updated.audioMix.systemVolume = clamped
+        case .microphone: updated.audioMix.microphoneVolume = clamped
+        }
+        if let trackID, let idx = updated.audioTracks.firstIndex(where: { $0.id == trackID }),
+           updated.audioTracks[idx].volume != 1.0 {
+            updated.audioTracks[idx].volume = 1.0
+        }
+        project = updated
+    }
+
+    func toggleUnifiedAudioChannelMute(role: AudioTrackRole, trackID: Int?) {
+        let nextMuted = !effectiveAudioChannelMuted(role: role, trackID: trackID)
+        mutateProject { project in
+            switch role {
+            case .system: project.audioMix.systemMuted = nextMuted
+            case .microphone: project.audioMix.microphoneMuted = nextMuted
+            }
+            if let trackID, let idx = project.audioTracks.firstIndex(where: { $0.id == trackID }),
+               project.audioTracks[idx].isMuted {
+                project.audioTracks[idx].isMuted = false
+            }
+        }
+    }
+
+    /// Single canonical loudness normalization toggle reconciling `audioMix.normalizeLoudness`
+    /// with legacy `project.normalizeAudio`.
+    var unifiedNormalizeLoudness: Bool {
+        audioSlice.audioMix.normalizeLoudness || audioSlice.normalizeAudio
+    }
+
+    func setUnifiedNormalizeLoudness(_ enabled: Bool) {
+        guard project.audioMix.normalizeLoudness != enabled || project.normalizeAudio else { return }
+        mutateProject { project in
+            project.audioMix.normalizeLoudness = enabled
+            project.normalizeAudio = false
+        }
+    }
+
     func undo() {
         performUndoRedo(isUndo: true)
     }

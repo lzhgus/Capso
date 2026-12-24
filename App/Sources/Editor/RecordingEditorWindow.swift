@@ -4,12 +4,14 @@ import EditorKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-final class RecordingEditorWindow: NSPanel, NSWindowDelegate {
+final class RecordingEditorWindow: NSWindow, NSWindowDelegate {
 
     private let coordinator: EditorCoordinator
+    private let titlebarAccessoryController: NSTitlebarAccessoryViewController
 
     init(coordinator: EditorCoordinator) {
         self.coordinator = coordinator
+        self.titlebarAccessoryController = NSTitlebarAccessoryViewController()
 
         let contentRect = NSRect(x: 0, y: 0, width: 1080, height: 720)
         super.init(
@@ -26,6 +28,12 @@ final class RecordingEditorWindow: NSPanel, NSWindowDelegate {
         hidesOnDeactivate = false
         titlebarAppearsTransparent = false
         delegate = self
+
+        let accessoryHostingView = NSHostingView(rootView: EditorTitlebarAccessoryView(coordinator: coordinator))
+        accessoryHostingView.sizingOptions = [.intrinsicContentSize]
+        titlebarAccessoryController.layoutAttribute = .trailing
+        titlebarAccessoryController.view = accessoryHostingView
+        addTitlebarAccessoryViewController(titlebarAccessoryController)
 
         let visualEffect = NSVisualEffectView()
         visualEffect.blendingMode = .behindWindow
@@ -208,6 +216,34 @@ final class RecordingEditorWindow: NSPanel, NSWindowDelegate {
         makeKeyAndOrderFront(nil)
         // The first caption's text field gets the focus by default, and with it the playback shortcut.
         makeFirstResponder(nil)
+    }
+}
+
+private struct EditorTitlebarAccessoryView: View {
+    @Bindable var coordinator: EditorCoordinator
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let status = coordinator.projectSaveStatusText {
+                Text(verbatim: status)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Button {
+                coordinator.presentSaveProjectPanel()
+            } label: {
+                Label("Save Project…", systemImage: "square.and.arrow.down")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(coordinator.isExporting)
+            .help("Save Project…")
+        }
+        .padding(.trailing, 8)
+        .frame(height: 28)
     }
 }
 

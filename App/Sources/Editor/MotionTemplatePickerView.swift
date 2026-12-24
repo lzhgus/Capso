@@ -35,6 +35,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
                 activeOverlayInspector(segment: segment, payload: payload)
             }
         }
+        .disabled(coordinator.isExporting)
     }
 
     // MARK: - Built-in 6 HTML Templates Gallery
@@ -346,7 +347,9 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
         panel.allowedContentTypes = [.html]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        if panel.runModal() == .OK, let url = panel.url {
+        SavePanelPresentation.presentOpenPanel(panel) { urls in
+            defer { coordinator.onRestoreFocus?() }
+            guard let url = urls.first else { return }
             do {
                 let html = try String(contentsOf: url, encoding: .utf8)
                 try HTMLMotionValidator.validate(html: html)

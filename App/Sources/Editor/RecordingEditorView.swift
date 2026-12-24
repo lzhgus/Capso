@@ -117,12 +117,17 @@ struct RecordingEditorView: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 12) {
+                HStack(spacing: 6) {
+                    Text(coordinator.exportMessage)
+                        .font(.system(size: 13, weight: .medium))
+                    Text("\(Int((coordinator.exportProgress * 100).rounded()))%")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Color.accentColor)
+                }
+
                 ProgressView(value: coordinator.exportProgress)
                     .progressViewStyle(.linear)
                     .frame(width: 220)
-
-                Text(coordinator.exportMessage)
-                    .font(.system(size: 13, weight: .medium))
 
                 if !coordinator.ownsSourceFile {
                     Text("The editor will stay open so you can export additional formats.")

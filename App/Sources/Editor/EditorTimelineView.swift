@@ -105,6 +105,26 @@ struct EditorTimelineView: View {
             Spacer()
 
             Button {
+                coordinator.showingAcousticTrimSheet = true
+                coordinator.startAcousticAnalysis()
+            } label: {
+                Label("\(coordinator.recordingText("Smart Cut"))…", systemImage: "scissors.badge.ellipsis")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 0.5)
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(coordinator.isExporting)
+            .opacity(coordinator.isExporting ? 0.4 : 1.0)
+            .help(coordinator.recordingText("Detect long pauses, breaths, and filler words to trim in one click."))
+
+            Button {
                 coordinator.addMarker(at: coordinator.currentTime)
             } label: {
                 Label {
@@ -117,6 +137,7 @@ struct EditorTimelineView: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
+            .disabled(coordinator.isExporting)
             .help(coordinator.recordingText("Drop a timeline marker at the playhead"))
 
             Button {
