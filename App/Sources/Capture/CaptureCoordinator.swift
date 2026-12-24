@@ -3428,7 +3428,27 @@ final class CaptureCoordinator {
 
     private func openQuickAccessPreview(_ result: CaptureResult, anchorScreen: NSScreen?) {
         quickAccessPreviewWindow?.close()
-        let previewWindow = QuickAccessPreviewWindow(image: result.image, anchorScreen: anchorScreen)
+        let previewWindow = QuickAccessPreviewWindow(
+            image: result.image,
+            anchorScreen: anchorScreen,
+            onCopy: { [weak self] in
+                self?.copyRenderedImageAsync(result.image, pixelScale: result.pixelScale)
+            },
+            onSave: { [weak self] in
+                self?.saveRenderedImageAsync(
+                    result.image,
+                    sourceAppName: result.appName,
+                    sourceWindowTitle: result.windowName,
+                    date: result.timestamp,
+                    pixelScale: result.pixelScale
+                )
+            },
+            onAnnotate: { [weak self] _, screen in
+                self?.openAnnotationEditor(result, anchorScreen: screen ?? anchorScreen)
+            },
+            onOCR: ocrCoordinator?.startOCR(image:anchorScreen:),
+            onTranslate: translationCoordinator?.translate(image:anchorScreen:)
+        )
         previewWindow.onClose = { [weak self, weak previewWindow] in
             guard let self, self.quickAccessPreviewWindow === previewWindow else { return }
             self.quickAccessPreviewWindow = nil
@@ -3641,7 +3661,22 @@ final class CaptureCoordinator {
                     pixelScale: pixelScale
                 )
             },
+            onAnnotate: { [weak self] pinnedImage, screen in
+                guard let self else { return }
+                let editorResult = CaptureResult(
+                    image: pinnedImage,
+                    mode: .area,
+                    captureRect: CGRect(x: 0, y: 0, width: pinnedImage.width, height: pinnedImage.height),
+                    windowName: sourceWindowTitle,
+                    appName: sourceAppName,
+                    timestamp: date,
+                    displayID: screen?.displayID ?? CGMainDisplayID(),
+                    pixelScale: pixelScale
+                )
+                self.openAnnotationEditor(editorResult, anchorScreen: screen)
+            },
             onOCR: ocrCoordinator?.startOCR(image:anchorScreen:),
+            onTranslate: translationCoordinator?.translate(image:anchorScreen:),
             onDidClose: { [weak self] controllerID in
                 self?.pinnedControllers.removeAll { $0.id == controllerID }
             }
@@ -4011,9 +4046,12 @@ final class CaptureCoordinator {
         iconColor: NSColor = .systemGreen,
         screen: NSScreen? = nil
     ) {
-        toastWindow?.close()
-        toastWindow = ToastWindow(message: message, icon: icon, iconColor: iconColor, screen: screen)
-        toastWindow?.show()
+        toastWindow = ToastPresenter.shared.show(
+            message: message,
+            icon: icon,
+            iconColor: iconColor,
+            screen: screen
+        )
     }
 
     // MARK: - Cloud Share Upload
