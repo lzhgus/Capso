@@ -36,16 +36,22 @@ final class PreferencesWindow {
             return
         }
 
+        let width: CGFloat
+        if #available(macOS 26.0, *) {
+            width = 724
+        } else {
+            width = 680
+        }
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 680, height: 480),
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 480),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
         window.identifier = DockPresenceController.windowIdentifier
         window.title = String(localized: "Capso Settings")
-        window.minSize = NSSize(width: 680, height: 480)
-        window.maxSize = NSSize(width: 680, height: 480)
+        window.minSize = NSSize(width: width, height: 480)
+        window.maxSize = NSSize(width: width, height: 480)
         window.isReleasedWhenClosed = false
         if #available(macOS 26.0, *) {
             // Lets the sidebar run the full height of the window, behind the traffic lights.
@@ -66,6 +72,12 @@ final class PreferencesWindow {
             networkPolicy: networkPolicy
         )
         let hostingView = NSHostingView(rootView: PreferencesView(viewModel: viewModel, updateManager: updateManager, initialTab: tab))
+        if #available(macOS 26.0, *) {
+            // Nested hosting views do not bridge toolbars by default. Bridging
+            // lets the split-view toolbar reach the window, which is what makes
+            // the glass sidebar wrap the traffic lights on macOS 26.
+            hostingView.sceneBridgingOptions = [.toolbars, .title]
+        }
         hostingView.translatesAutoresizingMaskIntoConstraints = false
         visualEffect.addSubview(hostingView)
         NSLayoutConstraint.activate([

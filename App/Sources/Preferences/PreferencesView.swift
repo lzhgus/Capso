@@ -1,4 +1,5 @@
 // App/Sources/Preferences/PreferencesView.swift
+import AppKit
 import Combine
 import SwiftUI
 
@@ -49,6 +50,8 @@ struct PreferencesView: View {
     @State private var results: [SettingsSearch.Entry] = []
     @State private var selection = 0
     @State private var target: SettingsSearch.Entry?
+    @State private var backHistory: [PreferencesTab] = []
+    @State private var forwardHistory: [PreferencesTab] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let viewModel: PreferencesViewModel
     let updateManager: UpdateManager?
@@ -61,7 +64,7 @@ struct PreferencesView: View {
 
     var body: some View {
         layout
-            .frame(width: 680, height: 480)
+            .frame(width: windowWidth, height: 480)
             .onReceive(NotificationCenter.default.publisher(for: .openScreenshotSettings)) { notification in
                 show(notification.object as? PreferencesTab ?? .screenshots)
             }
@@ -72,19 +75,50 @@ struct PreferencesView: View {
             }
     }
 
+    private var windowWidth: CGFloat {
+        if #available(macOS 26.0, *) {
+            // Wider than the old 680pt window so the sidebar can fit
+            // "Compartilhamento na Nuvem" without squeezing the detail pane.
+            724
+        } else {
+            680
+        }
+    }
+
     @ViewBuilder
     private var layout: some View {
         if #available(macOS 26.0, *) {
-            // A split view gets the system's own glass sidebar.
+            // A split view gets the system's own glass sidebar. On macOS 26 the
+            // sidebar only runs up behind the traffic lights when the window has
+            // a toolbar with at least one item, so Back and Forward live there.
             NavigationSplitView(columnVisibility: .constant(.all)) {
                 sidebarList
                     .toolbar(removing: .sidebarToggle)
-                    .navigationSplitViewColumnWidth(200)
+                    .navigationSplitViewColumnWidth(244)
             } detail: {
                 detail
                     // Keeps scrolled rows from showing through the window title.
                     .clipped()
+                    .toolbar {
+                        ToolbarItemGroup(placement: .navigation) {
+                            Button {
+                                goBack()
+                            } label: {
+                                Label("Back", systemImage: "chevron.left")
+                            }
+                            .disabled(backHistory.isEmpty)
+                            .help("Back")
+                            Button {
+                                goForward()
+                            } label: {
+                                Label("Forward", systemImage: "chevron.right")
+                            }
+                            .disabled(forwardHistory.isEmpty)
+                            .help("Forward")
+                        }
+                    }
             }
+            .navigationTitle(Text("Capso Settings"))
         } else {
             HStack(spacing: 0) {
                 sidebarContent
@@ -121,7 +155,24 @@ struct PreferencesView: View {
 
     private func show(_ tab: PreferencesTab) {
         search("")
+        guard tab != selectedTab else { return }
+        backHistory.append(selectedTab)
+        forwardHistory.removeAll()
         selectedTab = tab
+    }
+
+    private func goBack() {
+        guard let previous = backHistory.popLast() else { return }
+        search("")
+        forwardHistory.append(selectedTab)
+        selectedTab = previous
+    }
+
+    private func goForward() {
+        guard let next = forwardHistory.popLast() else { return }
+        search("")
+        backHistory.append(selectedTab)
+        selectedTab = next
     }
 
     private func open(_ entry: SettingsSearch.Entry) {
@@ -162,13 +213,22 @@ struct PreferencesView: View {
     }
 
     private var sidebarList: some View {
-        // No row is selected while searching, so clicking the current tab still leaves the search.
-        List(selection: Binding(get: { isSearching ? nil : selectedTab }, set: { if let tab = $0 { show(tab) } })) {
+        // Keep the current tab selected while searching so the sidebar still
+        // shows where you were. Clicking that same row leaves the search.
+        List(selection: Binding(get: { selectedTab }, set: { tab in
+            if let tab { show(tab) }
+        })) {
             ForEach(PreferencesTab.allCases, id: \.self) { tab in
                 Label(LocalizedStringKey(tab.title), systemImage: tab.icon)
                     .lineLimit(2)
+                    .tag(tab)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        show(tab)
+                    }
             }
         }
+        .background(SidebarTypeSelectDisabler())
         .safeAreaInset(edge: .top, spacing: 0) {
             searchBar
                 .padding(.horizontal, 10)
@@ -252,6 +312,39 @@ struct PreferencesView: View {
             .padding(.vertical, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+}
+
+/// Turns off the sidebar list's letter type-ahead so a key like "s" does not
+/// jump to Screenshots. Arrow keys still move the selection.
+private struct SidebarTypeSelectDisabler: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { Self.disableTypeSelect(from: view) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { Self.disableTypeSelect(from: nsView) }
+    }
+
+    private static func disableTypeSelect(from view: NSView) {
+        var current: NSView? = view
+        while let node = current {
+            if let outline = findOutline(in: node) {
+                outline.allowsTypeSelect = false
+                return
+            }
+            current = node.superview
+        }
+    }
+
+    private static func findOutline(in view: NSView) -> NSOutlineView? {
+        if let outline = view as? NSOutlineView { return outline }
+        for child in view.subviews {
+            if let outline = findOutline(in: child) { return outline }
+        }
+        return nil
     }
 }
 
