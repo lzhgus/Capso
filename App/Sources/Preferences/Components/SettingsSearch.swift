@@ -54,6 +54,7 @@ enum SettingsSearch {
     }
 
     static let index: [Entry] = [
+        .init(.general, "Language", "Interface Language", keywords: ["System Default", "语言", "語言"]),
         .init(.general, "Startup", "Launch at Login", "Start Capso when you log in"),
         .init(.general, "Startup", "Show Menu Bar Icon", "Hide for a minimalist menu bar — shortcuts still work"),
         .init(.general, "Menu Bar Icon Click", "Left Click", "What a click on the menu bar icon does"),

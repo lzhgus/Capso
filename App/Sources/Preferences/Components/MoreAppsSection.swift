@@ -52,6 +52,16 @@ enum MoreAppsCatalog {
             buttonIcon: "arrow.down.circle"
         ),
         MoreAppItem(
+            id: "macward",
+            assetName: "MoreAppMacWard",
+            nameKey: "MacWard",
+            taglineKey: "See what AI coding tools can do on your Mac",
+            url: URL(string: "https://macward.lzhgus.com/")!,
+            chineseURL: URL(string: "https://macward.lzhgus.com/zh/")!,
+            buttonTitleKey: "Get",
+            buttonIcon: "arrow.down.circle"
+        ),
+        MoreAppItem(
             id: "awesomemacapp",
             assetName: "MoreAppAwesomeMacApp",
             nameKey: "Awesome Mac App",

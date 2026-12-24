@@ -33,6 +33,9 @@ final class MoreAppsCatalogTests: XCTestCase {
             shiguang.resolvedURL(preferredLanguages: ["zh-Hans-CN"]).absoluteString,
             "https://shiguang.lzhgus.com/zh/"
         )
+        let macward = try XCTUnwrap(items.first { $0.id == "macward" })
+        XCTAssertEqual(macward.resolvedURL(preferredLanguages: ["en-US"]).absoluteString, "https://macward.lzhgus.com/")
+        XCTAssertEqual(macward.resolvedURL(preferredLanguages: ["zh-Hant-TW"]).absoluteString, "https://macward.lzhgus.com/zh/")
     }
 
     func testIconsLoadFromAppBundle() throws {

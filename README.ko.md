@@ -44,7 +44,7 @@ brew install --cask capso
 
 > 화면 녹화, 카메라, 마이크 권한이 필요합니다. 처음 사용할 때 앱이 안내합니다.
 
-> **제작자의 다른 앱:** [MacQuit](https://lzhgus.com/app/macquit)은 실행 중인 Mac 앱을 메뉴 막대에서 종료, 강제 종료하고 관리하는 앱입니다. [Shiguang 拾光](https://shiguang.lzhgus.com/)은 눈에 띄는 차이 없이 사진 용량을 줄여 주는 사진 뷰어입니다. [Daydreamer](https://lzhgus.com/app/daydreamer)는 눈 휴식과 집중을 돕는 오픈 소스 macOS 앱입니다. 모든 앱은 [lzhgus.com](https://lzhgus.com/)에서 볼 수 있습니다.
+> **제작자의 다른 앱:** [MacQuit](https://lzhgus.com/app/macquit)은 실행 중인 Mac 앱을 메뉴 막대에서 종료, 강제 종료하고 관리하는 앱입니다. [Shiguang 拾光](https://shiguang.lzhgus.com/)은 눈에 띄는 차이 없이 사진 용량을 줄여 주는 사진 뷰어입니다. [Daydreamer](https://lzhgus.com/app/daydreamer)는 눈 휴식과 집중을 돕는 오픈 소스 macOS 앱입니다. [MacWard](https://macward.lzhgus.com/)는 AI 코딩 도구가 Mac에서 어떤 작업을 할 수 있는지 보여 주는 오픈 소스 앱입니다. 모든 앱은 [lzhgus.com](https://lzhgus.com/)에서 볼 수 있습니다.
 
 ---
 
@@ -310,5 +310,5 @@ Capso가 시간을 아껴줬다면, 작은 후원이 개발의 큰 힘이 됩니
 </p>
 
 <p align="center">
-  <sub>제작자의 다른 Mac 앱: <a href="https://lzhgus.com/app/macquit">MacQuit</a> · <a href="https://shiguang.lzhgus.com/">Shiguang 拾光</a> · <a href="https://lzhgus.com/app/daydreamer">Daydreamer</a> · <a href="https://lzhgus.com/">lzhgus.com</a></sub>
+  <sub>제작자의 다른 Mac 앱: <a href="https://lzhgus.com/app/macquit">MacQuit</a> · <a href="https://shiguang.lzhgus.com/">Shiguang 拾光</a> · <a href="https://lzhgus.com/app/daydreamer">Daydreamer</a> · <a href="https://macward.lzhgus.com/">MacWard</a> · <a href="https://lzhgus.com/">lzhgus.com</a></sub>
 </p>

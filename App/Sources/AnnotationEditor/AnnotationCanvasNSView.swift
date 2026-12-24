@@ -182,6 +182,8 @@ final class AnnotationCanvasNSView: NSView {
     var squareCenterLockShortcut = SquareCenterLockShortcut.default
     private var isDragging = false
     private var dragObjectID: ObjectID?
+    private enum CopyDrag { case pending, dragging }
+    private var copyDrag: CopyDrag?
     private var activeResizeHandle: ResizeHandle?
     private var resizeOriginalBounds: CGRect?
     private var resizeOriginalFreehandPoints: [CGPoint]?
@@ -353,8 +355,16 @@ final class AnnotationCanvasNSView: NSView {
         addCursorRect(visibleRect, cursor: cursor)
     }
 
+    private func optionOnly(_ flags: NSEvent.ModifierFlags) -> Bool {
+        flags.intersection([.command, .shift, .option, .control]) == .option
+    }
+
     override func mouseMoved(with event: NSEvent) {
-        let pointInView = convert(event.locationInWindow, from: nil)
+        guard !isDragging else { return }
+        updateCursor(at: convert(event.locationInWindow, from: nil), flags: event.modifierFlags)
+    }
+
+    private func updateCursor(at pointInView: CGPoint, flags: NSEvent.ModifierFlags) {
         // Mouse-moved events can still reach this first-responder canvas while
         // the pointer is over SwiftUI toolbar controls. Do not let the canvas
         // leak its drawing cursor into non-canvas chrome.
@@ -376,10 +386,16 @@ final class AnnotationCanvasNSView: NSView {
                 cursorForHandle(handle).set()
                 return
             }
+            if currentTool == .select, let counter = selected as? CounterObject,
+               counterSelectionAction(at: point, counter: counter) != nil {
+                NSCursor.arrow.set()
+                return
+            }
         }
 
         if currentTool == .select, doc.objectAt(point: point) != nil {
-            NSCursor.openHand.set()
+            let copy = !isEditingText && visibleRect.contains(pointInView) && optionOnly(flags)
+            (copy ? NSCursor.dragCopy : NSCursor.openHand).set()
         } else if currentTool == .select {
             NSCursor.arrow.set()
         } else {
@@ -388,6 +404,7 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
+        guard copyDrag == nil else { return }
         NSCursor.arrow.set()
     }
 
@@ -954,6 +971,7 @@ final class AnnotationCanvasNSView: NSView {
         centerLockKeyHeld = event.modifierFlags.intersection([.command, .option, .control]).isEmpty
             && squareCenterLockShortcut.isHardwareKeyPressed
         isDragging = true
+        copyDrag = nil
         activeResizeHandle = nil
         resizeOriginalTextFontSize = nil
         resizeOriginalFreehandPoints = nil
@@ -1019,8 +1037,13 @@ final class AnnotationCanvasNSView: NSView {
             if let obj = doc.objectAt(point: point) {
                 doc.selectObject(id: obj.id)
                 dragObjectID = obj.id
-                doc.beginDrag()
-                NSCursor.closedHand.set()
+                if optionOnly(event.modifierFlags) {
+                    copyDrag = .pending
+                    NSCursor.dragCopy.set()
+                } else {
+                    doc.beginDrag()
+                    NSCursor.closedHand.set()
+                }
             } else {
                 doc.clearSelection()
                 dragObjectID = nil
@@ -1079,9 +1102,17 @@ final class AnnotationCanvasNSView: NSView {
                          dragStart: start, dragCurrent: point)
         } else if currentTool == .select {
             if let objID = dragObjectID, let start = dragStart {
-                // Move
+                if copyDrag != nil { NSCursor.dragCopy.set() }
                 let delta = CGSize(width: point.x - start.x, height: point.y - start.y)
-                document?.moveObject(id: objID, by: delta)
+                if copyDrag == .pending {
+                    guard hypot(delta.width, delta.height) > 3 / zoomScale,
+                          let document, document.selectedObjectID == objID,
+                          document.duplicateSelected(by: delta) else { return }
+                    dragObjectID = document.selectedObjectID
+                    copyDrag = .dragging
+                } else {
+                    document?.moveObject(id: objID, by: delta)
+                }
                 dragStart = point
             }
         } else if currentTool == .freehand || currentTool == .highlighter {
@@ -1355,6 +1386,11 @@ final class AnnotationCanvasNSView: NSView {
         dragStart = nil
         dragCurrent = nil
         needsDisplay = true
+        if let copyDrag {
+            self.copyDrag = nil
+            updateCursor(at: convert(event.locationInWindow, from: nil), flags: event.modifierFlags)
+            if copyDrag == .pending { return }
+        }
         onDocumentChanged?()
 
         if currentTool != .select {
@@ -1372,6 +1408,12 @@ final class AnnotationCanvasNSView: NSView {
             squareLock = nextSquareLock
             if isDragging, AnnotationDragConstraint.kind(for: currentTool) != .none {
                 needsDisplay = true
+            }
+        }
+        if currentTool == .select, !isDragging, !isEditingText, let window {
+            let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            if visibleRect.contains(point) {
+                updateCursor(at: point, flags: event.modifierFlags)
             }
         }
         super.flagsChanged(with: event)

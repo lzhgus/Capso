@@ -509,6 +509,176 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         XCTAssertEqual(loupe.magnification, 4)
     }
 
+    // MARK: - Option-drag
+
+    func testOptionDragDuplicatesOnceWithFullOffsetAndOneUndo() {
+        let objects: [any AnnotationObject] = [
+            ArrowObject(start: CGPoint(x: 100, y: 200), end: CGPoint(x: 300, y: 200)),
+            TextObject(text: "Hello", origin: CGPoint(x: 100, y: 180), boxSize: CGSize(width: 140, height: 50)),
+            CounterObject(center: CGPoint(x: 150, y: 200), number: 7),
+            FreehandObject(points: [CGPoint(x: 100, y: 200), CGPoint(x: 200, y: 200)]),
+        ]
+        for object in objects {
+            let (view, document) = makeCanvas(tool: .select)
+            document.addObject(object)
+            document.clearSelection()
+            let original = object.bounds
+            let moved = original.offsetBy(dx: 40, dy: -20)
+            view.mouseDown(with: mouseEvent(.leftMouseDown, at: NSPoint(x: 150, y: 400), modifierFlags: .option))
+            XCTAssertEqual(document.selectedObjectID, object.id)
+            view.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: 152, y: 400), modifierFlags: .option))
+            XCTAssertEqual(document.objects.count, 1)
+            view.flagsChanged(with: flagsChangedEvent(modifierFlags: []))
+            view.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: 160, y: 400)))
+            XCTAssertEqual(document.selectedObject?.bounds, original.offsetBy(dx: 10, dy: 0))
+            view.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: 190, y: 420)))
+            view.mouseUp(with: mouseEvent(.leftMouseUp, at: NSPoint(x: 190, y: 420)))
+
+            XCTAssertEqual(document.objects.map(\.bounds), [original, moved])
+            XCTAssertEqual(document.selectedObjectID, document.objects.last?.id)
+            XCTAssertNotEqual(document.selectedObjectID, object.id)
+            if object is CounterObject {
+                XCTAssertEqual((document.selectedObject as? CounterObject)?.number, 7)
+            }
+            view.keyDown(with: keyEvent(keyCode: 6, characters: "z", modifierFlags: .command))
+            XCTAssertEqual(document.objects.map(\.bounds), [original])
+            view.keyDown(with: keyEvent(keyCode: 6, characters: "z", modifierFlags: [.command, .shift]))
+            XCTAssertEqual(document.objects.map(\.bounds), [original, moved])
+        }
+    }
+
+    func testOptionClickAndSmallDragPreserveUndoHistoryAtDifferentZooms() {
+        for zoom: CGFloat in [0.5, 2] {
+            let (view, document) = makeCanvas(tool: .select)
+            view.zoomScale = zoom
+            let center = CGPoint(x: 100, y: 100)
+            document.addObject(CounterObject(center: center, number: 1))
+            let start = NSPoint(x: 100 * zoom, y: 600 - 100 * zoom)
+            let canUndo = document.canUndo
+            click(view, at: start, modifierFlags: .option)
+            drag(view, from: start, to: NSPoint(x: start.x + 2, y: start.y), modifierFlags: .option)
+            XCTAssertEqual(document.canUndo, canUndo)
+            XCTAssertEqual(document.objects.count, 1)
+            XCTAssertEqual((document.selectedObject as? CounterObject)?.center, center)
+            document.undo()
+            XCTAssertTrue(document.objects.isEmpty)
+            document.redo()
+            drag(view, from: start, to: NSPoint(x: start.x + 4, y: start.y), modifierFlags: .option)
+            XCTAssertEqual(document.objects.count, 2)
+            XCTAssertEqual((document.selectedObject as? CounterObject)?.center, CGPoint(x: 100 + 4 / zoom, y: 100))
+        }
+    }
+
+    func testOnlyOptionAtMouseDownEnablesDuplication() {
+        let modifiers: [NSEvent.ModifierFlags] = [[], .shift, [.shift, .option], [.command, .option], [.control, .option]]
+        for flags in modifiers {
+            let (view, document) = makeCanvas(tool: .select)
+            let counter = CounterObject(center: CGPoint(x: 150, y: 200), number: 1)
+            document.addObject(counter)
+            view.mouseDown(with: mouseEvent(.leftMouseDown, at: NSPoint(x: 150, y: 400), modifierFlags: flags))
+            view.flagsChanged(with: flagsChangedEvent(modifierFlags: .option))
+            view.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: 190, y: 420), modifierFlags: .option))
+            view.mouseUp(with: mouseEvent(.leftMouseUp, at: NSPoint(x: 190, y: 420), modifierFlags: .option))
+            XCTAssertEqual(document.objects.count, 1)
+            XCTAssertEqual(counter.center, CGPoint(x: 190, y: 180))
+        }
+    }
+
+    func testOptionDragRespectsHandlesAndDrawingTools() {
+        let (view, document) = makeCanvas(tool: .select)
+        let rect = RectangleObject(rect: CGRect(x: 100, y: 100, width: 100, height: 100), style: StrokeStyle(filled: true))
+        document.addObject(rect)
+        drag(view, from: NSPoint(x: 206, y: 394), to: NSPoint(x: 226, y: 384), modifierFlags: .option)
+        XCTAssertEqual(rect.rect.size, CGSize(width: 120, height: 110))
+        XCTAssertEqual(document.objects.count, 1)
+
+        view.currentTool = .arrow
+        drag(view, from: NSPoint(x: 150, y: 450), to: NSPoint(x: 300, y: 450), modifierFlags: .option)
+        view.currentTool = .select
+        drag(view, from: NSPoint(x: 300, y: 450), to: NSPoint(x: 320, y: 430), modifierFlags: .option)
+        XCTAssertEqual((document.selectedObject as? ArrowObject)?.end, CGPoint(x: 320, y: 170))
+        XCTAssertEqual(document.objects.count, 2)
+    }
+
+    func testOptionClickUsesCounterButtonsAndDoubleClickEditsText() {
+        let (view, document) = makeCanvas(tool: .select)
+        let counter = CounterObject(center: CGPoint(x: 150, y: 200), number: 1)
+        document.addObject(counter)
+        click(view, at: NSPoint(x: 162, y: 362), modifierFlags: .option)
+        XCTAssertEqual(counter.number, 2)
+        click(view, at: NSPoint(x: 138, y: 362), modifierFlags: .option)
+        XCTAssertEqual(counter.number, 1)
+        click(view, at: NSPoint(x: 192, y: 426), modifierFlags: .option)
+        XCTAssertTrue(document.objects.isEmpty)
+
+        document.addObject(TextObject(text: "Hello", origin: CGPoint(x: 100, y: 180), boxSize: CGSize(width: 140, height: 50)))
+        click(view, at: NSPoint(x: 150, y: 400), modifierFlags: .option, clickCount: 2)
+        XCTAssertTrue(view.isEditingText)
+        XCTAssertEqual(document.objects.count, 1)
+    }
+
+    func testShortcutsDuringOptionDragDoNotRestartDuplication() {
+        let shortcuts = [
+            keyEvent(keyCode: 2, characters: "d", modifierFlags: .command),
+            keyEvent(keyCode: 9, characters: "v", modifierFlags: .command),
+            keyEvent(keyCode: 51, characters: "\u{7F}", modifierFlags: []),
+        ]
+        for shortcut in shortcuts {
+            for crossedThreshold in [false, true] {
+                let (view, document) = makeCanvas(tool: .select)
+                view.annotationClipboard = AnnotationClipboard()
+                let counter = CounterObject(center: CGPoint(x: 150, y: 200), number: 1)
+                document.addObject(counter)
+                view.keyDown(with: keyEvent(keyCode: 8, characters: "c", modifierFlags: .command))
+                view.mouseDown(with: mouseEvent(.leftMouseDown, at: NSPoint(x: 150, y: 400), modifierFlags: .option))
+                if crossedThreshold {
+                    view.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: 160, y: 400)))
+                }
+                view.keyDown(with: keyEvent(keyCode: 6, characters: "z", modifierFlags: .command))
+                let count = crossedThreshold ? 2 : 1
+                XCTAssertEqual(document.objects.count, count)
+                view.keyDown(with: shortcut)
+                view.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: 180, y: 400)))
+                view.mouseUp(with: mouseEvent(.leftMouseUp, at: NSPoint(x: 180, y: 400)))
+                XCTAssertEqual(document.objects.count, count + (shortcut.keyCode == 51 ? -1 : 1))
+                XCTAssertEqual(counter.center, CGPoint(x: 150, y: 200))
+                document.undo()
+                XCTAssertEqual(document.objects.count, count)
+                if crossedThreshold { document.undo() }
+                XCTAssertEqual(document.objects.count, 1)
+                document.undo()
+                XCTAssertTrue(document.objects.isEmpty)
+            }
+        }
+    }
+
+    func testEscapeDuringOptionDragDeselectsWithoutAnotherCopyOrUndo() throws {
+        let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
+        defer { UserDefaults.standard.set(previousTool, forKey: "annotationLastTool") }
+        UserDefaults.standard.set(AnnotationTool.select.rawValue, forKey: "annotationLastTool")
+        let window = try makeEditor()
+        defer { window.close() }
+        window.show()
+        pumpRunLoop()
+        let canvas = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        let center = CGPoint(x: 150, y: 100)
+        window.document.addObject(CounterObject(center: center, number: 1))
+        let start = canvas.convert(NSPoint(x: center.x * canvas.zoomScale, y: center.y * canvas.zoomScale), to: nil)
+        let end = NSPoint(x: start.x + 40, y: start.y)
+        canvas.mouseDown(with: mouseEvent(.leftMouseDown, at: start, modifierFlags: .option))
+        canvas.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: start.x + 20, y: start.y)))
+        XCTAssertEqual(window.document.objects.count, 2)
+        NSApp.sendEvent(keyEvent(keyCode: 53, characters: "\u{1B}", modifierFlags: [], windowNumber: window.windowNumber))
+        pumpRunLoop()
+        canvas.mouseDragged(with: mouseEvent(.leftMouseDragged, at: end))
+        canvas.mouseUp(with: mouseEvent(.leftMouseUp, at: end))
+        XCTAssertNil(window.document.selectedObjectID)
+        XCTAssertEqual(window.document.objects.count, 2)
+        window.document.undo()
+        XCTAssertEqual(window.document.objects.count, 1)
+        XCTAssertEqual((window.document.objects.first as? CounterObject)?.center, center)
+    }
+
     // MARK: - Arrow keys
 
     func testArrowKeysNudgeTheSelectedObjectInScreenPoints() throws {
