@@ -84,8 +84,10 @@ final class OfflineModeTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         settings.translationProvider = .deepSeek
 
+        let ocrPrewarmer = OCRPrewarmer(settings: settings)
         let offlineCoordinator = TranslationCoordinator(
             settings: settings,
+            ocrPrewarmer: ocrPrewarmer,
             networkPolicy: NetworkPolicy(isOffline: true)
         )
         XCTAssertEqual(offlineCoordinator.effectiveTranslationProvider, .apple)
@@ -93,6 +95,7 @@ final class OfflineModeTests: XCTestCase {
 
         let onlineCoordinator = TranslationCoordinator(
             settings: settings,
+            ocrPrewarmer: ocrPrewarmer,
             networkPolicy: NetworkPolicy(isOffline: false)
         )
         XCTAssertEqual(onlineCoordinator.effectiveTranslationProvider, .deepSeek)

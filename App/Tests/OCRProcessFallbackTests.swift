@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import OCRKit
 import XCTest
 @testable import Capso
@@ -73,6 +74,41 @@ final class OCRProcessFallbackTests: XCTestCase {
             XCTAssertEqual((error as NSError).domain, "HelperFailure")
             XCTAssertEqual((error as NSError).code, 2)
         }
+    }
+
+    func testFreshPrewarmProcessRecognizesBothSamples() async {
+        let success = await OCRProcessFallback.prewarmInFreshProcess()
+        XCTAssertTrue(success)
+    }
+
+    func testPrewarmTimeoutRejectsCleanExitAfterTermination() async {
+        let success = await OCRProcessFallback.prewarmInFreshProcess(
+            executableURL: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "trap 'exit 0' TERM; while :; do /bin/sleep 0.05; done"],
+            timeout: 0.3
+        )
+        XCTAssertFalse(success)
+    }
+
+    func testPrewarmTimeoutKillsHelperIgnoringTermination() async throws {
+        let pidFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: pidFile) }
+        let start = ContinuousClock.now
+        let success = await OCRProcessFallback.prewarmInFreshProcess(
+            executableURL: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", #"trap '' TERM; echo $$ > "$1"; exec /bin/sleep 30"#, "helper", pidFile.path],
+            timeout: 0.3
+        )
+        let elapsed = ContinuousClock.now - start
+        XCTAssertFalse(success)
+        XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(800))
+        XCTAssertLessThan(elapsed, .seconds(3))
+        let contents = try String(contentsOf: pidFile, encoding: .utf8)
+        let pid = try XCTUnwrap(pid_t(contents.trimmingCharacters(in: .whitespacesAndNewlines)))
+        let result = kill(pid, 0)
+        let error = errno
+        XCTAssertEqual(result, -1)
+        XCTAssertEqual(error, ESRCH)
     }
 
     func testFreshHelperProcessReturnsRegionsForBlankImage() async throws {

@@ -1159,6 +1159,11 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "ocrPrimaryLanguage") }
     }
 
+    public var ocrPrewarmSystemBuild: String? {
+        get { defaults.string(forKey: "ocrPrewarmSystemBuild") }
+        set { defaults.set(newValue, forKey: "ocrPrewarmSystemBuild") }
+    }
+
     public var ocrOnboardingShown: Bool {
         get { defaults.object(forKey: "ocrOnboardingShown") as? Bool ?? false }
         set { defaults.set(newValue, forKey: "ocrOnboardingShown") }
