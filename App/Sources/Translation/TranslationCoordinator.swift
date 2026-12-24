@@ -69,8 +69,11 @@ struct TranslationRequestGeneration {
 final class TranslationCoordinator {
     private let settings: AppSettings
     private let networkPolicy: NetworkPolicy
-    private var overlayWindows: [CaptureOverlayWindow] = []
+    private weak var captureCoordinator: CaptureCoordinator?
+    let frozenAreaSelector = FrozenAreaSelector()
     private(set) var resultWindow: TranslationPanel?
+    weak var overlaySessionArbiter: OverlaySessionArbiter?
+    private var arbiterHandle: OverlaySessionHandle?
     weak var ocrCoordinator: OCRCoordinator?
 
     @ObservationIgnored var recognizeText: (CGImage) async throws -> [TextRegion] = {
@@ -86,9 +89,14 @@ final class TranslationCoordinator {
     private var translationTask: Task<Void, Never>?
     private var translationGeneration = TranslationRequestGeneration()
 
-    init(settings: AppSettings, networkPolicy: NetworkPolicy = .process) {
+    init(
+        settings: AppSettings,
+        networkPolicy: NetworkPolicy = .process,
+        captureCoordinator: CaptureCoordinator? = nil
+    ) {
         self.settings = settings
         self.networkPolicy = networkPolicy
+        self.captureCoordinator = captureCoordinator
     }
 
     var effectiveTranslationProvider: TranslationProviderKind {
@@ -154,23 +162,76 @@ final class TranslationCoordinator {
     // MARK: - Capture flow
 
     private func beginCaptureFlow(options: TranslationRequestOptions) {
-        dismissOverlay()
-        for screen in NSScreen.screens {
-            let overlay = CaptureOverlayWindow(
-                screen: screen,
+        guard acquireTranslationSelectionArbiterSlot() else { return }
+        dismissOverlay(releaseArbiter: false)
+
+        if let captureCoordinator {
+            frozenAreaSelector.start(
                 settings: settings,
-                handlesGlobalKeyEvents: overlayWindows.isEmpty,
-                presetsDisabled: true
+                captureCoordinator: captureCoordinator,
+                onSelected: { [weak self] croppedImage, rect, screen in
+                    guard let self else { return }
+                    self.releaseTranslationSelectionArbiterSlot()
+                    if let croppedImage {
+                        let screenAnchor = NSRect(
+                            x: screen.frame.origin.x + rect.origin.x,
+                            y: screen.frame.origin.y + rect.origin.y,
+                            width: rect.width,
+                            height: rect.height
+                        )
+                        let requestID = self.beginTranslationRequest()
+                        self.performTranslation(
+                            image: croppedImage,
+                            anchor: screenAnchor,
+                            anchorScreen: screen,
+                            requestID: requestID,
+                            options: options
+                        )
+                    } else {
+                        self.captureAndPerform(rect: rect, screen: screen, options: options)
+                    }
+                },
+                onCancelled: { [weak self] in
+                    self?.dismissOverlay()
+                }
             )
-            overlay.onAreaSelected = { [weak self] rect, screen in
+            return
+        }
+
+        frozenAreaSelector.startLive(
+            settings: settings,
+            onSelected: { [weak self] rect, screen in
                 self?.dismissOverlay()
                 self?.captureAndPerform(rect: rect, screen: screen, options: options)
-            }
-            overlay.onCancelled = { [weak self] in self?.dismissOverlay() }
-            overlay.activate(mode: .area, makeKey: false)
-            overlayWindows.append(overlay)
+            },
+            onCancelled: { [weak self] in self?.dismissOverlay() }
+        )
+    }
+
+    @discardableResult
+    private func acquireTranslationSelectionArbiterSlot() -> Bool {
+        guard let overlaySessionArbiter else { return true }
+        guard let handle = overlaySessionArbiter.acquire(
+            keeping: arbiterHandle,
+            kind: .translationSelection,
+            canYield: { true },
+            onPreempt: { [weak self] in self?.dismissOverlayForPreemption() }
+        ) else {
+            return false
         }
-        CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
+        arbiterHandle = handle
+        return true
+    }
+
+    private func dismissOverlayForPreemption() {
+        arbiterHandle = nil
+        dismissOverlay(releaseArbiter: false)
+    }
+
+    private func releaseTranslationSelectionArbiterSlot() {
+        guard let handle = arbiterHandle else { return }
+        arbiterHandle = nil
+        overlaySessionArbiter?.release(handle)
     }
 
     private func captureAndPerform(rect: CGRect, screen: NSScreen, options: TranslationRequestOptions) {
@@ -185,10 +246,18 @@ final class TranslationCoordinator {
                     width: rect.width,
                     height: rect.height
                 )
-                let result = try await ScreenCaptureManager.captureArea(
-                    rect: screenRect,
-                    displayID: screen.displayID
-                )
+                let captureImage: @MainActor () async throws -> CGImage = {
+                    try await ScreenCaptureManager.captureArea(
+                        rect: screenRect,
+                        displayID: screen.displayID
+                    ).image
+                }
+                let capturedImage: CGImage
+                if let captureCoordinator = self.captureCoordinator {
+                    capturedImage = try await captureCoordinator.withQuickAccessHidden(captureImage)
+                } else {
+                    capturedImage = try await captureImage()
+                }
                 let screenAnchor = NSRect(
                     x: screen.frame.origin.x + rect.origin.x,
                     y: screen.frame.origin.y + rect.origin.y,
@@ -197,7 +266,7 @@ final class TranslationCoordinator {
                 )
                 guard translationGeneration.isCurrent(requestID), !Task.isCancelled else { return }
                 performTranslation(
-                    image: result.image,
+                    image: capturedImage,
                     anchor: screenAnchor,
                     anchorScreen: screen,
                     requestID: requestID,
@@ -419,6 +488,7 @@ final class TranslationCoordinator {
 
     @discardableResult
     private func beginTranslationRequest() -> UUID {
+        dismissOverlay()
         translationTask?.cancel()
         translationTask = nil
         resultWindow?.close()
@@ -440,9 +510,11 @@ final class TranslationCoordinator {
 
     // MARK: - Helpers
 
-    private func dismissOverlay() {
-        for w in overlayWindows { w.deactivate() }
-        overlayWindows.removeAll()
+    private func dismissOverlay(releaseArbiter: Bool = true) {
+        frozenAreaSelector.dismiss()
+        if releaseArbiter {
+            releaseTranslationSelectionArbiterSlot()
+        }
     }
 
     private func showToast(

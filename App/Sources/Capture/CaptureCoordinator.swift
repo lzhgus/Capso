@@ -96,6 +96,8 @@ final class CaptureCoordinator {
     }
 
     private(set) var lastCaptureMetadata: LastCaptureMetadata?
+    weak var overlaySessionArbiter: OverlaySessionArbiter?
+    private var arbiterHandle: OverlaySessionHandle?
     var ocrCoordinator: OCRCoordinator?
     var translationCoordinator: TranslationCoordinator?
     var recordingCoordinator: RecordingCoordinator?
@@ -651,10 +653,85 @@ final class CaptureCoordinator {
     }
 
     private func scheduleSelectionStart(_ action: @escaping () -> Void) {
+        guard acquireCaptureOverlayArbiterSlot() else {
+            isSelectionFlowStarting = false
+            pendingAction = .default
+            pendingSourceApplication = nil
+            return
+        }
         pendingSelectionWorkItem?.cancel()
         let workItem = DispatchWorkItem(block: action)
         pendingSelectionWorkItem = workItem
         DispatchQueue.main.async(execute: workItem)
+    }
+
+    @discardableResult
+    private func acquireCaptureOverlayArbiterSlot() -> Bool {
+        guard let overlaySessionArbiter else { return true }
+        guard let handle = overlaySessionArbiter.acquire(
+            keeping: arbiterHandle,
+            kind: .capture,
+            canYield: { [weak self] in self?.canYieldCaptureOverlaySession() ?? true },
+            onPreempt: { [weak self] in self?.preemptActiveCaptureSession() }
+        ) else {
+            return false
+        }
+        arbiterHandle = handle
+        return true
+    }
+
+    private func canYieldCaptureOverlaySession() -> Bool {
+        if isAllInOneActionInFlight || isOpeningSubtitles { return false }
+        if let annotationOverlay = allInOneToolbarWindow?.annotationOverlay {
+            if annotationOverlay.hasUnsavedChanges
+                || annotationOverlay.session?.isExporting == true
+                || annotationOverlay.session?.isUploading == true
+                || annotationOverlay.session?.isEditingText == true
+                || annotationOverlay.session?.isConfirmingDiscard == true {
+                return false
+            }
+        }
+        if let overlay = longCaptureOverlay {
+            if overlay.model.phase != .ready || overlay.model.isBusy { return false }
+            if let liveSubtitles = overlay.model.subtitles, liveSubtitles.activity != .idle {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func preemptActiveCaptureSession() {
+        arbiterHandle = nil
+        pendingSelectionWorkItem?.cancel()
+        pendingSelectionWorkItem = nil
+        pendingAction = .default
+        pendingSourceApplication = nil
+        ColorPanelLease.dismissIfOwnedByStage()
+        selfTimerHUD?.dismiss()
+        selfTimerHUD = nil
+        if let liveSubtitles = longCaptureOverlay?.model.subtitles {
+            liveSubtitles.onClose = nil
+            liveSubtitles.cancel()
+            if subtitleController === liveSubtitles {
+                subtitleController = nil
+            }
+        }
+        pendingScrollOutputAction = .done
+        scrollCaptureController?.cancel()
+        scrollCaptureController = nil
+        closeLongCaptureOverlay()
+        dismissAllInOneSession()
+        dismissOverlay()
+    }
+
+    private func releaseCaptureOverlayArbiterIfInactive() {
+        guard !isCaptureSelectionActive, let handle = arbiterHandle else { return }
+        arbiterHandle = nil
+        overlaySessionArbiter?.release(handle)
+    }
+
+    func markOverlayDismissNeedsCommitWait() {
+        needsOverlayDismissCommitWait = true
     }
 
     func captureFullscreen() {
@@ -1217,6 +1294,7 @@ final class CaptureCoordinator {
                     let filtered = enumeratedWindows.filter { !preExcluded.contains($0.id) }
                     guard !filtered.isEmpty else {
                         self.isSelectionFlowStarting = false
+                        self.releaseCaptureOverlayArbiterIfInactive()
                         print("No windows found to capture")
                         return
                     }
@@ -1230,6 +1308,7 @@ final class CaptureCoordinator {
 
                 case .failed:
                     self.isSelectionFlowStarting = false
+                    self.releaseCaptureOverlayArbiterIfInactive()
                     print("Window enumeration failed")
 
                 case .timedOut:
@@ -1646,6 +1725,7 @@ final class CaptureCoordinator {
         // A discarded OCR render leaves this toolbar open. Its source belongs to the
         // selection, even if another screenshot finishes before the user chooses Save.
         let metadata = metadataOverride ?? takeAllInOneMetadata()
+        _ = acquireCaptureOverlayArbiterSlot()
         let stage = ensureCaptureStage(mode: .still, selectionRect: selectionRect, screen: screen)
         let visiblePresets = settings.capturePresetsEnabled ? settings.visiblePresetChoices : [.freeform]
         let activePreset = settings.capturePresetsEnabled ? settings.capturePresetChoice : .freeform
@@ -1923,11 +2003,13 @@ final class CaptureCoordinator {
             },
             onComplete: { [weak self] in
                 self?.selfTimerHUD = nil
+                self?.releaseCaptureOverlayArbiterIfInactive()
                 self?.performAreaCapture(rect: rect, screen: screen, metadataSnapshot: metadataSnapshot)
             },
             onCancel: { [weak self] in
                 self?.selfTimerHUD = nil
                 if metadataSnapshot == nil { self?.pendingAction = .default }
+                self?.releaseCaptureOverlayArbiterIfInactive()
             }
         )
     }
@@ -2150,6 +2232,12 @@ final class CaptureCoordinator {
             guard !Task.isCancelled, self.selectionGeneration == generation else { return }
             await onCaptured(frozenScreens)
         }
+    }
+
+    /// Exposed for `FrozenAreaSelector` (OCR / Translation) so external area
+    /// selectors share the exact same multi-display freeze capture implementation.
+    func captureDisplaysForExternalFreeze() async -> [(NSScreen, CGImage)] {
+        await captureDisplaysForFreeze()
     }
 
     private func captureDisplaysForFreeze() async -> [(NSScreen, CGImage)] {
@@ -2493,6 +2581,7 @@ final class CaptureCoordinator {
             NotificationCenter.default.post(name: .capsoCaptureDidEnd, object: nil)
         }
         closeCaptureStageIfUnused()
+        releaseCaptureOverlayArbiterIfInactive()
     }
 
     private func dismissSelectionOverlays() {
@@ -2588,6 +2677,7 @@ final class CaptureCoordinator {
         )
         if clearStage {
             closeCaptureStageIfUnused()
+            releaseCaptureOverlayArbiterIfInactive()
         }
     }
 
@@ -2619,6 +2709,7 @@ final class CaptureCoordinator {
               !isOpeningSubtitles else { return }
         captureStageController?.close()
         captureStageController = nil
+        releaseCaptureOverlayArbiterIfInactive()
     }
 
     private func teardownLongCaptureForStageSwitch(
@@ -2981,6 +3072,7 @@ final class CaptureCoordinator {
         if clearStage {
             captureStageController?.close()
             captureStageController = nil
+            releaseCaptureOverlayArbiterIfInactive()
         }
     }
 

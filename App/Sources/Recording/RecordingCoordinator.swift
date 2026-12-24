@@ -85,6 +85,10 @@ final class RecordingCoordinator {
     private var keyPressMonitor: KeyPressMonitor?
     private var keyPressOverlayWindow: KeyPressOverlayWindow?
     private var countdownWindow: CountdownWindow?
+    private var pendingRecordingFlowWorkItem: DispatchWorkItem?
+    private var pendingRecordingFlowToken: UInt64 = 0
+    weak var overlaySessionArbiter: OverlaySessionArbiter?
+    private var arbiterHandle: OverlaySessionHandle?
     @ObservationIgnored private lazy var escapeMonitor = RecordingEscapeMonitor { [weak self] in
         self?.cancelPendingRecordingFlow()
     }
@@ -331,8 +335,13 @@ final class RecordingCoordinator {
 
     /// Start the recording flow: show overlay for area selection.
     func startRecordingFlow() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, canStartRecordingFlow else { return }
+        guard canStartRecordingFlow, acquireRecordingPreFlightArbiterSlot() else { return }
+        schedulePendingRecordingFlow { [weak self] in
+            guard let self else { return }
+            guard self.canStartRecordingFlow else {
+                self.releaseRecordingPreFlightArbiterSlot()
+                return
+            }
             if self.showRememberedRecordingArea() {
                 return
             }
@@ -344,15 +353,74 @@ final class RecordingCoordinator {
     /// The recording toolbar still appears before capture begins so the user
     /// can confirm camera, microphone, system audio, format, and countdown.
     func startFullScreenRecordingFlow() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, canStartRecordingFlow else { return }
-            selectFullScreenForRecording()
+        guard canStartRecordingFlow, acquireRecordingPreFlightArbiterSlot() else { return }
+        schedulePendingRecordingFlow { [weak self] in
+            guard let self else { return }
+            guard self.canStartRecordingFlow else {
+                self.releaseRecordingPreFlightArbiterSlot()
+                return
+            }
+            self.selectFullScreenForRecording()
         }
     }
 
     func startRecordingFlow(withSelectedArea rect: CGRect, screen: NSScreen) {
-        guard canStartRecordingFlow else { return }
+        guard canStartRecordingFlow, acquireRecordingPreFlightArbiterSlot() else { return }
+        cancelPendingRecordingFlowWorkItem()
         handleAreaSelected(rect: rect, screen: screen)
+    }
+
+    private func cancelPendingRecordingFlowWorkItem() {
+        pendingRecordingFlowToken &+= 1
+        pendingRecordingFlowWorkItem?.cancel()
+        pendingRecordingFlowWorkItem = nil
+    }
+
+    private func schedulePendingRecordingFlow(_ action: @escaping @MainActor () -> Void) {
+        cancelPendingRecordingFlowWorkItem()
+        let token = pendingRecordingFlowToken
+        let workItem = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.pendingRecordingFlowToken == token else { return }
+                self.pendingRecordingFlowWorkItem = nil
+                action()
+            }
+        }
+        pendingRecordingFlowWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: workItem)
+    }
+
+    @discardableResult
+    private func acquireRecordingPreFlightArbiterSlot() -> Bool {
+        guard let overlaySessionArbiter else { return true }
+        guard let handle = overlaySessionArbiter.acquire(
+            keeping: arbiterHandle,
+            kind: .recordingPreFlight,
+            canYield: { [weak self] in
+                guard let self else { return true }
+                return self.recorder.state == .idle && !self.isStartingRecording
+            },
+            onPreempt: { [weak self] in
+                self?.preemptPendingRecordingFlow()
+            }
+        ) else {
+            return false
+        }
+        arbiterHandle = handle
+        return true
+    }
+
+    private func releaseRecordingPreFlightArbiterSlot() {
+        guard let handle = arbiterHandle else { return }
+        arbiterHandle = nil
+        overlaySessionArbiter?.release(handle)
+    }
+
+    private func preemptPendingRecordingFlow() {
+        arbiterHandle = nil
+        cancelPendingRecordingFlowWorkItem()
+        dismissOverlay()
+        cancelPendingRecordingFlow(allowSoftExit: false)
     }
 
     // MARK: - Step 1: Area Selection
@@ -439,6 +507,7 @@ final class RecordingCoordinator {
             overlay.onCancelled = { [weak self] in
                 self?.dismissOverlay()
                 self?.selectedTarget = nil
+                self?.releaseRecordingPreFlightArbiterSlot()
             }
             overlay.onSpaceToggle = onSpaceToggle
             overlay.onShortcutAction = { [weak self] action in
@@ -639,6 +708,7 @@ final class RecordingCoordinator {
 
     private func selectFullScreenForRecording() {
         guard let screen = CaptureOverlayWindow.screenUnderPointer else {
+            releaseRecordingPreFlightArbiterSlot()
             return
         }
 
@@ -666,6 +736,7 @@ final class RecordingCoordinator {
             onCancel: { [weak self] in
                 self?.dismissOverlay()
                 self?.selectedTarget = nil
+                self?.releaseRecordingPreFlightArbiterSlot()
             },
             onHover: { [weak self] isOver in
                 self?.overlayWindows.forEach { $0.setPointerOverPanel(isOver) }
@@ -721,12 +792,18 @@ final class RecordingCoordinator {
     }
 
     private func handleWindowSelected(_ window: WindowInfo) {
-        guard let screen = screenWithLargestIntersection(forGlobalTopLeftRect: window.frame) else { return }
+        guard let screen = screenWithLargestIntersection(forGlobalTopLeftRect: window.frame) else {
+            releaseRecordingPreFlightArbiterSlot()
+            return
+        }
         // Place the controls on the visible portion. ScreenCaptureKit records the entire window.
         let visible = CaptureDisplayGeometry.displayLocalRect(
             fromGlobalTopLeftRect: window.frame, displayBounds: CGDisplayBounds(screen.displayID)
         )
-        guard !visible.isNull, !visible.isEmpty else { return }
+        guard !visible.isNull, !visible.isEmpty else {
+            releaseRecordingPreFlightArbiterSlot()
+            return
+        }
         selectedScreen = screen
         selectedDisplayID = screen.displayID
         selectedRect = visible
@@ -927,9 +1004,9 @@ final class RecordingCoordinator {
         escapeMonitor.stop()
     }
 
-    private func cancelPendingRecordingFlow() {
+    private func cancelPendingRecordingFlow(allowSoftExit: Bool = true) {
         // The countdown promises one Escape to cancel, even during a restart.
-        if countdownWindow == nil && recordingStartupTask == nil {
+        if allowSoftExit && countdownWindow == nil && recordingStartupTask == nil {
             if let teleprompterWindow, teleprompterWindow.isVisible, teleprompterWindow.state.isEditing {
                 teleprompterWindow.state.isEditing = false
                 return
@@ -942,6 +1019,7 @@ final class RecordingCoordinator {
 
         guard recorder.state == .idle else { return }
 
+        cancelPendingRecordingFlowWorkItem()
         cancelPendingSelectionTasks()
         recordingStartupTask?.cancel()
         countdownWindow?.cancel()
@@ -950,6 +1028,7 @@ final class RecordingCoordinator {
         desktopIconsCover?.setHiddenForRecording(false)
         dismissToolbarUI()
         selectedTarget = nil
+        releaseRecordingPreFlightArbiterSlot()
     }
 
     private func dismissToolbarUI(
@@ -998,7 +1077,10 @@ final class RecordingCoordinator {
         defer {
             if !handedOffToStartupTask {
                 isStartingRecording = false
-                if countdownWindow == nil { restorePreviousRecording() }
+                if countdownWindow == nil {
+                    restorePreviousRecording()
+                    releaseRecordingPreFlightArbiterSlot()
+                }
             }
         }
         // Resolve Input Monitoring before creating any recording UI. Opening
@@ -1083,7 +1165,10 @@ final class RecordingCoordinator {
                     cameraEnabled: cameraEnabled,
                     keyPressOverlayReady: keyPressOverlayReady,
                     rendersOverlaysInEditor: rendersOverlaysInEditor
-                ) { self.restorePreviousRecording() }
+                ) {
+                    self.restorePreviousRecording()
+                    self.releaseRecordingPreFlightArbiterSlot()
+                }
             }
         } else {
             handedOffToStartupTask = beginRecordingStartup(
@@ -1106,7 +1191,9 @@ final class RecordingCoordinator {
 
         // Mark startup pending synchronously before any await so repeated
         // shortcuts cannot open a second setup flow while awaiting wallpaper
-        // capture or stream setup.
+        // capture or stream setup. Release the pre-flight overlay arbiter slot
+        // now so active recording never blocks screenshots, OCR, or translation.
+        releaseRecordingPreFlightArbiterSlot()
         isStartingRecording = true
         recordingStartupTask = Task { @MainActor [weak self] in
             guard let self else { return }
