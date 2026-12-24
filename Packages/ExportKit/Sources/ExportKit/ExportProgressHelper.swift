@@ -287,6 +287,17 @@ enum VideoCodecSettings {
         return CGSize(width: abs(transformed.width), height: abs(transformed.height))
     }
 
+    /// Returns true if `transform` is effectively the identity transform within floating-point tolerance.
+    static func isIdentityTransform(_ transform: CGAffineTransform) -> Bool {
+        let eps: CGFloat = 1e-4
+        return abs(transform.a - 1) <= eps
+            && abs(transform.b) <= eps
+            && abs(transform.c) <= eps
+            && abs(transform.d - 1) <= eps
+            && abs(transform.tx) <= eps
+            && abs(transform.ty) <= eps
+    }
+
     static func videoOutputSettings(
         size: CGSize,
         fps: Double,

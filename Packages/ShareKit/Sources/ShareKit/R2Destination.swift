@@ -1,48 +1,27 @@
 import Foundation
 import SharedKit
 
-public actor R2Destination: ShareDestination {
-    private let config: ShareConfig
-    private let normalizedAccountID: String
-    private let accessKey: String
-    private let secretKey: String
-    private let session: URLSession
-    private let networkPolicy: NetworkPolicy
-    private let uploadOptions: S3UploadOptions
+/// Shared upload/delete transport core for S3-compatible destinations (`R2Destination`, `S3Destination`).
+struct S3CompatibleDestinationCore: Sendable {
+    let config: ShareConfig
+    let region: String
+    let accessKey: String
+    let secretKey: String
+    let session: URLSession
+    let networkPolicy: NetworkPolicy
+    let uploadOptions: S3UploadOptions
+    let targetForObjectKey: @Sendable (String) -> S3CompatibleHTTP.Target
 
-    public init(
-        config: ShareConfig,
-        accessKey: String,
-        secretKey: String,
-        session: URLSession? = nil,
-        networkPolicy: NetworkPolicy = .process,
-        uploadOptions: S3UploadOptions = .default
-    ) {
-        self.config = config
-        self.normalizedAccountID = S3CompatibleHTTP.normalizeAccountID(config.accountID)
-        self.accessKey = accessKey
-        self.secretKey = secretKey
-        self.session = session ?? ShareHTTP.defaultSession
-        self.networkPolicy = networkPolicy
-        self.uploadOptions = uploadOptions
-    }
-
-    public nonisolated func publicURL(for key: String) -> URL {
+    func publicURL(for key: String) -> URL {
         config.publicURL(forObjectKey: config.objectKey(for: key))
     }
 
-    public func upload(file: URL, key: String, contentType: String) async throws -> URL {
+    func upload(file: URL, key: String, contentType: String) async throws -> URL {
         let objectKey = config.objectKey(for: key)
-        let target = S3CompatibleHTTP.r2Target(
-            normalizedAccountID: normalizedAccountID,
-            bucket: config.bucket,
-            objectKey: objectKey
-        )
-        // R2 ignores region for routing; SigV4 still requires a region string.
         try await S3CompatibleHTTP.putObject(
             file: file,
-            target: target,
-            region: "auto",
+            target: targetForObjectKey(objectKey),
+            region: region,
             accessKeyId: accessKey,
             secretAccessKey: secretKey,
             contentType: contentType,
@@ -53,52 +32,67 @@ public actor R2Destination: ShareDestination {
         return config.publicURL(forObjectKey: objectKey)
     }
 
-    public func delete(key: String) async throws {
+    func delete(key: String) async throws {
         let objectKey = config.objectKey(for: key)
-        let target = S3CompatibleHTTP.r2Target(
-            normalizedAccountID: normalizedAccountID,
-            bucket: config.bucket,
-            objectKey: objectKey
-        )
         try await S3CompatibleHTTP.deleteObject(
-            target: target,
-            region: "auto",
+            target: targetForObjectKey(objectKey),
+            region: region,
             accessKeyId: accessKey,
             secretAccessKey: secretKey,
             session: session,
             networkPolicy: networkPolicy
         )
     }
+}
+
+public actor R2Destination: ShareDestination {
+    private let core: S3CompatibleDestinationCore
+
+    public init(
+        config: ShareConfig,
+        accessKey: String,
+        secretKey: String,
+        session: URLSession? = nil,
+        networkPolicy: NetworkPolicy = .process,
+        uploadOptions: S3UploadOptions = .default
+    ) {
+        let normalizedAccountID = S3CompatibleHTTP.normalizeAccountID(config.accountID)
+        let bucket = config.bucket
+        // R2 ignores region for routing; SigV4 still requires a region string.
+        self.core = S3CompatibleDestinationCore(
+            config: config,
+            region: "auto",
+            accessKey: accessKey,
+            secretKey: secretKey,
+            session: session ?? ShareHTTP.defaultSession,
+            networkPolicy: networkPolicy,
+            uploadOptions: uploadOptions
+        ) { objectKey in
+            S3CompatibleHTTP.r2Target(
+                normalizedAccountID: normalizedAccountID,
+                bucket: bucket,
+                objectKey: objectKey
+            )
+        }
+    }
+
+    public nonisolated func publicURL(for key: String) -> URL {
+        core.publicURL(for: key)
+    }
+
+    public func upload(file: URL, key: String, contentType: String) async throws -> URL {
+        try await core.upload(file: file, key: key, contentType: contentType)
+    }
+
+    public func delete(key: String) async throws {
+        try await core.delete(key: key)
+    }
 
     public func validateConfig() async throws {
-        try await validateConfig(networkPolicy: networkPolicy)
+        try await validateConfig(networkPolicy: core.networkPolicy)
     }
 
     public func validateConfig(networkPolicy: NetworkPolicy) async throws {
-        guard !networkPolicy.isOffline else {
-            throw ShareError.offline
-        }
-        let testID = IDGenerator.shortID()
-        let testKey = "_capso_test_\(testID).txt"
-        let tmpFile = FileManager.default.temporaryDirectory.appendingPathComponent(testKey)
-        try "ok".write(to: tmpFile, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: tmpFile) }
-
-        let publicURL = try await upload(file: tmpFile, key: testKey, contentType: "text/plain")
-
-        // Round-trip: fetch via public URL to confirm public access is enabled
-        var request = URLRequest(url: publicURL)
-        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            try? await delete(key: testKey)
-            throw ShareError.publicAccessUnreachable
-        }
-        guard String(data: data, encoding: .utf8) == "ok" else {
-            try? await delete(key: testKey)
-            throw ShareError.publicAccessUnreachable
-        }
-
-        try await delete(key: testKey)
+        try await validateConfig(networkPolicy: networkPolicy, session: core.session)
     }
 }

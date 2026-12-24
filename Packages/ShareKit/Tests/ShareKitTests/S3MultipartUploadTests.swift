@@ -20,6 +20,13 @@ final class MockS3LoopbackServer: @unchecked Sendable {
         var customComplete200Body: Data?
         var stallPartNumberMs: (partNumber: Int, delayMs: Int)?
         var uploadIdToIssue: String = "u1+abc/def=="
+        var redirectSinglePutTo: String?
+        var redirectUploadPartTo: String?
+        var oversizedSinglePutBodyBytes: Int?
+        var oversizedUploadPartBodyBytes: Int?
+        var holdPartsUntilReleased: Bool = false
+        var onCreateReceived: (@Sendable () -> Void)?
+        var onUploadPartReceived: (@Sendable (Int) -> Void)?
     }
 
     struct Snapshot: Sendable {
@@ -41,6 +48,8 @@ final class MockS3LoopbackServer: @unchecked Sendable {
         var behavior: Behavior
         var snapshot = Snapshot()
         var partsByUploadId: [String: [Int: (etag: String, data: Data)]] = [:]
+        var heldPartResponses: [@Sendable () -> Void] = []
+        var released = false
     }
 
     private let listener: NWListener
@@ -83,7 +92,18 @@ final class MockS3LoopbackServer: @unchecked Sendable {
         state.withLock { $0.snapshot }
     }
 
+    func releaseHeldParts() {
+        let pending = state.withLock { s -> [@Sendable () -> Void] in
+            s.released = true
+            let items = s.heldPartResponses
+            s.heldPartResponses.removeAll()
+            return items
+        }
+        for fn in pending { fn() }
+    }
+
     func stop() {
+        releaseHeldParts()
         listener.cancel()
     }
 
@@ -173,14 +193,15 @@ final class MockS3LoopbackServer: @unchecked Sendable {
 
         // 1. CreateMultipartUpload: POST ?uploads
         if method == "POST", query["uploads"] != nil {
-            let uploadId = state.withLock { s -> String in
+            let (uploadId, onCreate) = state.withLock { s -> (String, (@Sendable () -> Void)?) in
                 s.snapshot.createCount += 1
                 let id = s.behavior.uploadIdToIssue
                 s.partsByUploadId[id] = [:]
-                return id
+                return (id, s.behavior.onCreateReceived)
             }
             let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><InitiateMultipartUploadResult><UploadId>\(uploadId)</UploadId></InitiateMultipartUploadResult>"
             sendResponse(conn: conn, status: "200 OK", contentType: "application/xml", body: Data(xml.utf8))
+            onCreate?()
             return
         }
 
@@ -189,7 +210,7 @@ final class MockS3LoopbackServer: @unchecked Sendable {
             let actualHash = ShareSigning.hex(SHA256.hash(data: body))
             let sentHash = headers["x-amz-content-sha256"] ?? ""
 
-            let (delayMs, shouldFail) = state.withLock { s -> (Int, Bool) in
+            let (delayMs, shouldFail, redirectTo, oversizedBytes, holdParts, onPart) = state.withLock { s -> (Int, Bool, String?, Int?, Bool, (@Sendable (Int) -> Void)?) in
                 s.snapshot.uploadPartCount += 1
                 s.snapshot.activePartUploads += 1
                 if s.snapshot.activePartUploads > s.snapshot.peakConcurrentPartUploads {
@@ -202,18 +223,30 @@ final class MockS3LoopbackServer: @unchecked Sendable {
                 if let stall = s.behavior.stallPartNumberMs, stall.partNumber == partNumber {
                     delay = stall.delayMs
                 }
-                return (delay, s.behavior.failPartNumber == partNumber)
+                return (
+                    delay,
+                    s.behavior.failPartNumber == partNumber,
+                    s.behavior.redirectUploadPartTo,
+                    s.behavior.oversizedUploadPartBodyBytes,
+                    s.behavior.holdPartsUntilReleased && !s.released,
+                    s.behavior.onUploadPartReceived
+                )
             }
 
             let finishPart: @Sendable () -> Void = {
                 state.withLock { s in
                     s.snapshot.activePartUploads -= 1
-                    if !shouldFail {
+                    if !shouldFail && redirectTo == nil && oversizedBytes == nil {
                         let etag = "\"etag-part-\(partNumber)-\(actualHash.prefix(12))\""
                         s.partsByUploadId[uploadId, default: [:]][partNumber] = (etag: etag, data: body)
                     }
                 }
-                if shouldFail {
+                if let redirectTo {
+                    sendResponse(conn: conn, status: "307 Temporary Redirect", extraHeaders: ["Location": redirectTo], body: Data())
+                } else if let oversizedBytes {
+                    let etag = "\"etag-part-\(partNumber)-\(actualHash.prefix(12))\""
+                    sendResponse(conn: conn, status: "200 OK", extraHeaders: ["ETag": etag], body: Data(repeating: 0x41, count: oversizedBytes))
+                } else if shouldFail {
                     let errXML = "<Error><Code>InternalError</Code><Message>Part \(partNumber) failed</Message></Error>"
                     sendResponse(conn: conn, status: "500 Internal Server Error", contentType: "application/xml", body: Data(errXML.utf8))
                 } else {
@@ -222,9 +255,19 @@ final class MockS3LoopbackServer: @unchecked Sendable {
                 }
             }
 
-            if delayMs > 0 {
+            if holdParts {
+                let held = state.withLock { s -> Bool in
+                    guard !s.released else { return false }
+                    s.heldPartResponses.append(finishPart)
+                    return true
+                }
+                onPart?(partNumber)
+                if !held { finishPart() }
+            } else if delayMs > 0 {
+                onPart?(partNumber)
                 queue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: finishPart)
             } else {
+                onPart?(partNumber)
                 finishPart()
             }
             return
@@ -304,14 +347,21 @@ final class MockS3LoopbackServer: @unchecked Sendable {
         if method == "PUT" {
             let actualHash = ShareSigning.hex(SHA256.hash(data: body))
             let sentHash = headers["x-amz-content-sha256"] ?? ""
-            state.withLock { s in
+            let (redirectTo, oversizedBytes) = state.withLock { s -> (String?, Int?) in
                 s.snapshot.singlePutCount += 1
                 if sentHash != "UNSIGNED-PAYLOAD" && sentHash != actualHash {
                     s.snapshot.sha256Mismatches += 1
                 }
                 s.snapshot.completedObject = body
+                return (s.behavior.redirectSinglePutTo, s.behavior.oversizedSinglePutBodyBytes)
             }
-            sendResponse(conn: conn, status: "200 OK", extraHeaders: ["ETag": "\"single-put\""], body: Data())
+            if let redirectTo {
+                sendResponse(conn: conn, status: "307 Temporary Redirect", extraHeaders: ["Location": redirectTo], body: Data())
+            } else if let oversizedBytes {
+                sendResponse(conn: conn, status: "200 OK", extraHeaders: ["ETag": "\"single-put\""], body: Data(repeating: 0x41, count: oversizedBytes))
+            } else {
+                sendResponse(conn: conn, status: "200 OK", extraHeaders: ["ETag": "\"single-put\""], body: Data())
+            }
             return
         }
 
@@ -677,9 +727,11 @@ struct S3MultipartUploadTests {
         let (file, _) = try Self.makeTempFile(size: 1_024 * 1024)
         defer { try? FileManager.default.removeItem(at: file) }
 
+        let partReceived = AsyncStream<Int>.makeStream()
         let server = try await MockS3LoopbackServer(behavior: .init(
-            stallPartNumberMs: (partNumber: 2, delayMs: 2_000),
-            uploadIdToIssue: "cancelled-upload-id"
+            uploadIdToIssue: "cancelled-upload-id",
+            holdPartsUntilReleased: true,
+            onUploadPartReceived: { part in partReceived.continuation.yield(part) }
         ))
         defer { server.stop() }
 
@@ -699,6 +751,7 @@ struct S3MultipartUploadTests {
         )
 
         let uploadTask = Task {
+            defer { partReceived.continuation.finish() }
             try await S3CompatibleHTTP.putObject(
                 file: file,
                 target: target,
@@ -711,12 +764,15 @@ struct S3MultipartUploadTests {
             )
         }
 
-        // Wait until CreateMultipartUpload and at least one UploadPart have started.
-        let deadline = ContinuousClock().now + .seconds(5)
-        while server.snapshot.uploadPartCount == 0 && ContinuousClock().now < deadline {
-            try await Task.sleep(nanoseconds: 10_000_000)
+        // Wait deterministically until the server receives the first UploadPart (or task fails early).
+        var sawPart = false
+        for await _ in partReceived.stream {
+            sawPart = true
+            break
         }
+        #expect(sawPart)
         uploadTask.cancel()
+        server.releaseHeldParts()
 
         do {
             try await uploadTask.value
@@ -780,34 +836,54 @@ struct S3MultipartUploadTests {
         #expect(server.snapshot.completedObject == largeData)
     }
 
-    @Test("rapid repeated multipart cancellations keep reference-counted fd safe with zero races")
+    @Test("deterministic repeated multipart cancellations clean up every initiated upload without races")
     func rapidRepeatedMultipartCancellations() async throws {
         let (file, _) = try Self.makeTempFile(size: 1_024 * 1024)
         defer { try? FileManager.default.removeItem(at: file) }
 
-        let server = try await MockS3LoopbackServer(behavior: .init(
-            uploadPartDelayMs: 40,
-            uploadIdToIssue: "rapid-cancel-id"
-        ))
-        defer { server.stop() }
-
-        let session = ShareHTTP.makeSession()
-        defer { session.invalidateAndCancel() }
-
-        let target = S3CompatibleHTTP.amazonS3Target(
-            bucket: "capso",
-            objectKey: "recordings/rapid-cancel.mp4",
-            region: "us-east-1",
-            endpoint: "http://127.0.0.1:\(server.port)"
-        )
         let options = S3UploadOptions(
             multipartThresholdBytes: 256 * 1024,
             multipartPartSizeBytes: 128 * 1024,
             maxConcurrentPartUploads: 4
         )
 
-        for cycle in 0..<8 {
+        enum CancelStage: CaseIterable {
+            case beforeStart
+            case afterCreate
+            case afterFirstPart
+            case afterSecondPart
+        }
+
+        for (cycle, stage) in (CancelStage.allCases + CancelStage.allCases).enumerated() {
+            let startGate = AsyncStream<Void>.makeStream()
+            let createGate = AsyncStream<Void>.makeStream()
+            let partGate = AsyncStream<Int>.makeStream()
+            let server = try await MockS3LoopbackServer(behavior: .init(
+                uploadIdToIssue: "cancel-cycle-\(cycle)",
+                holdPartsUntilReleased: true,
+                onCreateReceived: { createGate.continuation.yield(()) },
+                onUploadPartReceived: { part in partGate.continuation.yield(part) }
+            ))
+            defer { server.stop() }
+
+            let session = ShareHTTP.makeSession()
+            defer { session.invalidateAndCancel() }
+            let target = S3CompatibleHTTP.amazonS3Target(
+                bucket: "capso",
+                objectKey: "recordings/cancel-\(cycle).mp4",
+                region: "us-east-1",
+                endpoint: "http://127.0.0.1:\(server.port)"
+            )
+
+            let waitForStartGate = (stage == .beforeStart)
             let task = Task {
+                defer {
+                    createGate.continuation.finish()
+                    partGate.continuation.finish()
+                }
+                if waitForStartGate {
+                    for await _ in startGate.stream {}
+                }
                 try await S3CompatibleHTTP.putObject(
                     file: file,
                     target: target,
@@ -819,97 +895,424 @@ struct S3MultipartUploadTests {
                     options: options
                 )
             }
-            // Cancel at staggered sub-millisecond to multi-millisecond offsets to stress
-            // `needNewBodyStream` / `ManagedFileDescriptor` / `AbortMultipartUpload` races.
-            let delayNs = UInt64((cycle % 4) * 5_000_000)
-            if delayNs > 0 {
-                try await Task.sleep(nanoseconds: delayNs)
+
+            switch stage {
+            case .beforeStart:
+                // Deterministically cancel before releasing the startup gate so putObject
+                // always observes pre-start cancellation without racing task scheduling.
+                task.cancel()
+                startGate.continuation.finish()
+            case .afterCreate:
+                var sawCreate = false
+                for await _ in createGate.stream { sawCreate = true; break }
+                #expect(sawCreate)
+                task.cancel()
+            case .afterFirstPart:
+                var sawPart = false
+                for await _ in partGate.stream { sawPart = true; break }
+                #expect(sawPart)
+                task.cancel()
+            case .afterSecondPart:
+                var seen = 0
+                for await _ in partGate.stream {
+                    seen += 1
+                    if seen >= 2 { break }
+                }
+                #expect(seen >= 2)
+                task.cancel()
             }
-            task.cancel()
+            server.releaseHeldParts()
+
             do {
                 try await task.value
-                Issue.record("Expected CancellationError on cycle \(cycle)")
+                Issue.record("Expected CancellationError on cycle \(cycle) (\(stage))")
             } catch {
                 #expect(error is CancellationError)
             }
+
+            let snap = server.snapshot
+            #expect(snap.completeCount == 0)
+            switch stage {
+            case .beforeStart:
+                #expect(snap.createCount == 0)
+                #expect(snap.abortCount == 0)
+            case .afterCreate:
+                // Cancellation fires as soon as the server receives CreateMultipartUpload,
+                // which may race ahead of the client receiving the UploadId response.
+                #expect(snap.createCount == 1)
+                #expect(snap.abortCount == 0 || snap.abortCount == 1)
+            case .afterFirstPart, .afterSecondPart:
+                // Client definitely received UploadId and started uploading parts; abort is guaranteed.
+                #expect(snap.createCount == 1)
+                #expect(snap.abortCount == 1)
+                #expect(snap.abortedUploadIDs == ["cancel-cycle-\(cycle)"])
+            }
         }
-        // Every initiated multipart upload that got past CreateMultipartUpload must have been aborted.
-        let snap = server.snapshot
-        #expect(snap.abortCount == snap.createCount)
     }
 
-    @Test("FileRangeStreamProducer reports errors on premature EOF and pread failures instead of closing as clean EOF")
-    func fileRangeStreamProducerReportsPrematureEOFAndPreadErrors() async throws {
-        // 1. Premature EOF: file is 1024 bytes, producer requested 4096 bytes.
+    @Test("overflow-safe multipartPlan handles 1 TiB sparse files, extreme Int options, and 32 MiB RAM budget")
+    func multipartPlanOverflowSafetyAndSparseFile() throws {
+        // 1. Real 1 TiB sparse file via ftruncate — openRegularFile + multipartPlan never overflows or allocates.
+        let sparseURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-sparse-1tb-\(UUID().uuidString).bin")
+        let createFD = sparseURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return Darwin.open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        }
+        #expect(createFD >= 0)
+        let oneTiB: Int64 = 1 << 40
+        #expect(Darwin.ftruncate(createFD, off_t(oneTiB)) == 0)
+        Darwin.close(createFD)
+        defer { try? FileManager.default.removeItem(at: sparseURL) }
+
+        let (fd, size) = try S3CompatibleHTTP.openRegularFile(sparseURL)
+        Darwin.close(fd)
+        #expect(size == Int(oneTiB))
+
+        let sparsePlan = S3CompatibleHTTP.multipartPlan(fileSize: size, options: .default)
+        #expect(sparsePlan.partCount == S3CompatibleHTTP.maxMultipartParts)
+        #expect(sparsePlan.partSize == S3CompatibleHTTP.ceilDiv(Int(oneTiB), S3CompatibleHTTP.maxMultipartParts))
+        #expect(sparsePlan.partSize > S3CompatibleHTTP.maxInMemoryPartBytes)
+        #expect(sparsePlan.concurrency == S3UploadOptions.defaultMaxConcurrentPartUploads)
+
+        // 2. Extreme Int.max options never overflow.
+        let extremeOptions = S3UploadOptions(
+            multipartThresholdBytes: Int.max,
+            multipartPartSizeBytes: Int.max,
+            maxConcurrentPartUploads: Int.max
+        )
+        let extremePlan = S3CompatibleHTTP.multipartPlan(fileSize: Int.max, options: extremeOptions)
+        #expect(extremePlan.partSize == Int.max)
+        #expect(extremePlan.partCount == 1)
+        #expect(extremePlan.concurrency == 1)
+
+        // 3. In-memory concurrency is capped so concurrency * partSize <= 32 MiB.
+        let ramBudgetOptions = S3UploadOptions(
+            multipartThresholdBytes: 16 * 1024 * 1024,
+            multipartPartSizeBytes: 16 * 1024 * 1024,
+            maxConcurrentPartUploads: 8
+        )
+        let ramPlan = S3CompatibleHTTP.multipartPlan(fileSize: 128 * 1024 * 1024, options: ramBudgetOptions)
+        #expect(ramPlan.concurrency == 2)
+        #expect(ramPlan.concurrency * ramPlan.partSize <= S3CompatibleHTTP.maxTotalInMemoryBytes)
+    }
+
+    @Test("ranges exceeding 16 MiB stream via O(1)-RAM temp slice for both single PUT and multipart")
+    func oversizedRangeStreamedSliceUpload() async throws {
+        // 17 MiB > 16 MiB maxInMemoryPartBytes exercises the streamed temp-slice path.
+        let size = 17 * 1024 * 1024 + 37
+        let (file, originalData) = try Self.makeTempFile(size: size, seed: 0xDEAD_BEEF)
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        let server = try await MockS3LoopbackServer()
+        defer { server.stop() }
+        let session = ShareHTTP.makeSession()
+        defer { session.invalidateAndCancel() }
+        let target = S3CompatibleHTTP.amazonS3Target(
+            bucket: "capso",
+            objectKey: "recordings/large-slice.mp4",
+            region: "us-east-1",
+            endpoint: "http://127.0.0.1:\(server.port)"
+        )
+
+        // 1. Single PUT > 16 MiB
+        try await S3CompatibleHTTP.putObject(
+            file: file,
+            target: target,
+            region: "us-east-1",
+            accessKeyId: "AKID",
+            secretAccessKey: "SECRET",
+            contentType: "video/mp4",
+            session: session,
+            options: S3UploadOptions(multipartThresholdBytes: 32 * 1024 * 1024)
+        )
+        #expect(server.snapshot.singlePutCount == 1)
+        #expect(server.snapshot.sha256Mismatches == 0)
+        #expect(server.snapshot.completedObject == originalData)
+
+        // 2. Multipart part > 16 MiB
+        try await S3CompatibleHTTP.putObject(
+            file: file,
+            target: target,
+            region: "us-east-1",
+            accessKeyId: "AKID",
+            secretAccessKey: "SECRET",
+            contentType: "video/mp4",
+            session: session,
+            options: S3UploadOptions(
+                multipartThresholdBytes: 16 * 1024 * 1024,
+                multipartPartSizeBytes: 17 * 1024 * 1024,
+                maxConcurrentPartUploads: 2
+            )
+        )
+        #expect(server.snapshot.createCount == 1)
+        #expect(server.snapshot.uploadPartCount == 2)
+        #expect(server.snapshot.completeCount == 1)
+        #expect(server.snapshot.sha256Mismatches == 0)
+        #expect(server.snapshot.completedObject == originalData)
+    }
+
+    @Test("rejects oversized (>64 KiB) responses and HTTP redirects for both single PUT and multipart")
+    func rejectsOversizedResponsesAndRedirects() async throws {
+        let (file, _) = try Self.makeTempFile(size: 512 * 1024)
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        let singleOptions = S3UploadOptions(multipartThresholdBytes: 1024 * 1024)
+        let multiOptions = S3UploadOptions(
+            multipartThresholdBytes: 256 * 1024,
+            multipartPartSizeBytes: 256 * 1024,
+            maxConcurrentPartUploads: 2
+        )
+
+        // 1. Single PUT oversized response (>64 KiB)
+        do {
+            let server = try await MockS3LoopbackServer(behavior: .init(oversizedSinglePutBodyBytes: 96 * 1024))
+            defer { server.stop() }
+            let session = ShareHTTP.makeSession()
+            defer { session.invalidateAndCancel() }
+            let target = S3CompatibleHTTP.amazonS3Target(
+                bucket: "capso", objectKey: "big-resp.bin", region: "us-east-1", endpoint: "http://127.0.0.1:\(server.port)"
+            )
+            await #expect(throws: ShareError.self) {
+                try await S3CompatibleHTTP.putObject(
+                    file: file, target: target, region: "us-east-1",
+                    accessKeyId: "AKID", secretAccessKey: "SECRET",
+                    contentType: "application/octet-stream", session: session, options: singleOptions
+                )
+            }
+        }
+
+        // 2. Multipart UploadPart oversized response (>64 KiB) triggers AbortMultipartUpload
+        do {
+            let server = try await MockS3LoopbackServer(behavior: .init(
+                uploadIdToIssue: "oversized-part-resp",
+                oversizedUploadPartBodyBytes: 96 * 1024
+            ))
+            defer { server.stop() }
+            let session = ShareHTTP.makeSession()
+            defer { session.invalidateAndCancel() }
+            let target = S3CompatibleHTTP.amazonS3Target(
+                bucket: "capso", objectKey: "big-part-resp.bin", region: "us-east-1", endpoint: "http://127.0.0.1:\(server.port)"
+            )
+            await #expect(throws: ShareError.self) {
+                try await S3CompatibleHTTP.putObject(
+                    file: file, target: target, region: "us-east-1",
+                    accessKeyId: "AKID", secretAccessKey: "SECRET",
+                    contentType: "application/octet-stream", session: session, options: multiOptions
+                )
+            }
+            #expect(server.snapshot.abortCount == 1)
+            #expect(server.snapshot.abortedUploadIDs == ["oversized-part-resp"])
+        }
+
+        // 3. Single PUT HTTP 307 redirect rejected without following
+        do {
+            let server = try await MockS3LoopbackServer(behavior: .init(redirectSinglePutTo: "http://127.0.0.1:1/evil"))
+            defer { server.stop() }
+            let session = ShareHTTP.makeSession()
+            defer { session.invalidateAndCancel() }
+            let target = S3CompatibleHTTP.amazonS3Target(
+                bucket: "capso", objectKey: "redir-single.bin", region: "us-east-1", endpoint: "http://127.0.0.1:\(server.port)"
+            )
+            do {
+                try await S3CompatibleHTTP.putObject(
+                    file: file, target: target, region: "us-east-1",
+                    accessKeyId: "AKID", secretAccessKey: "SECRET",
+                    contentType: "application/octet-stream", session: session, options: singleOptions
+                )
+                Issue.record("Expected redirect rejection on single PUT")
+            } catch let error as ShareError {
+                if case .network(let detail) = error {
+                    #expect(detail.contains("redirect"))
+                } else {
+                    Issue.record("Unexpected ShareError: \(error)")
+                }
+            }
+        }
+
+        // 4. Multipart UploadPart HTTP 307 redirect rejected and triggers AbortMultipartUpload
+        do {
+            let server = try await MockS3LoopbackServer(behavior: .init(
+                uploadIdToIssue: "redirect-part-id",
+                redirectUploadPartTo: "http://127.0.0.1:1/evil"
+            ))
+            defer { server.stop() }
+            let session = ShareHTTP.makeSession()
+            defer { session.invalidateAndCancel() }
+            let target = S3CompatibleHTTP.amazonS3Target(
+                bucket: "capso", objectKey: "redir-part.bin", region: "us-east-1", endpoint: "http://127.0.0.1:\(server.port)"
+            )
+            await #expect(throws: ShareError.self) {
+                try await S3CompatibleHTTP.putObject(
+                    file: file, target: target, region: "us-east-1",
+                    accessKeyId: "AKID", secretAccessKey: "SECRET",
+                    contentType: "application/octet-stream", session: session, options: multiOptions
+                )
+            }
+            #expect(server.snapshot.abortCount == 1)
+            #expect(server.snapshot.abortedUploadIDs == ["redirect-part-id"])
+        }
+    }
+
+    @Test("openRegularFile and putObject reject named pipes (FIFO) immediately without blocking for a writer")
+    func rejectsFIFONonBlocking() async throws {
+        let fifoURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-fifo-\(UUID().uuidString).pipe")
+        let rc = fifoURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return Darwin.mkfifo(path, 0o600)
+        }
+        #expect(rc == 0)
+        defer { try? FileManager.default.removeItem(at: fifoURL) }
+
+        #expect(throws: ShareError.unknown("Upload target is not a regular file")) {
+            _ = try S3CompatibleHTTP.openRegularFile(fifoURL)
+        }
+
+        let target = S3CompatibleHTTP.Target(scheme: "http", host: "127.0.0.1:1", canonicalURI: "/b/k")
+        await #expect(throws: ShareError.unknown("Upload target is not a regular file")) {
+            try await S3CompatibleHTTP.putObject(
+                file: fifoURL,
+                target: target,
+                region: "us-east-1",
+                accessKeyId: "AKID",
+                secretAccessKey: "SECRET",
+                contentType: "application/octet-stream"
+            )
+        }
+    }
+
+    @Test("provider error diagnostics preserve verbatim whitespace, newlines, format tokens, and extra XML details")
+    func verbatimProviderErrorDiagnostics() throws {
+        // 1. Untrimmed multiline message with % and %@
+        let rawMsg = "  Line 1: 100% failed for %@ \n  Line 2: retry later  "
+        let msgXML = Data("<Error><Code>CustomFailure</Code><Message>\(rawMsg)</Message></Error>".utf8)
+        let mappedMsg = S3CompatibleHTTP.mapResponseError(statusCode: 500, body: msgXML)
+        #expect(mappedMsg == .unknown("CustomFailure: \(rawMsg)"))
+
+        // 2. XML error with extra provider fields preserves entire raw body verbatim
+        let extraXMLText = "<Error><Code>InvalidRequest</Code><Message>bad %@</Message><ArgumentName>x-amz-test</ArgumentName><RequestId>REQ-99%</RequestId></Error>"
+        let mappedExtra = S3CompatibleHTTP.mapResponseError(statusCode: 400, body: Data(extraXMLText.utf8))
+        #expect(mappedExtra == .unknown("InvalidRequest: \(extraXMLText)"))
+
+        // 3. CompleteMultipartUpload HTTP 200 XML Error with extra fields & format tokens preserves verbatim body
+        let ok200 = HTTPURLResponse(
+            url: URL(string: "https://example.com/bucket/key?uploadId=1")!,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: nil
+        )!
+        do {
+            try S3CompatibleHTTP.validateCompleteMultipartUploadResponse(response: ok200, body: Data(extraXMLText.utf8))
+            Issue.record("Expected verbatim XML error")
+        } catch let error as ShareError {
+            #expect(error == .unknown("InvalidRequest: \(extraXMLText)"))
+        }
+
+        // 4. Nested XML inside <Message> preserves full verbatim raw XML for both ordinary HTTP errors and HTTP 200 CompleteMultipartUpload
+        let nestedMsgXML = "<Error><Code>CustomFailure</Code><Message>before %@<Detail>50%</Detail>after</Message></Error>"
+        #expect(
+            S3CompatibleHTTP.mapResponseError(statusCode: 500, body: Data(nestedMsgXML.utf8))
+                == .unknown("CustomFailure: \(nestedMsgXML)")
+        )
+        do {
+            try S3CompatibleHTTP.validateCompleteMultipartUploadResponse(response: ok200, body: Data(nestedMsgXML.utf8))
+            Issue.record("Expected verbatim nested <Message> XML error")
+        } catch let error as ShareError {
+            #expect(error == .unknown("CustomFailure: \(nestedMsgXML)"))
+        }
+
+        // 5. Plain non-XML response keeps real status code and verbatim text
+        let rawPlain = "  gateway error 50% %@\nsecond line  "
+        #expect(
+            S3CompatibleHTTP.mapResponseError(statusCode: 502, body: Data(rawPlain.utf8))
+                == .unknown("HTTP 502: \(rawPlain)")
+        )
+    }
+
+    @Test("validateConfig(networkPolicy:) dynamically dispatches through any ShareDestination using injected URLSession")
+    func existentialValidateConfigUsesInjectedSession() async throws {
+        final class RoundTripURLProtocol: URLProtocol, @unchecked Sendable {
+            static let recordedMethods = OSAllocatedUnfairLock(initialState: [String]())
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+            override func startLoading() {
+                let method = request.httpMethod ?? "GET"
+                Self.recordedMethods.withLock { $0.append(method) }
+                let url = request.url ?? URL(string: "https://example.com")!
+                let body = method == "GET" ? Data("ok".utf8) : Data()
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                if !body.isEmpty {
+                    client?.urlProtocol(self, didLoad: body)
+                }
+                client?.urlProtocolDidFinishLoading(self)
+            }
+
+            override func stopLoading() {}
+        }
+
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [RoundTripURLProtocol.self]
+        let injectedSession = URLSession(configuration: sessionConfig)
+        defer { injectedSession.invalidateAndCancel() }
+
+        let s3Config = ShareConfig(
+            provider: .s3,
+            urlPrefix: "https://cdn.example.invalid",
+            bucket: "capso",
+            fields: ["region": "us-east-1"]
+        )
+        let r2Config = ShareConfig(
+            provider: .r2,
+            urlPrefix: "https://pub.example.invalid",
+            bucket: "capso",
+            fields: ["accountID": "abc123"]
+        )
+
+        let destinations: [any ShareDestination] = [
+            S3Destination(config: s3Config, accessKey: "AKID", secretKey: "SECRET", session: injectedSession),
+            R2Destination(config: r2Config, accessKey: "AKID", secretKey: "SECRET", session: injectedSession),
+        ]
+
+        for dest in destinations {
+            await #expect(throws: ShareError.offline) {
+                try await dest.validateConfig(networkPolicy: NetworkPolicy(isOffline: true))
+            }
+
+            RoundTripURLProtocol.recordedMethods.withLock { $0.removeAll() }
+            try await dest.validateConfig(networkPolicy: NetworkPolicy(isOffline: false))
+            let methods = RoundTripURLProtocol.recordedMethods.withLock { $0 }
+            #expect(methods == ["PUT", "GET", "DELETE"])
+        }
+    }
+
+    @Test("readFileRange and uploadSinglePart report errors on premature EOF and pread failures")
+    func readFileRangeReportsPrematureEOFAndPreadErrors() async throws {
+        // 1. Premature EOF: file is 1024 bytes, requested 4096 bytes.
         let (file, _) = try Self.makeTempFile(size: 1024)
         defer { try? FileManager.default.removeItem(at: file) }
 
-        let managedFD = try ManagedFileDescriptor(file: file)
-        let eofErrorStream = AsyncStream<Error>.makeStream()
-        let producer = try FileRangeStreamProducer(
-            managedFD: managedFD,
-            offset: 0,
-            length: 4096,
-            onError: { err in
-                eofErrorStream.continuation.yield(err)
-                eofErrorStream.continuation.finish()
-            }
-        )
-        producer.inputStream.open()
-        producer.start()
+        let (fd, _) = try S3CompatibleHTTP.openRegularFile(file)
+        defer { Darwin.close(fd) }
 
-        // Drain inputStream on a detached background thread so CFWriteStream gets .canAcceptBytes.
-        let drainTask = Task.detached {
-            var buf = [UInt8](repeating: 0, count: 4096)
-            while producer.inputStream.streamStatus != .atEnd && producer.inputStream.streamStatus != .closed && producer.inputStream.streamStatus != .error {
-                let n = producer.inputStream.read(&buf, maxLength: buf.count)
-                if n <= 0 { break }
-            }
-            producer.inputStream.close()
+        #expect(throws: ShareError.self) {
+            _ = try S3CompatibleHTTP.readFileRange(fd: fd, offset: 0, length: 4096)
         }
 
-        var receivedEOFError: Error?
-        for await err in eofErrorStream.stream {
-            receivedEOFError = err
-            break
-        }
-        await drainTask.value
-        #expect(receivedEOFError != nil)
-
-        // 2. pread error (ESPIPE on a pipe fd): must invoke onError.
+        // 2. pread error (ESPIPE on a pipe fd): must throw ShareError.
         var pipeFDs: [Int32] = [0, 0]
         #expect(Darwin.pipe(&pipeFDs) == 0)
         Darwin.close(pipeFDs[1])
-        let pipeManagedFD = ManagedFileDescriptor(rawValue: pipeFDs[0])
+        defer { Darwin.close(pipeFDs[0]) }
 
-        let preadErrorStream = AsyncStream<Error>.makeStream()
-        let pipeProducer = try FileRangeStreamProducer(
-            managedFD: pipeManagedFD,
-            offset: 0,
-            length: 1024,
-            onError: { err in
-                preadErrorStream.continuation.yield(err)
-                preadErrorStream.continuation.finish()
-            }
-        )
-        pipeProducer.inputStream.open()
-        pipeProducer.start()
-
-        let drainPipeTask = Task.detached {
-            var buf = [UInt8](repeating: 0, count: 1024)
-            _ = pipeProducer.inputStream.read(&buf, maxLength: buf.count)
-            pipeProducer.inputStream.close()
+        #expect(throws: ShareError.self) {
+            _ = try S3CompatibleHTTP.readFileRange(fd: pipeFDs[0], offset: 0, length: 1024)
         }
 
-        var receivedPreadError: Error?
-        for await err in preadErrorStream.stream {
-            receivedPreadError = err
-            break
-        }
-        await drainPipeTask.value
-        #expect(receivedPreadError != nil)
-
-        // 3. End-to-end streamUploadPart fails cleanly when file range exceeds file size (truncated file).
+        // 3. End-to-end uploadSinglePart fails cleanly when file range exceeds file size (truncated file).
         let server = try await MockS3LoopbackServer()
         defer { server.stop() }
         let session = ShareHTTP.makeSession()
@@ -921,23 +1324,22 @@ struct S3MultipartUploadTests {
             region: "us-east-1",
             endpoint: "http://127.0.0.1:\(server.port)"
         )
-        let partReq = try S3CompatibleHTTP.signedUploadPartRequest(
+        let context = S3CompatibleHTTP.MultipartContext(
             target: target,
             uploadId: "trunc-id",
-            partNumber: 1,
             region: "us-east-1",
             accessKeyId: "AKID",
             secretAccessKey: "SECRET",
-            payloadHash: S3CompatibleHTTP.emptyPayloadHash,
-            contentLength: 4096
+            unsignedPayload: false,
+            session: session
         )
         await #expect(throws: ShareError.self) {
-            _ = try await S3CompatibleHTTP.streamUploadPart(
-                request: partReq,
-                managedFD: managedFD,
+            _ = try await S3CompatibleHTTP.uploadSinglePart(
+                fd: fd,
                 offset: 0,
                 length: 4096,
-                session: session
+                partNumber: 1,
+                context: context
             )
         }
     }
@@ -1054,13 +1456,14 @@ struct S3MultipartUploadTests {
         }
 
         // 6. putObjectMultipart guards against fileSize <= 0.
-        let managedFD = try ManagedFileDescriptor(file: file)
+        let (fd, _) = try S3CompatibleHTTP.openRegularFile(file)
+        defer { Darwin.close(fd) }
         let session = ShareHTTP.makeSession()
         defer { session.invalidateAndCancel() }
         let dummyTarget = S3CompatibleHTTP.Target(scheme: "http", host: "127.0.0.1:1", canonicalURI: "/b/k")
         await #expect(throws: ShareError.self) {
             try await S3CompatibleHTTP.putObjectMultipart(
-                managedFD: managedFD,
+                fd: fd,
                 fileSize: 0,
                 target: dummyTarget,
                 region: "us-east-1",

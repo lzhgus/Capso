@@ -143,7 +143,17 @@ struct ShareKitBenchmarkTests {
         try fh.close()
         defer { try? FileManager.default.removeItem(at: tmpFile) }
 
-        // 1. Pre-upload signing preparation on 32 MiB HTTPS file:
+        // 1. Live 8 MiB part range read + SHA-256 (actual live multipart upload path)
+        let (partFD, _) = try S3CompatibleHTTP.openRegularFile(tmpFile)
+        defer { Darwin.close(partFD) }
+        let readAndHash8MiBUS = try Self.measureMedianMicroseconds(warmup: 1, iterations: 7) {
+            let part = try S3CompatibleHTTP.readFileRange(fd: partFD, offset: 0, length: 8 * 1024 * 1024)
+            let hash = S3CompatibleHTTP.sha256Hex(part)
+            Self.blackBox(hash)
+        }
+        print(String(format: "[BENCH][ShareKit] live 8 MiB readFileRange + sha256Hex: %.1f µs", readAndHash8MiBUS))
+
+        // 2. Pre-upload signing preparation on 32 MiB HTTPS file:
         //    BEFORE: full-file sha256File + signedPutRequest
         //    AFTER:  regularFileSize + UNSIGNED-PAYLOAD signedPutRequest (HTTPS)
         let httpsTarget = S3CompatibleHTTP.amazonS3Target(

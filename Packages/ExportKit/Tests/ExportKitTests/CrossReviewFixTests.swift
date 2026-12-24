@@ -210,9 +210,11 @@ struct CrossReviewFixTests {
         #expect(!FileManager.default.fileExists(atPath: mp4URL.path))
     }
 
-    @Test("EventDrivenAudioDrainer resumes reliably on external writer cancellation without needing ready callback", .timeLimit(.minutes(1)))
+    @Test("AssetReaderWriterDrainer.drainAudioLane resumes reliably on external writer cancellation while suspended on backpressure", .timeLimit(.minutes(1)))
     func audioDrainerResumesOnExternalWriterCancellation() async throws {
-        let sourceURL = try await DualAudioFixture.make(audioTrackCount: 2, durationSeconds: 2.0)
+        // 10s of audio guarantees AVAssetWriter interleaving backpressure suspends audioInput
+        // while the video input stays un-fed (zero reliance on wall-clock sleeps).
+        let sourceURL = try await DualAudioFixture.make(audioTrackCount: 2, durationSeconds: 10.0)
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-drainer-kvo-\(UUID().uuidString).mp4")
         defer {
@@ -262,45 +264,271 @@ struct CrossReviewFixTests {
         writer.startSession(atSourceTime: .zero)
 
         let readerLock = NSLock()
-        let videoFeeder = CompositorExporter.AsyncVideoWriterFeeder(
+        let videoFeeder = BoundedVideoWriterFeeder(
             writer: writer,
             input: videoInput,
             adaptor: adaptor,
-            maxBufferedFrames: 2
+            maxBufferedFrames: 2,
+            queueLabel: "com.capso.exportkit.html.video.feeder"
         )
         videoFeeder.start()
 
+        final class ReadinessGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var result: Bool?
+            private var cancelled = false
+            private var continuation: CheckedContinuation<Bool, Never>?
+
+            func signal(backpressureReached: Bool) {
+                let cont: CheckedContinuation<Bool, Never>? = lock.withLock {
+                    guard result == nil else { return nil }
+                    result = backpressureReached
+                    let c = continuation
+                    continuation = nil
+                    return c
+                }
+                cont?.resume(returning: backpressureReached)
+            }
+
+            func cancel() {
+                let cont: CheckedContinuation<Bool, Never>? = lock.withLock {
+                    cancelled = true
+                    let c = continuation
+                    continuation = nil
+                    return c
+                }
+                cont?.resume(returning: false)
+            }
+
+            func wait() async -> Bool {
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { cont in
+                        let immediate: Bool? = lock.withLock {
+                            if let result { return result }
+                            if cancelled || Task.isCancelled { return false }
+                            continuation = cont
+                            return nil
+                        }
+                        if let immediate {
+                            cont.resume(returning: immediate)
+                        }
+                    }
+                } onCancel: {
+                    self.cancel()
+                }
+            }
+        }
+
+        let backpressureGate = ReadinessGate()
         let writerBox = UncheckedSendableBox(writer)
         let audioOutBox = UncheckedSendableBox(audioOutput)
         let audioInBox = UncheckedSendableBox(audioInput)
 
         let drainTask = Task {
-            try await CompositorExporter.EventDrivenAudioDrainer.drain(
+            defer { backpressureGate.signal(backpressureReached: false) }
+            try await AssetReaderWriterDrainer.drainAudioLane(
                 writer: writerBox.value,
                 output: audioOutBox.value,
                 input: audioInBox.value,
                 readerLock: readerLock,
-                postMixGain: 1.0
+                postMixGain: 1.0,
+                onWaitingForReady: { backpressureGate.signal(backpressureReached: true) }
             )
         }
 
-        // Wait briefly, drain video feeder safely, then externally cancel the writer.
-        try await Task.sleep(for: .milliseconds(40))
-        await videoFeeder.cancelAndDrain()
+        // Wait deterministically until audioInput is suspended on interleaving backpressure
+        // (and wake immediately if drainTask terminates early or the test task is cancelled).
+        let reachedBackpressure = await backpressureGate.wait()
+        #expect(reachedBackpressure, "Audio lane must suspend on video interleaving backpressure before cancellation")
+
+        // Cancel the writer WHILE video backpressure is still held (never mark video finished first,
+        // which would release interleaving backpressure and let audio complete normally).
         writer.cancelWriting()
 
+        var observedCancelled = false
         do {
             try await drainTask.value
-            // If audio happened to finish before cancelWriting, that's also fine.
-        } catch let error as ExportError {
-            switch error {
-            case .cancelled, .exportSessionFailed:
-                break
-            default:
-                Issue.record("Unexpected ExportError: \(error)")
-            }
+            Issue.record("Expected ExportError.cancelled after external writer cancellation while suspended")
+        } catch ExportError.cancelled {
+            observedCancelled = true
+        } catch {
+            Issue.record("Expected ExportError.cancelled, got \(error)")
         }
+        #expect(observedCancelled)
+        #expect(writer.status == .cancelled)
+
+        // Safely drain the video feeder after writer cancellation has already been observed.
+        await videoFeeder.cancelAndDrain()
         reader.cancelReading()
+    }
+
+    @Test("drainAudioLane and BoundedVideoWriterFeeder handle pre-cancelled/failed writers during KVO setup and post-finish enqueue", .timeLimit(.minutes(1)))
+    func drainerAndFeederHandleNonWritingWriterOnStartupAndPostFinish() async throws {
+        let sourceURL = try await DualAudioFixture.make(audioTrackCount: 1, durationSeconds: 1.0)
+        let outURL1 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-kvo-init-1-\(UUID().uuidString).mp4")
+        let outURL2 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-kvo-init-2-\(UUID().uuidString).mp4")
+        let outURL3 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-post-finish-3-\(UUID().uuidString).mp4")
+        defer {
+            try? FileManager.default.removeItem(at: sourceURL)
+            try? FileManager.default.removeItem(at: outURL1)
+            try? FileManager.default.removeItem(at: outURL2)
+            try? FileManager.default.removeItem(at: outURL3)
+        }
+
+        // 1. Writer cancelled BEFORE drainAudioLane / BoundedVideoWriterFeeder start (initial KVO & recheck path).
+        let asset = AVURLAsset(url: sourceURL)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let reader = try AVAssetReader(asset: asset)
+        let audioOutput = AVAssetReaderAudioMixOutput(
+            audioTracks: audioTracks,
+            audioSettings: AudioMixHelper.pcmMixSettings
+        )
+        reader.add(audioOutput)
+        #expect(reader.startReading())
+
+        let cancelledWriter = try AVAssetWriter(outputURL: outURL1, fileType: .mp4)
+        let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: AudioMixHelper.aacOutputSettings(for: .web))
+        let videoInput = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 90]
+        )
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: 160,
+                kCVPixelBufferHeightKey as String: 90,
+            ]
+        )
+        cancelledWriter.add(audioInput)
+        cancelledWriter.add(videoInput)
+        #expect(cancelledWriter.startWriting())
+        cancelledWriter.startSession(atSourceTime: .zero)
+        cancelledWriter.cancelWriting()
+
+        var audioFailedWithCancelled = false
+        do {
+            try await AssetReaderWriterDrainer.drainAudioLane(
+                writer: cancelledWriter,
+                output: audioOutput,
+                input: audioInput,
+                postMixGain: 1.0
+            )
+        } catch ExportError.cancelled {
+            audioFailedWithCancelled = true
+        }
+        #expect(audioFailedWithCancelled)
+
+        let feederOnCancelled = BoundedVideoWriterFeeder(
+            writer: cancelledWriter,
+            input: videoInput,
+            adaptor: adaptor,
+            maxBufferedFrames: 2
+        )
+        feederOnCancelled.start()
+        var feederFailedWithCancelled = false
+        do {
+            try await feederOnCancelled.finish()
+        } catch ExportError.cancelled {
+            feederFailedWithCancelled = true
+        }
+        #expect(feederFailedWithCancelled)
+        reader.cancelReading()
+
+        // 2. BoundedVideoWriterFeeder preserves prior non-cancel failure across cancel().
+        let writer2 = try AVAssetWriter(outputURL: outURL2, fileType: .mp4)
+        let videoInput2 = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 90]
+        )
+        let adaptor2 = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput2,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: 160,
+                kCVPixelBufferHeightKey as String: 90,
+            ]
+        )
+        writer2.add(videoInput2)
+        // Do NOT start writing: writer2.status == .unknown != .writing -> feeder records exportSessionFailed.
+        let unstartedFeeder = BoundedVideoWriterFeeder(
+            writer: writer2,
+            input: videoInput2,
+            adaptor: adaptor2,
+            maxBufferedFrames: 1,
+            failureContext: "Simulated startup failure"
+        )
+        unstartedFeeder.start()
+        var preservedFailure = false
+        do {
+            try await unstartedFeeder.finish()
+        } catch ExportError.exportSessionFailed {
+            preservedFailure = true
+        }
+        #expect(preservedFailure)
+
+        // Calling cancel() after a non-cancellation failure must NOT overwrite or mask the original failure.
+        await unstartedFeeder.cancelAndDrain()
+        var stillFailure = false
+        do {
+            try unstartedFeeder.throwIfFailed()
+        } catch ExportError.exportSessionFailed {
+            stillFailure = true
+        }
+        #expect(stillFailure)
+
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(kCFAllocatorDefault, 160, 90, kCVPixelFormatType_32BGRA, nil, &pb)
+        let pixelBuffer = try #require(pb)
+        var enqueueAfterFailRejected = false
+        do {
+            try await unstartedFeeder.enqueue(SendablePixelBufferFrame(pixelBuffer: pixelBuffer, pts: .zero))
+        } catch ExportError.exportSessionFailed {
+            enqueueAfterFailRejected = true
+        }
+        #expect(enqueueAfterFailRejected)
+
+        // 3. Successful finish() followed by enqueue(_:) must reject via the `finished` guard (not hang).
+        let writer3 = try AVAssetWriter(outputURL: outURL3, fileType: .mp4)
+        let videoInput3 = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 90]
+        )
+        videoInput3.expectsMediaDataInRealTime = false
+        let adaptor3 = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput3,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: 160,
+                kCVPixelBufferHeightKey as String: 90,
+            ]
+        )
+        writer3.add(videoInput3)
+        #expect(writer3.startWriting())
+        writer3.startSession(atSourceTime: .zero)
+
+        let cleanFeeder = BoundedVideoWriterFeeder(
+            writer: writer3,
+            input: videoInput3,
+            adaptor: adaptor3,
+            maxBufferedFrames: 2
+        )
+        cleanFeeder.start()
+        try await cleanFeeder.enqueue(SendablePixelBufferFrame(pixelBuffer: pixelBuffer, pts: .zero))
+        try await cleanFeeder.finish()
+        try cleanFeeder.throwIfFailed()
+
+        var enqueueAfterCleanFinishRejected = false
+        do {
+            try await cleanFeeder.enqueue(SendablePixelBufferFrame(pixelBuffer: pixelBuffer, pts: CMTime(value: 1, timescale: 30)))
+        } catch ExportError.cancelled {
+            enqueueAfterCleanFinishRejected = true
+        }
+        #expect(enqueueAfterCleanFinishRejected)
+        await writer3.finishWriting()
     }
 
     // MARK: - SPEC-2 / SPEC-3 / SIMP-6: Single Rational Timebase, VFR Non-Truncation & ImageIO Readback

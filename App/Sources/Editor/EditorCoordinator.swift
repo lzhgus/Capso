@@ -904,7 +904,7 @@ final class EditorCoordinator {
         if editing {
             beginUndoGroup(owner: .slider)
         } else {
-            let didChange = undoGroupBaseline.map { !ProjectDelta.isIdentical($0, project) } ?? false
+            let didChange = undoGroupBaseline.map { !RecordingProject.isIdentical($0, project) } ?? false
             commitUndoGroup(owner: .slider, changed: didChange)
         }
     }
@@ -1186,7 +1186,7 @@ final class EditorCoordinator {
             if !isProjectDirtySinceSave { isProjectDirtySinceSave = true }
             return
         }
-        let dirty = !ProjectDelta.isIdentical(savedRecording.project, project)
+        let dirty = !RecordingProject.isIdentical(savedRecording.project, project)
         if isProjectDirtySinceSave != dirty {
             isProjectDirtySinceSave = dirty
         }
@@ -1200,7 +1200,7 @@ final class EditorCoordinator {
         guard ownsSourceFile else { return false }
         guard let savedRecording else { return true }
         if isProjectDirtySinceSave {
-            if !ProjectDelta.isIdentical(savedRecording.project, project) {
+            if !RecordingProject.isIdentical(savedRecording.project, project) {
                 return true
             }
             isProjectDirtySinceSave = false
@@ -1597,6 +1597,11 @@ final class EditorCoordinator {
                 project.audioTracks = mixes
                 isPopulatingInitialAudioTracks = false
                 suppressAutoSave = false
+                rebaseUndoHistory(includeSavedRecording: true) { target in
+                    if target.audioTracks.isEmpty {
+                        target.audioTracks = mixes
+                    }
+                }
             }
             if hasAudio {
                 startUnifiedAudioAnalysis()
@@ -1697,12 +1702,18 @@ final class EditorCoordinator {
                     if orientedSize.width > 0, orientedSize.height > 0,
                        self.project.videoSize == loadedNaturalSize,
                        self.project.videoSize != orientedSize {
-                        self.suppressAutoSave = true
-                        self.project.videoSize = orientedSize
-                        if self.project.recordingAreaSize == loadedNaturalSize {
-                            self.project.recordingAreaSize = orientedSize
+                        let applyOrientation: (inout RecordingProject) -> Void = { target in
+                            if target.videoSize == loadedNaturalSize {
+                                target.videoSize = orientedSize
+                            }
+                            if target.recordingAreaSize == loadedNaturalSize {
+                                target.recordingAreaSize = orientedSize
+                            }
                         }
+                        self.suppressAutoSave = true
+                        applyOrientation(&self.project)
                         self.suppressAutoSave = false
+                        self.rebaseUndoHistory(includeSavedRecording: true, applyOrientation)
                     }
                 }
             }
@@ -1812,20 +1823,37 @@ final class EditorCoordinator {
         }
     }
 
+    /// Applies an out-of-band metadata/media update across undo/redo history and any active group
+    /// baseline so later undo/redo restores preserve the update. Only updates `savedRecording` when
+    /// explicitly requested (e.g. async orientation/audio-track hydration, never Save As bundles).
+    private func rebaseUndoHistory(
+        includeSavedRecording: Bool = false,
+        _ transform: (inout RecordingProject) -> Void
+    ) {
+        undoStack.rebaseHistory(transform)
+        if var baseline = undoGroupBaseline {
+            transform(&baseline)
+            undoGroupBaseline = baseline
+        }
+        if includeSavedRecording, var saved = savedRecording {
+            transform(&saved.project)
+            savedRecording = saved
+        }
+    }
+
     // MARK: - Editing (Upstream Transaction API Bridged to UndoStack)
 
-    /// Applies a one-off edit and records it as its own compact structural delta undo step.
+    /// Applies a one-off edit and records it as its own undo step.
     func mutateProject(_ update: (inout RecordingProject) -> Void) {
         endEditTransaction()
         let previous = project
         var next = previous
         update(&next)
-        let delta = ProjectDelta.diff(from: previous, to: next)
-        guard !delta.isEmpty else { return }
+        guard !RecordingProject.isIdentical(previous, next) else { return }
         if isImplicitOwnedUndoGroup {
             commitUndoGroup()
         }
-        undoStack.recordDelta(delta, previousProject: previous)
+        undoStack.recordBeforeMutation(previous)
         syncUndoRedoFlags()
         project = next
     }
@@ -1839,7 +1867,7 @@ final class EditorCoordinator {
         }
         var next = project
         update(&next)
-        guard !ProjectDelta.isIdentical(next, project) else { return }
+        guard !RecordingProject.isIdentical(next, project) else { return }
         project = next
     }
 
@@ -2074,26 +2102,53 @@ final class EditorCoordinator {
         bundleMedia = newBundleMedia
         bundledStickerPaths = newStickerPaths
 
-        // Rebind live project URLs to the newly saved package (without altering ownsSourceFile
-        // or dirtying save/undo state) so subsequent exports and sticker rendering keep working
-        // even if the original media or previous bundle is removed.
-        var rebound = project
-        rebound.sourceVideoURL = newBundleMedia.videoURL
-        if let cursorURL = newBundleMedia.cursorURL {
-            rebound.cursorTelemetryURL = cursorURL
+        // Rebind live project URLs and historical undo/redo snapshots to the newly saved
+        // package (without altering dirty/undo/savedRecording state) so subsequent exports,
+        // undo/redo restores, and sticker rendering keep working even if the original media
+        // or previous bundle is removed. Map replaced sticker paths by exact oldPath -> newPath
+        // so historical snapshots referencing a distinct prior sticker image remain intact.
+        let currentOwnsSourceFile = project.ownsSourceFile
+        let currentAudioTracks = project.audioTracks
+        struct StickerRebindKey: Hashable {
+            let id: UUID
+            let path: String
         }
-        if let cameraURL = newBundleMedia.cameraURL {
-            rebound.cameraVideoURL = cameraURL
-        }
-        for index in rebound.effectSegments.indices {
-            let id = rebound.effectSegments[index].id
-            guard case .sticker(var payload) = rebound.effectSegments[index].payload,
-                  let bundledPath = newStickerPaths[id] else {
+        var replacedStickerPaths: [StickerRebindKey: String] = [:]
+        for segment in project.effectSegments {
+            guard case .sticker(let payload) = segment.payload,
+                  let oldPath = payload.customImagePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !oldPath.isEmpty,
+                  let bundledPath = newStickerPaths[segment.id],
+                  oldPath != bundledPath else {
                 continue
             }
-            payload.customImagePath = bundledPath
-            rebound.effectSegments[index].payload = .sticker(payload)
+            replacedStickerPaths[StickerRebindKey(id: segment.id, path: oldPath)] = bundledPath
         }
+        let applyBundleRebind: (inout RecordingProject) -> Void = { target in
+            target.sourceVideoURL = newBundleMedia.videoURL
+            target.ownsSourceFile = currentOwnsSourceFile
+            if let cursorURL = newBundleMedia.cursorURL {
+                target.cursorTelemetryURL = cursorURL
+            }
+            if let cameraURL = newBundleMedia.cameraURL {
+                target.cameraVideoURL = cameraURL
+            }
+            if target.audioTracks.isEmpty && !currentAudioTracks.isEmpty {
+                target.audioTracks = currentAudioTracks
+            }
+            for index in target.effectSegments.indices {
+                let id = target.effectSegments[index].id
+                guard case .sticker(var payload) = target.effectSegments[index].payload,
+                      let rawPath = payload.customImagePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      let bundledPath = replacedStickerPaths[StickerRebindKey(id: id, path: rawPath)] else {
+                    continue
+                }
+                payload.customImagePath = bundledPath
+                target.effectSegments[index].payload = .sticker(payload)
+            }
+        }
+        var rebound = project
+        applyBundleRebind(&rebound)
         if rebound != project {
             let previousDirtySinceSave = isProjectDirtySinceSave
             suppressAutoSave = true
@@ -2101,6 +2156,7 @@ final class EditorCoordinator {
             suppressAutoSave = false
             isProjectDirtySinceSave = previousDirtySinceSave
         }
+        rebaseUndoHistory(includeSavedRecording: false, applyBundleRebind)
 
         persistenceTarget = .projectBundle(url)
         hasUnsavedChanges = false

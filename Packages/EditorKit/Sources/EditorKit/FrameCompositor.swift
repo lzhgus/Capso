@@ -1023,6 +1023,22 @@ public final class FrameCompositor: Sendable {
         return 0.5
     }
 
+    private func blurROI(in source: CIImage, blurRect: CGRect, radius: Double) -> CIImage {
+        let downsampleScale = Self.blurDownsampleScale(forRadius: radius, rectSize: blurRect.size)
+        if downsampleScale < 1.0 {
+            return downsampledROIBlur(
+                in: source,
+                blurRect: blurRect,
+                radius: radius,
+                downsampleScale: downsampleScale
+            )
+        }
+        return source
+            .clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+            .cropped(to: blurRect)
+    }
+
     private func applyBlurEffects(
         _ effects: [RecordingEffectSegment],
         at time: TimeInterval,
@@ -1044,23 +1060,7 @@ public final class FrameCompositor: Sendable {
             let radius = max(0, payload.radius * Double(radiusScale))
             guard radius > 0 else { continue }
 
-            let downsampleScale = Self.blurDownsampleScale(forRadius: radius, rectSize: blurRect.size)
-            let blurred: CIImage
-            if downsampleScale < 1.0 {
-                blurred = downsampledROIBlur(
-                    in: result,
-                    blurRect: blurRect,
-                    radius: radius,
-                    downsampleScale: downsampleScale
-                )
-            } else {
-                blurred = result
-                    .clampedToExtent()
-                    .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
-                    .cropped(to: blurRect)
-            }
-
-            result = blurred
+            result = blurROI(in: result, blurRect: blurRect, radius: radius)
                 .composited(over: result)
                 .cropped(to: viewport)
             appliedAny = true
@@ -1118,23 +1118,7 @@ public final class FrameCompositor: Sendable {
             // For the first blur pass, sample from `zoomedUnclipped` so pixels just outside the
             // zoomed viewport still contribute naturally to edge-adjacent 3-sigma halos.
             let blurSource = appliedAny ? result : zoomedUnclipped
-            let downsampleScale = Self.blurDownsampleScale(forRadius: radius, rectSize: blurRect.size)
-            let blurred: CIImage
-            if downsampleScale < 1.0 {
-                blurred = downsampledROIBlur(
-                    in: blurSource,
-                    blurRect: blurRect,
-                    radius: radius,
-                    downsampleScale: downsampleScale
-                )
-            } else {
-                blurred = blurSource
-                    .clampedToExtent()
-                    .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
-                    .cropped(to: blurRect)
-            }
-
-            result = blurred
+            result = blurROI(in: blurSource, blurRect: blurRect, radius: radius)
                 .composited(over: result)
                 .cropped(to: viewport)
             appliedAny = true

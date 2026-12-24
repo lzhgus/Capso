@@ -955,63 +955,60 @@ public enum AudioMixHelper {
         )
     }
 
-    /// Vectorized SIMD + vDSP implementation of `AudioGainLimiter.processBuffer` with
-    /// bit-identical soft-knee limiting above `-3 dBFS` and exact `NaN`/`±Inf` clamping to `0`.
+    /// Delegates to `EditorKit.AudioGainLimiter.processBuffer` for bit-identical vDSP + SIMD4
+    /// soft-knee limiting above `-3 dBFS` and `NaN`/`±Inf` clamping to `0`.
     static func applySoftLimiter(
         to floatPtr: UnsafeMutablePointer<Float>,
         count: Int,
         gain: Float
     ) {
-        guard count > 0 else { return }
-        var multiplier = gain
-        let vCount = vDSP_Length(count)
-        vDSP_vsmul(floatPtr, 1, &multiplier, floatPtr, 1, vCount)
+        AudioGainLimiter.processBuffer(UnsafeMutableBufferPointer(start: floatPtr, count: count), gain: gain)
+    }
 
-        let knee = AudioGainLimiter.kneeStartLinear
-        // Pure-vDSP fast path (NEON/AMX in both Debug and Release):
-        // If max(|x_i|) <= knee AND sum(x_i^2) is finite, then every sample is mathematically
-        // guaranteed finite and within the linear region [-knee, +knee] (NaN/±Inf make sumSq non-finite).
-        var maxMag: Float = 0
-        var sumSq: Float = 0
-        vDSP_maxmgv(floatPtr, 1, &maxMag, vCount)
-        vDSP_svesq(floatPtr, 1, &sumSq, vCount)
-        if maxMag <= knee && sumSq.isFinite {
-            return
+    /// Applies either `applySoftLimiter` or linear gain + hard `[-1, 1]` clipping to Float32 PCM samples.
+    private static func applyGainOrLimiter(
+        to floatPtr: UnsafeMutablePointer<Float>,
+        count: Int,
+        gain: Float,
+        applySoftLimiter: Bool
+    ) {
+        if applySoftLimiter {
+            self.applySoftLimiter(to: floatPtr, count: count, gain: gain)
+        } else {
+            var multiplier = gain
+            var low: Float = -1.0
+            var high: Float = 1.0
+            vDSP_vsmul(floatPtr, 1, &multiplier, floatPtr, 1, vDSP_Length(count))
+            vDSP_vclip(floatPtr, 1, &low, &high, floatPtr, 1, vDSP_Length(count))
         }
+    }
 
-        let ceiling = AudioGainLimiter.ceilingLinear
-        let headroom = ceiling - knee
-        let kneeVec = SIMD4<Float>(repeating: knee)
-
-        @inline(__always)
-        func limitOne(_ x: Float) -> Float {
-            guard x.isFinite else { return 0 }
-            let mag = abs(x)
-            guard mag > knee else { return x }
-            let limited = knee + headroom * tanhf((mag - knee) / headroom)
-            return copysignf(min(limited, ceiling), x)
+    /// Applies post-mix gain and/or soft-knee limiting to a sample buffer read from `output`,
+    /// preferring zero-allocation in-place mutation when `output.alwaysCopiesSampleData` is true.
+    static func processPostMixSampleBuffer(
+        _ rawBuffer: CMSampleBuffer,
+        output: AVAssetReaderOutput,
+        postMixGain: Float,
+        applySoftLimiter: Bool,
+        scratchBuffer: inout [Float]
+    ) -> CMSampleBuffer {
+        guard applySoftLimiter || abs(postMixGain - 1.0) > 1e-4 else {
+            return rawBuffer
         }
-
-        var i = 0
-        let vecEnd = count & ~3
-        while i < vecEnd {
-            let v = SIMD4<Float>(floatPtr[i], floatPtr[i + 1], floatPtr[i + 2], floatPtr[i + 3])
-            // `abs(v) .<= kneeVec` is false for NaN, ±Inf, and |v| > knee.
-            if !all(abs(v) .<= kneeVec) {
-                floatPtr[i] = limitOne(v[0])
-                floatPtr[i + 1] = limitOne(v[1])
-                floatPtr[i + 2] = limitOne(v[2])
-                floatPtr[i + 3] = limitOne(v[3])
-            }
-            i &+= 4
+        if output.alwaysCopiesSampleData {
+            applyPostMixGainInPlace(
+                postMixGain,
+                to: rawBuffer,
+                applySoftLimiter: applySoftLimiter,
+                scratchBuffer: &scratchBuffer
+            )
+            return rawBuffer
         }
-        while i < count {
-            let x = floatPtr[i]
-            if !(abs(x) <= knee) {
-                floatPtr[i] = limitOne(x)
-            }
-            i &+= 1
-        }
+        return applyPostMixGain(
+            postMixGain,
+            to: rawBuffer,
+            applySoftLimiter: applySoftLimiter
+        )
     }
 
     /// Mutates a caller-owned (`alwaysCopiesSampleData == true`) Float32 PCM `CMSampleBuffer`
@@ -1042,15 +1039,7 @@ public enum AudioMixHelper {
            Int(bitPattern: rawPtr) % MemoryLayout<Float>.alignment == 0 {
             let floatCount = totalLength / MemoryLayout<Float>.size
             rawPtr.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPtr in
-                if applySoftLimiter {
-                    self.applySoftLimiter(to: floatPtr, count: floatCount, gain: gain)
-                } else {
-                    var multiplier = gain
-                    var low: Float = -1.0
-                    var high: Float = 1.0
-                    vDSP_vsmul(floatPtr, 1, &multiplier, floatPtr, 1, vDSP_Length(floatCount))
-                    vDSP_vclip(floatPtr, 1, &low, &high, floatPtr, 1, vDSP_Length(floatCount))
-                }
+                applyGainOrLimiter(to: floatPtr, count: floatCount, gain: gain, applySoftLimiter: applySoftLimiter)
             }
             return
         }
@@ -1070,15 +1059,7 @@ public enum AudioMixHelper {
         guard copied == kCMBlockBufferNoErr else { return }
         scratchBuffer.withUnsafeMutableBufferPointer { buf in
             guard let ptr = buf.baseAddress else { return }
-            if applySoftLimiter {
-                self.applySoftLimiter(to: ptr, count: floatCount, gain: gain)
-            } else {
-                var multiplier = gain
-                var low: Float = -1.0
-                var high: Float = 1.0
-                vDSP_vsmul(ptr, 1, &multiplier, ptr, 1, vDSP_Length(floatCount))
-                vDSP_vclip(ptr, 1, &low, &high, ptr, 1, vDSP_Length(floatCount))
-            }
+            applyGainOrLimiter(to: ptr, count: floatCount, gain: gain, applySoftLimiter: applySoftLimiter)
         }
         _ = scratchBuffer.withUnsafeBytes { raw -> OSStatus in
             guard let src = raw.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
@@ -1147,15 +1128,7 @@ public enum AudioMixHelper {
 
         let floatCount = totalBytes / MemoryLayout<Float>.size
         dstRaw.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPtr in
-            if applySoftLimiter {
-                self.applySoftLimiter(to: floatPtr, count: floatCount, gain: gain)
-            } else {
-                var multiplier = gain
-                var low: Float = -1.0
-                var high: Float = 1.0
-                vDSP_vsmul(floatPtr, 1, &multiplier, floatPtr, 1, vDSP_Length(floatCount))
-                vDSP_vclip(floatPtr, 1, &low, &high, floatPtr, 1, vDSP_Length(floatCount))
-            }
+            applyGainOrLimiter(to: floatPtr, count: floatCount, gain: gain, applySoftLimiter: applySoftLimiter)
         }
 
         let sampleCount = CMSampleBufferGetNumSamples(sampleBuffer)

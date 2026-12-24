@@ -518,7 +518,7 @@ public enum GIFExporter {
             let preferredTransform = try await primaryTrack.load(.preferredTransform)
             let naturalSize = try await primaryTrack.load(.naturalSize)
             let nominalFrameRate = try await primaryTrack.load(.nominalFrameRate)
-            let isIdentity = isIdentityTransform(preferredTransform)
+            let isIdentity = VideoCodecSettings.isIdentityTransform(preferredTransform)
             let sourceFPS = (nominalFrameRate.isFinite && nominalFrameRate > 0) ? Double(nominalFrameRate) : 0
             let shouldDecimate = plan.targetFps < 1.0 || (sourceFPS > plan.targetFps + 1e-3)
             if isIdentity && !shouldDecimate {
@@ -677,16 +677,6 @@ public enum GIFExporter {
     }
 
     // MARK: - Orientation Helper
-
-    private static func isIdentityTransform(_ transform: CGAffineTransform) -> Bool {
-        let eps: CGFloat = 1e-4
-        return abs(transform.a - 1) <= eps
-            && abs(transform.b) <= eps
-            && abs(transform.c) <= eps
-            && abs(transform.d - 1) <= eps
-            && abs(transform.tx) <= eps
-            && abs(transform.ty) <= eps
-    }
 
     private static func makeOrientedVideoComposition(
         for track: AVAssetTrack,

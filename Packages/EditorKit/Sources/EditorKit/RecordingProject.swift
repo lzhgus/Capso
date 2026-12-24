@@ -408,4 +408,44 @@ public struct RecordingProject: Codable, Sendable, Equatable {
             }
         }
     }
+
+    /// Fast O(1)-for-unchanged-arrays structural equality check using CoW array buffer pointers.
+    public static func isIdentical(_ lhs: RecordingProject, _ rhs: RecordingProject) -> Bool {
+        if lhs.backgroundStyle != rhs.backgroundStyle { return false }
+        if lhs.showsCursor != rhs.showsCursor { return false }
+        if lhs.cursorScale != rhs.cursorScale { return false }
+        if lhs.videoDuration != rhs.videoDuration { return false }
+        if lhs.hidesIdleCursor != rhs.hidesIdleCursor { return false }
+        if lhs.motionBlur != rhs.motionBlur { return false }
+        if lhs.normalizeAudio != rhs.normalizeAudio { return false }
+        if lhs.ownsSourceFile != rhs.ownsSourceFile { return false }
+        if lhs.aspectRatio != rhs.aspectRatio { return false }
+        if lhs.cropRect != rhs.cropRect { return false }
+        if lhs.videoSize != rhs.videoSize { return false }
+        if lhs.recordingAreaSize != rhs.recordingAreaSize { return false }
+        if lhs.cursorSmoothing != rhs.cursorSmoothing { return false }
+        if lhs.deviceFrame != rhs.deviceFrame { return false }
+        if lhs.cursorStyle != rhs.cursorStyle { return false }
+        if lhs.audioMix != rhs.audioMix { return false }
+        if lhs.subtitleStyle != rhs.subtitleStyle { return false }
+        if lhs.cameraOverlay != rhs.cameraOverlay { return false }
+        if lhs.keystrokeOverlay != rhs.keystrokeOverlay { return false }
+        if lhs.captionStyle != rhs.captionStyle { return false }
+        if lhs.id != rhs.id { return false }
+        if lhs.createdAt != rhs.createdAt { return false }
+        if lhs.sourceVideoURL != rhs.sourceVideoURL { return false }
+        if lhs.cursorTelemetryURL != rhs.cursorTelemetryURL { return false }
+        if lhs.cameraVideoURL != rhs.cameraVideoURL { return false }
+
+        if !arraysShareStorage(lhs.trimRegions, rhs.trimRegions) && lhs.trimRegions != rhs.trimRegions { return false }
+        if !arraysShareStorage(lhs.effectSegments, rhs.effectSegments) && lhs.effectSegments != rhs.effectSegments { return false }
+        if !arraysShareStorage(lhs.markers, rhs.markers) && lhs.markers != rhs.markers { return false }
+        if !arraysShareStorage(lhs.speedSegments, rhs.speedSegments) && lhs.speedSegments != rhs.speedSegments { return false }
+        if !arraysShareStorage(lhs.freezeFrameSegments, rhs.freezeFrameSegments) && lhs.freezeFrameSegments != rhs.freezeFrameSegments { return false }
+        if !arraysShareStorage(lhs.subtitleCues, rhs.subtitleCues) && lhs.subtitleCues != rhs.subtitleCues { return false }
+        if !arraysShareStorage(lhs.audioTracks, rhs.audioTracks) && lhs.audioTracks != rhs.audioTracks { return false }
+        if !arraysShareStorage(lhs.captions, rhs.captions) && lhs.captions != rhs.captions { return false }
+
+        return true
+    }
 }

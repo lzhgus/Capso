@@ -440,6 +440,217 @@ final class EditorProjectPersistenceTests: XCTestCase {
         XCTAssertFalse(coordinator.canUndo)
     }
 
+    func testUndoAndRedoAfterSaveProjectBundlePreserveReboundMediaAndStickerURLs() throws {
+        let origVideo = dir.appendingPathComponent("undo-orig.mov")
+        let origCursor = dir.appendingPathComponent("undo-cursor.json")
+        let origCamera = dir.appendingPathComponent("undo-camera.mov")
+        let origSticker = dir.appendingPathComponent("undo-sticker.png")
+        try Data("video".utf8).write(to: origVideo)
+        try Data("{\"recordingAreaWidth\":160,\"recordingAreaHeight\":120,\"events\":[]}".utf8).write(to: origCursor)
+        try Data("camera".utf8).write(to: origCamera)
+        try Data("png".utf8).write(to: origSticker)
+
+        let stickerID = UUID()
+        var proj = RecordingProject(
+            sourceVideoURL: origVideo,
+            cursorTelemetryURL: origCursor,
+            cameraVideoURL: origCamera,
+            videoDuration: 10,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            backgroundStyle: BackgroundStyle(enabled: true, padding: 16),
+            cameraOverlay: CameraOverlayStyle(enabled: true)
+        )
+        proj.effectSegments = [
+            RecordingEffectSegment(
+                id: stickerID,
+                startTime: 0,
+                endTime: 2,
+                payload: .sticker(StickerEffectPayload(assetIdentifier: "", customImagePath: origSticker.path))
+            ),
+        ]
+        let coordinator = EditorCoordinator(project: proj, outputFormat: .mp4)
+        defer { coordinator.closeEditor() }
+
+        // Make two edits, undo one so BOTH undo and redo stacks are populated prior to Save As.
+        coordinator.mutateProject { $0.backgroundStyle.padding = 48 }
+        coordinator.mutateProject { $0.backgroundStyle.padding = 72 }
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.backgroundStyle.padding, 48)
+        XCTAssertTrue(coordinator.canUndo)
+        XCTAssertTrue(coordinator.canRedo)
+
+        let bundle = dir.appendingPathComponent("ReboundUndo.capso")
+        try coordinator.saveProjectBundle(to: bundle)
+
+        // Delete every original external file so only the bundle copies remain.
+        try FileManager.default.removeItem(at: origVideo)
+        try FileManager.default.removeItem(at: origCursor)
+        try FileManager.default.removeItem(at: origCamera)
+        try FileManager.default.removeItem(at: origSticker)
+
+        func assertBoundToBundle(context: String) throws {
+            XCTAssertTrue(coordinator.project.sourceVideoURL.path.hasPrefix(bundle.path), context)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: coordinator.project.sourceVideoURL.path), context)
+            let cursorURL = try XCTUnwrap(coordinator.project.cursorTelemetryURL, context)
+            XCTAssertTrue(cursorURL.path.hasPrefix(bundle.path), context)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: cursorURL.path), context)
+            let cameraURL = try XCTUnwrap(coordinator.project.cameraVideoURL, context)
+            XCTAssertTrue(cameraURL.path.hasPrefix(bundle.path), context)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: cameraURL.path), context)
+            guard case .sticker(let payload) = coordinator.project.effectSegments.first?.payload,
+                  let stickerPath = payload.customImagePath else {
+                XCTFail("Expected sticker payload (\(context))")
+                return
+            }
+            XCTAssertTrue(stickerPath.hasPrefix(bundle.path), context)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: stickerPath), context)
+        }
+
+        try assertBoundToBundle(context: "after saveProjectBundle")
+
+        // Undo back to pre-save padding=16: must keep ALL rebound bundle URLs & sticker path.
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.backgroundStyle.padding, 16)
+        try assertBoundToBundle(context: "after undo")
+
+        // Redo to padding=48 and padding=72: must keep ALL rebound bundle URLs & sticker path.
+        coordinator.redo()
+        XCTAssertEqual(coordinator.project.backgroundStyle.padding, 48)
+        try assertBoundToBundle(context: "after first redo")
+
+        coordinator.redo()
+        XCTAssertEqual(coordinator.project.backgroundStyle.padding, 72)
+        try assertBoundToBundle(context: "after second redo")
+    }
+
+    func testUndoAfterReplacingStickerImageAndSaveProjectBundlePreservesPriorImageA() throws {
+        let origVideo = dir.appendingPathComponent("sticker-ab.mov")
+        let stickerA = dir.appendingPathComponent("sticker-A.png")
+        let stickerB = dir.appendingPathComponent("sticker-B.png")
+        try Data("video".utf8).write(to: origVideo)
+        try Data("png-A".utf8).write(to: stickerA)
+        try Data("png-B".utf8).write(to: stickerB)
+
+        let stickerID = UUID()
+        var proj = RecordingProject(
+            sourceVideoURL: origVideo,
+            videoDuration: 10,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        proj.effectSegments = [
+            RecordingEffectSegment(
+                id: stickerID,
+                startTime: 0,
+                endTime: 2,
+                payload: .sticker(StickerEffectPayload(assetIdentifier: "", customImagePath: stickerA.path))
+            ),
+        ]
+        let coordinator = EditorCoordinator(project: proj, outputFormat: .mp4)
+        defer { coordinator.closeEditor() }
+
+        // Replace sticker image A with image B on the same segment UUID, then Save As bundle.
+        coordinator.mutateProject { p in
+            p.effectSegments[0].payload = .sticker(
+                StickerEffectPayload(assetIdentifier: "", customImagePath: stickerB.path)
+            )
+        }
+        let bundle = dir.appendingPathComponent("StickerAB.capso")
+        try coordinator.saveProjectBundle(to: bundle)
+
+        // Delete original B so only the bundle copy remains; keep A untouched.
+        try FileManager.default.removeItem(at: stickerB)
+
+        func currentStickerPath() -> String? {
+            guard case .sticker(let payload) = coordinator.project.effectSegments.first?.payload else {
+                return nil
+            }
+            return payload.customImagePath
+        }
+
+        let reboundB = try XCTUnwrap(currentStickerPath())
+        XCTAssertTrue(reboundB.hasPrefix(bundle.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: reboundB))
+
+        // Undo must restore distinct prior image A (NOT overwrite A with rebound B!).
+        coordinator.undo()
+        XCTAssertEqual(currentStickerPath(), stickerA.path)
+        XCTAssertTrue(coordinator.project.sourceVideoURL.path.hasPrefix(bundle.path))
+
+        // Redo must restore rebound bundle copy of image B.
+        coordinator.redo()
+        XCTAssertEqual(currentStickerPath(), reboundB)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: reboundB))
+    }
+
+    func testTwoStickersSharingImageAKeepIndependentBundleFilesWhenSecondIsReplaced() throws {
+        let origVideo = dir.appendingPathComponent("shared-stickers.mov")
+        let stickerA = dir.appendingPathComponent("shared-A.png")
+        let stickerB = dir.appendingPathComponent("shared-B.png")
+        try Data("video".utf8).write(to: origVideo)
+        try Data("png-A".utf8).write(to: stickerA)
+        try Data("png-B".utf8).write(to: stickerB)
+
+        let id1 = UUID()
+        let id2 = UUID()
+        var proj = RecordingProject(
+            sourceVideoURL: origVideo,
+            videoDuration: 10,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        proj.effectSegments = [
+            RecordingEffectSegment(
+                id: id1,
+                startTime: 0,
+                endTime: 2,
+                payload: .sticker(StickerEffectPayload(assetIdentifier: "", customImagePath: stickerA.path))
+            ),
+            RecordingEffectSegment(
+                id: id2,
+                startTime: 3,
+                endTime: 5,
+                payload: .sticker(StickerEffectPayload(assetIdentifier: "", customImagePath: stickerA.path))
+            ),
+        ]
+        let coordinator = EditorCoordinator(project: proj, outputFormat: .mp4)
+        defer { coordinator.closeEditor() }
+
+        let bundle = dir.appendingPathComponent("TwoStickers.capso")
+        try coordinator.saveProjectBundle(to: bundle)
+
+        func stickerPath(for id: UUID, in project: RecordingProject) -> String? {
+            guard let seg = project.effectSegments.first(where: { $0.id == id }),
+                  case .sticker(let payload) = seg.payload else {
+                return nil
+            }
+            return payload.customImagePath
+        }
+
+        let path1 = try XCTUnwrap(stickerPath(for: id1, in: coordinator.project))
+        let path2 = try XCTUnwrap(stickerPath(for: id2, in: coordinator.project))
+        XCTAssertNotEqual(path1, path2, "Distinct sticker segments sharing image A must bind to independent bundle files")
+        XCTAssertTrue(path1.contains(id1.uuidString))
+        XCTAssertTrue(path2.contains(id2.uuidString))
+
+        // Replace second sticker with image B and save in place.
+        coordinator.mutateProject { p in
+            guard let idx = p.effectSegments.firstIndex(where: { $0.id == id2 }) else { return }
+            p.effectSegments[idx].payload = .sticker(
+                StickerEffectPayload(assetIdentifier: "", customImagePath: stickerB.path)
+            )
+        }
+        XCTAssertTrue(coordinator.saveCurrentProjectInPlace())
+
+        let reloaded = try CapsoProjectBundle.loadBundle(at: bundle).project
+        let reloaded1 = try XCTUnwrap(stickerPath(for: id1, in: reloaded))
+        let reloaded2 = try XCTUnwrap(stickerPath(for: id2, in: reloaded))
+        XCTAssertNotEqual(reloaded1, reloaded2)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: reloaded1)), Data("png-A".utf8))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: reloaded2)), Data("png-B".utf8))
+    }
+
     /// `orderedIndex` ignores panels, and the editor is one.
     private func frontmost(of windows: [NSWindow]) -> NSWindow? {
         NSWindow.windowNumbers(options: [])?.lazy

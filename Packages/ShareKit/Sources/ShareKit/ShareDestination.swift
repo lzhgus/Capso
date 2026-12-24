@@ -1,6 +1,7 @@
 // Packages/ShareKit/Sources/ShareKit/ShareDestination.swift
 
 import Foundation
+import SharedKit
 
 /// Abstracts over a "place that captures can be uploaded to and shared from".
 /// Conformances are responsible for: authenticating to the backend, writing the
@@ -21,4 +22,7 @@ public protocol ShareDestination: Sendable {
     /// Round-trip test: upload tiny file, fetch via public URL, delete.
     /// Throws if any step fails.
     func validateConfig() async throws
+
+    /// Round-trip test honoring an explicit `NetworkPolicy`.
+    func validateConfig(networkPolicy: NetworkPolicy) async throws
 }

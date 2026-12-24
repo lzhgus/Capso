@@ -62,11 +62,7 @@ enum AssetReaderWriterDrainer {
         func start() {
             queue.async { [self] in
                 guard !completed else { return }
-                if writer.status != .writing {
-                    fail(writer.error?.localizedDescription ?? "Writer stopped before draining samples")
-                    return
-                }
-                statusObservation = writer.observe(\.status, options: [.new]) { [weak self] _, _ in
+                statusObservation = writer.observe(\.status, options: [.initial, .new]) { [weak self] _, _ in
                     guard let self else { return }
                     self.queue.async { [self] in
                         guard !self.completed, self.writer.status != .writing else { return }
@@ -76,6 +72,14 @@ enum AssetReaderWriterDrainer {
                             self.fail(self.writer.error?.localizedDescription ?? "Writer failed while draining samples")
                         }
                     }
+                }
+                if writer.status != .writing {
+                    if writer.status == .cancelled {
+                        cancelOnQueue()
+                    } else {
+                        fail(writer.error?.localizedDescription ?? "Writer stopped before draining samples")
+                    }
+                    return
                 }
                 if let pair = videoPair {
                     pair.input.requestMediaDataWhenReady(on: queue) { [self] in
@@ -150,26 +154,15 @@ enum AssetReaderWriterDrainer {
                 let keepGoing: Bool = autoreleasepool {
                     if let rawBuffer = output.copyNextSampleBuffer() {
                         let pts = CMSampleBufferGetPresentationTimeStamp(rawBuffer).seconds
-                        let buffer: CMSampleBuffer
-                        if isAudio && (applyAudioSoftLimiter || abs(postMixAudioGain - 1.0) > 1e-4) {
-                            if output.alwaysCopiesSampleData {
-                                AudioMixHelper.applyPostMixGainInPlace(
-                                    postMixAudioGain,
-                                    to: rawBuffer,
-                                    applySoftLimiter: applyAudioSoftLimiter,
-                                    scratchBuffer: &audioScratch
-                                )
-                                buffer = rawBuffer
-                            } else {
-                                buffer = AudioMixHelper.applyPostMixGain(
-                                    postMixAudioGain,
-                                    to: rawBuffer,
-                                    applySoftLimiter: applyAudioSoftLimiter
-                                )
-                            }
-                        } else {
-                            buffer = rawBuffer
-                        }
+                        let buffer: CMSampleBuffer = isAudio
+                            ? AudioMixHelper.processPostMixSampleBuffer(
+                                rawBuffer,
+                                output: output,
+                                postMixGain: postMixAudioGain,
+                                applySoftLimiter: applyAudioSoftLimiter,
+                                scratchBuffer: &audioScratch
+                            )
+                            : rawBuffer
                         if !input.append(buffer) {
                             fail(writer.error?.localizedDescription ?? failureMessage)
                             return false
@@ -254,6 +247,197 @@ enum AssetReaderWriterDrainer {
                     totalDuration: totalDuration,
                     stage: stage,
                     tracker: tracker,
+                    continuation: cont
+                )
+                if slot.store(state) {
+                    state.cancel()
+                } else {
+                    state.start()
+                }
+            }
+        } onCancel: {
+            slot.markCancelledAndTake()?.cancel()
+        }
+    }
+
+    // MARK: - Decoupled Audio-Lane Drainer (for parallel video feeder pipelines)
+
+    private final class AudioLaneState: @unchecked Sendable {
+        let queue: DispatchQueue
+        let writer: AVAssetWriter
+        let output: AVAssetReaderAudioMixOutput
+        let input: AVAssetWriterInput
+        let readerLock: NSLock?
+        let postMixGain: Float
+        let applySoftLimiter: Bool
+        let failureContext: String
+        let onWaitingForReady: (@Sendable () -> Void)?
+        let continuation: CheckedContinuation<Void, Error>
+        var completed = false
+        var audioScratch: [Float] = []
+        var statusObservation: NSKeyValueObservation?
+
+        init(
+            queueLabel: String,
+            qos: DispatchQoS,
+            writer: AVAssetWriter,
+            output: AVAssetReaderAudioMixOutput,
+            input: AVAssetWriterInput,
+            readerLock: NSLock?,
+            postMixGain: Float,
+            applySoftLimiter: Bool,
+            failureContext: String,
+            onWaitingForReady: (@Sendable () -> Void)?,
+            continuation: CheckedContinuation<Void, Error>
+        ) {
+            self.queue = DispatchQueue(label: queueLabel, qos: qos)
+            self.writer = writer
+            self.output = output
+            self.input = input
+            self.readerLock = readerLock
+            self.postMixGain = postMixGain
+            self.applySoftLimiter = applySoftLimiter
+            self.failureContext = failureContext
+            self.onWaitingForReady = onWaitingForReady
+            self.continuation = continuation
+        }
+
+        deinit {
+            statusObservation?.invalidate()
+        }
+
+        func start() {
+            queue.async { [self] in
+                guard !completed else { return }
+                statusObservation = writer.observe(\.status, options: [.initial, .new]) { [weak self] _, _ in
+                    guard let self else { return }
+                    self.queue.async { [self] in
+                        guard !self.completed, self.writer.status != .writing else { return }
+                        self.handleWriterNotWriting()
+                    }
+                }
+                if writer.status != .writing {
+                    handleWriterNotWriting()
+                    return
+                }
+                input.requestMediaDataWhenReady(on: queue) { [self] in
+                    self.drain()
+                }
+            }
+        }
+
+        func cancel() {
+            queue.async { [self] in
+                self.finish(throwing: ExportError.cancelled)
+            }
+        }
+
+        private func handleWriterNotWriting() {
+            guard !completed else { return }
+            if writer.status == .cancelled {
+                finish(throwing: ExportError.cancelled)
+            } else {
+                finish(throwing: ExportError.exportSessionFailed(
+                    writer.error?.localizedDescription ?? failureContext
+                ))
+            }
+        }
+
+        private func drain() {
+            guard !completed else { return }
+            if writer.status != .writing {
+                handleWriterNotWriting()
+                return
+            }
+            while input.isReadyForMoreMediaData {
+                guard !completed else { return }
+                guard writer.status == .writing else {
+                    handleWriterNotWriting()
+                    return
+                }
+                let keepGoing: Bool = autoreleasepool {
+                    let rawAudio: CMSampleBuffer? = if let readerLock {
+                        readerLock.withLock { output.copyNextSampleBuffer() }
+                    } else {
+                        output.copyNextSampleBuffer()
+                    }
+                    guard let rawAudio else {
+                        completeSuccessfully()
+                        return false
+                    }
+                    let processed = AudioMixHelper.processPostMixSampleBuffer(
+                        rawAudio,
+                        output: output,
+                        postMixGain: postMixGain,
+                        applySoftLimiter: applySoftLimiter,
+                        scratchBuffer: &audioScratch
+                    )
+                    guard input.append(processed) else {
+                        finish(throwing: ExportError.exportSessionFailed(
+                            writer.error?.localizedDescription ?? "Failed to append audio sample."
+                        ))
+                        return false
+                    }
+                    return true
+                }
+                if !keepGoing { return }
+            }
+            if !completed {
+                onWaitingForReady?()
+            }
+        }
+
+        private func completeSuccessfully() {
+            guard !completed else { return }
+            completed = true
+            statusObservation?.invalidate()
+            statusObservation = nil
+            if writer.status == .writing {
+                input.markAsFinished()
+            }
+            continuation.resume()
+        }
+
+        private func finish(throwing error: Error) {
+            guard !completed else { return }
+            completed = true
+            statusObservation?.invalidate()
+            statusObservation = nil
+            if writer.status == .writing {
+                input.markAsFinished()
+            }
+            continuation.resume(throwing: error)
+        }
+    }
+
+    /// Event-driven audio drainer for pipelines where video is fed independently by
+    /// `BoundedVideoWriterFeeder` (does not cancel the shared writer on audio-lane cancellation).
+    static func drainAudioLane(
+        writer: AVAssetWriter,
+        output: AVAssetReaderAudioMixOutput,
+        input: AVAssetWriterInput,
+        readerLock: NSLock? = nil,
+        postMixGain: Float,
+        applySoftLimiter: Bool = false,
+        queueLabel: String = "com.capso.exportkit.audio.drainer",
+        qos: DispatchQoS = .default,
+        failureContext: String = "Writer failed during audio export.",
+        onWaitingForReady: (@Sendable () -> Void)? = nil
+    ) async throws {
+        let slot = LockedSlot<AudioLaneState>()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let state = AudioLaneState(
+                    queueLabel: queueLabel,
+                    qos: qos,
+                    writer: writer,
+                    output: output,
+                    input: input,
+                    readerLock: readerLock,
+                    postMixGain: postMixGain,
+                    applySoftLimiter: applySoftLimiter,
+                    failureContext: failureContext,
+                    onWaitingForReady: onWaitingForReady,
                     continuation: cont
                 )
                 if slot.store(state) {
