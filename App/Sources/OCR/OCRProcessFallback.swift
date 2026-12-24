@@ -15,6 +15,7 @@ import UniformTypeIdentifiers
 enum OCRProcessFallback {
     private static let helperArgument = "--capso-ocr-helper"
     private static let prewarmArgument = "--capso-ocr-prewarm"
+    private static let prewarmTimeout: TimeInterval = 180
     private static let router = OCRFallbackRouter()
 
     static func recognize(
@@ -60,7 +61,7 @@ enum OCRProcessFallback {
     static func prewarmInFreshProcess(
         executableURL: URL? = Bundle.main.executableURL,
         arguments: [String] = [prewarmArgument],
-        timeout: TimeInterval = 180
+        timeout: TimeInterval = prewarmTimeout
     ) async -> Bool {
         guard let executableURL else { return false }
         let process = Process()
@@ -94,6 +95,8 @@ enum OCRProcessFallback {
     static func runHelperIfRequested() -> Bool {
         let arguments = CommandLine.arguments
         if arguments.count == 2, arguments[1] == prewarmArgument {
+            // The app enforces this limit too, but it may have quit.
+            DispatchQueue.global().asyncAfter(deadline: .now() + prewarmTimeout) { _exit(1) }
             Task.detached(priority: .utility) {
                 exit(await TextRecognizer.prewarm() ? 0 : 1)
             }
