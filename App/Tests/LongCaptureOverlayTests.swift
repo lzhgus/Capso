@@ -28,7 +28,7 @@ final class LongCaptureOverlayTests: XCTestCase {
         return try await SubtitleCaptureWindow(session: SubtitleSession(source: source, firstFrame: first))
     }
 
-    private func coordinator() throws -> CaptureCoordinator {
+    private func coordinator(openEditorAfterCapture: Bool = false) throws -> CaptureCoordinator {
         let name = "LongCaptureOverlayTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: name) }
@@ -36,6 +36,7 @@ final class LongCaptureOverlayTests: XCTestCase {
         settings.playShutterSound = false
         settings.screenshotShowPreview = false
         settings.screenshotAutoSave = false
+        settings.openEditorAfterCapture = openEditorAfterCapture
         return CaptureCoordinator(settings: settings, capturePasteboard: .withUniqueName())
     }
 
@@ -450,6 +451,33 @@ final class LongCaptureOverlayTests: XCTestCase {
         ))
         toolbar.startLongCapture(.scrolling)
         return try XCTUnwrap(coordinator.longCaptureOverlay)
+    }
+
+    func testToolbarScrollKeepsAnAutomatedReplaySeparateAndOpensTheEditor() async throws {
+        let coordinator = try coordinator(openEditorAfterCapture: true)
+        defer {
+            coordinator.longCaptureOverlay?.model.cancel()
+            coordinator.annotationWindow?.close()
+            coordinator.dismissAllInOneForTesting()
+        }
+        let image = frame()
+        coordinator.makeScrollCaptureController = { config in
+            ScrollCaptureController(config: config, frameProvider: { image })
+        }
+
+        // A replay has started but its pixels have not arrived when the toolbar opens.
+        coordinator.markNextCaptureAsAutomated()
+        let scroll = try openScroll(on: coordinator)
+        let replay = coordinator.takeCaptureMetadataSnapshot()
+        let deadline = try XCTUnwrap(replay.automatedCaptureDeadline)
+        XCTAssertGreaterThan(deadline, Date())
+        XCTAssertNil(coordinator.takeCaptureMetadataSnapshot().automatedCaptureDeadline)
+
+        scroll.model.start()
+        try await waitUntil { scroll.model.frameCount == 1 }
+        scroll.model.finish()
+        try await waitUntil { coordinator.annotationWindow?.isVisible == true }
+        XCTAssertEqual(coordinator.lastCaptureMetadata?.mode, .scrolling)
     }
 
     func testCancelledScrollCannotDeliverAnImageOrCloseItsReplacement() async throws {

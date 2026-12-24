@@ -91,8 +91,8 @@ enum EditedImageUpload {
         showToast(
             // The toast is a single line; server errors can be arbitrarily long.
             String(message.prefix(120)),
-            icon: "exclamationmark.triangle.fill",
-            color: .systemOrange,
+            icon: "exclamationmark.triangle",
+            color: .recoveryWarning,
             duration: 4,
             editor: editor
         )

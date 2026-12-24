@@ -36,7 +36,7 @@ struct AnnotationToolbarToolGroup: View {
     }
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 1) {
             ForEach(visibleTools, id: \.self) { tool in
                 AnnotationToolbarToolButton(
                     tool: tool,

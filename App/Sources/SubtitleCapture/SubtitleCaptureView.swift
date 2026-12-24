@@ -137,9 +137,9 @@ struct SubtitleCaptureView: View {
             Group {
                 Button { controller.finish(.copy) } label: { Label("Copy", systemImage: "doc.on.doc") }
                     .keyboardShortcut("c", modifiers: .command)
-                Button("Save PNG…") { controller.savePNG() }
+                Button("Save PNG…", systemImage: "square.and.arrow.down") { controller.savePNG() }
                     .keyboardShortcut("s", modifiers: .command)
-                Button("Done") { controller.finish(.done) }
+                Button("Done", systemImage: "checkmark") { controller.finish(.done) }
                     .help("Use your usual screenshot actions.")
             }
             .disabled(!idle)

@@ -96,9 +96,9 @@ Capso 是我們送給 macOS 社群的禮物，也希望它能成為現代 Swift 
 - **截圖美化（Beautify）**：純色、6 組精選漸層、Liquid Glass、多種畫布比例、自動平衡邊距（Auto Balance）、內距、圓角與柔和陰影
 
 ### OCR 文字與 QR Code 辨識
-- **即時 OCR**：框選區域後，直接將辨識出的文字拷貝到剪貼簿
-- **視覺化 OCR**：醒目標示辨識到的文字區域，點一下即可拷貝單一文字區塊
-- **原生 QR Code 辨識**：即時與視覺化 OCR 都會自動辨識 QR Code，一鍵打開連結或拷貝內容
+- **可編輯的 OCR 結果** — 框選螢幕區域或開啟現有截圖，在同一個視窗對照原圖校對文字。
+- **按需拷貝** — 按 ⌘C 拷貝選取的文字，或按 ⌘↩ 拷貝編輯後的全文並關閉視窗。按 Esc 離開，剪貼簿內容會保持不變。
+- **QR Code 與連結** — QR Code 的內容會顯示在編輯器中。啟用「偵測連結」後，即可從編輯器下方開啟文字和 QR Code 中的網址。
 
 ### 截圖翻譯
 - **擷取並翻譯**：選取任意螢幕區域，先以 OCR 擷取文字，再用系統翻譯顯示結果
@@ -157,8 +157,8 @@ Capso 是我們送給 macOS 社群的禮物，也希望它能成為現代 Swift 
 </p>
 
 <p align="center">
-  <img src=".github/assets/ocr.jpg" alt="OCR 文字辨識" width="720"><br>
-  <em>本機 OCR 與 QR Code 辨識：框選任意螢幕區域即可直接拷貝文字</em>
+  <img src=".github/assets/ocr.png" alt="OCR 視窗中的原圖、可編輯文字與 QR Code 連結" width="720"><br>
+  <em>在本機辨識文字與 QR Code，對照原圖修改後再拷貝</em>
 </p>
 
 <p align="center">

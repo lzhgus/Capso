@@ -100,6 +100,7 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
     let delivery: CaptureDelivery
     var page: CapturePreviewPage?
     var confirmingDiscard = false
+    var uploadFailure: UploadFailureToast?
     var onSaveAs: (() -> Void)?
     var onBack: () -> Void = {}
     var onHoverChanged: (Bool) -> Void = { _ in }
@@ -124,15 +125,15 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
 
     var body: some View {
         let mediaSize = cardSize.thumbnailSize
-        let panelSize = cardSize.panelSize
+        let hasPages = (page?.count ?? 1) > 1
         VStack(spacing: 8) {
             media()
                 .frame(width: mediaSize.width, height: mediaSize.height)
                 .clipShape(mediaShape)
                 .overlay(mediaShape.stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
                 .disabled(delivery.isBusy || confirmingDiscard)
-                .overlay(alignment: .topLeading) {
-                    if cardSize == .small && !confirmingDiscard && !delivery.isBusy {
+                .overlay(alignment: hasPages ? .bottomLeading : .topLeading) {
+                    if cardSize == .small && !confirmingDiscard && !delivery.isBusy && delivery.failed == nil {
                         actions()
                             .opacity(revealed ? 1 : 0)
                             .allowsHitTesting(revealed)
@@ -140,38 +141,57 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
                 }
                 .overlay(alignment: .topLeading) {
                     if let reason = delivery.failureReason, !confirmingDiscard {
-                        Text(reason)
-                            .font(.caption)
-                            .lineLimit((page?.count ?? 1) > 1 ? 2 : 3)
+                        FailureReason(message: reason)
+                            .font(.system(size: 11))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
                             .background(.black.opacity(0.8), in: mediaShape)
                             .padding(.leading, 6)
-                            .padding(.trailing, 38)
-                            .padding(.top, (page?.count ?? 1) > 1 ? 36 : 6)
+                            .padding(.trailing, 40)
+                            .padding(.top, hasPages ? 38 : 6)
+                            .padding(.bottom, 6)
                             .help(reason)
                     }
                 }
                 .overlay(alignment: .topLeading) {
-                    if let page, page.count > 1, !confirmingDiscard {
+                    if let page, hasPages, !confirmingDiscard {
                         pageControls(page)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if cardSize == .default, let uploadFailure {
+                        uploadFailure
+                            .padding(.horizontal, 8)
+                            .padding(.top, 40)
+                            .padding(.bottom, 8)
                     }
                 }
                 .overlay(alignment: .topTrailing) {
                     if confirmingDiscard {
                         discardPrompt
                     } else if revealed && !delivery.isBusy {
-                        closeButton
+                        FloatingCloseButton(overImage: true, action: onClose).padding(7)
                     }
                 }
-            if cardSize == .default {
+            if let failed = delivery.failed, !confirmingDiscard {
+                failureFooter(failed)
+                    .frame(width: mediaSize.width)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 34)
+            } else if cardSize == .default {
                 footer.frame(height: 34)
+            } else if let uploadFailure {
+                uploadFailure.frame(width: mediaSize.width)
             }
         }
         .padding(8)
         .accessibilityHidden(isCollapsed)
-        .frame(width: panelSize.width, height: panelSize.height)
+        .frame(width: cardSize.panelSize.width)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { height in
+            page?.onHeightChange?(height)
+        }
         .background(.ultraThinMaterial, in: shape)
         .overlay(shape.stroke(Color.primary.opacity(revealed ? 0.14 : 0.08), lineWidth: 0.5))
         .overlay(alignment: .top) {
@@ -236,27 +256,14 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.plain)
         .background(.regularMaterial, in: Capsule())
-        .padding(7)
-    }
-
-    private var closeButton: some View {
-        Button(action: onClose) {
-            Image(systemName: "xmark")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(.primary.opacity(0.78))
-                .frame(width: 24, height: 24)
-                .background(.regularMaterial, in: Circle())
-                .overlay(Circle().stroke(Color.primary.opacity(0.10), lineWidth: 0.5))
-        }
-        .buttonStyle(.plain)
-        .padding(7)
-        .help("Close")
-        .accessibilityLabel("Close")
+        .padding(.leading, 7)
+        .padding(.top, cardSize == .small ? 0 : 7)
     }
 
     private var discardPrompt: some View {
         VStack(spacing: 6) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(Color(nsColor: .recoveryWarning))
+                .environment(\.colorScheme, .dark)
             Text("Discard unsaved recording?").font(.headline)
             Text("This will delete the original recording.").font(.callout)
         }
@@ -267,29 +274,55 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
         .background(.black.opacity(0.8), in: mediaShape)
     }
 
-    private func failureActions(_ failed: CaptureDelivery.Action) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text(failed.failure).font(.callout).lineLimit(2)
-            Spacer(minLength: 0)
-            if failed == .save, delivery.failure?.destination == nil, let onSaveAs {
-                Button(action: onSaveAs) {
-                    Label("Save As…", systemImage: "folder").labelStyle(.iconOnly)
-                }
-                .help("Save As…")
-            }
-            Button { delivery.retry(copy: onCopy, save: onSave, saveAs: onSaveAs) } label: {
-                Label("Retry", systemImage: "arrow.clockwise")
-            }
-            .help("Retry")
-            Button {
-                delivery.clearFailure()
-                onBack()
-            } label: {
-                Label("Back", systemImage: "chevron.backward")
-            }
-            .help("Back")
+    private func failureFooter(_ failed: CaptureDelivery.Action) -> some View {
+        let status = HStack(spacing: 5) {
+            Image(systemName: "exclamationmark.triangle")
+                .foregroundStyle(Color(nsColor: .recoveryWarning))
+                .accessibilityHidden(true)
+            Text(failed.failure).font(.system(size: 11))
         }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 5) {
+                status
+                Spacer(minLength: 0)
+                recoveryActions
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                status
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) { recoveryActions }
+                    VStack(alignment: .trailing, spacing: 5) {
+                        saveAsAction
+                        HStack(spacing: 5) { retryAndBack }
+                    }
+                    VStack(alignment: .trailing, spacing: 5) { recoveryActions }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .padding(.horizontal, 3)
+    }
+
+    @ViewBuilder private var recoveryActions: some View {
+        saveAsAction
+        retryAndBack
+    }
+
+    @ViewBuilder private var saveAsAction: some View {
+        if delivery.failed == .save, delivery.failure?.destination == nil, let onSaveAs {
+            Button("Save As…", action: onSaveAs)
+                .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
+        }
+    }
+
+    @ViewBuilder private var retryAndBack: some View {
+        Button("Retry") { delivery.retry(copy: onCopy, save: onSave, saveAs: onSaveAs) }
+            .buttonStyle(RecoveryButtonStyle(compact: true))
+        Button("Back") {
+            delivery.clearFailure()
+            onBack()
+        }
+        .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
     }
 
     @ViewBuilder
@@ -324,12 +357,6 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
                     try? await Task.sleep(for: .seconds(1.2))
                     if !Task.isCancelled { delivery.clearSuccess() }
                 }
-        } else if let failed = delivery.failed {
-            ViewThatFits(in: .horizontal) {
-                failureActions(failed).labelStyle(.titleOnly)
-                failureActions(failed).labelStyle(.iconOnly)
-            }
-            .controlSize(.small)
         } else {
             ZStack {
                 caption()

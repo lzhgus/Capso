@@ -96,8 +96,8 @@ struct AutomationURLsSheetView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(copiedAll ? "Copied All" : "Copy All") {
-                    copyAllURLs()
+                Button(action: copyAllURLs) {
+                    Label(copiedAll ? "Copied All" : "Copy All", systemImage: copiedAll ? "checkmark" : "doc.on.doc")
                 }
                 .controlSize(.small)
             }
@@ -127,7 +127,7 @@ struct AutomationURLsSheetView: View {
 
             HStack {
                 Spacer()
-                Button("Done") {
+                Button("Done", systemImage: "checkmark") {
                     isPresented = false
                 }
                 .keyboardShortcut(.defaultAction)

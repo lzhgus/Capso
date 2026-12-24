@@ -28,6 +28,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         let localeIdentifier: String
         let toolOrderRaw: String
         let hiddenToolsRaw: String
+        let showsOCR: Bool
     }
     private static var cachedRedactionToolbarWidth: (key: ToolbarWidthCacheKey, width: CGFloat)?
 
@@ -56,6 +57,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         onSave: @escaping (CGImage) -> Bool,
         onCopy: @escaping (CGImage) -> Void,
         onPin: @escaping (CGImage, CGRect?) -> Void,
+        beginOCR: ((NSScreen?) -> (CGImage) -> Void)? = nil,
         onUpload: @escaping (CGImage) async -> Bool = { _ in false },
         onClose: @escaping () -> Void
     ) {
@@ -176,10 +178,12 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
                     self?.close()
                 }
             },
+            beginOCR: beginOCR,
             onUpload: onUpload,
             onUploadFinished: { [weak self] in
-                // The user may have closed the editor while the upload was running.
-                guard let self, self.isVisible || self.isMiniaturized else { return }
+                // Closing the editor would cancel a newer export, including OCR.
+                guard let self, self.isVisible || self.isMiniaturized,
+                      !self.exportController.isInteractionLocked else { return }
                 self.close()
             },
             onDragStarted: { [weak self] in
@@ -203,7 +207,8 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         let widthCacheKey = ToolbarWidthCacheKey(
             localeIdentifier: Locale.current.identifier,
             toolOrderRaw: defaults.string(forKey: AppSettings.annotationToolOrderKey) ?? "",
-            hiddenToolsRaw: defaults.string(forKey: AppSettings.annotationHiddenToolsKey) ?? ""
+            hiddenToolsRaw: defaults.string(forKey: AppSettings.annotationHiddenToolsKey) ?? "",
+            showsOCR: beginOCR != nil
         )
         let minimumToolbarWidth: CGFloat
         if let cached = Self.cachedRedactionToolbarWidth, cached.key == widthCacheKey {

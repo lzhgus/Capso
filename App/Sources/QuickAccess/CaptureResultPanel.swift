@@ -17,6 +17,9 @@ class CaptureResultPanel: NSPanel {
     var onClose: (() -> Void)?
     /// Asks for all cards to be tucked away (`true`) or brought back (`false`).
     var onCollapseRequested: ((Bool) -> Void)?
+    var onResize: (() -> Void)?
+    var stackSlot: CGSize?
+    private(set) var expandedSize: CGSize
 
     private var autoDismissTimer: Timer?
     private var isAutoDismissSuspended = false
@@ -137,6 +140,7 @@ class CaptureResultPanel: NSPanel {
     ) {
         self.settings = settings
         self.cardSize = cardSize
+        self.expandedSize = cardSize.panelSize
         self.anchoredPosition = settings.quickAccessPosition
         self.targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first!
         self.allowsAutoDismiss = allowsAutoDismiss
@@ -164,6 +168,15 @@ class CaptureResultPanel: NSPanel {
         self.isMovableByWindowBackground = true
         self.animationBehavior = .none
         self.hidesOnDeactivate = false
+        page.onHeightChange = { [weak self] height in
+            guard let self, height >= self.cardSize.panelSize.height, height != self.expandedSize.height else { return }
+            self.expandedSize.height = height
+            if let onResize = self.onResize {
+                onResize()
+            } else if !self.isCollapsed {
+                self.repositionForStack(index: 0, count: 1, animated: false)
+            }
+        }
         self.page.onExpand = { [weak self] in
             self?.onCollapseRequested?(false)
         }
@@ -202,6 +215,12 @@ class CaptureResultPanel: NSPanel {
 
         if event.phase.contains(.began) {
             abandonSwipe()
+            // SwiftUI hit-testing returns the host over a scrolling failure reason.
+            // Let the native scroll view own the entire gesture that starts there.
+            if !isCollapsed, let scroll = contentView?.firstSubview(of: NSScrollView.self),
+               scroll.visibleRect.contains(scroll.convert(event.locationInWindow, from: nil)) {
+                return false
+            }
             guard !isClosing, !isAnimatingEntrance, transitionWindow == nil,
                   !isHiddenForDrag else { return true }
             swipeOriginFrame = frameAnimationTarget ?? frame
@@ -211,7 +230,9 @@ class CaptureResultPanel: NSPanel {
             if frameAnimationTarget != nil {
                 animateFrame(to: swipeOriginFrame, duration: 0)
             }
-        } else if event.phase.contains(.changed), swipeTracker != nil {
+        } else if swipeTracker == nil {
+            return false
+        } else if event.phase.contains(.changed) {
             scheduleSwipeTimeout()
             swipeTracker?.change(
                 fingerDelta: QuickAccessSwipeTracker.fingerDelta(
@@ -729,14 +750,20 @@ class CaptureResultPanel: NSPanel {
         guard !isClosing else { return }
         let animated = animated && !shouldReduceMotion()
         anchoredPosition = settings.quickAccessPosition
-        let newFrame = Self.integralOriginFrame(QuickAccessStackGeometry.frame(
+        let slot = QuickAccessStackGeometry.frame(
             position: anchoredPosition,
             screenFrame: targetScreen.frame,
             visibleFrame: targetScreen.visibleFrame,
-            windowSize: cardSize.panelSize,
+            windowSize: stackSlot ?? expandedSize,
             stackIndex: index,
             stackCount: count
-        ))
+        )
+        let x = switch anchoredPosition {
+        case .bottomLeft: slot.minX
+        case .bottomRight: slot.maxX - expandedSize.width
+        case .centerScreen: slot.midX - expandedSize.width / 2
+        }
+        let newFrame = Self.integralOriginFrame(NSRect(origin: NSPoint(x: x, y: slot.minY), size: expandedSize))
 
         if isCollapsed {
             isCollapsed = false

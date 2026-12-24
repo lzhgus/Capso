@@ -80,6 +80,7 @@ final class TypedTranslationInputWindow: NSPanel {
 }
 
 private struct TypedTranslationInputView: View {
+    @Environment(\.colorScheme) private var scheme
     @State private var text = ""
 
     let onSubmit: (String) -> Void
@@ -104,15 +105,9 @@ private struct TypedTranslationInputView: View {
                 Text("Original")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
-                TextEditor(text: $text)
-                    .font(.system(size: 14))
-                    .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(Color.primary.opacity(0.10), lineWidth: 0.5)
-                    )
+                PaperTextEditor(initialText: text, label: String(localized: "Original")) {
+                    text = $0
+                }
             }
 
             HStack(spacing: 10) {
@@ -129,6 +124,7 @@ private struct TypedTranslationInputView: View {
         }
         .padding(20)
         .frame(width: 460, height: 300)
+        .background(PaperTextEditor.background(for: scheme))
     }
 
     private func submit() {

@@ -161,7 +161,7 @@ struct RegionEffectOverlay: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(target.isCrop ? .black : .white)
                             if target.isCrop {
-                                Button("Done") {
+                                Button("Done", systemImage: "checkmark") {
                                     coordinator.isCropModeActive = false
                                 }
                                 .buttonStyle(.plain)

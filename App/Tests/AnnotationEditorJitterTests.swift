@@ -147,11 +147,11 @@ final class AnnotationEditorJitterTests: XCTestCase {
 
     // MARK: - B7: Full AnnotationToolbar width stability
 
-    func testFullAnnotationToolbarFittingWidthIsStableAcrossTools() {
+    func testFullAnnotationToolbarFittingWidthIsStableAcrossTools() throws {
         let dummyImage = NSImage(size: NSSize(width: 16, height: 16))
         var widths: [AnnotationTool: CGFloat] = [:]
 
-        for tool in [AnnotationTool.counter, .highlighter, .rectangle, .line, .arrow, .text, .pixelate] {
+        for tool in AnnotationTool.allCases {
             let view = AnnotationToolbar(
                 currentTool: .constant(tool),
                 currentColor: .constant(.red),
@@ -175,6 +175,7 @@ final class AnnotationEditorJitterTests: XCTestCase {
                 onSave: {},
                 onCopy: {},
                 onPin: {},
+                onOCR: {},
                 isUploading: false,
                 onUpload: {},
                 dragThumbnail: dummyImage,
@@ -189,7 +190,8 @@ final class AnnotationEditorJitterTests: XCTestCase {
             widths[tool] = hosting.fittingSize.width
         }
 
-        let reference = try! XCTUnwrap(widths[.arrow])
+        let reference = try XCTUnwrap(widths[.arrow])
+        XCTAssertLessThanOrEqual(reference, 1440, "The editor must fit both OCR and Upload on a 1440 pt display")
         for (tool, width) in widths {
             XCTAssertEqual(
                 width,

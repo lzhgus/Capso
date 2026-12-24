@@ -233,7 +233,7 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func captureText() {
-        ocrCoordinator.startInstantOCR()
+        ocrCoordinator.startAreaOCR()
     }
 
     @objc private func captureAndTranslate() {

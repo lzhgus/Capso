@@ -47,8 +47,8 @@ private struct RecordingWarningView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.yellow)
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(Color(nsColor: .recoveryWarning))
                 Text(message)
                     .font(.system(size: 12))
                     .foregroundStyle(.white)

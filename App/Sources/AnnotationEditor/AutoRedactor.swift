@@ -131,7 +131,7 @@ final class AutoRedactor {
         case .failed:
             toast = ToastWindow(
                 message: String(localized: "Couldn't scan for sensitive data"),
-                icon: "xmark.circle.fill", iconColor: .systemRed, screen: screen
+                icon: "exclamationmark.triangle", iconColor: .recoveryWarning, screen: screen
             )
         }
         toast.isReleasedWhenClosed = false

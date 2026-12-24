@@ -178,7 +178,7 @@ final class TranslationCoordinator {
                 guard translationGeneration.isCurrent(requestID), !Task.isCancelled else { return }
                 translationTask = nil
                 translationGeneration.invalidate()
-                showToast(String(localized: "Translation: \(error.localizedDescription)"), icon: "xmark.circle.fill", iconColor: .systemRed, screen: screen)
+                showToast(String(localized: "Translation: \(error.localizedDescription)"), icon: "exclamationmark.triangle", iconColor: .recoveryWarning, screen: screen)
             }
         }
     }
@@ -229,8 +229,8 @@ final class TranslationCoordinator {
                 closeResultWindow(window)
                 showToast(
                     String(localized: "OCR failed: \(error.localizedDescription)"),
-                    icon: "xmark.circle.fill",
-                    iconColor: .systemRed,
+                    icon: "exclamationmark.triangle",
+                    iconColor: .recoveryWarning,
                     screen: anchorScreen
                 )
                 logger.error("OCR error: \(error.localizedDescription, privacy: .public)")

@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import OCRKit
 import SharedKit
 import TranslationKit
@@ -124,6 +125,39 @@ final class TranslationResultUXTests: XCTestCase {
             window.firstResponder is NSTextView,
             "TypedTranslationInputWindow should focus its TextEditor NSTextView on show, got \(String(describing: window.firstResponder))"
         )
+    }
+
+    func testLongFailureKeepsTranslationRecoveryActionsOutsideTheScroller() throws {
+        let window = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 164),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var actions = [String]()
+        let failure = TranslationFailureView(
+            message: String(repeating: "LongPathComponent", count: 80),
+            onRetry: { actions.append("retry") }, onSettings: { actions.append("settings") }
+        ).environment(\.locale, Locale(identifier: "en"))
+        window.installContent(NSHostingView(rootView: failure))
+        window.orderFrontRegardless()
+        window.contentView?.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(window.contentView?.firstSubview(of: NSScrollView.self))
+        let frame = scroll.convert(scroll.bounds, to: nil)
+        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).bounds.height, frame.height)
+        XCTAssertGreaterThanOrEqual(frame.minY, 12 + 24 + 12)
+        XCTAssertGreaterThan(frame.height, 0)
+        XCTAssertLessThanOrEqual(frame.maxX, window.frame.width - 16)
+        for point in [NSPoint(x: 150, y: 24), NSPoint(x: 240, y: 24)] {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                )))
+            }
+        }
+        XCTAssertEqual(actions, ["retry", "settings"])
     }
 
     func testAutoDismissWaitsUntilTranslationCompletes() {

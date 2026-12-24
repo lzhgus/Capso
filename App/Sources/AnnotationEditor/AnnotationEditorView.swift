@@ -19,6 +19,7 @@ struct AnnotationEditorView: View {
     let onSaveAs: (CGImage) -> Void
     let onCopy: (CGImage) -> Void
     let onPin: (CGImage) -> Void
+    let beginOCR: ((NSScreen?) -> (CGImage) -> Void)?
     let onUpload: (CGImage) async -> Bool
     let onUploadFinished: () -> Void
     let onDragStarted: () -> Void
@@ -53,6 +54,7 @@ struct AnnotationEditorView: View {
         onSaveAs: @escaping (CGImage) -> Void,
         onCopy: @escaping (CGImage) -> Void,
         onPin: @escaping (CGImage) -> Void,
+        beginOCR: ((NSScreen?) -> (CGImage) -> Void)? = nil,
         onUpload: @escaping (CGImage) async -> Bool,
         onUploadFinished: @escaping () -> Void,
         onDragStarted: @escaping () -> Void,
@@ -72,6 +74,7 @@ struct AnnotationEditorView: View {
         self.onSaveAs = onSaveAs
         self.onCopy = onCopy
         self.onPin = onPin
+        self.beginOCR = beginOCR
         self.onUpload = onUpload
         self.onUploadFinished = onUploadFinished
         self.onDragStarted = onDragStarted
@@ -563,7 +566,13 @@ struct AnnotationEditorView: View {
         currentTool: Binding<AnnotationTool>,
         redactionMode: Binding<RedactionMode>
     ) -> some View {
-        AnnotationToolbar(
+        let extract: (() -> Void)? = beginOCR.map { begin in
+            {
+                guard !exportController.isInteractionLocked, !exportController.isClosed else { return }
+                performExportAction(begin(exportController.hostWindow?.screen))
+            }
+        }
+        return AnnotationToolbar(
             currentTool: currentTool,
             currentColor: $currentColor,
             lineWidth: $lineWidth,
@@ -595,6 +604,7 @@ struct AnnotationEditorView: View {
             onSave: { save() },
             onCopy: { copy() },
             onPin: { pin() },
+            onOCR: extract,
             isUploading: isUploading,
             onUpload: upload,
             dragThumbnail: dragFallbackImage,
@@ -1225,7 +1235,7 @@ struct AnnotationEditorView: View {
                 }
                 let uploaded = await onUpload(rendered)
                 isUploading = false
-                guard uploaded, !isEditingText, !isCropMode,
+                guard uploaded, !exportController.isInteractionLocked, !isEditingText, !isCropMode,
                       // A shape being drawn joins the document only on mouse up.
                       NSEvent.pressedMouseButtons == 0 else { return }
                 let latestSnapshot = makeRenderSnapshot()

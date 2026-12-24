@@ -56,7 +56,6 @@ LEGACY_RAW_NSPANEL_ALLOWLIST = {
     "App/Sources/Capture/CaptureGuide.swift",
     "App/Sources/Capture/SelfTimerHUD.swift",
     "App/Sources/Editor/RecordingEditorWindow.swift",
-    "App/Sources/OCR/OCROverlayWindow.swift",
     "App/Sources/Recording/CountdownWindow.swift",
     "App/Sources/Recording/RecordingToolbarWindow.swift",
     "App/Sources/Recording/RecordingWarningPanel.swift",

@@ -37,14 +37,7 @@ struct AcousticTrimSheetView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
+            FloatingCloseButton { dismiss() }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
@@ -175,7 +168,7 @@ struct AcousticTrimSheetView: View {
                 VStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.system(size: 24))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Color(nsColor: .recoveryWarning))
                     Text(error)
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)

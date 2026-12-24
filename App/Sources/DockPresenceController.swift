@@ -5,7 +5,7 @@ import AppKit
 /// open, and returns to a menu-bar-only app once the last one closes.
 ///
 /// Windows opt in by setting `identifier` to `windowIdentifier`, so auxiliary
-/// panels such as the color picker, OCR overlay, or Quick Access never count.
+/// panels such as the color picker, OCR window, or Quick Access never count.
 @MainActor
 final class DockPresenceController {
     static let windowIdentifier = NSUserInterfaceItemIdentifier("com.capso.dockPresence")

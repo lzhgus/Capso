@@ -138,9 +138,9 @@ Choose a format, size and frame rate after selecting the target. The toolbar sho
 - **Live composited preview** — see zoom, cursor, and background changes before export
 
 ### OCR & QR Code Recognition
-- **Instant OCR** — select an area and copy recognized text straight to the clipboard
-- **Visual OCR** — highlight detected text blocks and click individual blocks to copy
-- **QR Code Recognition** — natively detects QR codes in Instant & Visual OCR so you can open links or copy payloads in one click
+- **Editable OCR** — select an area or open a screenshot to review and correct the text alongside the original image
+- **Copy on demand** — use ⌘C for a selection or ⌘↩ to copy all edits and close the window. Esc cancels without copying.
+- **QR codes and links** — QR content appears in the editor. Enable Detect Links to open web addresses from text and QR codes below the editor.
 
 ### Translation
 - **Capture & Translate** — select any screen area, extract text with OCR, and show translated text in a floating card
@@ -193,8 +193,8 @@ Choose a format, size and frame rate after selecting the target. The toolbar sho
 </p>
 
 <p align="center">
-  <img src=".github/assets/ocr.jpg" alt="Instant and Visual OCR" width="720"><br>
-  <em>On-device OCR & QR recognition — extract and copy text straight from any screen region</em>
+  <img src=".github/assets/ocr.png" alt="OCR window showing the original image, editable text and a QR link" width="720"><br>
+  <em>On-device OCR — compare the text with the original, make corrections and copy when ready</em>
 </p>
 
 <p align="center">
@@ -282,7 +282,7 @@ Capso/
 │   ├── Editor/              # Recording editor, timeline, preview, export UI
 │   ├── Camera/              # Webcam PiP window
 │   ├── AnnotationEditor/    # Annotation editor, inline annotation + beautify
-│   ├── OCR/                 # OCR coordinator, overlay, toast
+│   ├── OCR/                 # OCR coordinator, editable window, toast
 │   ├── Translation/         # Capture translation flow and result card
 │   ├── QuickAccess/         # Floating preview window
 │   ├── Preferences/         # Settings window

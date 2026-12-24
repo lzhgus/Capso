@@ -78,12 +78,8 @@ struct TranslationResultView: View {
         VStack(alignment: .leading, spacing: 0) {
             header(detectedCode: currentDetectedCode)
 
-            // One scrollview wraps the variable-height middle. Header & footer stay pinned.
-            ScrollView(.vertical, showsIndicators: true) {
-                middleContent
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            middleContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             footer(copiedMessage: shouldShowCopied ? "Copied" : nil)
         }
@@ -102,8 +98,6 @@ struct TranslationResultView: View {
         }
     }
 
-    // MARK: - Middle content (inside scrollview)
-
     @ViewBuilder
     private var middleContent: some View {
         switch phase {
@@ -116,31 +110,19 @@ struct TranslationResultView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 36)
-        case .done(let regions):
-            doneSections(region: regions.first)
-        case .streaming(let region):
-            streamingSection(region: region)
-        case .failed(let message):
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
-                    Text(message)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.primary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        case .done, .streaming:
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if case .done(let regions) = phase {
+                        doneSections(region: regions.first)
+                    } else if case .streaming(let region) = phase {
+                        streamingSection(region: region)
+                    }
                 }
-
-                HStack(spacing: 8) {
-                    Button("Retry", action: retryTranslation)
-                        .buttonStyle(.borderedProminent)
-                    Button("Open Settings", action: openTranslationSettings)
-                        .buttonStyle(.bordered)
-                }
-                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 20)
+        case .failed(let message):
+            TranslationFailureView(message: message, onRetry: retryTranslation, onSettings: openTranslationSettings)
         }
     }
 
@@ -182,13 +164,16 @@ struct TranslationResultView: View {
 
                         Button(action: { copyText(region.original.text) }) {
                             Image(systemName: "doc.on.doc")
+                                .frame(width: 24, height: 20)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Copy original")
                         .help("Copy original")
                     }
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 6)
 
                     if originalExpanded {
                         renderedBlocks(
@@ -291,28 +276,40 @@ struct TranslationResultView: View {
 
     private func header(detectedCode: String?) -> some View {
         HStack(spacing: 10) {
-            closeDot
-            Spacer()
+            Button(action: togglePin) {
+                Image(systemName: isPinned ? "pin.fill" : "pin")
+                    .foregroundStyle(isPinned ? Color(nsColor: .systemBlue) : Color.primary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isPinned ? "Unpin" : "Pin to screen")
+            .help(isPinned ? "Unpin" : "Pin to screen")
+            Spacer(minLength: 0)
+            Button(action: copyCurrent) {
+                Image(systemName: "doc.on.doc")
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Copy translation")
+            .help("Copy translation")
+            .keyboardShortcut("c", modifiers: .command)
+            FloatingCloseButton(action: onClose)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 37)
+        .overlay {
             Button(action: onChangeLanguage) {
                 Text(languagePair(detectedCode: detectedCode))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(height: 26)
             }
             .buttonStyle(.plain)
-            Spacer()
-            Button(action: togglePin) {
-                Image(systemName: isPinned ? "pin.fill" : "pin")
-                    .foregroundStyle(isPinned ? Color.accentColor : Color.primary)
-            }
-            .buttonStyle(.plain)
-            .help(isPinned ? "Unpin" : "Pin to screen")
-            Button(action: copyCurrent) { Image(systemName: "doc.on.doc") }
-                .buttonStyle(.plain)
-                .help("Copy translation")
-                .keyboardShortcut("c", modifiers: .command)
+            .frame(maxWidth: 250)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
         .overlay(Divider().padding(.horizontal, 12), alignment: .bottom)
         .dragsWindow()
     }
@@ -349,17 +346,6 @@ struct TranslationResultView: View {
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, 6)
-    }
-
-    private var closeDot: some View {
-        Button(action: onClose) {
-            Circle()
-                .fill(Color.red.opacity(0.9))
-                .frame(width: 11, height: 11)
-                .overlay(Circle().stroke(Color.black.opacity(0.2), lineWidth: 0.5))
-        }
-        .buttonStyle(.plain)
-        .help("Close")
     }
 
     private func languagePair(detectedCode: String?) -> String {
@@ -646,5 +632,36 @@ struct TranslationResultView: View {
             .opacity(0)
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
+    }
+}
+
+struct TranslationFailureView: View {
+    let message: String
+    let onRetry: () -> Void
+    let onSettings: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 18))
+                    .foregroundStyle(Color(nsColor: .recoveryWarning))
+                    .accessibilityHidden(true)
+                FailureReason(message: message)
+                    .font(.system(size: 13))
+                    .lineSpacing(2)
+                    .frame(maxWidth: 315, alignment: .leading)
+            }
+            HStack(spacing: 8) {
+                Button("Retry", action: onRetry)
+                    .buttonStyle(RecoveryButtonStyle())
+                Button("Open Settings", action: onSettings)
+                    .buttonStyle(RecoveryButtonStyle(primary: false))
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

@@ -10,28 +10,25 @@ struct CaptureGuide: Equatable {
     }
 
     enum TextInput { case capture, image, selection }
-    enum RecognitionMode { case instant, visual }
+    enum RecognitionInput { case area, image }
 
     let title: String
     let shortcut: String?
     let menuItem: String?
     let steps: [Step]
 
-    static func recognition(_ mode: RecognitionMode, shortcut: String? = nil) -> Self {
-        let instant = mode == .instant
+    static func recognition(_ input: RecognitionInput, shortcut: String? = nil) -> Self {
+        let isArea = input == .area
         return Self(
             title: String(localized: "How to use Text Recognition"),
-            shortcut: instant ? shortcut : nil,
-            menuItem: instant && shortcut == nil ? String(localized: "Capture Text (OCR)") : nil,
+            shortcut: isArea ? shortcut : nil,
+            menuItem: isArea && shortcut == nil ? String(localized: "Capture Text (OCR)") : nil,
             steps: [
-                instant ? selectArea : currentImage,
+                isArea ? selectArea : currentImage,
                 Step(symbol: "text.viewfinder", title: String(localized: "Scan & Recognize"),
                      detail: String(localized: "Text is recognized on this Mac.")),
-                instant
-                    ? Step(symbol: "doc.on.clipboard", title: String(localized: "Auto-Copy"),
-                           detail: String(localized: "Recognized text is instantly copied to your clipboard"))
-                    : Step(symbol: "hand.tap", title: String(localized: "Copy Text"),
-                           detail: String(localized: "Click a text region to copy it, or choose Copy All."))
+                Step(symbol: "square.and.pencil", title: String(localized: "Review & Copy"),
+                     detail: String(localized: "Review and edit the text, then click Copy."))
             ]
         )
     }

@@ -110,7 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PerformanceSignpost.withInterval(.coldStart, name: "Launch.Coordinators") {
             captureCoordinator = CaptureCoordinator(settings: settings, networkPolicy: networkPolicy)
             recordingCoordinator = RecordingCoordinator(settings: settings, previewStack: captureCoordinator?.previewStack)
-            ocrCoordinator = OCRCoordinator(settings: settings)
+            ocrCoordinator = OCRCoordinator(settings: settings, captureCoordinator: captureCoordinator)
             translationCoordinator = TranslationCoordinator(settings: settings, networkPolicy: networkPolicy)
             captureCoordinator!.ocrCoordinator = ocrCoordinator
             captureCoordinator!.translationCoordinator = translationCoordinator
@@ -217,7 +217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.captureCoordinator?.captureWindow()
         }
         KeyboardShortcuts.onKeyDown(for: .captureText) { [weak self] in
-            self?.ocrCoordinator?.startInstantOCR()
+            self?.ocrCoordinator?.startAreaOCR()
         }
         KeyboardShortcuts.onKeyDown(for: .recordScreen) { [weak self] in
             self?.recordingCoordinator?.startRecordingFlow()
@@ -404,7 +404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .openVideoFile:
             recordingCoordinator?.openVideoFileWithPanel()
         case .captureOCR:
-            ocrCoordinator?.startInstantOCR()
+            ocrCoordinator?.startAreaOCR()
         case .captureAndTranslate:
             translationCoordinator?.startCaptureAndTranslate()
         case .translateSelectedText:

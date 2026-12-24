@@ -107,7 +107,6 @@ final class CaptureAllInOneToolbarWindow {
     var onSaveRendered: ((CGImage, CGRect) -> Void)?
     var onPin: ((CGRect) -> Void)?
     var onPinRendered: ((CGImage, CGRect) -> Void)?
-    var onOCRRendered: ((CGImage, CGRect) -> Void)?
     /// Returns whether the image was uploaded. The windows stay open until `onUploadFinished`.
     var onUploadRendered: ((CGImage, CGRect) async -> Bool)?
     var onUploadFinished: (() -> Void)?
@@ -671,7 +670,10 @@ final class CaptureAllInOneToolbarWindow {
         case .copy: (onLive, onRendered) = (onCopy, onCopyRendered)
         case .save: (onLive, onRendered) = (onSave, onSaveRendered)
         case .pin: (onLive, onRendered) = (onPin, onPinRendered)
-        case .ocr: (onLive, onRendered) = (onOCR, onOCRRendered)
+        case .ocr:
+            // The OCR session must start before asynchronous annotation rendering.
+            onOCR?(screenLocalSelectionRect)
+            return
         case .upload: return upload()
         }
 
@@ -703,18 +705,17 @@ final class CaptureAllInOneToolbarWindow {
                   let onUploadRendered = self.onUploadRendered else {
                 return
             }
-            let uploaded = await onUploadRendered(rendered, rect)
-            guard uploaded,
-                  self.annotationOverlay?.session === session,
-                  self.screenLocalSelectionRect == rect,
-                  !session.isEditingText,
-                  // A shape being drawn joins the document only on mouse up.
-                  NSEvent.pressedMouseButtons == 0 else { return }
-            guard await session.matchesRenderedOutput(rendered, for: .upload),
-                  self.annotationOverlay?.session === session,
-                  self.screenLocalSelectionRect == rect,
-                  !session.isEditingText,
-                  NSEvent.pressedMouseButtons == 0 else { return }
+            @MainActor func canDismissAfterUpload() -> Bool {
+                self.annotationOverlay?.session === session
+                    && self.screenLocalSelectionRect == rect
+                    && !session.isExporting
+                    && !session.isEditingText
+                    // A shape being drawn joins the document only on mouse up.
+                    && NSEvent.pressedMouseButtons == 0
+            }
+            guard await onUploadRendered(rendered, rect), canDismissAfterUpload(),
+                  await session.matchesRenderedOutput(rendered, for: .upload),
+                  canDismissAfterUpload() else { return }
             self.onUploadFinished?()
         }
     }

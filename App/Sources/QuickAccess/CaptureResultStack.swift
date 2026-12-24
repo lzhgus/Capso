@@ -12,6 +12,7 @@ final class CapturePreviewPage {
     var isVisible = true
     var isCollapsed = false
     var onExpand: (() -> Void)?
+    @ObservationIgnored var onHeightChange: ((CGFloat) -> Void)?
 }
 
 /// One chronological stack per display. Both capture modes participate in
@@ -58,6 +59,9 @@ final class CaptureResultStack {
         panel.onCollapseRequested = { [weak self] collapsed in
             self?.setCollapsed(collapsed)
         }
+        panel.onResize = { [weak self, weak panel] in
+            self?.reposition(resizing: panel)
+        }
         isCollapsed = false
         panels.append(panel)
         reposition(adding: panel)
@@ -82,6 +86,7 @@ final class CaptureResultStack {
         panels.remove(at: index)
         panel.page.select = nil
         panel.onCollapseRequested = nil
+        panel.onResize = nil
         deferred.removeAll { $0.panel === panel }
         if panels.isEmpty {
             isCollapsed = false
@@ -110,7 +115,11 @@ final class CaptureResultStack {
         return true
     }
 
-    private func reposition(adding newPanel: CaptureResultPanel? = nil, movingTo destination: NSScreen? = nil) {
+    private func reposition(
+        adding newPanel: CaptureResultPanel? = nil,
+        movingTo destination: NSScreen? = nil,
+        resizing resizedPanel: CaptureResultPanel? = nil
+    ) {
         let screens = NSScreen.screens
         cachedDisplays = screens.map { CachedDisplay(id: $0.displayID, frame: $0.frame, screen: $0) }
         guard let fallback = NSScreen.main ?? screens.first else { return }
@@ -120,12 +129,24 @@ final class CaptureResultStack {
         pageIndices = pageIndices.filter { id, _ in groups.keys.contains { $0.displayID == id } }
         for (screen, group) in groups {
             let id = screen.displayID
+            // A localized failure footer can add rows. Use the tallest card for both
+            // pagination and placement without stretching the other thumbnails.
+            let slot = group.reduce(CGSize.zero) { size, panel in
+                CGSize(width: max(size.width, panel.expandedSize.width),
+                       height: max(size.height, panel.expandedSize.height))
+            }
             let capacity = QuickAccessStackGeometry.pageCapacity(
-                visibleFrame: screen.visibleFrame, windowSize: CaptureResultMetrics.panelSize
+                visibleFrame: screen.visibleFrame,
+                windowSize: CGSize(width: max(slot.width, CaptureResultMetrics.panelSize.width),
+                                   height: max(slot.height, CaptureResultMetrics.panelSize.height))
             )
             let pageCount = (group.count + capacity - 1) / capacity
             let hasNewResult = group.contains { $0 === newPanel }
-            let page = hasNewResult ? 0 : min(pageIndices[id] ?? 0, pageCount - 1)
+            var page = hasNewResult ? 0 : min(pageIndices[id] ?? 0, pageCount - 1)
+            if let resizedPanel, resizedPanel.page.isVisible,
+               let offset = group.firstIndex(where: { $0 === resizedPanel }) {
+                page = (group.count - 1 - offset) / capacity
+            }
             pageIndices[id] = page
 
             // Page zero always contains the newest results. Keep the normal
@@ -133,6 +154,7 @@ final class CaptureResultStack {
             let end = group.count - page * capacity
             let range = max(0, end - capacity)..<end
             for (offset, panel) in group.enumerated() {
+                panel.stackSlot = slot
                 panel.page.isVisible = range.contains(offset)
                 guard panel.page.isVisible else {
                     panel.moveOffPage(on: screen)
@@ -160,7 +182,7 @@ final class CaptureResultStack {
                 } else if panel.targetScreen !== screen {
                     panel.moveToDisplay(screen, index: index, count: range.count)
                 } else {
-                    panel.repositionForStack(index: index, count: range.count, animated: panel !== newPanel && panel.isVisible)
+                    panel.repositionForStack(index: index, count: range.count, animated: panel !== newPanel && panel.isVisible && resizedPanel == nil)
                 }
                 if captureDepth == 0 { panel.restoreIfHidden() }
             }

@@ -382,7 +382,7 @@ private struct TeleprompterView: View {
             Spacer(minLength: 2)
             CaptureIconButton(symbol: "arrow.up.to.line", title: String(localized: "Snap to Top Center near Webcam"),
                               action: onSnapToCamera)
-            CaptureIconButton(symbol: "xmark", title: String(localized: "Close Teleprompter"), action: onClose)
+            FloatingCloseButton(label: String(localized: "Close Teleprompter"), hitSize: 32, action: onClose)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
