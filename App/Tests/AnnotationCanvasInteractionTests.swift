@@ -746,6 +746,54 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         XCTAssertEqual(object.rect.minX, 100 + max(1, 1 / canvas.zoomScale), accuracy: 0.001)
     }
 
+    func testSliderDragLeavesCanvasShortcutsAvailable() throws {
+        let keys = ["annotationLastTool", "annotationShapeWidth"]
+        let previous = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, previous) { UserDefaults.standard.set(value, forKey: key) } }
+        UserDefaults.standard.set("rectangle", forKey: keys[0])
+        UserDefaults.standard.set(3.0, forKey: keys[1])
+
+        let window = try makeEditor()
+        defer { window.close() }
+        window.show()
+        pumpRunLoop()
+        let content = try XCTUnwrap(window.contentView)
+        let canvas = try XCTUnwrap(content.firstSubview(of: AnnotationCanvasNSView.self))
+        canvas.annotationClipboard = AnnotationClipboard()
+        let object = RectangleObject(rect: CGRect(x: 100, y: 100, width: 50, height: 40))
+        window.document.addObject(object)
+        func sliderAnchor(in view: NSView) -> NSView? {
+            if view is FloatingTooltipAnchorView, view.bounds.width == 92 { return view }
+            return view.subviews.lazy.compactMap(sliderAnchor).first
+        }
+        let slider = try XCTUnwrap(sliderAnchor(in: content))
+        let frame = slider.convert(slider.bounds, to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
+            let point = NSPoint(x: type == .leftMouseDown ? frame.midX : frame.maxX - 5, y: frame.midY)
+            NSApp.sendEvent(mouseEvent(type, at: point, windowNumber: window.windowNumber))
+            pumpRunLoop()
+        }
+        XCTAssertGreaterThan(object.style.lineWidth, 3)
+        XCTAssertTrue(window.firstResponder === canvas)
+
+        func send(_ code: UInt16, _ characters: String, _ modifiers: NSEvent.ModifierFlags = []) {
+            NSApp.sendEvent(keyEvent(
+                keyCode: code, characters: characters, modifierFlags: modifiers, windowNumber: window.windowNumber
+            ))
+        }
+        send(124, "\u{F703}", [.numericPad, .function])
+        XCTAssertGreaterThan(object.rect.minX, 100)
+        let copy = keyEvent(keyCode: 8, characters: "c", modifierFlags: .command, windowNumber: window.windowNumber)
+        XCTAssertTrue(window.performKeyEquivalent(with: copy))
+        let destination = AnnotationDocument(imageSize: window.document.imageSize)
+        XCTAssertTrue(canvas.annotationClipboard.paste(into: destination, offset: .zero))
+        send(51, "\u{7F}")
+        XCTAssertTrue(window.document.objects.isEmpty)
+        send(46, "m")
+        pumpRunLoop(until: { canvas.currentTool == .loupe })
+        XCTAssertEqual(canvas.currentTool, .loupe)
+    }
+
     // MARK: - Helpers
 
     private func sendArrow(_ keyCode: UInt16, _ modifiers: NSEvent.ModifierFlags, to view: AnnotationCanvasNSView) {

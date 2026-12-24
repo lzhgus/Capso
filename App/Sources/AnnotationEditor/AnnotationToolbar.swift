@@ -2,6 +2,7 @@
 import AppKit
 import SwiftUI
 import AnnotationKit
+import CaptureKit
 
 struct AnnotationToolbar: View {
     @Binding var currentTool: AnnotationTool
@@ -47,39 +48,32 @@ struct AnnotationToolbar: View {
     var onSavePreset: () -> Void = {}
     var onRemovePreset: (AnnotationStylePreset) -> Void = { _ in }
 
-    /// The size slider serves multiple tools: in text / editing mode it means
-    /// font size; for other tools it retains its existing role.
     private var isFontSizeMode: Bool {
         currentTool == .text || isEditingText
     }
 
     var body: some View {
-        HStack(spacing: 6) {
-            // Only the editing tools scroll. The actions stay pinned so
-            // Save/Copy/Close never slide out of reach on a display too
-            // narrow for the toolbar's full width (issue #236).
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                ScrollView(.horizontal, showsIndicators: false) {
                     toolGroup
-                    AnnotationToolbarDivider()
-                    AnnotationColorControls(
-                        currentColor: $currentColor,
-                        swatchSize: 17,
-                        selectedRingColor: .white
-                    )
-                    AnnotationToolbarDivider()
-                    strokeGroup
-                    AnnotationToolbarDivider()
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 10) {
                     editGroup
                     AnnotationToolbarDivider()
                     undoGroup
+                    AnnotationToolbarDivider()
+                    actionGroup
                 }
+                .fixedSize()
             }
-            Spacer(minLength: 0)
-            actionGroup
+            .frame(height: CaptureChromeLayout.mainBarHeight)
+
+            AnnotationToolbarRowSeparator()
+            optionsRow
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
         .annotationToolbarSurface()
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -100,62 +94,68 @@ struct AnnotationToolbar: View {
         )
     }
 
-    private var strokeGroup: some View {
-        HStack(spacing: 7) {
-            if isFontSizeMode || !(currentTool == .pixelate && redactionMode == .solid) {
-                Slider(
-                    value: $lineWidth,
-                    in: AnnotationToolbarChrome.sizeRange(for: currentTool, isFontSizeMode: isFontSizeMode),
-                    step: AnnotationToolbarChrome.sizeStep(for: currentTool, isFontSizeMode: isFontSizeMode)
-                )
-                // Shorter next to the Pixelate options, so the toolbar fits a 1440 pt display.
-                .frame(width: currentTool == .pixelate && !isFontSizeMode ? 68 : 92)
-                .floatingHelp(verbatim: AnnotationToolbarChrome.sizeHelp(
-                    for: currentTool,
-                    isFontSizeMode: isFontSizeMode,
-                    value: lineWidth
-                ))
-            }
+    private var optionsRow: some View {
+        AnnotationToolbarOptionsRow(
+            tool: currentTool,
+            isFontSizeMode: isFontSizeMode,
+            color: $currentColor,
+            size: $lineWidth,
+            isSizeEnabled: isFontSizeMode || currentTool != .pixelate || redactionMode != .solid
+        ) { tool, fontSizeMode in
+            toolOptions(
+                for: tool,
+                isFontSizeMode: fontSizeMode,
+                showsLoupeMagnification: tool == .loupe || (tool == .select && showsLoupeMagnification)
+            )
+        }
+    }
 
-            if currentTool == .pixelate && !isFontSizeMode {
-                AnnotationToolbarRedactionModeControl(selection: $redactionMode)
-                AnnotationToolbarAutoRedactButton(isRunning: isAutoRedacting, showsLabel: false, action: onAutoRedact)
-            }
+    @ViewBuilder
+    private func toolOptions(
+        for currentTool: AnnotationTool,
+        isFontSizeMode: Bool,
+        showsLoupeMagnification: Bool
+    ) -> some View {
+        if currentTool == .pixelate && !isFontSizeMode {
+            AnnotationToolbarRedactionModeControl(selection: $redactionMode)
+            AnnotationToolbarAutoRedactButton(isRunning: isAutoRedacting, action: onAutoRedact)
+                .accessibilityLabel(Text("Auto-Redact Sensitive Data"))
+                .floatingHelp("Auto-Redact Sensitive Data")
+        }
 
-            if currentTool == .arrow || currentTool == .line {
-                AnnotationToolbarStrokePatternControl(selection: $strokePattern)
-            }
+        if currentTool == .arrow || currentTool == .line {
+            AnnotationToolbarStrokePatternControl(selection: $strokePattern)
+        }
 
-            if currentTool == .arrow {
-                AnnotationToolbarSegmentedControl(
-                    options: ArrowHeadStyle.allCases,
-                    selection: $arrowHead,
-                    itemWidth: 34,
-                    help: "Arrow Style",
-                    itemHelp: { $0.localizedName }
-                ) { style in
-                    ArrowHeadGlyph(style: style)
-                }
+        if currentTool == .arrow {
+            AnnotationToolbarSegmentedControl(
+                options: ArrowHeadStyle.allCases,
+                selection: $arrowHead,
+                itemWidth: 34,
+                help: "Arrow Style",
+                itemHelp: { $0.localizedName }
+            ) { style in
+                ArrowHeadGlyph(style: style)
             }
+        }
 
-            if isFontSizeMode {
-                AnnotationToolbarTextEffects(
-                    fill: $textFillEnabled,
-                    outline: $textOutlineEnabled,
-                    trace: $textStrokeEnabled
-                )
-            }
+        if isFontSizeMode {
+            AnnotationToolbarTextEffects(
+                fill: $textFillEnabled,
+                outline: $textOutlineEnabled,
+                trace: $textStrokeEnabled
+            )
+        }
 
-            if showsLoupeMagnification {
-                AnnotationToolbarLoupeMagnificationControl(selection: $loupeMagnification)
-            } else if AnnotationToolbarChrome.showsFillToggle(for: currentTool, isFontSizeMode: isFontSizeMode) {
-                AnnotationToolbarIconButton(
-                    systemName: filled ? "square.fill" : "square",
-                    help: "Fill Shape",
-                    isActive: filled,
-                    action: { filled.toggle() }
-                )
-            }
+        if showsLoupeMagnification {
+            AnnotationToolbarLoupeMagnificationControl(selection: $loupeMagnification)
+        } else if AnnotationToolbarChrome.showsFillToggle(for: currentTool, isFontSizeMode: isFontSizeMode) {
+            AnnotationToolbarIconButton(
+                systemName: filled ? "square.fill" : "square",
+                help: "Fill Shape",
+                isActive: filled,
+                action: { filled.toggle() }
+            )
         }
     }
 

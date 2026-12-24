@@ -94,7 +94,7 @@ struct BeautifyPanel: View {
                         }
                         .frame(width: 80, alignment: .leading)
 
-                        Slider(value: $settings.shadowRadius, in: 0...40, step: 1)
+                        SteppedSlider(value: $settings.shadowRadius, range: 0...40, step: 1)
                             .disabled(!settings.shadowEnabled)
 
                         valueLabel(Int(settings.shadowRadius))
@@ -135,7 +135,7 @@ struct BeautifyPanel: View {
             Text(title)
                 .foregroundStyle(.secondary)
                 .frame(width: 80, alignment: .leading)
-            Slider(value: value, in: range, step: 1)
+            SteppedSlider(value: value, range: range, step: 1)
             valueLabel(Int(value.wrappedValue))
         }
     }

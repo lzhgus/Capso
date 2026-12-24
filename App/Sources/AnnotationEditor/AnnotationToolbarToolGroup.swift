@@ -70,8 +70,8 @@ struct AnnotationToolbarToolGroup: View {
                     .foregroundStyle(.white.opacity(0.75))
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, activeToolIsHidden ? 6 : 4)
-            .frame(minWidth: 22, minHeight: 38)
+            // Reserve the icon and chevron even when the active tool is visible.
+            .frame(width: 44, height: 38)
             .background(
                 activeToolIsHidden
                     ? Color.accentColor.opacity(0.45)

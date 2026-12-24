@@ -7,13 +7,13 @@ import CoreGraphics
 /// 1. Capture images are pixel-backed (Retina screenshots are typically 2×),
 ///    but `NSWindow` frames are measured in points, so pixels have to be
 ///    divided by the screen's backing scale before they mean anything.
-/// 2. The editor's SwiftUI toolbar is a row of fixed-width controls, so the
-///    hosting view wants far more width than a small capture needs. AppKit
+/// 2. The wider of the two toolbar rows can give the hosting view a much
+///    larger fitting width than a small capture needs. AppKit
 ///    applies that want on a *later* runloop pass, growing the window
 ///    rightwards from its existing origin — so a frame that ignores it gets
 ///    silently widened and pushed off-center after being positioned. The
-///    window is therefore sized to it up front, and the toolbar's tool row
-///    scrolls so that width stays a preference the display can override.
+///    window is therefore sized to it up front. The tool group and the
+///    options row scroll independently on narrower displays.
 public enum AnnotationEditorWindowGeometry {
     /// Content-area size (points) for an image that must fit inside a fraction
     /// of the screen, leaving vertical room for toolbar / zoom chrome.

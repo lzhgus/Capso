@@ -740,7 +740,7 @@ private struct InlineAnnotationToolbar: View {
     private var primaryControls: some View {
         HStack(spacing: 7) {
             if !(currentTool == .pixelate && redactionMode == .solid) {
-                Slider(value: $lineWidth, in: sliderRange, step: sliderStep)
+                SteppedSlider(value: $lineWidth, range: sliderRange, step: sliderStep)
                     .frame(width: 82)
                     .help(sliderHelp)
             }

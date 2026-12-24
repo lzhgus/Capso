@@ -185,6 +185,33 @@ final class CaptureAllInOneChromeTests: XCTestCase {
         assertTextKeepsFocus(textView, in: canvasWindow, canvas: canvas)
     }
 
+    func testArrowKeyStillMovesSelectionAfterUsingSlider() throws {
+        let toolbar = try makeToolbar()
+        defer { toolbar.close() }
+        toolbar.show()
+        spin()
+        let canvas = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
+        let panel = try XCTUnwrap(toolbar.toolbarWindow)
+        let track = try frameOfControl(width: 92, in: panel)
+        let point = NSPoint(x: track.midX, y: track.midY)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSApp.sendEvent(try mouse(type, at: point, in: panel))
+            spin()
+        }
+        let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+        XCTAssertGreaterThan(session.lineWidth, 3)
+        let width = session.lineWidth
+        let start = canvas.frame
+        XCTAssertTrue(canvas.isKeyWindow)
+        NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: 0,
+            windowNumber: canvas.windowNumber, context: nil, characters: "\u{F703}",
+            charactersIgnoringModifiers: "\u{F703}", isARepeat: false, keyCode: 124
+        )))
+        XCTAssertEqual(canvas.frame, start.offsetBy(dx: 1, dy: 0))
+        XCTAssertEqual(session.lineWidth, width)
+    }
+
     func testMagnificationControlUpdatesTheSelectedLoupe() throws {
         let toolbar = try makeToolbar()
         defer { toolbar.close() }

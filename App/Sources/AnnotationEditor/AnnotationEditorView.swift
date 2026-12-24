@@ -25,9 +25,6 @@ struct AnnotationEditorView: View {
     let onDragStarted: () -> Void
     let onDragEnded: () -> Void
     let onCancel: () -> Void
-    /// Shows only the toolbar, with the Pixelate options, so the window can measure
-    /// the width they need whatever tool it opens with.
-    var measuresRedactionToolbar = false
 
     /// The working image shown in the canvas. Starts equal to
     /// `initialSourceImage` and is swapped if a crop commit includes a
@@ -300,9 +297,7 @@ struct AnnotationEditorView: View {
 
     var body: some View {
         Group {
-            if measuresRedactionToolbar {
-                toolbar(currentTool: .constant(.pixelate), redactionMode: .constant(.pixelate))
-            } else if isCropMode {
+            if isCropMode {
                 cropEditor
             } else {
                 editorContent
@@ -371,7 +366,7 @@ struct AnnotationEditorView: View {
 
     private var editorContent: some View {
         VStack(spacing: 0) {
-            toolbar(currentTool: $currentTool, redactionMode: $redactionMode)
+            toolbar
                 .background(Self.canvasBackground)
 
             if showBeautifyPanel {
@@ -386,12 +381,9 @@ struct AnnotationEditorView: View {
         .annotationToolShortcuts(currentTool: $currentTool, isEnabled: !isEditingText)
     }
 
-    private func toolbar(
-        currentTool: Binding<AnnotationTool>,
-        redactionMode: Binding<RedactionMode>
-    ) -> some View {
+    private var toolbar: some View {
         AnnotationToolbar(
-            currentTool: currentTool,
+            currentTool: $currentTool,
             currentColor: $currentColor,
             lineWidth: $lineWidth,
             strokePattern: $strokePattern,
@@ -400,10 +392,10 @@ struct AnnotationEditorView: View {
             textFillEnabled: $textFillEnabled,
             textOutlineEnabled: $textOutlineEnabled,
             textStrokeEnabled: $textStrokeEnabled,
-            redactionMode: redactionMode,
+            redactionMode: $redactionMode,
             loupeMagnification: loupeMagnification,
             showsLoupeMagnification: AnnotationToolbarChrome.showsLoupeMagnification(
-                for: currentTool.wrappedValue, selectedObject: document.selectedObject
+                for: currentTool, selectedObject: document.selectedObject
             ),
             isAutoRedacting: autoRedactor.isRunning,
             onAutoRedact: autoRedact,
@@ -696,10 +688,9 @@ struct AnnotationEditorView: View {
             return
         }
         if let window = NSApp.keyWindow {
-            let toolbarH: CGFloat = 90
             let available = CGSize(
                 width: window.contentView?.bounds.width ?? 800,
-                height: (window.contentView?.bounds.height ?? 600) - toolbarH
+                height: (window.contentView?.bounds.height ?? 600) - AnnotationEditorWindow.chromeHeight
             )
             fitToWindow(availableSize: available)
         }

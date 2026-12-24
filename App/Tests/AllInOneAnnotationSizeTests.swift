@@ -106,9 +106,9 @@ final class AllInOneAnnotationSizeTests: XCTestCase {
         let session = makeSession()
         session.redactionMode = .solid
         session.switchTool(.pixelate)
-        XCTAssertFalse(session.showsSizeSlider)
+        XCTAssertFalse(session.isSizeSliderEnabled)
         session.isEditingText = true
-        XCTAssertTrue(session.showsSizeSlider)
+        XCTAssertTrue(session.isSizeSliderEnabled)
         session.isEditingText = false
 
         let toolsWithFill = AnnotationTool.allCases.filter {
