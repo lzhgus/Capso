@@ -6,7 +6,7 @@ import SharedKit
 @MainActor
 @Observable
 public final class SubtitleSession {
-    public let source: SubtitleSource
+    public private(set) var source: SubtitleSource
     public private(set) var position: TimeInterval = 0
     public private(set) var currentFrame: CGImage
     public var stack: SubtitleStack
@@ -89,6 +89,34 @@ public final class SubtitleSession {
         stack = SubtitleStack(firstFrame: currentFrame)
         lastCue = nil
         invalidateFrameGate()
+    }
+
+    /// Updates the live screen capture source and first frame when the user resizes
+    /// the selection during staging (before any subtitle strips have been appended).
+    /// Preserves the subtitle band's normalized vertical position proportionally.
+    public func updateScreenSelection(source: SubtitleSource, firstFrame: CGImage) {
+        guard stack.strips.isEmpty else { return }
+        let ratio = band.normalizedRange
+        self.source = source
+        self.currentFrame = firstFrame
+        self.stack = SubtitleStack(firstFrame: firstFrame)
+        self.band = SubtitleBand(frameHeight: firstFrame.height, normalizedRange: ratio)
+        self.lastCue = nil
+        invalidateFrameGate()
+    }
+
+    /// Async variant that falls back to sampling `source.frame(0)` when a synchronous
+    /// snapshot crop is unavailable.
+    public func refreshScreenSelection(source: SubtitleSource, firstFrame: CGImage?) async throws {
+        guard stack.strips.isEmpty else { return }
+        let resolved: CGImage
+        if let firstFrame {
+            resolved = firstFrame
+        } else {
+            resolved = try await source.frame(0)
+        }
+        try Task.checkCancellation()
+        updateScreenSelection(source: source, firstFrame: resolved)
     }
 
     public func append() async throws {

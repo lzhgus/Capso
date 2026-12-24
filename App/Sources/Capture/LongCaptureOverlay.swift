@@ -4,15 +4,18 @@ import KeyboardShortcuts
 import SharedKit
 import SwiftUI
 
-/// Nonactivating panels shared by scrolling and live subtitle captures.
+/// Nonactivating panels shared by scrolling and live subtitle captures inside
+/// the unified screenshot stage. Uses `StageSelectionFrameWindow` so users can
+/// resize/move the selection during `.ready` staging and transition in place to
+/// passive marching ants during `.capturing` without destroying windows.
 @MainActor
 final class LongCaptureOverlay {
-    private static let controlsLevel = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
     let model: LongCaptureModel
-    private var borderWindow: NSPanel?
+    private var stageFrameWindow: StageSelectionFrameWindow?
     private var controlsWindow: NSPanel?
     private var previewWindow: NSPanel?
     private var bandWindow: NSPanel?
+    private var hostScreen: NSScreen?
     private var selection = CGRect.zero
     private var visibleFrame = CGRect.zero
     private let appendShortcutEvents: () -> AsyncStream<KeyboardShortcuts.EventType>
@@ -29,10 +32,8 @@ final class LongCaptureOverlay {
     nonisolated(unsafe) private var keyEventTapRunLoopSource: CFRunLoopSource?
 
     var controlsFrameForTesting: CGRect? { controlsWindow?.frame }
-    var borderFrameForTesting: CGRect? { borderWindow?.frame }
-    var borderStrokeRectForTesting: CGRect? {
-        (borderWindow?.contentView as? LongCaptureBorderView)?.strokeRectForTesting
-    }
+    var borderFrameForTesting: CGRect? { stageFrameWindow?.frame }
+    var borderStrokeRectForTesting: CGRect? { stageFrameWindow?.strokeRectForTesting }
     var previewFrameForTesting: CGRect? { previewWindow?.isVisible == true ? previewWindow?.frame : nil }
     var panelLevelsForTesting: (band: Int, controls: Int, preview: Int)? {
         guard let bandWindow, let controlsWindow, let previewWindow else { return nil }
@@ -40,6 +41,18 @@ final class LongCaptureOverlay {
     }
     var globalEscapeMonitorForTesting: AnyObject? { globalKeyMonitor as AnyObject? }
     var bandIsInteractive: Bool { bandWindow?.isVisible == true }
+    var isSelectionInteractiveForTesting: Bool {
+        if case .liveInteractive = stageFrameWindow?.presentation { return true }
+        return false
+    }
+    var screenLocalSelectionRect: CGRect {
+        guard let hostScreen else { return selection }
+        return selection.offsetBy(dx: -hostScreen.frame.minX, dy: -hostScreen.frame.minY)
+    }
+    var panelSharingTypesForTesting: [NSWindow.SharingType] {
+        [stageFrameWindow, controlsWindow, previewWindow, bandWindow]
+            .compactMap { $0?.sharingType }
+    }
 
     init(
         subtitles: SubtitleCaptureController? = nil,
@@ -58,31 +71,46 @@ final class LongCaptureOverlay {
 
     func show(selectionRect: CGRect, screen: NSScreen) {
         guard controlsWindow == nil, model.phase != .closed else { return }
+        hostScreen = screen
         selection = selectionRect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
         visibleFrame = screen.visibleFrame
         model.previewVisible = ScrollCaptureOverlayPlacement.previewFrame(
             selectionRect: selection, visibleFrame: visibleFrame
         ) != nil
 
-        let border = ScrollCaptureGeometry.borderLayout(
-            selectionRect: selection, lineWidth: LongCaptureBorderView.strokeLineWidth,
-            outerMargin: LongCaptureBorderView.outerMargin
+        let isSubtitles = model.subtitles != nil
+        let frameWindow = StageSelectionFrameWindow(
+            screen: screen,
+            dragBounds: isSubtitles ? screen.frame : screen.visibleFrame,
+            inwardHitSlop: isSubtitles ? 0 : SelectionBorderGeometry.rimHitSlop,
+            level: OverlayWindowLevel.stageFrame
         )
-        let outline = makePanel(frame: border.windowFrame, interactive: false, shadow: false)
-        outline.contentView = LongCaptureBorderView(frame: CGRect(origin: .zero, size: border.windowFrame.size))
-        outline.displayIfNeeded()
-        borderWindow = outline
+        frameWindow.onSelectionRectChanged = { [weak self] updatedGlobalRect in
+            self?.handleInteractiveSelectionChange(updatedGlobalRect, isFinal: false)
+        }
+        frameWindow.onSelectionRectChangeEnded = { [weak self] finalGlobalRect in
+            self?.handleInteractiveSelectionChange(finalGlobalRect, isFinal: true)
+        }
+        stageFrameWindow = frameWindow
 
         if let subtitles = model.subtitles {
             @Bindable var session = subtitles.session
-            let band = makePanel(frame: selection, interactive: true, shadow: false)
-            band.contentView = CaptureHostingView(rootView: SubtitleBandOverlay(band: $session.band))
+            let band = makePanel(
+                frame: selection,
+                level: OverlayWindowLevel.stageCanvas,
+                interactive: true,
+                shadow: false
+            )
+            let bandHost = CaptureHostingView(rootView: SubtitleBandOverlay(band: $session.band))
+            band.installContent(bandHost)
             bandWindow = band
         }
 
-        let controls = makePanel(frame: .zero, interactive: true)
-        // On a full-screen selection the draggable band covers both floating panels.
-        if model.subtitles != nil { controls.level = Self.controlsLevel }
+        let controls = makePanel(
+            frame: .zero,
+            level: OverlayWindowLevel.stageControls,
+            interactive: true
+        )
         let host = CaptureHostingView(rootView: LongCaptureControls(
             model: model, availableWidth: visibleFrame.width - 2 * ScrollCaptureOverlayPlacement.defaultMargin
         ) { [weak self] size in
@@ -97,16 +125,47 @@ final class LongCaptureOverlay {
         installKeyHandlers()
     }
 
-    private func makePanel(frame: CGRect, interactive: Bool, shadow: Bool = true) -> NSPanel {
+    /// Programmatically updates the selection rect in tests.
+    func applySelectionRectForTesting(_ screenLocalRect: CGRect, isFinal: Bool = true) {
+        guard let hostScreen, model.canResizeSelection else { return }
+        let globalRect = screenLocalRect.offsetBy(dx: hostScreen.frame.minX, dy: hostScreen.frame.minY)
+        handleInteractiveSelectionChange(globalRect, isFinal: isFinal)
+    }
+
+    private func handleInteractiveSelectionChange(_ updatedGlobalRect: CGRect, isFinal: Bool) {
+        guard model.canResizeSelection, hostScreen != nil else { return }
+        selection = updatedGlobalRect
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        stageFrameWindow?.updateSelectionRect(selection)
+        if let bandWindow, bandWindow.frame != selection {
+            bandWindow.setFrame(selection, display: true)
+        }
+        if let host = controlsWindow?.contentView {
+            host.layoutSubtreeIfNeeded()
+            positionControls(host.fittingSize)
+        }
+        updatePreviewPanel()
+        CATransaction.commit()
+        model.onSelectionChanged?(screenLocalSelectionRect, isFinal)
+    }
+
+    private func makePanel(
+        frame: CGRect,
+        level: NSWindow.Level,
+        interactive: Bool,
+        shadow: Bool = true
+    ) -> NSPanel {
         let panel = NSPanel(
             contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false
         )
-        panel.level = .floating
+        panel.level = level
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = shadow
         panel.ignoresMouseEvents = !interactive
+        panel.sharingType = .none
         panel.hidesOnDeactivate = false
         panel.animationBehavior = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
@@ -120,8 +179,16 @@ final class LongCaptureOverlay {
             hidePanels()
             return
         }
-        borderWindow?.orderFrontRegardless()
+        if model.canResizeSelection {
+            let bounds = model.subtitles != nil ? (hostScreen?.frame ?? visibleFrame) : visibleFrame
+            stageFrameWindow?.apply(.liveInteractive(selectionRect: selection), dragBounds: bounds)
+        } else {
+            stageFrameWindow?.apply(.marchingAntsPassive(selectionRect: selection))
+        }
         if model.editingBand {
+            if let bandWindow, bandWindow.frame != selection {
+                bandWindow.setFrame(selection, display: false)
+            }
             bandWindow?.orderFrontRegardless()
         } else {
             // Remove the entire hit surface so clicks, dragging and scrolling reach the player.
@@ -158,11 +225,9 @@ final class LongCaptureOverlay {
             return
         }
         if previewWindow == nil {
-            let panel = makePanel(frame: frame, interactive: true)
-            panel.level = controlsWindow.level
+            let panel = makePanel(frame: frame, level: controlsWindow.level, interactive: true)
             let host = CaptureHostingView(rootView: LongCapturePreview(model: model))
-            host.sizingOptions = []
-            panel.contentView = host
+            panel.installContent(host)
             previewWindow = panel
         }
         if previewWindow?.frame != frame { previewWindow?.setFrame(frame, display: true) }
@@ -170,7 +235,8 @@ final class LongCaptureOverlay {
     }
 
     private func hidePanels() {
-        [borderWindow, controlsWindow, previewWindow, bandWindow].forEach { $0?.orderOut(nil) }
+        stageFrameWindow?.apply(.hidden)
+        [controlsWindow, previewWindow, bandWindow].forEach { $0?.orderOut(nil) }
     }
 
     func close() {
@@ -179,10 +245,12 @@ final class LongCaptureOverlay {
         tearDownKeyHandlers()
         updateShortcut()
         hidePanels()
-        borderWindow = nil
+        stageFrameWindow?.close()
+        stageFrameWindow = nil
         controlsWindow = nil
         previewWindow = nil
         bandWindow = nil
+        hostScreen = nil
     }
 
     private func updateShortcut() {
@@ -308,7 +376,7 @@ final class LongCaptureOverlay {
               !SavePanelPresentation.isPresenting, NSApp.modalWindow == nil,
               model.subtitles?.activity != .exporting else { return false }
         if code == 53 { return true }
-        guard code == 36 || code == 76, !model.isBusy else { return false }
+        guard code == 36 || code == 76, !model.isBusy, stageFrameWindow?.isDragging != true else { return false }
         return model.phase == .ready || model.editingBand || model.phase == .confirmingDiscard
     }
 
@@ -326,54 +394,4 @@ final class LongCaptureOverlay {
 
 private final class CaptureHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-}
-
-// MARK: - Border View
-
-final class LongCaptureBorderView: NSView {
-    static let strokeLineWidth: CGFloat = 2.5
-    static let outerMargin: CGFloat = 0.5
-
-    private let borderLayer = CAShapeLayer()
-    private(set) var strokeRectForTesting: CGRect = .zero
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-
-        borderLayer.fillColor = nil
-        borderLayer.strokeColor = NSColor.systemBlue.withAlphaComponent(0.8).cgColor
-        borderLayer.lineWidth = Self.strokeLineWidth
-        borderLayer.lineDashPattern = [6, 4]
-        layer?.addSublayer(borderLayer)
-
-        updateBorderPath()
-
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        let dashAnimation = CABasicAnimation(keyPath: "lineDashPhase")
-        dashAnimation.fromValue = 0
-        dashAnimation.toValue = -10
-        dashAnimation.duration = 0.75
-        dashAnimation.repeatCount = .infinity
-        dashAnimation.isRemovedOnCompletion = false
-        borderLayer.add(dashAnimation, forKey: "marchingAnts")
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override func layout() {
-        super.layout()
-        updateBorderPath()
-    }
-
-    private func updateBorderPath() {
-        let strokeRect = ScrollCaptureGeometry.borderStrokeRect(
-            in: bounds,
-            lineWidth: Self.strokeLineWidth,
-            outerMargin: Self.outerMargin
-        )
-        strokeRectForTesting = strokeRect
-        borderLayer.frame = bounds
-        borderLayer.path = CGPath(rect: strokeRect, transform: nil)
-    }
 }

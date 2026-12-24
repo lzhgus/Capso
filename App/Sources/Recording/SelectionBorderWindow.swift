@@ -2,6 +2,7 @@
 import AppKit
 import QuartzCore
 import RecordingKit
+import SharedKit
 
 /// Shows the selected recording area with interactive corner/edge resize handles and a draggable rim.
 /// Keeps the interior click-through so underlying apps remain visible and accessible.

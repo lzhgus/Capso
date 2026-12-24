@@ -50,7 +50,7 @@ struct LongCaptureControls: View {
                     action("Discard", icon: "trash", color: .red, perform: model.discard)
                 }
             } else {
-                if model.canSwitchMode {
+                if model.showsModeSwitcher {
                     captureModeSwitcher
                 }
                 if let error = subtitles?.message {
@@ -83,33 +83,12 @@ struct LongCaptureControls: View {
     }
 
     private var captureModeSwitcher: some View {
-        HStack(spacing: 2) {
-            modeChip(String(localized: "Still"), mode: .still)
-            modeChip(String(localized: "Scroll"), mode: .scroll)
-            modeChip(String(localized: "Subtitles"), mode: .subtitles)
-        }
-        .padding(2)
-        .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private func modeChip(_ title: String, mode: LongCaptureModel.CaptureMode) -> some View {
-        let isSelected = model.captureMode == mode
-        return Button {
-            model.switchMode(mode)
-        } label: {
-            Text(title)
-                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? .white : .white.opacity(0.74))
-                .padding(.horizontal, 10)
-                .frame(height: 24)
-                .background(
-                    isSelected ? Color.accentColor : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(LongCapturePlainButtonStyle())
-        .disabled(!model.canSwitchMode)
+        CaptureStageModeSwitcher(
+            activeMode: model.captureMode,
+            isEnabled: model.canSwitchMode,
+            canSelectSubtitles: model.canSwitchToSubtitles,
+            onSelect: { model.switchMode($0) }
+        )
     }
 
     @ViewBuilder private var controls: some View {

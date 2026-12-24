@@ -148,7 +148,7 @@ final class CaptureOverlayWindow: NSPanel {
             defer: false
         )
 
-        self.level = .screenSaver
+        self.level = OverlayWindowLevel.selectionOverlay
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false
