@@ -74,6 +74,7 @@ struct PermissionSettingsView: View {
                     Label(actionTitle(for: kind, isGranted: isGranted), systemImage: actionIcon(for: kind, isGranted: isGranted))
                 }
                 .controlSize(.small)
+                .fixedSize()
                 Button(action: { viewModel.openPermissionSettings(kind) }) {
                     Image(systemName: "arrow.up.forward.app")
                 }

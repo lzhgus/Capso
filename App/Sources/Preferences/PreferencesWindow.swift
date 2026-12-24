@@ -38,12 +38,7 @@ final class PreferencesWindow {
             return
         }
 
-        let width: CGFloat
-        if #available(macOS 26.0, *) {
-            width = 724
-        } else {
-            width = 680
-        }
+        let width = PreferencesView.windowWidth
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: width, height: 480),
             styleMask: [.titled, .closable],
