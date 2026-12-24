@@ -2528,6 +2528,9 @@ final class CaptureCoordinator {
                         )
                     case .savePNG:
                         self.recordLastCaptureMetadata(for: result)
+                        let saveDisplayScreen = NSScreen.screens.first { $0.displayID == config.displayID }
+                            ?? NSScreen.main
+                            ?? NSScreen.screens.first
                         ScreenshotSavePanel.save(
                             image,
                             output: ScreenshotOutputOptions(format: .png, quality: 1),
@@ -2536,7 +2539,36 @@ final class CaptureCoordinator {
                             sourceAppName: metadata.sourceApplication?.name,
                             sourceWindowTitle: result.windowName,
                             template: self.settings.screenshotFilenameTemplate,
-                            completion: { _ in }
+                            presentation: self.previewSavePresentation,
+                            onFailure: { [weak self] error, destination in
+                                guard let self else { return }
+                                let window = self.showQuickAccess(
+                                    for: result,
+                                    captureID: UUID(),
+                                    autoUpload: false
+                                )
+                                _ = window.delivery.begin(.save)
+                                window.delivery.fail(error.localizedDescription, destination: destination)
+                                window.suspendAutoDismiss()
+                            },
+                            completion: { [weak self] savedURL in
+                                guard let self else { return }
+                                if savedURL != nil {
+                                    self.showToast(
+                                        String(localized: "Saved"),
+                                        icon: "checkmark.circle.fill",
+                                        screen: saveDisplayScreen
+                                    )
+                                } else {
+                                    // Preserve the completed scrolling capture in Quick Access when the
+                                    // user cancels the save panel so it is never lost.
+                                    _ = self.showQuickAccess(
+                                        for: result,
+                                        captureID: UUID(),
+                                        autoUpload: false
+                                    )
+                                }
+                            }
                         )
                     }
                 }

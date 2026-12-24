@@ -685,4 +685,64 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertFalse(doneModel.isExecuting(.savePNG))
         XCTAssertTrue(doneModel.isExecuting(.done))
     }
+
+    func testScrollingSavePNGRetainsCaptureInQuickAccessWhenCancelledOrWriteFails() async throws {
+        // 1. Cancelled save panel retains the completed scrolling screenshot in Quick Access.
+        let cancelCoordinator = try coordinator()
+        defer {
+            cancelCoordinator.longCaptureOverlay?.close()
+            cancelCoordinator.closeAllQuickAccess()
+        }
+        let sample = frame()
+        cancelCoordinator.makeScrollCaptureController = { config in
+            ScrollCaptureController(config: config, frameProvider: { sample })
+        }
+        cancelCoordinator.previewSavePresentation = SavePanelPresentation(schedule: { $0() }, chooseURL: { _ in nil })
+
+        let cancelScroll = try openScroll(on: cancelCoordinator)
+        cancelScroll.model.start()
+        try await waitUntil { cancelScroll.model.frameCount == 1 }
+        cancelScroll.model.savePNG()
+
+        try await waitUntil {
+            cancelCoordinator.longCaptureOverlay == nil
+                && cancelCoordinator.previewStack.panels.contains(where: { $0 is QuickAccessWindow })
+        }
+        let retainedOnCancel = try XCTUnwrap(
+            cancelCoordinator.previewStack.panels.compactMap { $0 as? QuickAccessWindow }.first
+        )
+        XCTAssertNil(retainedOnCancel.delivery.failure)
+
+        // 2. Write failure retains the completed scrolling screenshot in Quick Access with retryable error state.
+        let failCoordinator = try coordinator()
+        defer {
+            failCoordinator.longCaptureOverlay?.close()
+            failCoordinator.closeAllQuickAccess()
+        }
+        failCoordinator.makeScrollCaptureController = { config in
+            ScrollCaptureController(config: config, frameProvider: { sample })
+        }
+        let unwritableDestination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-nonexistent-\(UUID().uuidString)")
+            .appendingPathComponent("nested")
+            .appendingPathComponent("scroll.png")
+        failCoordinator.previewSavePresentation = SavePanelPresentation(
+            schedule: { $0() },
+            chooseURL: { _ in unwritableDestination }
+        )
+
+        let failScroll = try openScroll(on: failCoordinator)
+        failScroll.model.start()
+        try await waitUntil { failScroll.model.frameCount == 1 }
+        failScroll.model.savePNG()
+
+        try await waitUntil {
+            failCoordinator.longCaptureOverlay == nil
+                && failCoordinator.previewStack.panels.contains(where: { $0 is QuickAccessWindow })
+        }
+        let retainedOnFail = try XCTUnwrap(
+            failCoordinator.previewStack.panels.compactMap { $0 as? QuickAccessWindow }.first
+        )
+        XCTAssertEqual(retainedOnFail.delivery.failure?.destination, unwritableDestination)
+    }
 }
