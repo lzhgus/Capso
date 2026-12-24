@@ -392,15 +392,11 @@ struct ZoomInterpolatorTests {
         #expect(outW == 100)
         #expect(outH == 100)
 
-        var rgba = [UInt8](repeating: 0, count: outW * outH * 4)
-        let ciContext = CIContext(options: [.workingColorSpace: CGColorSpaceCreateDeviceRGB()])
-        ciContext.render(
+        let rgba = renderCIImageRGBA8(
             composed,
-            toBitmap: &rgba,
-            rowBytes: outW * 4,
-            bounds: CGRect(x: 0, y: 0, width: outW, height: outH),
-            format: .RGBA8,
-            colorSpace: CGColorSpaceCreateDeviceRGB()
+            width: outW,
+            height: outH,
+            context: CIContext(options: [.workingColorSpace: CGColorSpaceCreateDeviceRGB()])
         )
 
         func pixel(_ x: Int, _ y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {

@@ -1,4 +1,5 @@
 import AVFoundation
+import CapsoTestSupport
 import Foundation
 import ImageIO
 import SharedKit
@@ -21,34 +22,37 @@ struct AspectRatioExportTests {
         _ ratio: VideoAspectRatio, size: CGSize, as format: ExportFormat,
         quality: ExportQuality = .maximum, codec: VideoCodec = .h264, duration: Double = 0.5
     ) async throws -> CGImage {
-        let source = try await DualAudioFixture.make(
-            audioTrackCount: 0, durationSeconds: duration, width: Int(size.width), height: Int(size.height)
-        ) { _ in (1, 0, 0) }
-        let destination = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-ratio-\(UUID().uuidString).\(format.rawValue)")
-        defer { [source, destination].forEach { try? FileManager.default.removeItem(at: $0) } }
-        let project = RecordingProject(
-            sourceVideoURL: source, showsCursor: false, videoDuration: duration,
-            videoSize: size, recordingAreaSize: size, backgroundStyle: style(ratio)
-        )
-        switch format {
-        case .mp4:
-            _ = try await CompositorExporter.export(
-                source: source, project: project, cursorTimeline: nil, zoomInterpolator: nil,
-                destination: destination, quality: quality, codec: codec
+        try await withTemporaryDirectory(prefix: "capso-ratio") { dir in
+            let source = try await makeVideoFile(
+                url: dir.url(named: "source.mov"),
+                width: Int(size.width),
+                height: Int(size.height),
+                duration: duration,
+                color: .red
             )
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: destination))
-            return try await generator.image(at: .zero).image
-        case .gif:
-            _ = try await CompositorExporter.exportGIF(
-                source: source, project: project, cursorTimeline: nil, zoomInterpolator: nil,
-                destination: destination, quality: quality
+            let destination = dir.url(named: "output.\(format.rawValue)")
+            let project = RecordingProject(
+                sourceVideoURL: source, showsCursor: false, videoDuration: duration,
+                videoSize: size, recordingAreaSize: size, backgroundStyle: style(ratio)
             )
-            // Images are decoded lazily, after the file is gone.
-            let gif = try #require(CGImageSourceCreateWithData(try Data(contentsOf: destination) as CFData, nil))
-            return try #require(CGImageSourceCreateImageAtIndex(gif, 0, nil))
-        case .m4a:
-            preconditionFailure("Expected video format")
+            switch format {
+            case .mp4:
+                _ = try await CompositorExporter.export(
+                    source: source, project: project, cursorTimeline: nil, zoomInterpolator: nil,
+                    destination: destination, quality: quality, codec: codec
+                )
+                return try await extractFrame(from: destination, at: 0, tolerance: .zero)
+            case .gif:
+                _ = try await CompositorExporter.exportGIF(
+                    source: source, project: project, cursorTimeline: nil, zoomInterpolator: nil,
+                    destination: destination, quality: quality
+                )
+                // Images are decoded lazily, after the file is gone.
+                let gif = try #require(CGImageSourceCreateWithData(try Data(contentsOf: destination) as CFData, nil))
+                return try #require(CGImageSourceCreateImageAtIndex(gif, 0, nil))
+            case .m4a:
+                preconditionFailure("Expected video format")
+            }
         }
     }
 
@@ -62,12 +66,7 @@ struct AspectRatioExportTests {
         )
         #expect(error <= 2, "\(width)x\(height)")
 
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        let context = try #require(CGContext(
-            data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let bytes = try rasterizeRGBA(image)
         func pixel(_ x: Int, _ row: Int) -> (r: UInt8, g: UInt8) {
             let i = (row * width + x) * 4
             return (bytes[i], bytes[i + 1])

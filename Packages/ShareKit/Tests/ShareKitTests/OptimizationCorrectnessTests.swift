@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import Foundation
 import Testing
 @testable import ShareKit
@@ -68,13 +69,13 @@ struct OptimizationCorrectnessTests {
 
     @Test("sha256File handles 0-byte empty file using emptyPayloadHash")
     func sha256EmptyFile() throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-empty-\(UUID().uuidString).bin")
-        try Data().write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
+        try withTemporaryDirectory(prefix: "capso-empty") { dir in
+            let url = dir.url(named: "empty.bin")
+            try Data().write(to: url)
 
-        let result = try S3CompatibleHTTP.sha256File(url)
-        #expect(result.size == 0)
-        #expect(result.hash == S3CompatibleHTTP.emptyPayloadHash)
+            let result = try S3CompatibleHTTP.sha256File(url)
+            #expect(result.size == 0)
+            #expect(result.hash == S3CompatibleHTTP.emptyPayloadHash)
+        }
     }
 }

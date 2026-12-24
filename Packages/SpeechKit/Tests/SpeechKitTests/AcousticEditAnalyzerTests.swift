@@ -1,6 +1,7 @@
 // Packages/SpeechKit/Tests/SpeechKitTests/AcousticEditAnalyzerTests.swift
 
 import AVFoundation
+import CapsoTestSupport
 import EditorKit
 import Foundation
 import Testing
@@ -8,74 +9,6 @@ import Testing
 
 @Suite("AcousticEditAnalyzer")
 struct AcousticEditAnalyzerTests {
-    // MARK: - Fixture Generators
-
-    /// Writes a mono 16kHz 16-bit PCM audio fixture (.wav or .caf) constructed from timed segments.
-    private func makeAudioFixture(
-        fileExtension: String = "wav",
-        sampleRate: Double = 16_000,
-        segments: [(duration: TimeInterval, amplitude: Float, frequency: Double)]
-    ) throws -> URL {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-acoustic-test-\(UUID().uuidString)")
-            .appendingPathExtension(fileExtension)
-
-        let fileSettings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: sampleRate,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-        ]
-
-        guard let processingFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: sampleRate,
-            channels: 1,
-            interleaved: false
-        ) else {
-            throw NSError(domain: "AcousticEditAnalyzerTests", code: 1)
-        }
-
-        let audioFile = try AVAudioFile(
-            forWriting: url,
-            settings: fileSettings,
-            commonFormat: .pcmFormatFloat32,
-            interleaved: false
-        )
-
-        var totalSamples: [Float] = []
-        for segment in segments {
-            let count = Int((segment.duration * sampleRate).rounded())
-            for i in 0..<count {
-                if segment.amplitude <= 0 {
-                    totalSamples.append(0)
-                } else {
-                    let phase = 2.0 * Double.pi * segment.frequency * Double(i) / sampleRate
-                    totalSamples.append(segment.amplitude * Float(sin(phase)))
-                }
-            }
-        }
-
-        guard let buffer = AVAudioPCMBuffer(
-            pcmFormat: processingFormat,
-            frameCapacity: AVAudioFrameCount(totalSamples.count)
-        ), let channelData = buffer.floatChannelData else {
-            throw NSError(domain: "AcousticEditAnalyzerTests", code: 2)
-        }
-
-        buffer.frameLength = AVAudioFrameCount(totalSamples.count)
-        totalSamples.withUnsafeBufferPointer { src in
-            if let base = src.baseAddress {
-                channelData[0].update(from: base, count: totalSamples.count)
-            }
-        }
-
-        try audioFile.write(from: buffer)
-        return url
-    }
-
     // MARK: - Silence Pause Tests (Real WAV / CAF Fixtures)
 
     @Test("detects 1.2s silence gaps in synthetic PCM WAV fixture with exact 80ms padding")
@@ -88,65 +21,69 @@ struct AcousticEditAnalyzerTests {
         // 3.50 - 4.50: 440Hz tone (speech)
         // 4.50 - 5.70: 1.20s silence -> expected cut [4.58, 5.62]
         // 5.70 - 6.70: 440Hz tone (speech)
-        let wavURL = try makeAudioFixture(
-            fileExtension: "wav",
-            sampleRate: 16_000,
-            segments: [
-                (1.0, 0.5, 440),
-                (1.2, 0.0, 0),
-                (1.0, 0.5, 440),
-                (0.3, 0.0, 0),
-                (1.0, 0.5, 440),
-                (1.2, 0.0, 0),
-                (1.0, 0.5, 440),
-            ]
-        )
-        defer { try? FileManager.default.removeItem(at: wavURL) }
+        try await withTemporaryDirectory(prefix: "capso-acoustic-test") { dir in
+            let wavURL = try makeWAVFile(
+                url: dir.url(named: "silence-gaps.wav"),
+                sampleRate: 16_000,
+                channels: 1,
+                segments: [
+                    .tone(duration: 1.0, frequency: 440, amplitude: 0.5),
+                    .silence(duration: 1.2),
+                    .tone(duration: 1.0, frequency: 440, amplitude: 0.5),
+                    .silence(duration: 0.3),
+                    .tone(duration: 1.0, frequency: 440, amplitude: 0.5),
+                    .silence(duration: 1.2),
+                    .tone(duration: 1.0, frequency: 440, amplitude: 0.5),
+                ]
+            )
 
-        let analyzer = AcousticEditAnalyzer()
-        let result = try await analyzer.analyze(mediaURL: wavURL)
+            let analyzer = AcousticEditAnalyzer()
+            let result = try await analyzer.analyze(mediaURL: wavURL)
 
-        let silenceCuts = result.candidates.filter { $0.kind == .silencePause }
-        #expect(silenceCuts.count == 2)
-        #expect(silenceCuts.allSatisfy { $0.isSelected })
+            let silenceCuts = result.candidates.filter { $0.kind == .silencePause }
+            #expect(silenceCuts.count == 2)
+            #expect(silenceCuts.allSatisfy { $0.isSelected })
 
-        // First gap: [1.00, 2.20] with 80ms padding -> [1.08, 2.12]
-        #expect(abs(silenceCuts[0].startTime - 1.08) <= 0.015)
-        #expect(abs(silenceCuts[0].endTime - 2.12) <= 0.015)
-        #expect(abs(silenceCuts[0].duration - 1.04) <= 0.02)
+            // First gap: [1.00, 2.20] with 80ms padding -> [1.08, 2.12]
+            #expect(abs(silenceCuts[0].startTime - 1.08) <= 0.015)
+            #expect(abs(silenceCuts[0].endTime - 2.12) <= 0.015)
+            #expect(abs(silenceCuts[0].duration - 1.04) <= 0.02)
 
-        // Second gap: [4.50, 5.70] with 80ms padding -> [4.58, 5.62]
-        #expect(abs(silenceCuts[1].startTime - 4.58) <= 0.015)
-        #expect(abs(silenceCuts[1].endTime - 5.62) <= 0.015)
-        #expect(abs(silenceCuts[1].duration - 1.04) <= 0.02)
+            // Second gap: [4.50, 5.70] with 80ms padding -> [4.58, 5.62]
+            #expect(abs(silenceCuts[1].startTime - 4.58) <= 0.015)
+            #expect(abs(silenceCuts[1].endTime - 5.62) <= 0.015)
+            #expect(abs(silenceCuts[1].duration - 1.04) <= 0.02)
 
-        // Envelope should have ~670 frames for 6.7s at 10ms resolution.
-        #expect(result.envelopeDBFS.count >= 665 && result.envelopeDBFS.count <= 675)
+            // Envelope should have ~670 frames for 6.7s at 10ms resolution.
+            #expect(result.envelopeDBFS.count >= 665 && result.envelopeDBFS.count <= 675)
+        }
     }
 
     @Test("adapts noise floor on CAF fixture with -46 dBFS room tone")
     func adaptsNoiseFloorOnRoomToneCAF() async throws {
         // -46 dBFS tone ≈ amplitude 0.007, speech burst ≈ amplitude 0.35 (~ -12 dBFS RMS)
-        let cafURL = try makeAudioFixture(
-            fileExtension: "caf",
-            sampleRate: 16_000,
-            segments: [
-                (1.0, 0.35, 300),
-                (1.2, 0.005, 60), // ~-49 dBFS room hum
-                (1.0, 0.35, 300),
-            ]
-        )
-        defer { try? FileManager.default.removeItem(at: cafURL) }
+        try await withTemporaryDirectory(prefix: "capso-acoustic-test") { dir in
+            let cafURL = try makeWAVFile(
+                url: dir.url(named: "room-tone.caf"),
+                sampleRate: 16_000,
+                channels: 1,
+                segments: [
+                    .tone(duration: 1.0, frequency: 300, amplitude: 0.35),
+                    .tone(duration: 1.2, frequency: 60, amplitude: 0.005), // ~-49 dBFS room hum
+                    .tone(duration: 1.0, frequency: 300, amplitude: 0.35),
+                ]
+            )
 
-        let analyzer = AcousticEditAnalyzer()
-        let result = try await analyzer.analyze(mediaURL: cafURL)
+            let analyzer = AcousticEditAnalyzer()
+            let result = try await analyzer.analyze(mediaURL: cafURL)
 
-        let silenceCuts = result.candidates.filter { $0.kind == .silencePause }
-        #expect(silenceCuts.count == 1)
-        #expect(abs(silenceCuts[0].startTime - 1.08) <= 0.02)
-        #expect(abs(silenceCuts[0].endTime - 2.12) <= 0.02)
-        #expect(result.estimatedNoiseFloorDBFS < -42)
-        #expect(result.silenceThresholdDBFS > result.estimatedNoiseFloorDBFS)
+            let silenceCuts = result.candidates.filter { $0.kind == .silencePause }
+            #expect(silenceCuts.count == 1)
+            #expect(abs(silenceCuts[0].startTime - 1.08) <= 0.02)
+            #expect(abs(silenceCuts[0].endTime - 2.12) <= 0.02)
+            #expect(result.estimatedNoiseFloorDBFS < -42)
+            #expect(result.silenceThresholdDBFS > result.estimatedNoiseFloorDBFS)
+        }
     }
 
     @Test("cross-references transcript words so quiet spoken words are not cut as silence")
@@ -464,23 +401,27 @@ struct AcousticEditAnalyzerTests {
 
     @Test("AcousticEditAnalyzer honors task cancellation cleanly during WAV analysis")
     func analyzeMediaURLHonorsCancellation() async throws {
-        let wavURL = try makeAudioFixture(
-            fileExtension: "wav",
-            sampleRate: 16_000,
-            segments: [(2.0, 0.3, 440)]
-        )
-        defer { try? FileManager.default.removeItem(at: wavURL) }
+        try await withTemporaryDirectory(prefix: "capso-acoustic-test") { dir in
+            let wavURL = try makeWAVFile(
+                url: dir.url(named: "cancel.wav"),
+                sampleRate: 16_000,
+                channels: 1,
+                duration: 2.0,
+                frequency: 440,
+                amplitude: 0.3
+            )
 
-        let task = Task {
-            try await AcousticEditAnalyzer().analyze(mediaURL: wavURL)
-        }
-        task.cancel()
+            let task = Task {
+                try await AcousticEditAnalyzer().analyze(mediaURL: wavURL)
+            }
+            task.cancel()
 
-        do {
-            _ = try await task.value
-            Issue.record("Expected CancellationError from cancelled AcousticEditAnalyzer.analyze")
-        } catch is CancellationError {
-            // Expected
+            do {
+                _ = try await task.value
+                Issue.record("Expected CancellationError from cancelled AcousticEditAnalyzer.analyze")
+            } catch is CancellationError {
+                // Expected
+            }
         }
     }
 }

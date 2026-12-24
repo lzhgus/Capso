@@ -1,5 +1,6 @@
 // Packages/EditorKit/Tests/EditorKitTests/FrameCompositorTests.swift
 
+import CapsoTestSupport
 import Testing
 import Foundation
 import CoreImage
@@ -10,20 +11,11 @@ import CoreGraphics
 struct FrameCompositorTests {
 
     private func makeTestImage(width: Int = 1920, height: Int = 1080, color: CIColor = .red) -> CIImage {
-        CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+        makeSolidCIImage(width: width, height: height, color: color)
     }
 
     private func renderedBytes(_ image: CIImage, width: Int, height: Int) -> [UInt8] {
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        CIContext().render(
-            image,
-            toBitmap: &bytes,
-            rowBytes: width * 4,
-            bounds: CGRect(x: 0, y: 0, width: width, height: height),
-            format: .RGBA8,
-            colorSpace: CGColorSpaceCreateDeviceRGB()
-        )
-        return bytes
+        renderCIImageRGBA8(image, width: width, height: height)
     }
 
     @Test("Identity transform returns image with same dimensions")
@@ -492,15 +484,7 @@ struct FrameCompositorTests {
 
         // Sample a horizontal strip crossing the right edge at y = 440 (mid-height).
         let stripRect = CGRect(x: 1320, y: 440, width: 100, height: 1)
-        var bytes = [UInt8](repeating: 0, count: 100 * 4)
-        CIContext().render(
-            shadow,
-            toBitmap: &bytes,
-            rowBytes: 100 * 4,
-            bounds: stripRect,
-            format: .RGBA8,
-            colorSpace: CGColorSpaceCreateDeviceRGB()
-        )
+        let bytes = renderCIImageRGBA8(shadow, bounds: stripRect)
         let insideAlpha = bytes[0 * 4 + 3]    // x = 1320 (40px inside right edge 1360)
         let edgeAlpha = bytes[40 * 4 + 3]     // x = 1360 (right edge)
         let outsideAlpha = bytes[56 * 4 + 3]  // x = 1376 (1x blurRadius outside)
@@ -1101,47 +1085,43 @@ struct FrameCompositorTests {
         #expect(nonBlackPixels > 500, "Expected rendered built-in vector sticker pixels, got \(nonBlackPixels)")
 
         // Custom PNG image file on disk.
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-w5-sticker-\(UUID().uuidString).png")
-        defer { try? FileManager.default.removeItem(at: tempURL) }
-        let blueCI = CIImage(color: .blue).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
-        let ctx = CIContext()
-        try ctx.writePNGRepresentation(of: blueCI, to: tempURL, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+        try withTemporaryDirectory(prefix: "capso-w5-sticker") { dir in
+            let tempURL = dir.url(named: "sticker.png")
+            let blueCI = CIImage(cgImage: try makeSolidImage(width: 32, height: 32, rgba: .blue))
+            try CIContext().writePNGRepresentation(of: blueCI, to: tempURL, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
 
-        let customSegment = RecordingEffectSegment(
-            startTime: 0,
-            endTime: 5,
-            payload: .sticker(
-                StickerEffectPayload(
-                    customImagePath: tempURL.path,
-                    rect: NormalizedRect(x: 0.0, y: 0.0, width: 0.25, height: 0.25),
-                    opacity: 1.0,
-                    fadeDuration: 0
+            let customSegment = RecordingEffectSegment(
+                startTime: 0,
+                endTime: 5,
+                payload: .sticker(
+                    StickerEffectPayload(
+                        customImagePath: tempURL.path,
+                        rect: NormalizedRect(x: 0.0, y: 0.0, width: 0.25, height: 0.25),
+                        opacity: 1.0,
+                        fadeDuration: 0
+                    )
                 )
             )
-        )
-        let withCustom = compositor.compose(
-            frame: black,
-            zoomTransform: .identity,
-            cursorPosition: nil,
-            cursorImage: nil,
-            time: 1.0,
-            effects: [customSegment]
-        )
-        let customBytes = renderedBytes(withCustom, width: width, height: height)
-        // Top-left quadrant should contain blue pixels from custom PNG.
-        let topLeftIdx = (20 * width + 20) * 4
-        #expect(customBytes[topLeftIdx + 2] > 200 && customBytes[topLeftIdx] < 30)
+            let withCustom = compositor.compose(
+                frame: black,
+                zoomTransform: .identity,
+                cursorPosition: nil,
+                cursorImage: nil,
+                time: 1.0,
+                effects: [customSegment]
+            )
+            let customBytes = renderedBytes(withCustom, width: width, height: height)
+            // Top-left quadrant should contain blue pixels from custom PNG.
+            let topLeftIdx = (20 * width + 20) * 4
+            #expect(customBytes[topLeftIdx + 2] > 200 && customBytes[topLeftIdx] < 30)
+        }
     }
 
     @Test("Subtitle, HTML overlay, and DeviceFrame slots composite onto the final canvas")
     func subtitleHTMLOverlayAndDeviceFrameSlots() {
         let sourceSize = CGSize(width: 480, height: 270)
-        let project = RecordingProject(
-            sourceVideoURL: URL(fileURLWithPath: "/tmp/test.mov"),
-            videoDuration: 10,
+        let project = makeTestProject(
             videoSize: sourceSize,
-            recordingAreaSize: sourceSize,
             backgroundStyle: BackgroundStyle(enabled: true, colorType: .solid, solidColor: .ink, padding: 30, cornerRadius: 12),
             aspectRatio: .ratio16x9,
             deviceFrame: DeviceFrameStyle(kind: .macOSWindow, appearance: .light)

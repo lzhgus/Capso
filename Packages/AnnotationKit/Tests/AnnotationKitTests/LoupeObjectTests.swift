@@ -1,18 +1,17 @@
+import CapsoTestSupport
 import CoreGraphics
 import Testing
 @testable import AnnotationKit
 
 @Suite("Loupe object")
 struct LoupeObjectTests {
-    private struct Pixel: Equatable { var r, g, b, a: UInt8 }
-
-    private let white = CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: [1, 1, 1, 1])!
-    private let red = CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: [1, 0, 0, 1])!
-    private let green = CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: [0, 1, 0, 1])!
+    private let white = TestRGBA.white.cgColor
+    private let red = TestRGBA.red.cgColor
+    private let green = TestRGBA.green.cgColor
 
     /// An image with filled rects given in top-left coordinates.
     private func image(_ width: Int, _ height: Int, _ rects: [(CGRect, CGColor)]) throws -> CGImage {
-        let ctx = try #require(context(width, height))
+        let ctx = try makeBitmapContext(width: width, height: height)
         ctx.setFillColor(white)
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
         for (rect, color) in rects {
@@ -22,29 +21,24 @@ struct LoupeObjectTests {
         return try #require(ctx.makeImage())
     }
 
-    private func context(_ width: Int, _ height: Int) -> CGContext? {
-        CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-    }
-
     /// Rows from the top.
-    private func pixels(_ image: CGImage) throws -> [[Pixel]] {
-        let ctx = try #require(context(image.width, image.height))
+    private func pixels(_ image: CGImage) throws -> [[TestRGBA]] {
+        let ctx = try makeBitmapContext(width: image.width, height: image.height)
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         let bytes = try #require(ctx.data).assumingMemoryBound(to: UInt8.self)
         return (0..<image.height).map { y in
             (0..<image.width).map { x in
                 let i = (y * image.width + x) * 4
-                return Pixel(r: bytes[i], g: bytes[i + 1], b: bytes[i + 2], a: bytes[i + 3])
+                return TestRGBA(r: bytes[i], g: bytes[i + 1], b: bytes[i + 2], a: bytes[i + 3])
             }
         }
     }
 
-    private func render(_ source: CGImage, _ objects: [any AnnotationObject], expands: Bool = false) throws -> [[Pixel]] {
+    private func render(_ source: CGImage, _ objects: [any AnnotationObject], expands: Bool = false) throws -> [[TestRGBA]] {
         try pixels(#require(AnnotationRenderer.render(sourceImage: source, objects: objects, expandsCanvas: expands)))
     }
 
-    private func isReddish(_ pixel: Pixel) -> Bool { Int(pixel.r) > Int(pixel.g) + 8 }
+    private func isReddish(_ pixel: TestRGBA) -> Bool { Int(pixel.r) > Int(pixel.g) + 8 }
 
     private func loupe(_ x: CGFloat, _ y: CGFloat, radius: CGFloat = 60, magnification: CGFloat = 2) -> LoupeObject {
         LoupeObject(center: CGPoint(x: x, y: y), radius: radius, magnification: magnification,
@@ -106,7 +100,7 @@ struct LoupeObjectTests {
     func magnifiesAroundTheCenter(magnification: CGFloat) throws {
         let source = try image(200, 200, [(CGRect(x: 94, y: 96, width: 12, height: 8), red)])
         let rows = try render(source, [loupe(100, 100, magnification: magnification)])
-        let red = Pixel(r: 255, g: 0, b: 0, a: 255)
+        let red = TestRGBA.red
         let halfWidth = Int(6 * magnification), halfHeight = Int(4 * magnification)
         for (x, y) in [(100 - halfWidth + 2, 100), (99 + halfWidth - 2, 100), (100, 100 - halfHeight + 2), (100, 99 + halfHeight - 2)] {
             #expect(rows[y][x] == red, "\(x), \(y)")
@@ -123,10 +117,10 @@ struct LoupeObjectTests {
             (CGRect(x: 80, y: 95, width: 10, height: 10), green),
         ])
         let rows = try render(source, [loupe(100, 100)])
-        #expect(rows[80][100] == Pixel(r: 255, g: 0, b: 0, a: 255))
-        #expect(rows[120][100] == Pixel(r: 255, g: 255, b: 255, a: 255))
-        #expect(rows[100][70] == Pixel(r: 0, g: 255, b: 0, a: 255))
-        #expect(rows[100][130] == Pixel(r: 255, g: 255, b: 255, a: 255))
+        #expect(rows[80][100] == .red)
+        #expect(rows[120][100] == .white)
+        #expect(rows[100][70] == .green)
+        #expect(rows[100][130] == .white)
     }
 
     @Test("At the image edge content keeps its scale and the rest of the glass is dark", arguments: [false, true])
@@ -138,11 +132,11 @@ struct LoupeObjectTests {
         let origin = expands ? AnnotationRenderer.canvasRect(
             imageSize: CGSize(width: 200, height: 200), objects: [object]
         ).origin : .zero
-        func pixel(_ x: Int, _ y: Int) -> Pixel { rows[y - Int(origin.y)][x - Int(origin.x)] }
+        func pixel(_ x: Int, _ y: Int) -> TestRGBA { rows[y - Int(origin.y)][x - Int(origin.x)] }
 
         // The red square spans 10..<20, so it is drawn at 15..<35.
-        #expect(pixel(17, 17) == Pixel(r: 255, g: 0, b: 0, a: 255))
-        #expect(pixel(32, 32) == Pixel(r: 255, g: 0, b: 0, a: 255))
+        #expect(pixel(17, 17) == .red)
+        #expect(pixel(32, 32) == .red)
         #expect(!isReddish(pixel(12, 25)))
         #expect(!isReddish(pixel(38, 25)))
         if expands {
@@ -157,7 +151,7 @@ struct LoupeObjectTests {
         let rows = try render(image(300, 300, []), [loupe(150, 150)])
         let ring = rows[150][90]
         #expect(ring.b > 200 && ring.r < 40)
-        #expect(rows[150][60] == Pixel(r: 255, g: 255, b: 255, a: 255))
+        #expect(rows[150][60] == .white)
     }
 
     // MARK: - Privacy
@@ -182,7 +176,7 @@ struct LoupeObjectTests {
                     // The later redaction also covers the loupe itself.
                     for y in 126..<174 { expected[y].replaceSubrange(126..<174, with: redactedRows[y][126..<174]) }
                 }
-                func difference(_ rows: [[Pixel]]) -> Int {
+                func difference(_ rows: [[TestRGBA]]) -> Int {
                     zip(rows.joined(), expected.joined()).map {
                         max(abs(Int($0.r) - Int($1.r)), abs(Int($0.g) - Int($1.g)), abs(Int($0.b) - Int($1.b)))
                     }.max() ?? 0
@@ -209,7 +203,7 @@ struct LoupeObjectTests {
         let redaction = PixelateObject(rect: CGRect(x: 0, y: 0, width: 60, height: 60), blockSize: 12)
         let objects: [any AnnotationObject] = [redaction, loupe(150, 150)]
         let before = try render(source, objects)
-        #expect(before[150][150] == Pixel(r: 255, g: 0, b: 0, a: 255))
+        #expect(before[150][150] == .red)
 
         redaction.rect = CGRect(x: 90, y: 90, width: 120, height: 120)
         let pixelated = try render(source, objects)

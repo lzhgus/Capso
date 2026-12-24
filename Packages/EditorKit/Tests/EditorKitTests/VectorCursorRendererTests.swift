@@ -5,32 +5,17 @@ import Testing
 
 @Suite("VectorCursorRenderer")
 struct VectorCursorRendererTests {
-    /// A rendered sprite with rows from the top.
-    private struct Bitmap {
-        let width: Int, height: Int
-        let bytes: [UInt8]
-
-        init(_ image: CIImage) {
-            let (width, height) = (Int(image.extent.width.rounded()), Int(image.extent.height.rounded()))
-            var bytes = [UInt8](repeating: 0, count: width * height * 4)
-            CIContext().render(
-                image, toBitmap: &bytes, rowBytes: width * 4,
-                bounds: CGRect(x: 0, y: 0, width: width, height: height), format: .RGBA8,
-                colorSpace: CGColorSpace(name: CGColorSpace.sRGB)
-            )
-            (self.width, self.height, self.bytes) = (width, height, bytes)
-        }
-
-        private func pixels(where matches: (_ red: UInt8, _ alpha: UInt8) -> Bool) -> [(x: Int, y: Int)] {
-            (0..<width * height).filter { matches(bytes[$0 * 4], bytes[$0 * 4 + 3]) }
-                .map { ($0 % width, $0 / width) }
-        }
-
-        var body: [(x: Int, y: Int)] { pixels { $0 < 60 && $1 > 240 } }
-        var edge: [(x: Int, y: Int)] { pixels { $0 > 220 && $1 > 240 } }
-        var clear: [(x: Int, y: Int)] { pixels { $1 == 0 } }
-        /// Pixels that aren't just shadow.
-        var solid: [(x: Int, y: Int)] { pixels { $1 > 150 } }
+    private func bodyPixels(of bitmap: RenderedBitmap) -> [(x: Int, y: Int)] {
+        bitmap.topDownPixels { $0 < 60 && $1 > 240 }
+    }
+    private func edgePixels(of bitmap: RenderedBitmap) -> [(x: Int, y: Int)] {
+        bitmap.topDownPixels { $0 > 220 && $1 > 240 }
+    }
+    private func clearPixels(of bitmap: RenderedBitmap) -> [(x: Int, y: Int)] {
+        bitmap.topDownPixels { _, a in a == 0 }
+    }
+    private func solidPixels(of bitmap: RenderedBitmap) -> [(x: Int, y: Int)] {
+        bitmap.topDownPixels { _, a in a > 150 }
     }
 
     @Test("Every shape has a black body and a white edge, and isn't cut off", arguments: [24, 48, 160] as [CGFloat])
@@ -39,10 +24,10 @@ struct VectorCursorRendererTests {
         for shape in CursorShape.allCases {
             let image = bank.sprite(for: shape).image
             #expect(image.extent.height == height && image.extent.origin == .zero)
-            let bitmap = Bitmap(image)
-            #expect(!bitmap.body.isEmpty && !bitmap.edge.isEmpty, "\(shape)")
-            #expect(bitmap.clear.count > bitmap.width * bitmap.height / 10, "\(shape)")
-            #expect(bitmap.solid.allSatisfy {
+            let bitmap = RenderedBitmap(image)
+            #expect(!bodyPixels(of: bitmap).isEmpty && !edgePixels(of: bitmap).isEmpty, "\(shape)")
+            #expect(clearPixels(of: bitmap).count > bitmap.width * bitmap.height / 10, "\(shape)")
+            #expect(solidPixels(of: bitmap).allSatisfy {
                 $0.x > 0 && $0.y > 0 && $0.x < bitmap.width - 1 && $0.y < bitmap.height - 1
             }, "\(shape) touches the border")
         }
@@ -52,7 +37,7 @@ struct VectorCursorRendererTests {
     func distinct() {
         let bank = VectorCursorRenderer.makeBank(targetHeight: 48)
         let bodies = CursorShape.allCases.map { shape in
-            Set(Bitmap(bank.sprite(for: shape).image).body.map { $0.y * 1000 + $0.x })
+            Set(bodyPixels(of: RenderedBitmap(bank.sprite(for: shape).image)).map { $0.y * 1000 + $0.x })
         }
         for first in bodies.indices {
             for second in bodies.indices where second > first {
@@ -68,8 +53,8 @@ struct VectorCursorRendererTests {
         let bank = VectorCursorRenderer.makeBank(targetHeight: 160)
         for shape in CursorShape.allCases {
             let sprite = bank.sprite(for: shape)
-            let bitmap = Bitmap(sprite.image)
-            let body = bitmap.body
+            let bitmap = RenderedBitmap(sprite.image)
+            let body = bodyPixels(of: bitmap)
             let hotspot = (
                 x: sprite.hotspot.x * CGFloat(bitmap.width), y: (1 - sprite.hotspot.y) * CGFloat(bitmap.height)
             )
@@ -98,7 +83,7 @@ struct VectorCursorRendererTests {
         for shape in CursorShape.allCases {
             let (a, b) = (small.sprite(for: shape).image, large.sprite(for: shape).image)
             #expect(abs(b.extent.width / a.extent.width - 3) < 0.1)
-            let ratio = Double(Bitmap(b).solid.count) / Double(Bitmap(a).solid.count)
+            let ratio = Double(solidPixels(of: RenderedBitmap(b)).count) / Double(solidPixels(of: RenderedBitmap(a)).count)
             #expect(abs(ratio - 9) < 1, "\(shape) \(ratio)")
         }
         #expect(VectorCursorRenderer.makeBank(targetHeight: -5).targetHeight == 12)

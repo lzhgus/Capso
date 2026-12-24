@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -11,14 +12,14 @@ struct ImageEncodingTests {
 
     @Test("PNG encodes to PNG bytes")
     func encodesPNG() throws {
-        let data = try #require(encoder.encode(makeImage(), format: .png, quality: 1))
+        let data = try #require(encoder.encode(try makeImage(), format: .png, quality: 1))
 
         #expect(encodedFormatUTI(data) == UTType.png.identifier)
     }
 
     @Test("JPEG encodes to JPEG bytes")
     func encodesJPEG() throws {
-        let data = try #require(encoder.encode(makeImage(), format: .jpeg, quality: 0.85))
+        let data = try #require(encoder.encode(try makeImage(), format: .jpeg, quality: 0.85))
 
         #expect(encodedFormatUTI(data) == UTType.jpeg.identifier)
     }
@@ -28,7 +29,7 @@ struct ImageEncodingTests {
         // Some Intel Macs lack an HEVC encoder; skip rather than fail the suite.
         guard ScreenshotOutputFormat.heic.isAvailable else { return }
 
-        let data = try #require(encoder.encode(makeImage(), format: .heic, quality: 0.85))
+        let data = try #require(encoder.encode(try makeImage(), format: .heic, quality: 0.85))
 
         #expect(encodedFormatUTI(data) == UTType.heic.identifier)
     }
@@ -36,7 +37,7 @@ struct ImageEncodingTests {
     @Test("Lower quality produces fewer bytes for lossy formats", arguments: [ScreenshotOutputFormat.jpeg, .heic])
     func lowerQualityShrinksLossyOutput(format: ScreenshotOutputFormat) throws {
         guard format.isAvailable else { return }
-        let image = makeImage()
+        let image = try makeImage()
 
         let low = try #require(encoder.encode(image, format: format, quality: 0.3))
         let high = try #require(encoder.encode(image, format: format, quality: 1))
@@ -46,23 +47,17 @@ struct ImageEncodingTests {
 
     @Test("JPEG turns transparent areas white, not black")
     func jpegFlattensOnWhite() throws {
-        let clear = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
-                                           space: CGColorSpaceCreateDeviceRGB(),
-                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
+        let clear = try makeSolidImage(width: 8, height: 8, rgba: .clear)
         let data = try #require(encoder.encode(clear, format: .jpeg, quality: 1))
         let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
         let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let ctx = try #require(CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                                         space: CGColorSpaceCreateDeviceRGB(),
-                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        ctx.draw(decoded, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        #expect(pixel[0] > 245 && pixel[1] > 245 && pixel[2] > 245)
+        let pixel = samplePixel(decoded, x: 0, y: 0)
+        #expect(pixel.r > 245 && pixel.g > 245 && pixel.b > 245)
     }
 
     @Test("PNG ignores quality")
     func pngIgnoresQuality() throws {
-        let image = makeImage()
+        let image = try makeImage()
 
         let low = try #require(encoder.encode(image, format: .png, quality: 0.3))
         let high = try #require(encoder.encode(image, format: .png, quality: 1))
@@ -71,9 +66,10 @@ struct ImageEncodingTests {
     }
 
     @Test("An unavailable format encodes to nil rather than substituting another format")
-    func unavailableFormatReturnsNil() {
+    func unavailableFormatReturnsNil() throws {
+        let image = try makeImage()
         for format in ScreenshotOutputFormat.allCases where !format.isAvailable {
-            #expect(encoder.encode(makeImage(), format: format, quality: 0.85) == nil)
+            #expect(encoder.encode(image, format: format, quality: 0.85) == nil)
         }
     }
 
@@ -102,16 +98,8 @@ struct ImageEncodingTests {
     }
 
     /// Varied content so lossy quality changes measurably alter the byte count.
-    private func makeImage(width: Int = 256, height: Int = 256) -> CGImage {
-        let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
+    private func makeImage(width: Int = 256, height: Int = 256) throws -> CGImage {
+        let context = try makeBitmapContext(width: width, height: height)
         for index in 0..<400 {
             context.setFillColor(CGColor(
                 red: Double(index % 97) / 97,
@@ -121,11 +109,6 @@ struct ImageEncodingTests {
             ))
             context.fill(CGRect(x: (index * 37) % width, y: (index * 61) % height, width: 19, height: 13))
         }
-        return context.makeImage()!
-    }
-
-    private func encodedFormatUTI(_ data: Data) -> String? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        return CGImageSourceGetType(source) as String?
+        return try #require(context.makeImage())
     }
 }

@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import CoreGraphics
 import Foundation
 import Testing
@@ -5,24 +6,12 @@ import Testing
 
 @Suite("Optimization Correctness Regressions")
 struct OptimizationCorrectnessTests {
-    private func makeBitmapContext(width: Int, height: Int) -> CGContext {
-        CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
-    }
-
     /// Reference naive full-buffer AutoBalancer for verifying exact equivalence.
-    private func referenceBalancedCropRect(in image: CGImage, tolerance: Int = 14) -> CGRect? {
+    private func referenceBalancedCropRect(in image: CGImage, tolerance: Int = 14) throws -> CGRect? {
         let w = image.width
         let h = image.height
         guard w >= 40, h >= 40 else { return nil }
-        let ctx = makeBitmapContext(width: w, height: h)
+        let ctx = try makeBitmapContext(width: w, height: h, colorSpace: CGColorSpaceCreateDeviceRGB())
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         let pixels = ctx.data!.assumingMemoryBound(to: UInt8.self)
         let corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)].map { ($0.1 * w + $0.0) * 4 }
@@ -54,7 +43,7 @@ struct OptimizationCorrectnessTests {
     func autoBalancerMatchesReferenceOnEdgeCases() throws {
         // Case 1: Narrow spire at top (x=180..220), wide body in middle, and a single 1px dot at (15, 290)
         // far from top, bottom, and midpoint probe rows.
-        let ctx1 = makeBitmapContext(width: 400, height: 360)
+        let ctx1 = try makeBitmapContext(width: 400, height: 360)
         ctx1.setFillColor(CGColor(red: 0.95, green: 0.95, blue: 0.95, alpha: 1))
         ctx1.fill(CGRect(x: 0, y: 0, width: 400, height: 360))
         ctx1.setFillColor(CGColor(red: 0.1, green: 0.2, blue: 0.7, alpha: 1))
@@ -64,10 +53,10 @@ struct OptimizationCorrectnessTests {
         ctx1.fill(CGRect(x: 15, y: 70, width: 1, height: 1))      // single-pixel left outlier
         ctx1.fill(CGRect(x: 375, y: 250, width: 1, height: 1))    // single-pixel right outlier
         let img1 = try #require(ctx1.makeImage())
-        #expect(ImageAutoBalancer.balancedCropRect(in: img1) == referenceBalancedCropRect(in: img1))
+        #expect(try ImageAutoBalancer.balancedCropRect(in: img1) == referenceBalancedCropRect(in: img1))
 
         // Case 2: Noisy border within tolerance (tests SIMD tolerance range path, not exact-equality fast path)
-        let ctx2 = makeBitmapContext(width: 300, height: 240)
+        let ctx2 = try makeBitmapContext(width: 300, height: 240)
         let raw = ctx2.data!.assumingMemoryBound(to: UInt8.self)
         for y in 0..<240 {
             for x in 0..<300 {
@@ -83,7 +72,7 @@ struct OptimizationCorrectnessTests {
         ctx2.fill(CGRect(x: 70, y: 30, width: 180, height: 130))
         let img2 = try #require(ctx2.makeImage())
         let actual2 = ImageAutoBalancer.balancedCropRect(in: img2, tolerance: 14)
-        let expected2 = referenceBalancedCropRect(in: img2, tolerance: 14)
+        let expected2 = try referenceBalancedCropRect(in: img2, tolerance: 14)
         #expect(actual2 != nil)
         #expect(actual2 == expected2)
 
@@ -91,47 +80,40 @@ struct OptimizationCorrectnessTests {
         #expect(ImageAutoBalancer.balancedCropRect(in: img1, tolerance: -1) == nil)
 
         // Case 4: BGRA8 (premultipliedFirst | byteOrder32Little) exercises BGRA direct-buffer fast path
-        let bgraCtx = try #require(CGContext(
-            data: nil, width: 220, height: 180, bitsPerComponent: 8, bytesPerRow: 220 * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+        let bgraCtx = try makeBitmapContext(
+            width: 220,
+            height: 180,
+            colorSpace: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ))
+        )
         bgraCtx.setFillColor(CGColor(red: 0.9, green: 0.92, blue: 0.95, alpha: 1))
         bgraCtx.fill(CGRect(x: 0, y: 0, width: 220, height: 180))
         bgraCtx.setFillColor(CGColor(red: 0.8, green: 0.1, blue: 0.2, alpha: 1))
         bgraCtx.fill(CGRect(x: 50, y: 15, width: 140, height: 120))
         let bgraImg = try #require(bgraCtx.makeImage())
-        #expect(ImageAutoBalancer.balancedCropRect(in: bgraImg) == referenceBalancedCropRect(in: bgraImg))
+        #expect(try ImageAutoBalancer.balancedCropRect(in: bgraImg) == referenceBalancedCropRect(in: bgraImg))
 
         // Case 5: Display P3 color space exercises strip-decoding fallback path
         if let p3 = CGColorSpace(name: CGColorSpace.displayP3),
-           let p3Ctx = CGContext(
-            data: nil, width: 220, height: 180, bitsPerComponent: 8, bytesPerRow: 220 * 4,
-            space: p3,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-           ) {
+           let p3Ctx = try? makeBitmapContext(width: 220, height: 180, colorSpace: p3) {
             p3Ctx.setFillColor(CGColor(colorSpace: p3, components: [0.95, 0.95, 0.95, 1])!)
             p3Ctx.fill(CGRect(x: 0, y: 0, width: 220, height: 180))
             p3Ctx.setFillColor(CGColor(colorSpace: p3, components: [0.1, 0.7, 0.2, 1])!)
             p3Ctx.fill(CGRect(x: 45, y: 20, width: 130, height: 110))
             if let p3Img = p3Ctx.makeImage() {
-                #expect(ImageAutoBalancer.balancedCropRect(in: p3Img) == referenceBalancedCropRect(in: p3Img))
+                #expect(try ImageAutoBalancer.balancedCropRect(in: p3Img) == referenceBalancedCropRect(in: p3Img))
             }
 
             // Case 6: Display P3 image with transparent (alpha=0) borders exercises strip-fallback
             // reused buffer with `.copy` blend mode (must not blend over stale/uninitialized memory).
-            if let p3AlphaCtx = CGContext(
-                data: nil, width: 240, height: 220, bitsPerComponent: 8, bytesPerRow: 240 * 4,
-                space: p3,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) {
+            if let p3AlphaCtx = try? makeBitmapContext(width: 240, height: 220, colorSpace: p3) {
                 p3AlphaCtx.clear(CGRect(x: 0, y: 0, width: 240, height: 220))
                 p3AlphaCtx.setFillColor(CGColor(colorSpace: p3, components: [0.2, 0.4, 0.9, 1])!)
                 // Uneven transparent borders: left=60, right=20, bottom=30, top=70
                 p3AlphaCtx.fill(CGRect(x: 60, y: 30, width: 160, height: 120))
                 if let p3AlphaImg = p3AlphaCtx.makeImage() {
                     let actual = ImageAutoBalancer.balancedCropRect(in: p3AlphaImg)
-                    let expected = referenceBalancedCropRect(in: p3AlphaImg)
+                    let expected = try referenceBalancedCropRect(in: p3AlphaImg)
                     #expect(actual != nil)
                     #expect(actual == expected)
                 }
@@ -142,9 +124,7 @@ struct OptimizationCorrectnessTests {
     @Test("Pixelate and blur redaction preserve alpha=0 on fully transparent regions (no uninitialized buffer bleed)")
     func redactionPreservesTransparentAlpha() throws {
         let w = 128, h = 128
-        let srcCtx = makeBitmapContext(width: w, height: h)
-        srcCtx.clear(CGRect(x: 0, y: 0, width: w, height: h))
-        let transparentSource = try #require(srcCtx.makeImage())
+        let transparentSource = try makeSolidImage(width: w, height: h, rgba: .clear)
 
         for mode in [RedactionMode.pixelate, RedactionMode.blur] {
             let redaction = PixelateObject(
@@ -153,16 +133,17 @@ struct OptimizationCorrectnessTests {
                 mode: mode
             )
             let rendered = try #require(AnnotationRenderer.render(sourceImage: transparentSource, objects: [redaction]))
-            var pixels = [UInt8](repeating: 0xFF, count: w * h * 4)
-            let readCtx = try #require(CGContext(
-                data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ))
+            #expect(rendered.width == w && rendered.height == h)
+            let readCtx = try makeBitmapContext(width: w, height: h)
+            let rawPtr = try #require(readCtx.data)
+            memset(rawPtr, 0xFF, w * h * 4)
             readCtx.setBlendMode(.copy)
             readCtx.draw(rendered, in: CGRect(x: 0, y: 0, width: w, height: h))
-            for i in stride(from: 0, to: pixels.count, by: 4) {
+            let pixels = rawPtr.assumingMemoryBound(to: UInt8.self)
+            for i in stride(from: 0, to: w * h * 4, by: 4) {
                 #expect(pixels[i] == 0 && pixels[i + 1] == 0 && pixels[i + 2] == 0 && pixels[i + 3] == 0)
             }
+            #expect(maxChannelDifference(rendered, transparentSource) == 0)
         }
     }
 
@@ -279,7 +260,7 @@ struct OptimizationCorrectnessTests {
     }
 
     @Test("Spotlight 4-band split transparency layer matches full-canvas transparency layer pixel-for-pixel")
-    func spotlightLargeCanvasBandSplitMatchesFullLayer() {
+    func spotlightLargeCanvasBandSplitMatchesFullLayer() throws {
         let w = 1024, h = 768
         let canvas = CGRect(x: 0, y: 0, width: w, height: h)
         let holes = [
@@ -287,26 +268,10 @@ struct OptimizationCorrectnessTests {
             SpotlightObject(rect: CGRect(x: 310, y: 220, width: 180, height: 140)),
         ]
 
-        var actual = [UInt8](repeating: 0, count: w * h * 4)
-        let actCtx = CGContext(
-            data: &actual, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
-        actCtx.setFillColor(gray: 1, alpha: 1)
-        actCtx.fill(canvas)
-        actCtx.translateBy(x: 0, y: CGFloat(h))
-        actCtx.scaleBy(x: 1, y: -1)
+        let actCtx = try makeFlippedWhiteCanvas(width: w, height: h)
         SpotlightObject.renderDim(for: holes, canvas: canvas, in: actCtx)
 
-        var expected = [UInt8](repeating: 0, count: w * h * 4)
-        let expCtx = CGContext(
-            data: &expected, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
-        expCtx.setFillColor(gray: 1, alpha: 1)
-        expCtx.fill(canvas)
-        expCtx.translateBy(x: 0, y: CGFloat(h))
-        expCtx.scaleBy(x: 1, y: -1)
+        let expCtx = try makeFlippedWhiteCanvas(width: w, height: h)
         expCtx.setFillColor(CGColor(gray: 0, alpha: SpotlightObject.dimOpacity))
         expCtx.beginTransparencyLayer(in: canvas, auxiliaryInfo: nil)
         expCtx.fill(canvas)
@@ -318,10 +283,6 @@ struct OptimizationCorrectnessTests {
         }
         expCtx.endTransparencyLayer()
 
-        var maxDiff = 0
-        for i in 0..<actual.count {
-            maxDiff = max(maxDiff, abs(Int(actual[i]) - Int(expected[i])))
-        }
-        #expect(maxDiff <= 1)
+        #expect(maxChannelDifference(try #require(actCtx.makeImage()), try #require(expCtx.makeImage())) <= 1)
     }
 }

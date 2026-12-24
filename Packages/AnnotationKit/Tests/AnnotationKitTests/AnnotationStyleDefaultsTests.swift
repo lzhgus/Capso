@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import CoreGraphics
 import Foundation
 import Testing
@@ -5,78 +6,70 @@ import Testing
 
 @Suite("AnnotationStyleDefaults")
 struct AnnotationStyleDefaultsTests {
-    private func makeDefaults() -> (UserDefaults, String) {
-        let suite = "AnnotationStyleDefaultsTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        return (defaults, suite)
-    }
-
     @Test("Fallback defaults match standard and allInOne profiles when unset")
-    func unsetFallbacks() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+    func unsetFallbacks() throws {
+        try withIsolatedUserDefaults(prefix: "AnnotationStyleDefaultsTests") { defaults in
+            #expect(AnnotationStyleDefaults.loadTool(defaults: defaults) == .arrow)
+            #expect(AnnotationStyleDefaults.loadColor(defaults: defaults) == .red)
+            #expect(AnnotationStyleDefaults.loadFilled(defaults: defaults) == false)
+            #expect(AnnotationStyleDefaults.loadRedactionMode(defaults: defaults) == .pixelate)
+            #expect(AnnotationStyleDefaults.loadLoupeMagnification(defaults: defaults) == LoupeObject.defaultMagnification)
+            #expect(AnnotationStyleDefaults.loadStrokePattern(defaults: defaults) == .solid)
+            #expect(AnnotationStyleDefaults.loadArrowHead(defaults: defaults) == .standard)
+            #expect(AnnotationStyleDefaults.loadTextFillEnabled(defaults: defaults) == false)
+            #expect(AnnotationStyleDefaults.loadTextOutlineEnabled(defaults: defaults) == false)
+            #expect(AnnotationStyleDefaults.loadTextStrokeEnabled(defaults: defaults) == true)
 
-        #expect(AnnotationStyleDefaults.loadTool(defaults: defaults) == .arrow)
-        #expect(AnnotationStyleDefaults.loadColor(defaults: defaults) == .red)
-        #expect(AnnotationStyleDefaults.loadFilled(defaults: defaults) == false)
-        #expect(AnnotationStyleDefaults.loadRedactionMode(defaults: defaults) == .pixelate)
-        #expect(AnnotationStyleDefaults.loadLoupeMagnification(defaults: defaults) == LoupeObject.defaultMagnification)
-        #expect(AnnotationStyleDefaults.loadStrokePattern(defaults: defaults) == .solid)
-        #expect(AnnotationStyleDefaults.loadArrowHead(defaults: defaults) == .standard)
-        #expect(AnnotationStyleDefaults.loadTextFillEnabled(defaults: defaults) == false)
-        #expect(AnnotationStyleDefaults.loadTextOutlineEnabled(defaults: defaults) == false)
-        #expect(AnnotationStyleDefaults.loadTextStrokeEnabled(defaults: defaults) == true)
+            #expect(AnnotationStyleDefaults.loadWidth(for: .arrow, defaults: defaults, fallbacks: .standard) == 3)
+            #expect(AnnotationStyleDefaults.loadWidth(for: .pixelate, defaults: defaults, fallbacks: .standard) == 12)
+            #expect(AnnotationStyleDefaults.loadWidth(for: .counter, defaults: defaults, fallbacks: .standard) == 20)
+            #expect(AnnotationStyleDefaults.loadWidth(for: .highlighter, defaults: defaults, fallbacks: .standard) == 20)
+            #expect(AnnotationStyleDefaults.loadWidth(for: .text, defaults: defaults, fallbacks: .standard) == 48)
 
-        #expect(AnnotationStyleDefaults.loadWidth(for: .arrow, defaults: defaults, fallbacks: .standard) == 3)
-        #expect(AnnotationStyleDefaults.loadWidth(for: .pixelate, defaults: defaults, fallbacks: .standard) == 12)
-        #expect(AnnotationStyleDefaults.loadWidth(for: .counter, defaults: defaults, fallbacks: .standard) == 20)
-        #expect(AnnotationStyleDefaults.loadWidth(for: .highlighter, defaults: defaults, fallbacks: .standard) == 20)
-        #expect(AnnotationStyleDefaults.loadWidth(for: .text, defaults: defaults, fallbacks: .standard) == 48)
-
-        #expect(AnnotationStyleDefaults.loadWidth(for: .arrow, defaults: defaults, fallbacks: .allInOne) == 4)
-        #expect(AnnotationStyleDefaults.loadWidth(for: .pixelate, defaults: defaults, fallbacks: .allInOne) == 14)
-        #expect(AnnotationStyleDefaults.loadWidth(for: .counter, defaults: defaults, fallbacks: .allInOne) == 22)
-        #expect(AnnotationStyleDefaults.loadWidth(for: .highlighter, defaults: defaults, fallbacks: .allInOne) == 24)
-        #expect(AnnotationStyleDefaults.loadWidth(for: .text, defaults: defaults, fallbacks: .allInOne) == 36)
+            #expect(AnnotationStyleDefaults.loadWidth(for: .arrow, defaults: defaults, fallbacks: .allInOne) == 4)
+            #expect(AnnotationStyleDefaults.loadWidth(for: .pixelate, defaults: defaults, fallbacks: .allInOne) == 14)
+            #expect(AnnotationStyleDefaults.loadWidth(for: .counter, defaults: defaults, fallbacks: .allInOne) == 22)
+            #expect(AnnotationStyleDefaults.loadWidth(for: .highlighter, defaults: defaults, fallbacks: .allInOne) == 24)
+            #expect(AnnotationStyleDefaults.loadWidth(for: .text, defaults: defaults, fallbacks: .allInOne) == 36)
+        }
     }
 
     @Test("Round-trips all persisted keys and respects ignoreSelect on width save")
-    func roundTripPersistence() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+    func roundTripPersistence() throws {
+        try withIsolatedUserDefaults(prefix: "AnnotationStyleDefaultsTests") { defaults in
+            AnnotationStyleDefaults.saveTool(.highlighter, defaults: defaults)
+            AnnotationStyleDefaults.saveColor(.blue, defaults: defaults)
+            AnnotationStyleDefaults.saveFilled(true, defaults: defaults)
+            AnnotationStyleDefaults.saveWidth(9, for: .rectangle, defaults: defaults)
+            AnnotationStyleDefaults.saveWidth(99, for: .select, defaults: defaults, ignoreSelect: true)
+            AnnotationStyleDefaults.saveWidth(28, for: .pixelate, defaults: defaults)
+            AnnotationStyleDefaults.saveWidth(34, for: .counter, defaults: defaults)
+            AnnotationStyleDefaults.saveWidth(50, for: .highlighter, defaults: defaults)
+            AnnotationStyleDefaults.saveWidth(72, for: .text, defaults: defaults)
+            AnnotationStyleDefaults.saveRedactionMode(.blur, defaults: defaults)
+            AnnotationStyleDefaults.saveLoupeMagnification(3.0, defaults: defaults)
+            AnnotationStyleDefaults.saveStrokePattern(.dashed, defaults: defaults)
+            AnnotationStyleDefaults.saveArrowHead(.tapered, defaults: defaults)
+            AnnotationStyleDefaults.saveTextFillEnabled(true, defaults: defaults)
+            AnnotationStyleDefaults.saveTextOutlineEnabled(true, defaults: defaults)
+            AnnotationStyleDefaults.saveTextStrokeEnabled(false, defaults: defaults)
 
-        AnnotationStyleDefaults.saveTool(.highlighter, defaults: defaults)
-        AnnotationStyleDefaults.saveColor(.blue, defaults: defaults)
-        AnnotationStyleDefaults.saveFilled(true, defaults: defaults)
-        AnnotationStyleDefaults.saveWidth(9, for: .rectangle, defaults: defaults)
-        AnnotationStyleDefaults.saveWidth(99, for: .select, defaults: defaults, ignoreSelect: true)
-        AnnotationStyleDefaults.saveWidth(28, for: .pixelate, defaults: defaults)
-        AnnotationStyleDefaults.saveWidth(34, for: .counter, defaults: defaults)
-        AnnotationStyleDefaults.saveWidth(50, for: .highlighter, defaults: defaults)
-        AnnotationStyleDefaults.saveWidth(72, for: .text, defaults: defaults)
-        AnnotationStyleDefaults.saveRedactionMode(.blur, defaults: defaults)
-        AnnotationStyleDefaults.saveLoupeMagnification(3.0, defaults: defaults)
-        AnnotationStyleDefaults.saveStrokePattern(.dashed, defaults: defaults)
-        AnnotationStyleDefaults.saveArrowHead(.tapered, defaults: defaults)
-        AnnotationStyleDefaults.saveTextFillEnabled(true, defaults: defaults)
-        AnnotationStyleDefaults.saveTextOutlineEnabled(true, defaults: defaults)
-        AnnotationStyleDefaults.saveTextStrokeEnabled(false, defaults: defaults)
+            #expect(AnnotationStyleDefaults.loadTool(defaults: defaults) == .highlighter)
+            #expect(AnnotationStyleDefaults.loadWidth(for: .rectangle, defaults: defaults) == 9)
 
-        #expect(AnnotationStyleDefaults.loadTool(defaults: defaults) == .highlighter)
-        #expect(AnnotationStyleDefaults.loadWidth(for: .rectangle, defaults: defaults) == 9)
-
-        let loaded = AnnotationStyleState.load(for: .pixelate, defaults: defaults)
-        #expect(loaded.color == .blue)
-        #expect(loaded.filled == true)
-        #expect(loaded.lineWidth == 28)
-        #expect(loaded.textFontSize == 72)
-        #expect(loaded.redactionMode == .blur)
-        #expect(loaded.loupeMagnification == 3.0)
-        #expect(loaded.strokePattern == .dashed)
-        #expect(loaded.arrowHead == .tapered)
-        #expect(loaded.textFillEnabled == true)
-        #expect(loaded.textOutlineEnabled == true)
-        #expect(loaded.textStrokeEnabled == false)
+            let loaded = AnnotationStyleState.load(for: .pixelate, defaults: defaults)
+            #expect(loaded.color == .blue)
+            #expect(loaded.filled == true)
+            #expect(loaded.lineWidth == 28)
+            #expect(loaded.textFontSize == 72)
+            #expect(loaded.redactionMode == .blur)
+            #expect(loaded.loupeMagnification == 3.0)
+            #expect(loaded.strokePattern == .dashed)
+            #expect(loaded.arrowHead == .tapered)
+            #expect(loaded.textFillEnabled == true)
+            #expect(loaded.textOutlineEnabled == true)
+            #expect(loaded.textStrokeEnabled == false)
+        }
     }
 
     @Test("AnnotationStyleState applies to and syncs from all annotation object types")

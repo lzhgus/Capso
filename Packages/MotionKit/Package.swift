@@ -9,6 +9,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../EditorKit"),
+        .package(path: "../CapsoTestSupport"),
     ],
     targets: [
         .target(
@@ -20,7 +21,7 @@ let package = Package(
         ),
         .testTarget(
             name: "MotionKitTests",
-            dependencies: ["MotionKit", "EditorKit"]
+            dependencies: ["MotionKit", "EditorKit", "CapsoTestSupport"]
         ),
     ]
 )

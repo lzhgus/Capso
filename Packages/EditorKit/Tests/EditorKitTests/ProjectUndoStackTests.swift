@@ -1,5 +1,6 @@
 // Packages/EditorKit/Tests/EditorKitTests/ProjectUndoStackTests.swift
 
+import CapsoTestSupport
 import CoreGraphics
 import Foundation
 import Observation
@@ -23,11 +24,9 @@ fileprivate final class TestUndoCaptionSlice {
 struct ProjectUndoStackTests {
 
     private func makeProject(duration: TimeInterval = 10.0, trimEnd: TimeInterval? = nil) -> RecordingProject {
-        RecordingProject(
+        makeTestProject(
             sourceVideoURL: URL(fileURLWithPath: "/tmp/sample.mov"),
             videoDuration: duration,
-            videoSize: CGSize(width: 1920, height: 1080),
-            recordingAreaSize: CGSize(width: 1920, height: 1080),
             trimRegions: trimEnd.map { [TrimRegion(startTime: 0, endTime: $0)] } ?? []
         )
     }
@@ -197,15 +196,11 @@ struct ProjectUndoStackTests {
 
     @Test("recordBeforeMutation, coalesced baseline editing, and external-current undo/redo")
     func recordBeforeMutationAndExternalCurrent() throws {
-        let dummyURL = URL(fileURLWithPath: "/tmp/undo-external.mov")
         func makePadded(_ padding: Double) -> RecordingProject {
             var bg = BackgroundStyle.default
             bg.padding = padding
-            return RecordingProject(
-                sourceVideoURL: dummyURL,
-                videoDuration: 10,
-                videoSize: CGSize(width: 1920, height: 1080),
-                recordingAreaSize: CGSize(width: 1920, height: 1080),
+            return makeTestProject(
+                sourceVideoURL: URL(fileURLWithPath: "/tmp/undo-external.mov"),
                 backgroundStyle: bg
             )
         }
@@ -263,16 +258,12 @@ struct ProjectUndoStackTests {
 
     @Test("Mid-drag undo(current:) restores coalescingBaseline consistently with canUndo")
     func midDragUndoCurrentRestoresBaseline() throws {
-        let dummyURL = URL(fileURLWithPath: "/tmp/undo-middrag.mov")
         func makePadded(_ padding: Double, id: UUID) -> RecordingProject {
             var bg = BackgroundStyle.default
             bg.padding = padding
-            return RecordingProject(
+            return makeTestProject(
                 id: id,
-                sourceVideoURL: dummyURL,
-                videoDuration: 10,
-                videoSize: CGSize(width: 1920, height: 1080),
-                recordingAreaSize: CGSize(width: 1920, height: 1080),
+                sourceVideoURL: URL(fileURLWithPath: "/tmp/undo-middrag.mov"),
                 backgroundStyle: bg
             )
         }
@@ -326,18 +317,14 @@ struct ProjectUndoStackTests {
 
     @Test("Redo during active coalesced drag applies delta to baseline without leaking partial drag edits")
     func redoDuringActiveCoalescedDragPreservesHistory() throws {
-        let dummyURL = URL(fileURLWithPath: "/tmp/undo-redo-drag.mov")
         let projectID = UUID()
         func makeProject(padding: Double, cursorScale: Double = 1.0) -> RecordingProject {
             var bg = BackgroundStyle.default
             bg.padding = padding
-            return RecordingProject(
+            return makeTestProject(
                 id: projectID,
-                sourceVideoURL: dummyURL,
+                sourceVideoURL: URL(fileURLWithPath: "/tmp/undo-redo-drag.mov"),
                 cursorScale: cursorScale,
-                videoDuration: 10,
-                videoSize: CGSize(width: 1920, height: 1080),
-                recordingAreaSize: CGSize(width: 1920, height: 1080),
                 backgroundStyle: bg
             )
         }
@@ -507,40 +494,11 @@ struct ProjectUndoStackTests {
     // MARK: - Live-Path Regression Coverage (Migrated from ProjectDeltaUndoTests)
 
     private func makeFullBaseProject() -> RecordingProject {
-        RecordingProject(
+        makeTestProject(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
             sourceVideoURL: URL(fileURLWithPath: "/tmp/base-source.mov"),
-            cursorTelemetryURL: nil,
-            cameraVideoURL: nil,
-            showsCursor: true,
-            cursorScale: 1.0,
             videoDuration: 120.0,
-            videoSize: CGSize(width: 1920, height: 1080),
-            recordingAreaSize: CGSize(width: 1920, height: 1080),
-            trimRegions: [],
-            zoomSegments: [],
-            backgroundStyle: .default,
-            cursorSmoothing: .smooth,
-            hidesIdleCursor: true,
-            markers: [],
-            speedSegments: [],
-            freezeFrameSegments: [],
-            cropRect: nil,
-            aspectRatio: .auto,
-            deviceFrame: .none,
-            cursorStyle: .default,
-            audioMix: .default,
-            subtitleCues: [],
-            subtitleStyle: .default,
-            motionBlur: .off,
-            cameraOverlay: .default,
-            audioTracks: [],
-            normalizeAudio: false,
-            keystrokeOverlay: .default,
-            captions: [],
-            captionStyle: .default,
-            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
-            ownsSourceFile: true
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000)
         )
     }
 
@@ -843,16 +801,14 @@ struct ProjectUndoStackTests {
         heavy.markers = (0..<500).map { RecordingMarker(time: Double($0) * 2, label: "M\($0)") }
         let copy = heavy
 
-        let clock = ContinuousClock()
-        let start = clock.now
         var matches = 0
-        for _ in 0..<600 {
-            if RecordingProject.isIdentical(heavy, copy) { matches += 1 }
+        let us = measureMedianMicroseconds(warmup: 0, iterations: 1) {
+            for _ in 0..<600 {
+                if RecordingProject.isIdentical(heavy, copy) { matches += 1 }
+            }
         }
-        let elapsed = start.duration(to: clock.now)
-        let ms = Double(elapsed.components.seconds) * 1_000.0 + Double(elapsed.components.attoseconds) / 1e15
         #expect(matches == 600)
-        #expect(ms < 5.0)
+        #expect(us / 1_000.0 < 5.0)
     }
 
     @Test("Undo/redo via CoW snapshots preserves granular @Observable slice isolation")

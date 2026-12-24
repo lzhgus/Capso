@@ -1,5 +1,6 @@
 // Packages/ShareKit/Tests/ShareKitTests/ShareCoordinatorTests.swift
 
+import CapsoTestSupport
 import Testing
 import Foundation
 import AppKit
@@ -33,9 +34,8 @@ struct ShareCoordinatorTests {
     actor BlockingDestination: ShareDestination {
         private let failFirst: Bool
         private var started: [String] = []
-        private var firstStarted = false
-        private var firstStartedWaiters: [CheckedContinuation<Void, Never>] = []
-        private var releaseFirstContinuation: CheckedContinuation<Void, Never>?
+        private let firstStarted = AsyncSignal()
+        private let releaseGate = AsyncGate()
 
         init(failFirst: Bool = false) {
             self.failFirst = failFirst
@@ -46,12 +46,8 @@ struct ShareCoordinatorTests {
             started.append(file.lastPathComponent)
 
             if callIndex == 0 {
-                firstStarted = true
-                firstStartedWaiters.forEach { $0.resume() }
-                firstStartedWaiters.removeAll()
-                await withCheckedContinuation { continuation in
-                    releaseFirstContinuation = continuation
-                }
+                firstStarted.signal()
+                try await releaseGate.wait()
                 if failFirst {
                     throw ShareError.network(underlying: "first failed")
                 }
@@ -64,16 +60,12 @@ struct ShareCoordinatorTests {
         func validateConfig() async throws {}
         nonisolated func publicURL(for key: String) -> URL { URL(string: "https://stub/\(key)")! }
 
-        func waitUntilFirstStarts() async {
-            if firstStarted { return }
-            await withCheckedContinuation { continuation in
-                firstStartedWaiters.append(continuation)
-            }
+        func waitUntilFirstStarts() async throws {
+            try await firstStarted.wait()
         }
 
         func releaseFirst() {
-            releaseFirstContinuation?.resume()
-            releaseFirstContinuation = nil
+            releaseGate.open()
         }
 
         func startedFiles() -> [String] {
@@ -86,12 +78,13 @@ struct ShareCoordinatorTests {
         let stub = StubDestination()
         let coord = ShareCoordinator(destination: stub)
 
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test.png")
-        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: tmp)
-        defer { try? FileManager.default.removeItem(at: tmp) }
+        try await withTemporaryDirectory(prefix: "capso-share-coord") { dir in
+            let tmp = dir.url(named: "test.png")
+            try Data([0x89, 0x50, 0x4E, 0x47]).write(to: tmp)
 
-        let url = try await coord.upload(file: tmp, contentType: "image/png")
-        #expect(url.absoluteString.hasPrefix("https://stub/"))
+            let url = try await coord.upload(file: tmp, contentType: "image/png")
+            #expect(url.absoluteString.hasPrefix("https://stub/"))
+        }
     }
 
     @Test("upload network failure throws ShareError")
@@ -100,12 +93,13 @@ struct ShareCoordinatorTests {
         await stub.setShouldFail(.network(underlying: "boom"))
         let coord = ShareCoordinator(destination: stub)
 
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test.png")
-        try Data([0]).write(to: tmp)
-        defer { try? FileManager.default.removeItem(at: tmp) }
+        try await withTemporaryDirectory(prefix: "capso-share-coord") { dir in
+            let tmp = dir.url(named: "test.png")
+            try Data([0]).write(to: tmp)
 
-        await #expect(throws: ShareError.self) {
-            try await coord.upload(file: tmp, contentType: "image/png")
+            await #expect(throws: ShareError.self) {
+                try await coord.upload(file: tmp, contentType: "image/png")
+            }
         }
     }
 
@@ -113,13 +107,15 @@ struct ShareCoordinatorTests {
     func contentTypeIsForwarded() async throws {
         let stub = StubDestination()
         let coord = ShareCoordinator(destination: stub)
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test.png")
-        try Data([0x89]).write(to: tmp)
-        defer { try? FileManager.default.removeItem(at: tmp) }
 
-        _ = try await coord.upload(file: tmp, contentType: "image/png")
-        let received = await stub.lastContentType
-        #expect(received == "image/png")
+        try await withTemporaryDirectory(prefix: "capso-share-coord") { dir in
+            let tmp = dir.url(named: "test.png")
+            try Data([0x89]).write(to: tmp)
+
+            _ = try await coord.upload(file: tmp, contentType: "image/png")
+            let received = await stub.lastContentType
+            #expect(received == "image/png")
+        }
     }
 
     @Test("concurrent uploads are processed in FIFO order")
@@ -134,7 +130,7 @@ struct ShareCoordinatorTests {
         let first = Task { @MainActor in
             try await coord.upload(file: firstURL, contentType: "image/png")
         }
-        await destination.waitUntilFirstStarts()
+        try await destination.waitUntilFirstStarts()
 
         let second = Task { @MainActor in
             try await coord.upload(file: secondURL, contentType: "image/png")
@@ -165,7 +161,7 @@ struct ShareCoordinatorTests {
         let first = Task { @MainActor in
             try await coord.upload(file: firstURL, contentType: "image/png")
         }
-        await destination.waitUntilFirstStarts()
+        try await destination.waitUntilFirstStarts()
         let second = Task { @MainActor in
             try await coord.upload(file: secondURL, contentType: "image/png")
         }
@@ -206,7 +202,7 @@ struct ShareCoordinatorTests {
         let upload = Task { @MainActor in
             try await coord.upload(file: URL(fileURLWithPath: "/tmp/shot.png"), contentType: "image/png")
         }
-        await destination.waitUntilFirstStarts()
+        try await destination.waitUntilFirstStarts()
         let early = try #require(NSPasteboard.general.string(forType: .string))
         #expect(early.hasPrefix("https://stub/") && early.hasSuffix(".png"))
 
@@ -225,7 +221,7 @@ struct ShareCoordinatorTests {
         let upload = Task { @MainActor in
             try await coord.upload(file: URL(fileURLWithPath: "/tmp/shot.png"), contentType: "image/png")
         }
-        await destination.waitUntilFirstStarts()
+        try await destination.waitUntilFirstStarts()
         #expect(NSPasteboard.general.string(forType: .string) == "before")
 
         await destination.releaseFirst()
@@ -247,18 +243,20 @@ struct ShareCoordinatorTests {
     actor CancellableDestination: ShareDestination {
         private var started: [String] = []
         private var activeStopped = false
-        private var firstStarted = false
-        private var firstStartedWaiters: [CheckedContinuation<Void, Never>] = []
+        private let firstStarted = AsyncSignal()
+        private let blockGate = AsyncGate()
 
         func upload(file: URL, key: String, contentType: String) async throws -> URL {
             let index = started.count
             started.append(file.lastPathComponent)
             if index == 0 {
-                firstStarted = true
-                firstStartedWaiters.forEach { $0.resume() }
-                firstStartedWaiters.removeAll()
+                firstStarted.signal()
                 do {
-                    try await Task.sleep(for: .seconds(10))
+                    let admitted = try await blockGate.wait(timeout: .seconds(5))
+                    if !admitted {
+                        Issue.record("Timed out waiting for cancellation to interrupt active upload")
+                        throw ShareError.network(underlying: "cancellation wait timed out")
+                    }
                 } catch {
                     activeStopped = true
                     throw error
@@ -271,11 +269,13 @@ struct ShareCoordinatorTests {
         func validateConfig() async throws {}
         nonisolated func publicURL(for key: String) -> URL { URL(string: "https://stub/\(key)")! }
 
-        func waitUntilFirstStarts() async {
-            if firstStarted { return }
-            await withCheckedContinuation { continuation in
-                firstStartedWaiters.append(continuation)
-            }
+        func waitUntilFirstStarts() async throws {
+            let started = try await firstStarted.wait(timeout: .seconds(5))
+            #expect(started, "Timed out waiting for first upload to start")
+        }
+
+        nonisolated func release() {
+            blockGate.open()
         }
 
         func startedFiles() -> [String] { started }
@@ -293,7 +293,7 @@ struct ShareCoordinatorTests {
         let first = Task { @MainActor in
             try await coord.upload(file: firstURL, contentType: "image/png")
         }
-        await destination.waitUntilFirstStarts()
+        try await destination.waitUntilFirstStarts()
 
         let second = Task { @MainActor in
             try await coord.upload(file: secondURL, contentType: "image/png")
@@ -324,6 +324,7 @@ struct ShareCoordinatorTests {
     @Test("cancelling active upload stops underlying work before returning and advances to next queued item")
     func cancellingActiveUploadStopsWorkAndAdvancesQueue() async throws {
         let destination = CancellableDestination()
+        defer { destination.release() }
         let coord = ShareCoordinator(destination: destination)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString("keep-me", forType: .string)
@@ -334,7 +335,7 @@ struct ShareCoordinatorTests {
         let first = Task { @MainActor in
             try await coord.upload(file: firstURL, contentType: "image/png")
         }
-        await destination.waitUntilFirstStarts()
+        try await destination.waitUntilFirstStarts()
 
         let second = Task { @MainActor in
             try await coord.upload(file: secondURL, contentType: "image/png")
@@ -380,7 +381,7 @@ struct ShareCoordinatorTests {
         let first = Task { @MainActor in
             try await coord.upload(file: firstURL, contentType: "image/png")
         }
-        await destination.waitUntilFirstStarts()
+        try await destination.waitUntilFirstStarts()
 
         let second = Task { @MainActor in
             try await coord.upload(file: secondURL, contentType: "image/png")
@@ -427,7 +428,7 @@ struct ShareCoordinatorTests {
         let first = Task { @MainActor in
             try await coord.upload(file: firstURL, contentType: "image/png")
         }
-        await destination.waitUntilFirstStarts()
+        try await destination.waitUntilFirstStarts()
 
         let second = Task { @MainActor in
             try await coord.upload(file: secondURL, contentType: "image/png")

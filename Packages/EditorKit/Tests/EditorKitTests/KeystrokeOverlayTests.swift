@@ -99,36 +99,6 @@ struct KeystrokeTimelineTests {
 
 @Suite("Keystroke overlay rendering")
 struct KeystrokeOverlayRenderingTests {
-    private struct Bitmap: Equatable {
-        let width: Int
-        let height: Int
-        let bytes: [UInt8]
-
-        /// RGB at a point measured from the bottom left.
-        subscript(x: CGFloat, y: CGFloat) -> [Int] {
-            let offset = ((height - 1 - Int(y)) * width + Int(x)) * 4
-            return bytes[offset..<offset + 3].map(Int.init)
-        }
-
-        func largestDifference(from other: Bitmap) -> Int {
-            zip(bytes, other.bytes).map { abs(Int($0) - Int($1)) }.max() ?? 0
-        }
-
-        /// The area that differs noticeably from `other`, measured from the bottom left.
-        func difference(from other: Bitmap) -> CGRect {
-            var rect = CGRect.null
-            for y in 0..<height {
-                for x in 0..<width {
-                    let offset = (y * width + x) * 4
-                    guard (0..<3).contains(where: { abs(Int(bytes[offset + $0]) - Int(other.bytes[offset + $0])) > 60 })
-                    else { continue }
-                    rect = rect.union(CGRect(x: x, y: height - 1 - y, width: 1, height: 1))
-                }
-            }
-            return rect
-        }
-    }
-
     private let size = CGSize(width: 640, height: 360)
     private let shown = ActiveKeystrokeDisplay(text: "⌘⇧P", opacity: 1, scale: 1, isCommand: true)
 
@@ -136,22 +106,16 @@ struct KeystrokeOverlayRenderingTests {
         _ display: ActiveKeystrokeDisplay?, style: KeystrokeOverlayStyle = .default,
         background: BackgroundStyle = BackgroundStyle(enabled: false), zoom: FrameTransform = .identity,
         motionBlur: MotionBlurParameters = .none
-    ) -> (bitmap: Bitmap, canvas: CGSize) {
+    ) -> (bitmap: RenderedBitmap, canvas: CGSize) {
         let compositor = FrameCompositor(sourceSize: size, backgroundStyle: background, outputScale: 1)
-        let frame = CIImage(color: CIColor(red: 0, green: 1, blue: 0)).cropped(to: CGRect(origin: .zero, size: size))
+        let frame = makeSolidCIImage(size: size, color: CIColor(red: 0, green: 1, blue: 0))
         let image = compositor.compose(
             frame: frame, zoomTransform: zoom, cursorPosition: nil, cursorImage: nil, motionBlur: motionBlur,
             keystrokeDisplay: display, keystrokeStyle: style
         )
         let canvas = compositor.outputSize
         #expect(image.extent == CGRect(origin: .zero, size: canvas))
-        let width = Int(canvas.width), height = Int(canvas.height)
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        CIContext().render(
-            image, toBitmap: &bytes, rowBytes: width * 4, bounds: CGRect(origin: .zero, size: canvas),
-            format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!
-        )
-        return (Bitmap(width: width, height: height, bytes: bytes), canvas)
+        return (RenderedBitmap(image, bounds: CGRect(origin: .zero, size: canvas)), canvas)
     }
 
     private func badgeRect(_ style: KeystrokeOverlayStyle, canvas: CGSize) throws -> CGRect {
@@ -170,7 +134,7 @@ struct KeystrokeOverlayRenderingTests {
         let (bitmap, canvas) = render(shown, style: style)
         let rect = try badgeRect(style, canvas: canvas)
         // Between the border and the text.
-        let fill = bitmap[rect.minX + rect.height * 0.2, rect.midY]
+        let fill = bitmap[bottomLeft: rect.minX + rect.height * 0.2, rect.midY]
         switch appearance {
         case .dark: #expect(fill.allSatisfy { $0 < 130 }, "\(fill)")
         case .light: #expect(fill.allSatisfy { $0 > 200 }, "\(fill)")
@@ -230,7 +194,7 @@ struct KeystrokeOverlayRenderingTests {
         let rect = try badgeRect(style, canvas: size)
         func fill(_ opacity: Double) -> [Int] {
             let display = ActiveKeystrokeDisplay(text: shown.text, opacity: opacity, scale: 1, isCommand: true)
-            return render(display, style: style).bitmap[rect.minX + rect.height * 0.2, rect.midY]
+            return render(display, style: style).bitmap[bottomLeft: rect.minX + rect.height * 0.2, rect.midY]
         }
         let none = fill(0), half = fill(0.5), full = fill(1)
         #expect(none == [0, 255, 0])
@@ -292,10 +256,8 @@ struct KeystrokeOverlayRenderingTests {
 
 @Suite("RecordingProject keystrokes")
 struct RecordingProjectKeystrokeTests {
-    private let project = RecordingProject(
+    private let project = makeTestProject(
         sourceVideoURL: URL(fileURLWithPath: "/tmp/video.mov"),
-        videoDuration: 10,
-        videoSize: CGSize(width: 1920, height: 1080),
         recordingAreaSize: CGSize(width: 960, height: 540),
         keystrokeOverlay: KeystrokeOverlayStyle(
             enabled: false, shortcutsOnly: true, position: .topCenter, size: .large, appearance: .accent

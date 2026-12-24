@@ -1,6 +1,7 @@
 // Packages/ExportKit/Tests/ExportKitTests/DirectMetalExportTests.swift
 
 import AVFoundation
+import CapsoTestSupport
 import CoreGraphics
 import CoreImage
 import CoreMedia
@@ -20,37 +21,13 @@ struct DirectMetalExportTests {
             .appendingPathComponent("capso-direct-\(name)-\(UUID().uuidString).\(ext)")
     }
 
-    private func makeSplitVerticalColorVideo(width: Int, height: Int, durationSeconds: Double = 0.5) async throws -> URL {
-        let url = tempURL("split", ext: "mov")
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: width,
-            AVVideoHeightKey: height,
-        ])
-        input.expectsMediaDataInRealTime = false
-        writer.add(input)
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: input,
-            sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: width,
-                kCVPixelBufferHeightKey as String: height,
-            ]
-        )
-        #expect(writer.startWriting())
-        writer.startSession(atSourceTime: .zero)
-
-        var pbOpt: CVPixelBuffer?
-        CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            width,
-            height,
-            kCVPixelFormatType_32BGRA,
-            [kCVPixelBufferCGImageCompatibilityKey: true] as CFDictionary,
-            &pbOpt
-        )
-        let pb = try #require(pbOpt)
+    private func makeSplitVerticalColorVideo(
+        url: URL,
+        width: Int,
+        height: Int,
+        durationSeconds: Double = 0.5
+    ) async throws -> URL {
+        let pb = try makeBGRAPixelBuffer(width: width, height: height, fill: .black)
         CVPixelBufferLockBaseAddress(pb, [])
         if let base = CVPixelBufferGetBaseAddress(pb)?.assumingMemoryBound(to: UInt8.self) {
             let bpr = CVPixelBufferGetBytesPerRow(pb)
@@ -72,64 +49,14 @@ struct DirectMetalExportTests {
 
         let fps: Int32 = 30
         let count = max(2, Int((Double(fps) * durationSeconds).rounded()))
-        for i in 0..<count {
-            while !input.isReadyForMoreMediaData {
-                try await Task.sleep(for: .milliseconds(2))
-            }
-            #expect(adaptor.append(pb, withPresentationTime: CMTime(value: Int64(i), timescale: fps)))
-        }
-        input.markAsFinished()
-        writer.endSession(atSourceTime: CMTime(value: Int64(count), timescale: fps))
-        await writer.finishWriting()
-        #expect(writer.status == .completed)
-        return url
-    }
-
-    private func samplePixelTopDown(_ cgImage: CGImage, x: Int, y: Int) throws -> (r: Int, g: Int, b: Int) {
-        var bytes = [UInt8](repeating: 0, count: cgImage.width * cgImage.height * 4)
-        let ctx = try #require(CGContext(
-            data: &bytes,
-            width: cgImage.width,
-            height: cgImage.height,
-            bitsPerComponent: 8,
-            bytesPerRow: cgImage.width * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
-        let off = (y * cgImage.width + x) * 4
-        return (Int(bytes[off]), Int(bytes[off + 1]), Int(bytes[off + 2]))
-    }
-
-    private func audioSamples(of url: URL) async throws -> [Float] {
-        let asset = AVURLAsset(url: url)
-        let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVNumberOfChannelsKey: 2,
-            AVLinearPCMBitDepthKey: 32,
-            AVLinearPCMIsFloatKey: true,
-            AVLinearPCMIsNonInterleaved: false,
-            AVLinearPCMIsBigEndianKey: false,
-        ])
-        reader.add(output)
-        #expect(reader.startReading())
-        var out: [Float] = []
-        while let sb = output.copyNextSampleBuffer() {
-            guard let block = CMSampleBufferGetDataBuffer(sb) else { continue }
-            out += try block.dataBytes().withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-        }
-        #expect(reader.status == .completed)
-        return out
-    }
-
-    private func rmsDB(_ samples: [Float], from start: Double, to end: Double) -> Double {
-        let lo = max(0, min(samples.count, Int(start * 48_000) * 2))
-        let hi = max(lo + 1, min(samples.count, Int(end * 48_000) * 2))
-        let slice = samples[lo..<hi]
-        let energy = slice.reduce(0.0) { $0 + Double($1) * Double($1) }
-        return 10.0 * log10(energy / Double(slice.count))
+        return try await makeCustomPixelBufferVideo(
+            url: url,
+            width: width,
+            height: height,
+            fps: fps,
+            frameCount: count,
+            pixelBuffer: pb
+        )
     }
 
     @Test("DirectMetalCompositedExporter selects direct path for single-segment and homogeneous multi-cut tracks, and falls back for rotated, time-scaled, empty-gap, or heterogeneous multi-asset tracks")
@@ -277,62 +204,60 @@ struct DirectMetalExportTests {
 
     @Test("Direct Metal MP4 and GIF composited exports preserve upright top/bottom orientation without Y-flip", .timeLimit(.minutes(1)))
     func directMetalPreservesOrientationMP4AndGIF() async throws {
-        let source = try await makeSplitVerticalColorVideo(width: 320, height: 240, durationSeconds: 0.4)
-        let mp4Dest = tempURL("orient", ext: "mp4")
-        let gifDest = tempURL("orient", ext: "gif")
-        defer {
-            try? FileManager.default.removeItem(at: source)
-            try? FileManager.default.removeItem(at: mp4Dest)
-            try? FileManager.default.removeItem(at: gifDest)
+        try await withTemporaryDirectory(prefix: "capso-direct-orient") { dir in
+            let source = try await makeSplitVerticalColorVideo(
+                url: dir.url(named: "split.mov"),
+                width: 320,
+                height: 240,
+                durationSeconds: 0.4
+            )
+            let mp4Dest = dir.url(named: "orient.mp4")
+            let gifDest = dir.url(named: "orient.gif")
+
+            var bg = BackgroundStyle.default
+            bg.enabled = true
+            bg.padding = 20
+            bg.cornerRadius = 8
+            bg.shadowEnabled = true
+            let project = RecordingProject(
+                sourceVideoURL: source,
+                showsCursor: false,
+                videoDuration: 0.4,
+                videoSize: CGSize(width: 320, height: 240),
+                recordingAreaSize: CGSize(width: 320, height: 240),
+                backgroundStyle: bg
+            )
+
+            // 1. Direct Metal MP4
+            _ = try await CompositorExporter.export(
+                source: source,
+                project: project,
+                cursorTimeline: nil,
+                zoomInterpolator: nil,
+                destination: mp4Dest,
+                quality: .maximum,
+                codec: .h264
+            )
+            let mp4CG = try await extractFrame(from: mp4Dest, at: 0.2, tolerance: .zero)
+            let mp4Top = samplePixel(mp4CG, x: mp4CG.width / 2, y: mp4CG.height / 3)
+            let mp4Bottom = samplePixel(mp4CG, x: mp4CG.width / 2, y: (mp4CG.height * 2) / 3)
+            #expect(mp4Top.r > 180 && mp4Top.b < 60, "MP4 top half must stay red, got \(mp4Top)")
+            #expect(mp4Bottom.b > 180 && mp4Bottom.r < 60, "MP4 bottom half must stay blue, got \(mp4Bottom)")
+
+            // 2. Direct Metal GIF
+            _ = try await CompositorExporter.exportGIF(
+                source: source,
+                project: project,
+                destination: gifDest,
+                quality: .maximum
+            )
+            let gifSource = try #require(CGImageSourceCreateWithURL(gifDest as CFURL, nil))
+            let gifCG = try #require(CGImageSourceCreateImageAtIndex(gifSource, 0, nil))
+            let gifTop = samplePixel(gifCG, x: gifCG.width / 2, y: gifCG.height / 3)
+            let gifBottom = samplePixel(gifCG, x: gifCG.width / 2, y: (gifCG.height * 2) / 3)
+            #expect(gifTop.r > 180 && gifTop.b < 60, "GIF top half must stay red, got \(gifTop)")
+            #expect(gifBottom.b > 180 && gifBottom.r < 60, "GIF bottom half must stay blue, got \(gifBottom)")
         }
-
-        var bg = BackgroundStyle.default
-        bg.enabled = true
-        bg.padding = 20
-        bg.cornerRadius = 8
-        bg.shadowEnabled = true
-        let project = RecordingProject(
-            sourceVideoURL: source,
-            showsCursor: false,
-            videoDuration: 0.4,
-            videoSize: CGSize(width: 320, height: 240),
-            recordingAreaSize: CGSize(width: 320, height: 240),
-            backgroundStyle: bg
-        )
-
-        // 1. Direct Metal MP4
-        _ = try await CompositorExporter.export(
-            source: source,
-            project: project,
-            cursorTimeline: nil,
-            zoomInterpolator: nil,
-            destination: mp4Dest,
-            quality: .maximum,
-            codec: .h264
-        )
-        let mp4Asset = AVURLAsset(url: mp4Dest)
-        let gen = AVAssetImageGenerator(asset: mp4Asset)
-        gen.requestedTimeToleranceBefore = .zero
-        gen.requestedTimeToleranceAfter = .zero
-        let (mp4CG, _) = try await gen.image(at: CMTime(seconds: 0.2, preferredTimescale: 600))
-        let mp4Top = try samplePixelTopDown(mp4CG, x: mp4CG.width / 2, y: mp4CG.height / 3)
-        let mp4Bottom = try samplePixelTopDown(mp4CG, x: mp4CG.width / 2, y: (mp4CG.height * 2) / 3)
-        #expect(mp4Top.r > 180 && mp4Top.b < 60, "MP4 top half must stay red, got \(mp4Top)")
-        #expect(mp4Bottom.b > 180 && mp4Bottom.r < 60, "MP4 bottom half must stay blue, got \(mp4Bottom)")
-
-        // 2. Direct Metal GIF
-        _ = try await CompositorExporter.exportGIF(
-            source: source,
-            project: project,
-            destination: gifDest,
-            quality: .maximum
-        )
-        let gifSource = try #require(CGImageSourceCreateWithURL(gifDest as CFURL, nil))
-        let gifCG = try #require(CGImageSourceCreateImageAtIndex(gifSource, 0, nil))
-        let gifTop = try samplePixelTopDown(gifCG, x: gifCG.width / 2, y: gifCG.height / 3)
-        let gifBottom = try samplePixelTopDown(gifCG, x: gifCG.width / 2, y: (gifCG.height * 2) / 3)
-        #expect(gifTop.r > 180 && gifTop.b < 60, "GIF top half must stay red, got \(gifTop)")
-        #expect(gifBottom.b > 180 && gifBottom.r < 60, "GIF bottom half must stay blue, got \(gifBottom)")
     }
 
     @Test("AudioAnalysisStore caches single-flight AudioNormalizationPlan and ExportOptions handoff matches full analysis", .timeLimit(.minutes(1)))
@@ -403,8 +328,8 @@ struct DirectMetalExportTests {
                 precomputedNormalizationPlan: plan
             )
         )
-        let uncachedLevel = rmsDB(try await audioSamples(of: uncachedDest), from: 0.2, to: 1.2)
-        let precomputedLevel = rmsDB(try await audioSamples(of: precomputedDest), from: 0.2, to: 1.2)
+        let uncachedLevel = audioLevelDBFS(try await readAudioPCMSamples(of: uncachedDest), from: 0.2, to: 1.2)
+        let precomputedLevel = audioLevelDBFS(try await readAudioPCMSamples(of: precomputedDest), from: 0.2, to: 1.2)
         #expect(abs(uncachedLevel - precomputedLevel) < 0.25,
                 "Precomputed normalization plan must match live analysis: uncached=\(uncachedLevel) precomputed=\(precomputedLevel)")
         #expect(abs(precomputedLevel + 18.0) < 0.8)
@@ -429,7 +354,7 @@ struct DirectMetalExportTests {
             normalizeAudio: true,
             precomputedNormalizationPlan: plan
         )
-        let forkLevel = rmsDB(try await audioSamples(of: forkPrecomputedDest), from: 0.2, to: 1.2)
+        let forkLevel = audioLevelDBFS(try await readAudioPCMSamples(of: forkPrecomputedDest), from: 0.2, to: 1.2)
         #expect(abs(forkLevel - precomputedLevel) < 0.5)
 
         // 3. Clearing store evicts cached normalization plan cleanly.
@@ -482,7 +407,7 @@ struct DirectMetalExportTests {
         let gifSource = try #require(CGImageSourceCreateWithURL(gifDest as CFURL, nil))
         #expect(CGImageSourceGetCount(gifSource) >= 3)
         let frame = try #require(CGImageSourceCreateImageAtIndex(gifSource, 0, nil))
-        let px = try samplePixelTopDown(frame, x: frame.width / 2, y: frame.height / 2)
+        let px = sampleCenterRGBA(frame)
         #expect(px.g > 190 && px.r < 80 && px.b < 80,
                 "Expected pure green without SMPTE-C shift in independent-timing GIF, got \(px)")
     }
@@ -674,17 +599,13 @@ struct DirectMetalExportTests {
             quality: .maximum,
             codec: .h264
         )
-        let parityAsset = AVURLAsset(url: parityDest)
-        let gen = AVAssetImageGenerator(asset: parityAsset)
-        gen.requestedTimeToleranceBefore = .zero
-        gen.requestedTimeToleranceAfter = .zero
-        let (imgRed, _) = try await gen.image(at: CMTime(seconds: 0.25, preferredTimescale: 600))
-        let (imgBlue, _) = try await gen.image(at: CMTime(seconds: 0.80, preferredTimescale: 600))
-        let (imgYellow, _) = try await gen.image(at: CMTime(seconds: 1.35, preferredTimescale: 600))
+        let imgRed = try await extractFrame(from: parityDest, at: 0.25, tolerance: .zero)
+        let imgBlue = try await extractFrame(from: parityDest, at: 0.80, tolerance: .zero)
+        let imgYellow = try await extractFrame(from: parityDest, at: 1.35, tolerance: .zero)
         // Sample upper-center (above caption/keystroke overlays) to verify underlying video parity.
-        let pRed = try samplePixelTopDown(imgRed, x: imgRed.width / 2, y: imgRed.height / 4)
-        let pBlue = try samplePixelTopDown(imgBlue, x: imgBlue.width / 2, y: imgBlue.height / 4)
-        let pYellow = try samplePixelTopDown(imgYellow, x: imgYellow.width / 2, y: imgYellow.height / 4)
+        let pRed = samplePixel(imgRed, x: imgRed.width / 2, y: imgRed.height / 4)
+        let pBlue = samplePixel(imgBlue, x: imgBlue.width / 2, y: imgBlue.height / 4)
+        let pYellow = samplePixel(imgYellow, x: imgYellow.width / 2, y: imgYellow.height / 4)
         #expect(pRed.r > 180 && pRed.g < 70 && pRed.b < 70, "Expected RED before cut, got \(pRed)")
         #expect(pBlue.b > 180 && pBlue.r < 70 && pBlue.g < 70, "Expected BLUE after cut (no green leak), got \(pBlue)")
         #expect(pYellow.r > 180 && pYellow.g > 180 && pYellow.b < 80, "Expected YELLOW tail, got \(pYellow)")
@@ -827,14 +748,10 @@ struct DirectMetalExportTests {
             composeFrame: { src, _, _ in src },
             onProgress: { _ in }
         )
-        let subAsset = AVURLAsset(url: subrangeDest)
-        let subDur = try await subAsset.load(.duration).seconds
+        let subDur = try await videoTrackInfo(url: subrangeDest).duration
         #expect(subDur > 0.45 && subDur < 0.75, "Expected ~0.6s subrange export, got \(subDur)")
-        let gen = AVAssetImageGenerator(asset: subAsset)
-        gen.requestedTimeToleranceBefore = .zero
-        gen.requestedTimeToleranceAfter = .zero
-        let (subCG, _) = try await gen.image(at: CMTime(seconds: 0.25, preferredTimescale: 600))
-        let px = try samplePixelTopDown(subCG, x: subCG.width / 2, y: subCG.height / 2)
+        let subCG = try await extractFrame(from: subrangeDest, at: 0.25, tolerance: .zero)
+        let px = sampleCenterRGBA(subCG)
         #expect(px.b > 180 && px.r < 70 && px.g < 70, "Expected BLUE subrange frame, got \(px)")
 
         // 2. Multi-cut track clipped to a disjoint sessionRange -> effectiveSegments.isEmpty throws frameExtractionFailed.
@@ -893,7 +810,7 @@ struct DirectMetalExportTests {
             sampledCount += 1
             if step == 7 {
                 let cg = try #require(ctx.createCGImage(img, from: img.extent, format: .RGBA8, colorSpace: sRGB))
-                let px = try samplePixelTopDown(cg, x: cg.width / 2, y: cg.height / 2)
+                let px = sampleCenterRGBA(cg)
                 #expect(px.g > 190 && px.r < 80 && px.b < 80,
                         "Expected untagged SD camera pure green without SMPTE-C shift, got \(px)")
             }
@@ -956,29 +873,23 @@ struct DirectMetalExportTests {
         forkProject.cropRect = NormalizedRect(x: 0.05, y: 0.05, width: 0.9, height: 0.9)
 
         func verifyMP4(_ url: URL, label: String) async throws {
-            let asset = AVURLAsset(url: url)
-            let dur = try await asset.load(.duration).seconds
-            #expect(dur > 1.45 && dur < 1.75, "\(label) expected ~1.6s, got \(dur)")
+            let info = try await videoTrackInfo(url: url)
+            #expect(info.duration > 1.45 && info.duration < 1.75, "\(label) expected ~1.6s, got \(info.duration)")
 
-            let gen = AVAssetImageGenerator(asset: asset)
-            gen.requestedTimeToleranceBefore = .zero
-            gen.requestedTimeToleranceAfter = .zero
+            let imgRed = try await extractFrame(from: url, at: 0.25, tolerance: .zero)
+            let imgBlue = try await extractFrame(from: url, at: 0.80, tolerance: .zero)
+            let imgYellow = try await extractFrame(from: url, at: 1.30, tolerance: .zero)
 
-            let (imgRed, _) = try await gen.image(at: CMTime(seconds: 0.25, preferredTimescale: 600))
-            let (imgBlue, _) = try await gen.image(at: CMTime(seconds: 0.80, preferredTimescale: 600))
-            let (imgYellow, _) = try await gen.image(at: CMTime(seconds: 1.30, preferredTimescale: 600))
-
-            let pRed = try samplePixelTopDown(imgRed, x: imgRed.width / 2, y: imgRed.height / 2)
-            let pBlue = try samplePixelTopDown(imgBlue, x: imgBlue.width / 2, y: imgBlue.height / 2)
-            let pYellow = try samplePixelTopDown(imgYellow, x: imgYellow.width / 2, y: imgYellow.height / 2)
+            let pRed = sampleCenterRGBA(imgRed)
+            let pBlue = sampleCenterRGBA(imgBlue)
+            let pYellow = sampleCenterRGBA(imgYellow)
 
             #expect(pRed.r > 180 && pRed.g < 70 && pRed.b < 70, "\(label) seg 0 must be RED, got \(pRed)")
             #expect(pBlue.b > 180 && pBlue.r < 70 && pBlue.g < 70, "\(label) seg 1 must be BLUE (no leaked green), got \(pBlue)")
             #expect(pYellow.r > 180 && pYellow.g > 180 && pYellow.b < 80, "\(label) seg 2 must be YELLOW, got \(pYellow)")
 
             // Verify audio track is present and matches output duration cleanly.
-            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
-            #expect(audioTracks.count == 1)
+            #expect(info.audioTrackCount == 1)
         }
 
         func verifyGIF(_ url: URL, label: String) throws {
@@ -990,9 +901,9 @@ struct DirectMetalExportTests {
             let mid = try #require(CGImageSourceCreateImageAtIndex(gifSrc, count / 2, nil))
             let last = try #require(CGImageSourceCreateImageAtIndex(gifSrc, count - 1, nil))
 
-            let pFirst = try samplePixelTopDown(first, x: first.width / 2, y: first.height / 2)
-            let pMid = try samplePixelTopDown(mid, x: mid.width / 2, y: mid.height / 2)
-            let pLast = try samplePixelTopDown(last, x: last.width / 2, y: last.height / 2)
+            let pFirst = sampleCenterRGBA(first)
+            let pMid = sampleCenterRGBA(mid)
+            let pLast = sampleCenterRGBA(last)
 
             #expect(pFirst.r > 170 && pFirst.g < 80 && pFirst.b < 80, "\(label) GIF start must be RED, got \(pFirst)")
             #expect(pMid.b > 170 && pMid.r < 80 && pMid.g < 80, "\(label) GIF mid must be BLUE, got \(pMid)")

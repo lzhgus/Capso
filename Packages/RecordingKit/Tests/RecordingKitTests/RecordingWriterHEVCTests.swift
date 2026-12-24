@@ -1,6 +1,7 @@
 // Packages/RecordingKit/Tests/RecordingKitTests/RecordingWriterHEVCTests.swift
 
 import AVFoundation
+import CapsoTestSupport
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -68,126 +69,89 @@ struct RecordingWriterHEVCTests {
     @Test("RecordingWriter writes a valid HEVC movie when hardware HEVC is available")
     @MainActor
     func endToEndHEVCWrite() async throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso_hevc_test_\(UUID().uuidString).mov")
-        defer { try? FileManager.default.removeItem(at: url) }
+        try await withTemporaryDirectory(prefix: "capso-hevc") { dir in
+            let url = dir.url(named: "hevc.mov")
+            let config = RecordingConfig(
+                target: .window(windowID: 0),
+                profile: .init(format: .mp4, resolution: .original, fps: 30),
+                captureSystemAudio: false,
+                captureMicrophone: false,
+                showCursor: true,
+                codec: .hevc
+            )
+            let writer = RecordingWriter()
+            try writer.setup(outputURL: url, config: config, videoWidth: 320, videoHeight: 240)
+            let expectedCodec: VideoCodec = VideoCodec.hevc.isHardwareSupported ? .hevc : .h264
+            #expect(writer.activeCodec == expectedCodec)
 
-        let config = RecordingConfig(
-            target: .window(windowID: 0),
-            profile: .init(format: .mp4, resolution: .original, fps: 30),
-            captureSystemAudio: false,
-            captureMicrophone: false,
-            showCursor: true,
-            codec: .hevc
-        )
-        let writer = RecordingWriter()
-        try writer.setup(outputURL: url, config: config, videoWidth: 320, videoHeight: 240)
-        let expectedCodec: VideoCodec = VideoCodec.hevc.isHardwareSupported ? .hevc : .h264
-        #expect(writer.activeCodec == expectedCodec)
+            writer.activate()
+            let frameDuration = CMTime(value: 1, timescale: 30)
+            for index in 0..<10 {
+                let pts = CMTime(value: Int64(index), timescale: 30)
+                writer.appendVideo(try makeNV12VideoSampleBuffer(
+                    width: 320, height: 240, pts: pts, duration: frameDuration, lumaFill: 64
+                ))
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(writer.hasWrittenFrames)
 
-        writer.activate()
-        let frameDuration = CMTime(value: 1, timescale: 30)
-        for index in 0..<10 {
-            let pts = CMTime(value: Int64(index), timescale: 30)
-            writer.appendVideo(try makeNV12Frame(width: 320, height: 240, pts: pts, duration: frameDuration))
-            try await Task.sleep(for: .milliseconds(10))
+            writer.deactivate()
+            await writer.finalize()
+            #expect(writer.error == nil)
+
+            let asset = AVURLAsset(url: url)
+            let videoTracks = try await asset.loadTracks(withMediaType: .video)
+            try #require(videoTracks.count == 1)
+            let formatDescriptions = try await videoTracks[0].load(.formatDescriptions)
+            let desc = try #require(formatDescriptions.first)
+            let expectedSubType: FourCharCode = expectedCodec == .hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
+            #expect(CMFormatDescriptionGetMediaSubType(desc) == expectedSubType)
+
+            let info = try await videoTrackInfo(url: url)
+            #expect(info.duration > 0.1)
         }
-        try #require(writer.hasWrittenFrames)
-
-        writer.deactivate()
-        await writer.finalize()
-        #expect(writer.error == nil)
-
-        let asset = AVURLAsset(url: url)
-        let videoTracks = try await asset.loadTracks(withMediaType: .video)
-        try #require(videoTracks.count == 1)
-        let formatDescriptions = try await videoTracks[0].load(.formatDescriptions)
-        let desc = try #require(formatDescriptions.first)
-        let expectedSubType: FourCharCode = expectedCodec == .hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
-        #expect(CMFormatDescriptionGetMediaSubType(desc) == expectedSubType)
-
-        let duration = try await asset.load(.duration).seconds
-        #expect(duration > 0.1)
     }
 
     @Test("RecordingWriter safely falls back to H.264 when HEVC hardware support is unavailable")
     @MainActor
     func endToEndHEVCFallbackToH264() async throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso_hevc_fallback_\(UUID().uuidString).mov")
-        defer { try? FileManager.default.removeItem(at: url) }
-
-        let config = RecordingConfig(
-            target: .window(windowID: 0),
-            profile: .init(format: .mp4, resolution: .original, fps: 30),
-            captureSystemAudio: false,
-            captureMicrophone: false,
-            showCursor: true,
-            codec: .hevc
-        )
-        let writer = RecordingWriter()
-        try writer.setup(
-            outputURL: url,
-            config: config,
-            videoWidth: 320,
-            videoHeight: 240,
-            hevcSupported: false
-        )
-        #expect(writer.activeCodec == .h264)
-
-        writer.activate()
-        let frameDuration = CMTime(value: 1, timescale: 30)
-        for index in 0..<6 {
-            let pts = CMTime(value: Int64(index), timescale: 30)
-            writer.appendVideo(try makeNV12Frame(width: 320, height: 240, pts: pts, duration: frameDuration))
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        writer.deactivate()
-        await writer.finalize()
-        #expect(writer.error == nil)
-
-        let asset = AVURLAsset(url: url)
-        let videoTracks = try await asset.loadTracks(withMediaType: .video)
-        let desc = try #require(try await videoTracks[0].load(.formatDescriptions).first)
-        #expect(CMFormatDescriptionGetMediaSubType(desc) == kCMVideoCodecType_H264)
-    }
-
-    // MARK: - Helpers
-
-    private func makeNV12Frame(
-        width: Int,
-        height: Int,
-        pts: CMTime,
-        duration: CMTime
-    ) throws -> CMSampleBuffer {
-        var buffer: CVPixelBuffer?
-        let status = CVPixelBufferCreate(
-            nil,
-            width,
-            height,
-            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            nil,
-            &buffer
-        )
-        try #require(status == kCVReturnSuccess)
-        let image = try #require(buffer)
-        try #require(CVPixelBufferLockBaseAddress(image, []) == kCVReturnSuccess)
-        defer { CVPixelBufferUnlockBaseAddress(image, []) }
-        for plane in 0..<CVPixelBufferGetPlaneCount(image) {
-            if let base = CVPixelBufferGetBaseAddressOfPlane(image, plane) {
-                let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(image, plane)
-                let planeHeight = CVPixelBufferGetHeightOfPlane(image, plane)
-                memset(base, plane == 0 ? 64 : 128, bytesPerRow * planeHeight)
-            }
-        }
-        return try CMSampleBuffer(
-            imageBuffer: image,
-            formatDescription: CMVideoFormatDescription(imageBuffer: image),
-            sampleTiming: CMSampleTimingInfo(
-                duration: duration,
-                presentationTimeStamp: pts,
-                decodeTimeStamp: .invalid
+        try await withTemporaryDirectory(prefix: "capso-hevc-fallback") { dir in
+            let url = dir.url(named: "fallback.mov")
+            let config = RecordingConfig(
+                target: .window(windowID: 0),
+                profile: .init(format: .mp4, resolution: .original, fps: 30),
+                captureSystemAudio: false,
+                captureMicrophone: false,
+                showCursor: true,
+                codec: .hevc
             )
-        )
+            let writer = RecordingWriter()
+            try writer.setup(
+                outputURL: url,
+                config: config,
+                videoWidth: 320,
+                videoHeight: 240,
+                hevcSupported: false
+            )
+            #expect(writer.activeCodec == .h264)
+
+            writer.activate()
+            let frameDuration = CMTime(value: 1, timescale: 30)
+            for index in 0..<6 {
+                let pts = CMTime(value: Int64(index), timescale: 30)
+                writer.appendVideo(try makeNV12VideoSampleBuffer(
+                    width: 320, height: 240, pts: pts, duration: frameDuration, lumaFill: 64
+                ))
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            writer.deactivate()
+            await writer.finalize()
+            #expect(writer.error == nil)
+
+            let asset = AVURLAsset(url: url)
+            let videoTracks = try await asset.loadTracks(withMediaType: .video)
+            let desc = try #require(try await videoTracks[0].load(.formatDescriptions).first)
+            #expect(CMFormatDescriptionGetMediaSubType(desc) == kCMVideoCodecType_H264)
+        }
     }
 }

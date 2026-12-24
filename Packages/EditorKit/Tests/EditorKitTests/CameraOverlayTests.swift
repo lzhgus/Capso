@@ -86,23 +86,11 @@ struct CameraOverlayLayoutTests {
 
 @Suite("Camera overlay rendering")
 struct CameraOverlayRenderingTests {
-    private struct Bitmap: Equatable {
-        let width: Int
-        let height: Int
-        let bytes: [UInt8]
-
-        /// RGB at a point measured from the bottom left.
-        subscript(x: CGFloat, y: CGFloat) -> [UInt8] {
-            let offset = ((height - 1 - Int(y)) * width + Int(x)) * 4
-            return Array(bytes[offset..<offset + 3])
-        }
-    }
-
     private let size = CGSize(width: 640, height: 360)
     private let green = CIColor(red: 0, green: 1, blue: 0)
 
     private func solid(_ color: CIColor, _ size: CGSize) -> CIImage {
-        CIImage(color: color).cropped(to: CGRect(origin: .zero, size: size))
+        makeSolidCIImage(size: size, color: color)
     }
 
     /// Red on the left half, blue on the right, away from the origin like a cropped image.
@@ -115,7 +103,7 @@ struct CameraOverlayRenderingTests {
     private func render(
         camera: CIImage?, style: CameraOverlayStyle,
         background: BackgroundStyle = BackgroundStyle(enabled: false), zoom: FrameTransform = .identity
-    ) -> (bitmap: Bitmap, canvas: CGSize) {
+    ) -> (bitmap: RenderedBitmap, canvas: CGSize) {
         let compositor = FrameCompositor(sourceSize: size, backgroundStyle: background, outputScale: 1)
         let image = compositor.compose(
             frame: solid(green, size), zoomTransform: zoom, cursorPosition: nil, cursorImage: nil,
@@ -123,13 +111,10 @@ struct CameraOverlayRenderingTests {
         )
         let canvas = compositor.outputSize
         #expect(image.extent == CGRect(origin: .zero, size: canvas))
-        let width = Int(canvas.width), height = Int(canvas.height)
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        CIContext().render(
-            image, toBitmap: &bytes, rowBytes: width * 4, bounds: CGRect(origin: .zero, size: canvas),
-            format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()
+        return (
+            RenderedBitmap(image, bounds: CGRect(origin: .zero, size: canvas), colorSpace: CGColorSpaceCreateDeviceRGB()),
+            canvas
         )
-        return (Bitmap(width: width, height: height, bytes: bytes), canvas)
     }
 
     private func rect(_ style: CameraOverlayStyle, canvas: CGSize, zoom: CGFloat = 1) -> CGRect {
@@ -151,9 +136,9 @@ struct CameraOverlayRenderingTests {
             for x in stride(from: 2.5, to: canvas.width, by: 5) {
                 let point = CGPoint(x: x, y: y)
                 if rect.insetBy(dx: 2, dy: 2).contains(point) {
-                    #expect(isRed(bitmap[x, y]), "\(point) \(bitmap[x, y])")
+                    #expect(isRed(bitmap.rgbBytes(bottomLeftX: x, y: y)), "\(point) \(bitmap.rgbBytes(bottomLeftX: x, y: y))")
                 } else if !rect.insetBy(dx: -2, dy: -2).contains(point) {
-                    #expect(isGreen(bitmap[x, y]), "\(point) \(bitmap[x, y])")
+                    #expect(isGreen(bitmap.rgbBytes(bottomLeftX: x, y: y)), "\(point) \(bitmap.rgbBytes(bottomLeftX: x, y: y))")
                 }
             }
         }
@@ -165,8 +150,8 @@ struct CameraOverlayRenderingTests {
             let style = CameraOverlayStyle(shape: shape, mirrored: mirrored)
             let (bitmap, canvas) = render(camera: camera, style: style)
             let rect = rect(style, canvas: canvas)
-            let left = bitmap[rect.minX + rect.width * 0.25, rect.midY]
-            let right = bitmap[rect.minX + rect.width * 0.75, rect.midY]
+            let left = bitmap.rgbBytes(bottomLeftX: rect.minX + rect.width * 0.25, y: rect.midY)
+            let right = bitmap.rgbBytes(bottomLeftX: rect.minX + rect.width * 0.75, y: rect.midY)
             #expect(isRed(mirrored ? right : left) && isBlue(mirrored ? left : right), "\(left) \(right)")
         }
     }
@@ -179,7 +164,7 @@ struct CameraOverlayRenderingTests {
             let (bitmap, canvas) = render(camera: red, style: style)
             let rect = rect(style, canvas: canvas)
             let inset = min(rect.width, rect.height) * fraction
-            return isRed(bitmap[rect.minX + inset, rect.minY + inset])
+            return isRed(bitmap.rgbBytes(bottomLeftX: rect.minX + inset, y: rect.minY + inset))
         }
         // A circle's edge crosses the diagonal at 14.6% of its width.
         #expect(!isCovered(.circle, atInset: 0.12))
@@ -194,9 +179,9 @@ struct CameraOverlayRenderingTests {
         let style = CameraOverlayStyle(position: .topLeft, shape: .square)
         let (bitmap, canvas) = render(camera: solid(.red, CGSize(width: 320, height: 180)), style: style)
         let rect = rect(style, canvas: canvas)
-        #expect((100..<250).contains(Int(bitmap[rect.midX, rect.minY - 3][1])))
-        #expect(isGreen(bitmap[canvas.width - 5, 5]))
-        #expect(bitmap[canvas.width - 5, 5] == render(camera: nil, style: style).bitmap[canvas.width - 5, 5])
+        #expect((100..<250).contains(Int(bitmap.rgbBytes(bottomLeftX: rect.midX, y: rect.minY - 3)[1])))
+        #expect(isGreen(bitmap.rgbBytes(bottomLeftX: canvas.width - 5, y: 5)))
+        #expect(bitmap.rgbBytes(bottomLeftX: canvas.width - 5, y: 5) == render(camera: nil, style: style).bitmap.rgbBytes(bottomLeftX: canvas.width - 5, y: 5))
     }
 
     @Test("A hidden or missing camera leaves every pixel unchanged", arguments: [false, true])
@@ -224,8 +209,8 @@ struct CameraOverlayRenderingTests {
         let rect = rect(style, canvas: canvas, zoom: 2)
         // Reaches into the padding, which is 80 wide.
         #expect(rect.maxX > 720)
-        #expect(isRed(bitmap[rect.maxX - 3, rect.minY + 3]))
-        #expect(isRed(bitmap[rect.minX + 3, rect.maxY - 3]))
-        #expect(bitmap[rect.maxX + 4, rect.minY + 3].allSatisfy { $0 > 250 })
+        #expect(isRed(bitmap.rgbBytes(bottomLeftX: rect.maxX - 3, y: rect.minY + 3)))
+        #expect(isRed(bitmap.rgbBytes(bottomLeftX: rect.minX + 3, y: rect.maxY - 3)))
+        #expect(bitmap.rgbBytes(bottomLeftX: rect.maxX + 4, y: rect.minY + 3).allSatisfy { $0 > 250 })
     }
 }

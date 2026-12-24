@@ -9,19 +9,6 @@ import Testing
 @Suite("DeviceFrameRenderer", .serialized)
 struct DeviceFrameRendererTests {
 
-    private func renderedBytes(_ image: CIImage, width: Int, height: Int) -> [UInt8] {
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        CIContext().render(
-            image,
-            toBitmap: &bytes,
-            rowBytes: width * 4,
-            bounds: CGRect(x: 0, y: 0, width: width, height: height),
-            format: .RGBA8,
-            colorSpace: CGColorSpaceCreateDeviceRGB()
-        )
-        return bytes
-    }
-
     @Test("None style passes content through unchanged")
     func noneStylePassthrough() {
         let renderer = DeviceFrameRenderer()
@@ -59,7 +46,7 @@ struct DeviceFrameRendererTests {
         let composed = renderer.composite(content: content, style: style, scale: 1.0, preferredCornerRadius: 12)
         #expect(composed.extent == CGRect(origin: .zero, size: layout.outerSize))
 
-        let composedBytes = renderedBytes(composed, width: w, height: h)
+        let composedBytes = renderCIImageRGBA8(composed, width: w, height: h)
         let nonTransparentCount = stride(from: 3, to: composedBytes.count, by: 4)
             .filter { composedBytes[$0] > 0 }
             .count

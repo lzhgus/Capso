@@ -1,5 +1,6 @@
 // Packages/EditorKit/Tests/EditorKitTests/GPUFrameCompositorTests.swift
 
+import CapsoTestSupport
 import CoreGraphics
 import CoreImage
 import Foundation
@@ -18,17 +19,13 @@ struct GPUFrameCompositorTests {
     }
 
     private func renderRGBA8(_ image: CIImage, width: Int, height: Int, context: CIContext? = nil) -> [UInt8] {
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        (context ?? makeMetalCIContext()).render(
+        renderCIImageRGBA8(
             image,
-            toBitmap: &bytes,
-            rowBytes: width * 4,
-            bounds: CGRect(x: 0, y: 0, width: width, height: height),
-            format: .RGBA8,
-            colorSpace: colorSpace
+            width: width,
+            height: height,
+            colorSpace: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            context: context ?? makeMetalCIContext()
         )
-        return bytes
     }
 
     @Test("Target-resolution blur routes downscaled & moderate-zoom frames to renderSize and keeps upscaled zoom on full precision")
@@ -63,7 +60,7 @@ struct GPUFrameCompositorTests {
         FrameTransform(scale: 1.5, translateX: 0.5, translateY: 0.5),
         FrameTransform(scale: 1.8, translateX: 0.30, translateY: 0.35),
     ])
-    func targetResolutionBlurVisualParity(zoom: FrameTransform) {
+    func targetResolutionBlurVisualParity(zoom: FrameTransform) throws {
         let sourceSize = CGSize(width: 1200, height: 800)
         let outputScale: CGFloat = 0.5 // renderSize = 600x400; max combined scale = 0.9 <= 1.0
         let renderW = 600
@@ -72,14 +69,7 @@ struct GPUFrameCompositorTests {
         // High-contrast rasterized checkerboard (pixel-backed like a real decoded video frame)
         // so any unblurred leak or over-blurring stands out cleanly.
         let ctx = makeMetalCIContext()
-        let proceduralChecker = CIImage(color: .white).applyingFilter("CICheckerboardGenerator", parameters: [
-            "inputColor0": CIColor.white,
-            "inputColor1": CIColor.black,
-            "inputWidth": 32,
-            "inputSharpness": 1,
-        ]).cropped(to: CGRect(origin: .zero, size: sourceSize))
-        let checkerCG = ctx.createCGImage(proceduralChecker, from: CGRect(origin: .zero, size: sourceSize))!
-        let checker = CIImage(cgImage: checkerCG)
+        let checker = CIImage(cgImage: try makeCheckerboardImage(width: 1200, height: 800, squareSize: 32))
 
         // Target blur region overlaps left edge when zoomed into (0.30, 0.35) to verify unclamped rect mapping.
         let blurRect = NormalizedRect(x: 0.01, y: 0.20, width: 0.35, height: 0.40)
@@ -312,7 +302,7 @@ struct GPUFrameCompositorTests {
     }
 
     @Test("Benchmark: 4K->720p target-resolution blur + GPU-cached backdrop rendering")
-    func bench4KTo720pGPUCompositing() {
+    func bench4KTo720pGPUCompositing() throws {
         let size4K = CGSize(width: 3840, height: 2160)
         let style = BackgroundStyle(
             enabled: true,
@@ -356,19 +346,7 @@ struct GPUFrameCompositorTests {
 
         let outW = Int(comp.outputSize.width)
         let outH = Int(comp.outputSize.height)
-        var pbOpt: CVPixelBuffer?
-        CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            outW,
-            outH,
-            kCVPixelFormatType_32BGRA,
-            [
-                kCVPixelBufferMetalCompatibilityKey: true,
-                kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
-            ] as CFDictionary,
-            &pbOpt
-        )
-        let pb = pbOpt!
+        let pb = try makeBGRAPixelBuffer(width: outW, height: outH)
         let bounds = CGRect(origin: .zero, size: comp.outputSize)
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 

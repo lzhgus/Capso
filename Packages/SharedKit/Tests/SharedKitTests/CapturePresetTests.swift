@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import CoreGraphics
 import Foundation
 import Testing
@@ -100,61 +101,60 @@ struct CapturePresetTests {
     }
 
     @Test("AppSettings defaults to freeform preset")
-    func settingsDefaultPreset() {
-        let settings = AppSettings(defaults: UserDefaults(suiteName: "test-presets-\(UUID())")!)
-        #expect(settings.capturePreset == .freeform)
-        #expect(settings.customCapturePresets.isEmpty)
-        #expect(settings.hiddenBuiltinPresets.isEmpty)
+    func settingsDefaultPreset() throws {
+        try withIsolatedAppSettings(prefix: "test-presets") { settings, _ in
+            #expect(settings.capturePreset == .freeform)
+            #expect(settings.customCapturePresets.isEmpty)
+            #expect(settings.hiddenBuiltinPresets.isEmpty)
+        }
     }
 
     @Test("AppSettings persists capture preset round-trip")
-    func settingsPersistPreset() {
-        let suite = UserDefaults(suiteName: "test-presets-\(UUID())")!
-        let settings = AppSettings(defaults: suite)
-        settings.capturePreset = .aspectRatio(width: 16, height: 9, name: nil)
+    func settingsPersistPreset() throws {
+        try withIsolatedAppSettings(prefix: "test-presets") { settings, defaults in
+            settings.capturePreset = .aspectRatio(width: 16, height: 9, name: nil)
 
-        let settings2 = AppSettings(defaults: suite)
-        #expect(settings2.capturePreset == .aspectRatio(width: 16, height: 9, name: nil))
+            let settings2 = AppSettings(defaults: defaults)
+            #expect(settings2.capturePreset == .aspectRatio(width: 16, height: 9, name: nil))
+        }
     }
 
     @Test("Selection keeps the chosen source when a custom preset matches a built-in")
     func matchingCustomPreset() throws {
-        let suite = "test-presets-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let settings = AppSettings(defaults: defaults)
-        let square = CapturePreset.aspectRatio(width: 1, height: 1, name: "Square")
-        settings.capturePreset = square
-        settings.customCapturePresets = [.fixedSize(width: 256, height: 256, name: nil), square]
-        #expect(settings.capturePresetChoice.isBuiltIn)
+        try withIsolatedAppSettings(prefix: "test-presets") { settings, defaults in
+            let square = CapturePreset.aspectRatio(width: 1, height: 1, name: "Square")
+            settings.capturePreset = square
+            settings.customCapturePresets = [.fixedSize(width: 256, height: 256, name: nil), square]
+            #expect(settings.capturePresetChoice.isBuiltIn)
 
-        let custom = try #require(settings.visiblePresetChoices.last)
-        settings.capturePresetChoice = custom
-        #expect(AppSettings(defaults: defaults).capturePresetChoice == custom)
-        #expect(settings.capturePreset == square)
-        settings.customCapturePresets.removeFirst()
-        #expect(!settings.capturePresetChoice.isBuiltIn)
+            let custom = try #require(settings.visiblePresetChoices.last)
+            settings.capturePresetChoice = custom
+            #expect(AppSettings(defaults: defaults).capturePresetChoice == custom)
+            #expect(settings.capturePreset == square)
+            settings.customCapturePresets.removeFirst()
+            #expect(!settings.capturePresetChoice.isBuiltIn)
 
-        settings.capturePreset = square
-        #expect(settings.capturePresetChoice.isBuiltIn)
-        settings.hiddenBuiltinPresets = [square]
-        #expect(!settings.capturePresetChoice.isBuiltIn)
-        settings.capturePresetChoice = try #require(settings.visiblePresetChoices.last)
-        settings.removeCustomCapturePreset(at: 0, matching: square)
-        #expect(AppSettings(defaults: defaults).capturePresetChoice == .freeform)
-        #expect(settings.customCapturePresets.isEmpty)
+            settings.capturePreset = square
+            #expect(settings.capturePresetChoice.isBuiltIn)
+            settings.hiddenBuiltinPresets = [square]
+            #expect(!settings.capturePresetChoice.isBuiltIn)
+            settings.capturePresetChoice = try #require(settings.visiblePresetChoices.last)
+            settings.removeCustomCapturePreset(at: 0, matching: square)
+            #expect(AppSettings(defaults: defaults).capturePresetChoice == .freeform)
+            #expect(settings.customCapturePresets.isEmpty)
+        }
     }
 
     @Test("visiblePresetChoices excludes hidden built-ins")
-    func visiblePresetChoicesFiltering() {
-        let suite = UserDefaults(suiteName: "test-presets-\(UUID())")!
-        let settings = AppSettings(defaults: suite)
-        settings.hiddenBuiltinPresets = [.aspectRatio(width: 3, height: 2, name: nil)]
-        settings.customCapturePresets = [.fixedSize(width: 800, height: 600, name: "Custom")]
+    func visiblePresetChoicesFiltering() throws {
+        try withIsolatedAppSettings(prefix: "test-presets") { settings, _ in
+            settings.hiddenBuiltinPresets = [.aspectRatio(width: 3, height: 2, name: nil)]
+            settings.customCapturePresets = [.fixedSize(width: 800, height: 600, name: "Custom")]
 
-        let visible = settings.visiblePresetChoices.map(\.preset)
-        #expect(!visible.contains(.aspectRatio(width: 3, height: 2, name: nil)))
-        #expect(visible.contains(.fixedSize(width: 800, height: 600, name: "Custom")))
-        #expect(visible.first == .freeform)
+            let visible = settings.visiblePresetChoices.map(\.preset)
+            #expect(!visible.contains(.aspectRatio(width: 3, height: 2, name: nil)))
+            #expect(visible.contains(.fixedSize(width: 800, height: 600, name: "Custom")))
+            #expect(visible.first == .freeform)
+        }
     }
 }

@@ -583,6 +583,10 @@ final class VisionConcurrencyLimiter: @unchecked Sendable {
         state.withLock { $0.peakActiveCount }
     }
 
+    internal var debugQueuedWaiterCount: Int {
+        state.withLock { $0.waiters.count - $0.waiterHead }
+    }
+
     func acquire() async throws -> Permit {
         try Task.checkCancellation()
         let immediate: Permit? = state.withLock { s in

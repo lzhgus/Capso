@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import Foundation
 import Network
 import os
@@ -331,140 +332,6 @@ struct TranslationProviderRequestTests {
 
     // MARK: - Loopback StreamingSSEDelegate End-to-End Coverage
 
-    private final class MockSSELoopbackServer: @unchecked Sendable {
-        enum Mode: Sendable {
-            case completeWithDone([String])
-            case completeWithAnthropicMessageStop([String])
-            case prematureEOFWithoutDone([String])
-            case completeJSON(String)
-            case httpError(statusCode: Int, body: String)
-            case hangAfterFirstDelta(String)
-        }
-
-        private let listener: NWListener
-        private let queue = DispatchQueue(label: "test.translation.sse.loopback", attributes: .concurrent)
-        private let state: OSAllocatedUnfairLock<(mode: Mode, openConnections: [NWConnection])>
-        let port: UInt16
-
-        init(mode: Mode) async throws {
-            let listener = try NWListener(using: .tcp, on: .any)
-            self.listener = listener
-            let state = OSAllocatedUnfairLock(initialState: (mode: mode, openConnections: [NWConnection]()))
-            self.state = state
-            let queue = self.queue
-
-            self.port = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<UInt16, Error>) in
-                let resumed = OSAllocatedUnfairLock(initialState: false)
-                listener.stateUpdateHandler = { listenerState in
-                    switch listenerState {
-                    case .ready:
-                        if resumed.withLock({ let f = !$0; $0 = true; return f }) {
-                            cont.resume(returning: listener.port?.rawValue ?? 0)
-                        }
-                    case .failed(let err):
-                        if resumed.withLock({ let f = !$0; $0 = true; return f }) {
-                            cont.resume(throwing: err)
-                        }
-                    default:
-                        break
-                    }
-                }
-                listener.newConnectionHandler = { conn in
-                    conn.start(queue: queue)
-                    Self.readRequest(conn: conn, state: state, buffer: Data())
-                }
-                listener.start(queue: queue)
-            }
-        }
-
-        func stop() {
-            let conns = state.withLock { s -> [NWConnection] in
-                let open = s.openConnections
-                s.openConnections.removeAll()
-                return open
-            }
-            for c in conns { c.cancel() }
-            listener.cancel()
-        }
-
-        private static func readRequest(
-            conn: NWConnection,
-            state: OSAllocatedUnfairLock<(mode: Mode, openConnections: [NWConnection])>,
-            buffer: Data
-        ) {
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, _ in
-                var next = buffer
-                if let data { next.append(data) }
-                if let headerEnd = next.range(of: Data("\r\n\r\n".utf8)) {
-                    let headerStr = String(data: next[..<headerEnd.lowerBound], encoding: .utf8) ?? ""
-                    var contentLength = 0
-                    for line in headerStr.split(separator: "\r\n") {
-                        if line.lowercased().hasPrefix("content-length:") {
-                            contentLength = Int(line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) ?? 0
-                        }
-                    }
-                    let bodyStart = headerEnd.upperBound
-                    if next.count - bodyStart >= contentLength {
-                        Self.sendResponse(conn: conn, state: state)
-                        return
-                    }
-                }
-                if !isComplete {
-                    Self.readRequest(conn: conn, state: state, buffer: next)
-                }
-            }
-        }
-
-        private static func sseDeltaLine(_ delta: String) -> String {
-            let escaped = delta
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "\"", with: "\\\"")
-                .replacingOccurrences(of: "\n", with: "\\n")
-            return "data: {\"choices\":[{\"delta\":{\"content\":\"\(escaped)\"}}]}\n\n"
-        }
-
-        private static func sendResponse(
-            conn: NWConnection,
-            state: OSAllocatedUnfairLock<(mode: Mode, openConnections: [NWConnection])>
-        ) {
-            let mode = state.withLock { $0.mode }
-            switch mode {
-            case .completeWithDone(let deltas):
-                let body = deltas.map(sseDeltaLine).joined() + "data: [DONE]\n\n"
-                sendHTTP(conn: conn, statusLine: "HTTP/1.1 200 OK", contentType: "text/event-stream", body: body)
-            case .completeWithAnthropicMessageStop(let deltas):
-                let body = deltas.map(sseDeltaLine).joined() + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-                sendHTTP(conn: conn, statusLine: "HTTP/1.1 200 OK", contentType: "text/event-stream", body: body)
-            case .prematureEOFWithoutDone(let deltas):
-                let body = deltas.map(sseDeltaLine).joined()
-                sendHTTP(conn: conn, statusLine: "HTTP/1.1 200 OK", contentType: "text/event-stream", body: body)
-            case .completeJSON(let translated):
-                let escaped = translated
-                    .replacingOccurrences(of: "\\", with: "\\\\")
-                    .replacingOccurrences(of: "\"", with: "\\\"")
-                    .replacingOccurrences(of: "\n", with: "\\n")
-                let body = "{\"choices\":[{\"message\":{\"content\":\"\(escaped)\"}}]}"
-                sendHTTP(conn: conn, statusLine: "HTTP/1.1 200 OK", contentType: "application/json", body: body)
-            case .httpError(let statusCode, let body):
-                sendHTTP(conn: conn, statusLine: "HTTP/1.1 \(statusCode) Error", contentType: "text/plain; charset=utf-8", body: body)
-            case .hangAfterFirstDelta(let firstDelta):
-                state.withLock { $0.openConnections.append(conn) }
-                let chunk = sseDeltaLine(firstDelta)
-                let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
-                let hexLen = String(chunk.utf8.count, radix: 16)
-                conn.send(content: Data("\(header)\(hexLen)\r\n\(chunk)\r\n".utf8), isComplete: false, completion: .contentProcessed { _ in })
-            }
-        }
-
-        private static func sendHTTP(conn: NWConnection, statusLine: String, contentType: String, body: String) {
-            let bodyData = Data(body.utf8)
-            let header = "\(statusLine)\r\nContent-Type: \(contentType)\r\nContent-Length: \(bodyData.count)\r\nConnection: close\r\n\r\n"
-            var payload = Data(header.utf8)
-            payload.append(bodyData)
-            conn.send(content: payload, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
-        }
-    }
-
     private static func makeLoopbackSSERequest(port: UInt16) -> URLRequest {
         var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!)
         req.httpMethod = "POST"
@@ -552,18 +419,18 @@ struct TranslationProviderRequestTests {
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
 
-        let finished = AsyncStream<Void>.makeStream()
+        let finished = AsyncSignal()
         var partial: String?
         for try await update in ProviderTranslationService.streamingTranslationUpdates(
             text: "Cancel me",
             request: Self.makeLoopbackSSERequest(port: server.port),
             session: session,
-            onTaskFinished: { finished.continuation.finish() }
+            onTaskFinished: { finished.signal() }
         ) {
             partial = update.text
             break
         }
-        for await _ in finished.stream {}
+        #expect(try await finished.wait(timeout: .seconds(5)))
 
         #expect(partial == "部分")
     }
@@ -642,5 +509,148 @@ struct TranslationProviderRequestTests {
                 config: config
             ) {}
         }
+    }
+}
+
+final class MockSSELoopbackServer: @unchecked Sendable {
+    enum Mode: Sendable {
+        case completeWithDone([String])
+        case completeWithAnthropicMessageStop([String])
+        case prematureEOFWithoutDone([String])
+        case completeJSON(String)
+        case rawJSONOrStream(jsonBody: Data, sseBody: Data)
+        case httpError(statusCode: Int, body: String)
+        case hangAfterFirstDelta(String)
+    }
+
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "test.translation.sse.loopback", attributes: .concurrent)
+    private let state: OSAllocatedUnfairLock<(mode: Mode, openConnections: [NWConnection])>
+    let port: UInt16
+
+    init(mode: Mode) async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        self.listener = listener
+        let state = OSAllocatedUnfairLock(initialState: (mode: mode, openConnections: [NWConnection]()))
+        self.state = state
+        let queue = self.queue
+
+        self.port = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<UInt16, Error>) in
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            listener.stateUpdateHandler = { listenerState in
+                switch listenerState {
+                case .ready:
+                    if resumed.withLock({ let f = !$0; $0 = true; return f }) {
+                        cont.resume(returning: listener.port?.rawValue ?? 0)
+                    }
+                case .failed(let err):
+                    if resumed.withLock({ let f = !$0; $0 = true; return f }) {
+                        cont.resume(throwing: err)
+                    }
+                default:
+                    break
+                }
+            }
+            listener.newConnectionHandler = { conn in
+                conn.start(queue: queue)
+                Self.readRequest(conn: conn, state: state, buffer: Data())
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() {
+        let conns = state.withLock { s -> [NWConnection] in
+            let open = s.openConnections
+            s.openConnections.removeAll()
+            return open
+        }
+        for c in conns { c.cancel() }
+        listener.cancel()
+    }
+
+    private static func readRequest(
+        conn: NWConnection,
+        state: OSAllocatedUnfairLock<(mode: Mode, openConnections: [NWConnection])>,
+        buffer: Data
+    ) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, _ in
+            var next = buffer
+            if let data { next.append(data) }
+            if let headerEnd = next.range(of: Data("\r\n\r\n".utf8)) {
+                let headerStr = String(data: next[..<headerEnd.lowerBound], encoding: .utf8) ?? ""
+                var contentLength = 0
+                for line in headerStr.split(separator: "\r\n") {
+                    if line.lowercased().hasPrefix("content-length:") {
+                        contentLength = Int(line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) ?? 0
+                    }
+                }
+                let bodyStart = headerEnd.upperBound
+                if next.count - bodyStart >= contentLength {
+                    Self.sendResponse(conn: conn, state: state, requestHeader: headerStr)
+                    return
+                }
+            }
+            if !isComplete {
+                Self.readRequest(conn: conn, state: state, buffer: next)
+            }
+        }
+    }
+
+    private static func sseDeltaLine(_ delta: String) -> String {
+        let escaped = delta
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+        return "data: {\"choices\":[{\"delta\":{\"content\":\"\(escaped)\"}}]}\n\n"
+    }
+
+    private static func sendResponse(
+        conn: NWConnection,
+        state: OSAllocatedUnfairLock<(mode: Mode, openConnections: [NWConnection])>,
+        requestHeader: String
+    ) {
+        let mode = state.withLock { $0.mode }
+        switch mode {
+        case .completeWithDone(let deltas):
+            let body = deltas.map(sseDeltaLine).joined() + "data: [DONE]\n\n"
+            sendHTTP(conn: conn, statusLine: "HTTP/1.1 200 OK", contentType: "text/event-stream", body: Data(body.utf8))
+        case .completeWithAnthropicMessageStop(let deltas):
+            let body = deltas.map(sseDeltaLine).joined() + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            sendHTTP(conn: conn, statusLine: "HTTP/1.1 200 OK", contentType: "text/event-stream", body: Data(body.utf8))
+        case .prematureEOFWithoutDone(let deltas):
+            let body = deltas.map(sseDeltaLine).joined()
+            sendHTTP(conn: conn, statusLine: "HTTP/1.1 200 OK", contentType: "text/event-stream", body: Data(body.utf8))
+        case .completeJSON(let translated):
+            let escaped = translated
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+                .replacingOccurrences(of: "\n", with: "\\n")
+            let body = "{\"choices\":[{\"message\":{\"content\":\"\(escaped)\"}}]}"
+            sendHTTP(conn: conn, statusLine: "HTTP/1.1 200 OK", contentType: "application/json", body: Data(body.utf8))
+        case .rawJSONOrStream(let jsonBody, let sseBody):
+            let isStream = requestHeader.contains("/stream")
+            sendHTTP(
+                conn: conn,
+                statusLine: "HTTP/1.1 200 OK",
+                contentType: isStream ? "text/event-stream" : "application/json",
+                body: isStream ? sseBody : jsonBody
+            )
+        case .httpError(let statusCode, let body):
+            sendHTTP(conn: conn, statusLine: "HTTP/1.1 \(statusCode) Error", contentType: "text/plain; charset=utf-8", body: Data(body.utf8))
+        case .hangAfterFirstDelta(let firstDelta):
+            state.withLock { $0.openConnections.append(conn) }
+            let chunk = sseDeltaLine(firstDelta)
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+            let hexLen = String(chunk.utf8.count, radix: 16)
+            conn.send(content: Data("\(header)\(hexLen)\r\n\(chunk)\r\n".utf8), isComplete: false, completion: .contentProcessed { _ in })
+        }
+    }
+
+    private static func sendHTTP(conn: NWConnection, statusLine: String, contentType: String, body: Data) {
+        let header = "\(statusLine)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        var payload = Data(header.utf8)
+        payload.append(body)
+        conn.send(content: payload, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
     }
 }

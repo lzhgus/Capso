@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import CoreGraphics
 import CoreText
 import XCTest
@@ -216,11 +217,8 @@ final class SensitiveDataDetectorTests: XCTestCase {
 
     func testDetectsOnlyTheSensitiveSubstringInAnImage() async throws {
         let size = CGSize(width: 900, height: 200)
-        let context = try XCTUnwrap(CGContext(
-            data: nil, width: 900, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        let context = try makeBitmapContext(width: 900, height: 200)
+        context.setFillColor(TestRGBA.white.cgColor)
         context.fill(CGRect(origin: .zero, size: size))
         let text = "Contact jane.doe@example.com for further details"
         let font = CTFontCreateWithName("Helvetica" as CFString, 32, nil)

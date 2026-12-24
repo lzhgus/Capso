@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import CoreGraphics
 import Foundation
 import Testing
@@ -44,28 +45,26 @@ struct OCRKitPerformanceBenchmarkTests {
     func benchmarkDetectMatchesMixed() {
         let lines = Self.makeMixedOCRLines(count: 500).map(\.text)
         let iterations = 10
-        let clock = ContinuousClock()
-
-        // Warmup
         var warmupCount = 0
         for line in lines.prefix(50) {
             warmupCount += SensitiveDataDetector.detectMatches(in: line).count
         }
         #expect(warmupCount > 0)
 
-        let start = clock.now
-        var totalMatches = 0
-        for _ in 0..<iterations {
+        var matchCounts: [Int] = []
+        matchCounts.reserveCapacity(iterations)
+        let medianMs = measureMedianMicroseconds(warmup: 0, iterations: iterations) {
+            var count = 0
             for line in lines {
-                totalMatches += SensitiveDataDetector.detectMatches(in: line).count
+                count += SensitiveDataDetector.detectMatches(in: line).count
             }
-        }
-        let elapsed = clock.now - start
-        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-        let totalLines = lines.count * iterations
-        let linesPerSec = Double(totalLines) / (ms / 1000.0)
-        print(String(format: "[BENCH][OCRKit] detectMatches(mixed %d lines): %.3f ms (%.0f lines/s, matches=%d)", totalLines, ms, linesPerSec, totalMatches))
-        #expect(totalMatches == 250 * iterations)
+            matchCounts.append(count)
+            blackBox(count)
+        } / 1000.0
+        let linesPerSec = Double(lines.count) / (medianMs / 1000.0)
+        print(String(format: "[BENCH][OCRKit] detectMatches(mixed %d lines): %.3f ms/pass (%.0f lines/s, matches=%d)", lines.count, medianMs, linesPerSec, matchCounts.last ?? 0))
+        #expect(matchCounts.count == iterations)
+        #expect(matchCounts.allSatisfy { $0 == 250 })
     }
 
     @Test("Benchmark SensitiveDataDetector.detectMatches on clean UI/CJK text")
@@ -78,46 +77,42 @@ struct OCRKitPerformanceBenchmarkTests {
             "System Settings > Privacy & Security > Screen & System Audio Recording",
         ]
         let lines = (0..<500).map { cleanTemplates[$0 % cleanTemplates.count] }
+        let warmup = 1
         let iterations = 20
-        let clock = ContinuousClock()
 
-        for line in lines.prefix(20) {
-            _ = SensitiveDataDetector.detectMatches(in: line)
-        }
-
-        let start = clock.now
-        var totalMatches = 0
-        for _ in 0..<iterations {
+        var matchCounts: [Int] = []
+        matchCounts.reserveCapacity(warmup + iterations)
+        let medianMs = measureMedianMicroseconds(warmup: warmup, iterations: iterations) {
+            var count = 0
             for line in lines {
-                totalMatches += SensitiveDataDetector.detectMatches(in: line).count
+                count += SensitiveDataDetector.detectMatches(in: line).count
             }
-        }
-        let elapsed = clock.now - start
-        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-        let totalLines = lines.count * iterations
-        let linesPerSec = Double(totalLines) / (ms / 1000.0)
-        print(String(format: "[BENCH][OCRKit] detectMatches(clean %d lines): %.3f ms (%.0f lines/s, matches=%d)", totalLines, ms, linesPerSec, totalMatches))
-        #expect(totalMatches == 0)
+            matchCounts.append(count)
+            blackBox(count)
+        } / 1000.0
+        let linesPerSec = Double(lines.count) / (medianMs / 1000.0)
+        print(String(format: "[BENCH][OCRKit] detectMatches(clean %d lines): %.3f ms/pass (%.0f lines/s, matches=%d)", lines.count, medianMs, linesPerSec, matchCounts.reduce(0, +)))
+        #expect(matchCounts.count == warmup + iterations)
+        #expect(matchCounts.allSatisfy { $0 == 0 })
     }
 
     @Test("Benchmark SensitiveDataDetector.detectRegions(from:imageSize:) on 500 OCR lines")
     func benchmarkDetectRegionsFromText() {
         let regions = Self.makeMixedOCRLines(count: 500)
         let imageSize = CGSize(width: 2560, height: 14400)
+        let warmup = 1
         let iterations = 5
-        let clock = ContinuousClock()
 
-        _ = SensitiveDataDetector.detectRegions(from: Array(regions.prefix(50)), imageSize: imageSize)
-
-        let start = clock.now
-        var totalRegions = 0
-        for _ in 0..<iterations {
-            totalRegions += SensitiveDataDetector.detectRegions(from: regions, imageSize: imageSize).count
-        }
-        let elapsed = clock.now - start
-        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH][OCRKit] detectRegions(from: 500 lines x%d): %.3f ms (%.3f ms/pass, regions=%d)", iterations, ms, ms / Double(iterations), totalRegions))
-        #expect(totalRegions == 250 * iterations)
+        var regionCounts: [Int] = []
+        regionCounts.reserveCapacity(warmup + iterations)
+        let medianMs = measureMedianMicroseconds(warmup: warmup, iterations: iterations) {
+            let count = SensitiveDataDetector.detectRegions(from: regions, imageSize: imageSize).count
+            regionCounts.append(count)
+            blackBox(count)
+        } / 1000.0
+        print(String(format: "[BENCH][OCRKit] detectRegions(from: 500 lines x%d): %.3f ms/pass (regions=%d)", iterations, medianMs, regionCounts.last ?? 0))
+        #expect(regionCounts.count == warmup + iterations)
+        #expect(regionCounts.allSatisfy { $0 == 250 })
     }
 
     @Test("Benchmark SensitiveDataDetector.mergeDuplicates on 2,000 regions")
@@ -147,19 +142,18 @@ struct OCRKitPerformanceBenchmarkTests {
             )
         }
 
+        let warmup = 1
         let iterations = 5
-        let clock = ContinuousClock()
-        _ = SensitiveDataDetector.mergeDuplicates(Array(regions.prefix(100)))
-
-        let start = clock.now
-        var totalCount = 0
-        for _ in 0..<iterations {
-            totalCount += SensitiveDataDetector.mergeDuplicates(regions).count
-        }
-        let elapsed = clock.now - start
-        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH][OCRKit] mergeDuplicates(2000 boxes x%d): %.3f ms (%.3f ms/pass, merged=%d)", iterations, ms, ms / Double(iterations), totalCount / iterations))
-        #expect(totalCount == 1800 * iterations)
+        var mergedCounts: [Int] = []
+        mergedCounts.reserveCapacity(warmup + iterations)
+        let medianMs = measureMedianMicroseconds(warmup: warmup, iterations: iterations) {
+            let count = SensitiveDataDetector.mergeDuplicates(regions).count
+            mergedCounts.append(count)
+            blackBox(count)
+        } / 1000.0
+        print(String(format: "[BENCH][OCRKit] mergeDuplicates(2000 boxes x%d): %.3f ms/pass (merged=%d)", iterations, medianMs, mergedCounts.last ?? 0))
+        #expect(mergedCounts.count == warmup + iterations)
+        #expect(mergedCounts.allSatisfy { $0 == 1800 })
     }
 
     @Test("Benchmark TextRecognizer.sortTopToBottomLeftToRight on 2,000 regions")
@@ -184,20 +178,19 @@ struct OCRKitPerformanceBenchmarkTests {
             )
         }
 
+        let warmup = 1
         let iterations = 20
-        let clock = ContinuousClock()
-        _ = TextRecognizer.sortTopToBottomLeftToRight(regions, rowTolerance: 10)
-
-        let start = clock.now
-        var checksum = 0
-        for _ in 0..<iterations {
+        var checksums: [Int] = []
+        checksums.reserveCapacity(warmup + iterations)
+        let medianMs = measureMedianMicroseconds(warmup: warmup, iterations: iterations) {
             let sorted = TextRecognizer.sortTopToBottomLeftToRight(regions, rowTolerance: 10)
-            checksum &+= sorted.count &+ Int(sorted.first?.boundingBox.minX ?? 0) &+ Int(sorted.last?.boundingBox.minY ?? 0)
-        }
-        let elapsed = clock.now - start
-        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH][OCRKit] sortTopToBottomLeftToRight(2000 regions x%d): %.3f ms (%.3f ms/pass, checksum=%d)", iterations, ms, ms / Double(iterations), checksum))
-        #expect(checksum != 0)
+            let checksum = sorted.count &+ Int(sorted.first?.boundingBox.minX ?? 0) &+ Int(sorted.last?.boundingBox.minY ?? 0)
+            checksums.append(checksum)
+            blackBox(checksum)
+        } / 1000.0
+        print(String(format: "[BENCH][OCRKit] sortTopToBottomLeftToRight(2000 regions x%d): %.3f ms/pass (checksum=%d)", iterations, medianMs, checksums.last ?? 0))
+        #expect(checksums.count == warmup + iterations)
+        #expect(checksums.allSatisfy { $0 != 0 && $0 == checksums[0] })
     }
 
     // MARK: - Differential & Edge-Case Correctness Tests

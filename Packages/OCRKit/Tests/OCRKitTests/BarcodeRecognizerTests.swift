@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import XCTest
@@ -6,11 +7,8 @@ import XCTest
 final class BarcodeRecognizerTests: XCTestCase {
     /// White canvas with the QR code for `payload` (if any) drawn at `rect`, top-left origin.
     private func makeImage(payload: String?, rect: CGRect = .zero) throws -> CGImage {
-        let context = try XCTUnwrap(CGContext(
-            data: nil, width: 800, height: 600, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        let context = try makeBitmapContext(width: 800, height: 600)
+        context.setFillColor(TestRGBA.white.cgColor)
         context.fill(CGRect(x: 0, y: 0, width: 800, height: 600))
         if let payload {
             let filter = CIFilter.qrCodeGenerator()

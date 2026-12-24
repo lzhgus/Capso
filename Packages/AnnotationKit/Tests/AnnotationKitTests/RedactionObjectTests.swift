@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import Testing
 import Foundation
 import CoreGraphics
@@ -27,7 +28,7 @@ struct RedactionObjectTests {
 
     @Test("Solid redaction renders a flat filled region")
     func solidRedactionRendersFill() throws {
-        let source = try makeTestImage(width: 8, height: 8, color: CGColor(gray: 1, alpha: 1))
+        let source = try makeSolidImage(width: 8, height: 8, rgba: .white)
         let redaction = PixelateObject(
             rect: CGRect(x: 2, y: 2, width: 4, height: 4),
             blockSize: 12,
@@ -37,8 +38,8 @@ struct RedactionObjectTests {
 
         let rendered = try #require(AnnotationRenderer.render(sourceImage: source, objects: [redaction]))
 
-        #expect(sampleRGBA(rendered, x: 3, y: 3) == RGBA(r: 0, g: 0, b: 0, a: 255))
-        #expect(sampleRGBA(rendered, x: 0, y: 0) == RGBA(r: 255, g: 255, b: 255, a: 255))
+        #expect(sampleRGBA(rendered, x: 3, y: 3) == .black)
+        #expect(sampleRGBA(rendered, x: 0, y: 0) == .white)
     }
 
     @Test("Blur redaction changes source pixels inside the selected region")
@@ -60,10 +61,10 @@ struct RedactionObjectTests {
     func blurDropsDetailInsideBlocks() throws {
         let size = 192
         func blurred(squareAt origin: CGPoint) throws -> CGImage {
-            let context = try #require(makeBitmapContext(width: size, height: size))
-            context.setFillColor(CGColor(gray: 0, alpha: 1))
+            let context = try makeBitmapContext(width: size, height: size)
+            context.setFillColor(TestRGBA.black.cgColor)
             context.fill(CGRect(x: 0, y: 0, width: size, height: size))
-            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.setFillColor(TestRGBA.white.cgColor)
             context.fill(CGRect(origin: origin, size: CGSize(width: 12, height: 12)))
             let source = try #require(context.makeImage())
             let redaction = PixelateObject(rect: CGRect(x: 0, y: 0, width: size, height: size), blockSize: 12, mode: .blur)
@@ -272,7 +273,7 @@ struct RedactionObjectTests {
         #expect(second.blurFilterInvocationCount == 0)
 
         // Verify no black fringe on bright edge pixels (including canvas border).
-        let brightSource = try makeTestImage(width: 160, height: 120, color: CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        let brightSource = try makeSolidImage(width: 160, height: 120, rgba: .white)
         defer { PixelateObject.clearInteractiveBlurCache(for: brightSource) }
         let edgeBlur = PixelateObject(
             rect: CGRect(x: 0, y: 0, width: 80, height: 60),
@@ -308,11 +309,8 @@ struct RedactionObjectTests {
         }
 
         for i in 0..<(cap + 3) {
-            let src = try makeTestImage(
-                width: 96,
-                height: 96,
-                color: CGColor(gray: CGFloat(i + 1) / CGFloat(cap + 4), alpha: 1)
-            )
+            let shade = CGFloat(i + 1) / CGFloat(cap + 4)
+            let src = try makeSolidImage(width: 96, height: 96, red: shade, green: shade, blue: shade)
             sources.append(src)
             let obj = PixelateObject(
                 rect: CGRect(x: 10, y: 10, width: 40, height: 40),
@@ -373,7 +371,7 @@ struct RedactionObjectTests {
         // Scrubbing within the same quantized bucket (12 -> 13) reuses preview with 1 local blur and 0 full-image preblurs.
         for step in [CGFloat(12), 13] {
             blur.blockSize = step
-            let ctx = try #require(makeBitmapContext(width: 240, height: 160))
+            let ctx = try makeBitmapContext(width: 240, height: 160)
             ctx.translateBy(x: 0, y: 160)
             ctx.scaleBy(x: 1, y: -1)
             blur.renderWithSource(in: ctx, sourceImage: source, isInteractive: false, isAdjustingIntensity: true)
@@ -402,7 +400,7 @@ struct RedactionObjectTests {
 
         func renderSliderStep(_ blockSize: CGFloat) throws -> CGImage {
             pixelate.blockSize = blockSize
-            let ctx = try #require(makeBitmapContext(width: 192, height: 128))
+            let ctx = try makeBitmapContext(width: 192, height: 128)
             ctx.translateBy(x: 0, y: 128)
             ctx.scaleBy(x: 1, y: -1)
             pixelate.renderWithSource(in: ctx, sourceImage: source, isInteractive: false, isAdjustingIntensity: true)
@@ -434,9 +432,9 @@ struct RedactionObjectTests {
         // Each 160x160 RGBA8 source is ~102 KiB; cap budget at 180 KiB so only 1 distinct source fits.
         PixelateObject.maxInteractiveBlurCacheBytes = 180 * 1024
 
-        let src1 = try makeTestImage(width: 160, height: 160, color: CGColor(red: 1, green: 0, blue: 0, alpha: 1))
-        let src2 = try makeTestImage(width: 160, height: 160, color: CGColor(red: 0, green: 1, blue: 0, alpha: 1))
-        let src3 = try makeTestImage(width: 160, height: 160, color: CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+        let src1 = try makeSolidImage(width: 160, height: 160, rgba: .red)
+        let src2 = try makeSolidImage(width: 160, height: 160, rgba: .green)
+        let src3 = try makeSolidImage(width: 160, height: 160, rgba: .blue)
 
         for src in [src1, src2, src3] {
             let obj = PixelateObject(rect: CGRect(x: 10, y: 10, width: 60, height: 60), blockSize: 8, mode: .blur)
@@ -454,10 +452,10 @@ struct RedactionObjectTests {
 
         // Prewarm off-main-thread before dragging.
         PixelateObject.prewarmInteractiveCache(for: source, blockSize: 8, mode: .pixelate)
-        for _ in 0..<50 {
-            if PixelateObject.interactiveBlurCacheCount > 0 { break }
-            try await Task.sleep(for: .milliseconds(10))
+        let warmed = try await waitUntil(timeout: .seconds(2), pollInterval: .milliseconds(10)) {
+            PixelateObject.interactiveBlurCacheCount > 0
         }
+        #expect(warmed)
         #expect(PixelateObject.interactiveBlurCacheCount >= 1)
 
         let redaction = PixelateObject(
@@ -488,7 +486,7 @@ struct RedactionObjectTests {
     @Test("ASTRA2-PKG-7: failed redaction generation fails closed with an opaque solid block in CPU, loupe, and interactive paths")
     func redactionFailureFailsClosedAndObscuresSourcePixels() throws {
         // Bright red source so any unredacted pixel leak is immediately visible.
-        let source = try makeTestImage(width: 120, height: 120, color: CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        let source = try makeSolidImage(width: 120, height: 120, rgba: .red)
         defer { PixelateObject.clearInteractiveBlurCache(for: source) }
 
         for mode in [RedactionMode.blur, RedactionMode.pixelate] {
@@ -502,7 +500,7 @@ struct RedactionObjectTests {
             // 1. CPU render path must obscure interior pixels and leave exterior untouched.
             let cpuRendered = try #require(AnnotationRenderer.render(sourceImage: source, objects: [redaction]))
             let cpuInterior = sampleRGBA(cpuRendered, x: 60, y: 60)
-            #expect(cpuInterior == RGBA(r: 0, g: 0, b: 0, a: 255))
+            #expect(cpuInterior == .black)
             #expect(sampleRGBA(cpuRendered, x: 5, y: 5).r > 240)
 
             // 2. Loupe sampling the redacted region must also fail closed.
@@ -519,7 +517,7 @@ struct RedactionObjectTests {
                 zoomScale: 1,
                 isInteractive: true
             ))
-            #expect(sampleRGBA(interactiveRendered, x: 60, y: 60) == RGBA(r: 0, g: 0, b: 0, a: 255))
+            #expect(sampleRGBA(interactiveRendered, x: 60, y: 60) == .black)
         }
 
         // 4. Intensity-slider preview path (isAdjustingIntensity && .blur) must also fail closed.
@@ -529,43 +527,29 @@ struct RedactionObjectTests {
             mode: .blur
         )
         sliderBlur.redactedImageFactoryForTesting = { _, _, _, _ in nil }
-        let ctx = try #require(makeBitmapContext(width: 120, height: 120))
+        let ctx = try makeBitmapContext(width: 120, height: 120)
         ctx.translateBy(x: 0, y: 120)
         ctx.scaleBy(x: 1, y: -1)
-        ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        ctx.setFillColor(TestRGBA.red.cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 120))
         sliderBlur.renderWithSource(in: ctx, sourceImage: source, isInteractive: false, isAdjustingIntensity: true)
         let sliderImg = try #require(ctx.makeImage())
-        #expect(sampleRGBA(sliderImg, x: 60, y: 60) == RGBA(r: 0, g: 0, b: 0, a: 255))
+        #expect(sampleRGBA(sliderImg, x: 60, y: 60) == .black)
         #expect(sampleRGBA(sliderImg, x: 5, y: 5).r > 240)
     }
 }
 
-private struct RGBA: Equatable {
-    var r: UInt8
-    var g: UInt8
-    var b: UInt8
-    var a: UInt8
-}
-
-private func makeTestImage(width: Int, height: Int, color: CGColor) throws -> CGImage {
-    let context = try #require(makeBitmapContext(width: width, height: height))
-    context.setFillColor(color)
-    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-    return try #require(context.makeImage())
-}
-
 private func makeSplitImage(width: Int, height: Int) throws -> CGImage {
-    let context = try #require(makeBitmapContext(width: width, height: height))
-    context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+    let context = try makeBitmapContext(width: width, height: height)
+    context.setFillColor(TestRGBA.white.cgColor)
     context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-    context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+    context.setFillColor(TestRGBA.black.cgColor)
     context.fill(CGRect(x: width / 2, y: 0, width: width / 2, height: height))
     return try #require(context.makeImage())
 }
 
 private func makeHorizontalGradientImage(width: Int, height: Int) throws -> CGImage {
-    let context = try #require(makeBitmapContext(width: width, height: height))
+    let context = try makeBitmapContext(width: width, height: height)
     for x in 0..<width {
         let gray = CGFloat(x) / CGFloat(max(1, width - 1))
         context.setFillColor(CGColor(red: gray, green: gray, blue: gray, alpha: 1))
@@ -575,28 +559,16 @@ private func makeHorizontalGradientImage(width: Int, height: Int) throws -> CGIm
 }
 
 private func makeQuadrantImage(width: Int, height: Int) throws -> CGImage {
-    let context = try #require(makeBitmapContext(width: width, height: height))
-    context.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+    let context = try makeBitmapContext(width: width, height: height)
+    context.setFillColor(TestRGBA.blue.cgColor)
     context.fill(CGRect(x: 0, y: 0, width: width / 2, height: height / 2))
-    context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+    context.setFillColor(TestRGBA.black.cgColor)
     context.fill(CGRect(x: width / 2, y: 0, width: width / 2, height: height / 2))
-    context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+    context.setFillColor(TestRGBA.red.cgColor)
     context.fill(CGRect(x: 0, y: height / 2, width: width / 2, height: height / 2))
-    context.setFillColor(CGColor(red: 0, green: 1, blue: 0, alpha: 1))
+    context.setFillColor(TestRGBA.green.cgColor)
     context.fill(CGRect(x: width / 2, y: height / 2, width: width / 2, height: height / 2))
     return try #require(context.makeImage())
-}
-
-private func makeBitmapContext(width: Int, height: Int) -> CGContext? {
-    CGContext(
-        data: nil,
-        width: width,
-        height: height,
-        bitsPerComponent: 8,
-        bytesPerRow: width * 4,
-        space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    )
 }
 
 private func renderFlippedCanvas(
@@ -607,13 +579,7 @@ private func renderFlippedCanvas(
 ) -> CGImage? {
     let width = Int(CGFloat(source.width) * zoomScale)
     let height = Int(CGFloat(source.height) * zoomScale)
-    guard let context = makeBitmapContext(width: width, height: height) else { return nil }
-
-    context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-
-    context.translateBy(x: 0, y: CGFloat(height))
-    context.scaleBy(x: 1, y: -1)
+    guard let context = try? makeFlippedWhiteCanvas(width: width, height: height) else { return nil }
     context.scaleBy(x: zoomScale, y: zoomScale)
 
     let imageRect = CGRect(x: 0, y: 0, width: source.width, height: source.height)
@@ -634,17 +600,7 @@ private func renderFlippedCanvas(
     return context.makeImage()
 }
 
-private func sampleRGBA(_ image: CGImage, x: Int, y: Int) -> RGBA {
-    let context = makeBitmapContext(width: 1, height: 1)!
-    context.draw(
-        image,
-        in: CGRect(
-            x: -x,
-            y: -(image.height - 1 - y),
-            width: image.width,
-            height: image.height
-        )
-    )
-    let data = context.data!.assumingMemoryBound(to: UInt8.self)
-    return RGBA(r: data[0], g: data[1], b: data[2], a: data[3])
+private func sampleRGBA(_ image: CGImage, x: Int, y: Int) -> TestRGBA {
+    let px = samplePixel(image, x: x, y: y)
+    return TestRGBA(r: px.r, g: px.g, b: px.b, a: px.a)
 }

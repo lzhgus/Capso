@@ -1,4 +1,5 @@
 import AVFoundation
+import CapsoTestSupport
 import CoreImage
 import EffectsKit
 import Foundation
@@ -77,25 +78,13 @@ struct SinglePassExportTests {
 
     /// Centre pixel as (r, g, b) in 0–255.
     private func color(of url: URL, at time: Double) async throws -> [Int] {
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        generator.appliesPreferredTrackTransform = true
-        let image = try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
-        return try centerColor(image)
+        let image = try await extractFrame(from: url, at: time, tolerance: .zero)
+        return centerColor(image)
     }
 
-    private func centerColor(_ image: CGImage) throws -> [Int] {
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let context = try #require(CGContext(
-            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        context.draw(image, in: CGRect(
-            x: -image.width / 2, y: -image.height / 2, width: image.width, height: image.height
-        ))
-        return pixel.prefix(3).map(Int.init)
+    private func centerColor(_ image: CGImage) -> [Int] {
+        let px = sampleCenterRGBA(image)
+        return [Int(px.r), Int(px.g), Int(px.b)]
     }
 
     private func expectRed(_ c: [Int]) { #expect(c[0] > 200 && c[1] < 70 && c[2] < 70, "\(c)") }
@@ -241,20 +230,12 @@ struct SinglePassExportTests {
         let image: CGImage
         if format == .gif {
             let gif = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
-            let index = Int(time / (try totalDelay(of: gif)) * Double(CGImageSourceGetCount(gif)))
+            let index = Int(time / (try readGIFDelays(in: gif).reduce(0, +)) * Double(CGImageSourceGetCount(gif)))
             image = try #require(CGImageSourceCreateImageAtIndex(gif, index, nil))
         } else {
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-            generator.requestedTimeToleranceBefore = .zero
-            generator.requestedTimeToleranceAfter = .zero
-            image = try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
+            image = try await extractFrame(from: url, at: time, tolerance: .zero)
         }
-        var pixels = [UInt8](repeating: 0, count: image.width * image.height)
-        let context = try #require(CGContext(
-            data: &pixels, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width,
-            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let pixels = try rasterizeGrayscale(image)
         return pixels.count { (40...215).contains($0) }
     }
 
@@ -409,33 +390,11 @@ struct SinglePassExportTests {
     }
 
     private func rms(of url: URL, from start: Double, to end: Double) async throws -> Double {
-        let asset = AVURLAsset(url: url)
-        let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVLinearPCMBitDepthKey: 32,
-            AVLinearPCMIsFloatKey: true,
-            AVLinearPCMIsNonInterleaved: false,
-            AVLinearPCMIsBigEndianKey: false,
-        ])
-        reader.add(output)
-        reader.timeRange = CMTimeRange(
+        let range = CMTimeRange(
             start: CMTime(seconds: start, preferredTimescale: 48_000),
             end: CMTime(seconds: end, preferredTimescale: 48_000)
         )
-        #expect(reader.startReading())
-        var sum = 0.0
-        var count = 0
-        while let buffer = output.copyNextSampleBuffer() {
-            guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
-            for sample in try block.dataBytes().withUnsafeBytes({ Array($0.bindMemory(to: Float.self)) }) {
-                sum += Double(sample * sample)
-                count += 1
-            }
-        }
-        try #require(count > 0)
-        return (sum / Double(count)).squareRoot()
+        return Double(try await measureAudioRMSAndPeak(url: url, timeRange: range).rms)
     }
 
     // MARK: - Cuts without compositing
@@ -564,14 +523,14 @@ struct SinglePassExportTests {
         let gif = try #require(CGImageSourceCreateWithURL(dest as CFURL, nil))
         let count = CGImageSourceGetCount(gif)
         #expect(count > 10)
-        let total = try totalDelay(of: gif)
+        let total = try readGIFDelays(in: gif).reduce(0, +)
         #expect(abs(total - 1.5) < 0.05, "\(total)")
 
         let first = try #require(CGImageSourceCreateImageAtIndex(gif, 0, nil))
         let last = try #require(CGImageSourceCreateImageAtIndex(gif, count - 1, nil))
         #expect(CGSize(width: first.width, height: first.height) == CGSize(width: 200, height: 160))
-        expectRed(try centerColor(first))
-        expectBlue(try centerColor(last))
+        expectRed(centerColor(first))
+        expectBlue(centerColor(last))
     }
 
     @Test("A cut-only GIF drops the removed part")
@@ -584,10 +543,10 @@ struct SinglePassExportTests {
             source: source, trimRegions: Self.cut, quality: .maximum, destination: dest
         )
         let gif = try #require(CGImageSourceCreateWithURL(dest as CFURL, nil))
-        let total = try totalDelay(of: gif)
+        let total = try readGIFDelays(in: gif).reduce(0, +)
         #expect(abs(total - 1.5) < 0.05, "\(total)")
         for index in 0..<CGImageSourceGetCount(gif) {
-            let c = try centerColor(try #require(CGImageSourceCreateImageAtIndex(gif, index, nil)))
+            let c = centerColor(try #require(CGImageSourceCreateImageAtIndex(gif, index, nil)))
             #expect(c[1] < 70, "frame \(index) shows the removed green part: \(c)")
         }
     }
@@ -602,17 +561,8 @@ struct SinglePassExportTests {
             source: source, trimRegions: [TrimRegion(startTime: 2, endTime: 3)],
             quality: quality, destination: dest
         )
-        let gif = try #require(CGImageSourceCreateWithURL(dest as CFURL, nil))
-        let total = try totalDelay(of: gif)
+        let total = try readGIFDelays(from: dest).reduce(0, +)
         #expect(abs(total - 5) <= 0.021, "\(total)")
-    }
-
-    private func totalDelay(of gif: CGImageSource) throws -> Double {
-        try (0..<CGImageSourceGetCount(gif)).reduce(0) { total, index in
-            let properties = CGImageSourceCopyPropertiesAtIndex(gif, index, nil) as? [CFString: Any]
-            let info = try #require(properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any])
-            return total + (info[kCGImagePropertyGIFUnclampedDelayTime] as? Double ?? 0)
-        }
     }
 
     // MARK: - Progress and cancellation
@@ -885,21 +835,8 @@ struct SinglePassExportTests {
         )
 
         func brightPixelCount(at time: Double) async throws -> Int {
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: dest))
-            generator.requestedTimeToleranceBefore = .zero
-            generator.requestedTimeToleranceAfter = .zero
-            let image = try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
-            var pixels = [UInt8](repeating: 0, count: image.width * image.height)
-            let context = try #require(CGContext(
-                data: &pixels,
-                width: image.width,
-                height: image.height,
-                bitsPerComponent: 8,
-                bytesPerRow: image.width,
-                space: CGColorSpaceCreateDeviceGray(),
-                bitmapInfo: CGImageAlphaInfo.none.rawValue
-            ))
-            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            let image = try await extractFrame(from: dest, at: time, tolerance: .zero)
+            let pixels = try rasterizeGrayscale(image)
             return pixels.count { $0 > 120 }
         }
 
@@ -936,23 +873,7 @@ struct SinglePassExportTests {
         )
         #expect(try await inspect(hevcSource).codec == kCMVideoCodecType_HEVC)
 
-        func compressedVideoSamples(of url: URL) async throws -> [Data] {
-            let asset = AVURLAsset(url: url)
-            let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
-            let reader = try AVAssetReader(asset: asset)
-            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-            reader.add(output)
-            #expect(reader.startReading())
-            var packets: [Data] = []
-            while let sample = output.copyNextSampleBuffer() {
-                if let block = CMSampleBufferGetDataBuffer(sample) {
-                    packets.append(try block.dataBytes())
-                }
-            }
-            return packets
-        }
-
-        let sourcePackets = try await compressedVideoSamples(of: hevcSource)
+        let sourcePackets = try await readCompressedVideoPackets(of: hevcSource)
         #expect(!sourcePackets.isEmpty)
 
         // 1. Track-mix overload: unchanged HEVC -> HEVC must stay compressed passthrough even with no HEVC encoder.
@@ -964,7 +885,7 @@ struct SinglePassExportTests {
             hevcEncoderAvailable: { false }
         )
         #expect(try await inspect(passthroughTrackMixDest).codec == kCMVideoCodecType_HEVC)
-        #expect(try await compressedVideoSamples(of: passthroughTrackMixDest) == sourcePackets)
+        #expect(try await readCompressedVideoPackets(of: passthroughTrackMixDest) == sourcePackets)
 
         // 2. AudioMixSettings overload: unchanged HEVC -> HEVC must also stay compressed passthrough.
         _ = try await MP4Exporter.export(
@@ -976,7 +897,7 @@ struct SinglePassExportTests {
             hevcEncoderAvailable: { false }
         )
         #expect(try await inspect(passthroughSettingsDest).codec == kCMVideoCodecType_HEVC)
-        #expect(try await compressedVideoSamples(of: passthroughSettingsDest) == sourcePackets)
+        #expect(try await readCompressedVideoPackets(of: passthroughSettingsDest) == sourcePackets)
 
         // 3. Re-encode needed (.web downscale) with unavailable HEVC encoder safely falls back to H.264.
         _ = try await MP4Exporter.export(
@@ -1048,22 +969,9 @@ struct SinglePassExportTests {
                 quality: .maximum
             )
 
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: dest))
-            generator.requestedTimeToleranceBefore = .zero
-            generator.requestedTimeToleranceAfter = .zero
             // Sample mid-ripple (0.2s = 0.1s after leftDown at 0.1s).
-            let image = try await generator.image(at: CMTime(seconds: 0.2, preferredTimescale: 600)).image
-            var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
-            let context = try #require(CGContext(
-                data: &bytes,
-                width: image.width,
-                height: image.height,
-                bitsPerComponent: 8,
-                bytesPerRow: image.width * 4,
-                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ))
-            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            let image = try await extractFrame(from: dest, at: 0.2, tolerance: .zero)
+            let bytes = try rasterizeRGBA(image)
             var tinted = 0
             for idx in stride(from: 0, to: bytes.count, by: 4) {
                 if bytes[idx + 1] < 245 || bytes[idx + 2] < 245 {

@@ -1,5 +1,6 @@
 // Packages/MotionKit/Tests/MotionKitTests/MotionKitBenchmarksTests.swift
 
+import CapsoTestSupport
 import CoreGraphics
 import CoreImage
 import EditorKit
@@ -10,34 +11,17 @@ import Testing
 @Suite("MotionKit Performance Benchmarks")
 struct MotionKitBenchmarksTests {
 
-    @inline(never)
-    private static func blackHole<T>(_ value: T) {
-        withExtendedLifetime(value) {}
-    }
-
     private static func measureMillis(
         warmup: Int = 1,
         iterations: Int = 5,
         _ body: () throws -> Double
     ) rethrows -> (medianMs: Double, checksum: Double) {
         var checksum = 0.0
-        for _ in 0..<warmup {
+        let medianUs = try measureMedianMicroseconds(warmup: warmup, iterations: iterations) {
             checksum += try body()
         }
-        let clock = ContinuousClock()
-        var samples: [Double] = []
-        samples.reserveCapacity(iterations)
-        for _ in 0..<iterations {
-            let start = clock.now
-            checksum += try body()
-            let elapsed = start.duration(to: clock.now)
-            let ms = Double(elapsed.components.seconds) * 1_000.0
-                + Double(elapsed.components.attoseconds) / 1e15
-            samples.append(ms)
-        }
-        samples.sort()
-        blackHole(checksum)
-        return (samples[samples.count / 2], checksum)
+        blackBox(checksum)
+        return (medianUs / 1_000.0, checksum)
     }
 
     private static func makeLargeOfflineHTML(repeats: Int = 60) -> String {
@@ -95,17 +79,7 @@ struct MotionKitBenchmarksTests {
     @Test("Benchmark: LRUFrameCache (100k ops, cap=128)")
     @MainActor
     func benchLRUFrameCache() throws {
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let ctx = try #require(CGContext(
-            data: nil,
-            width: 8,
-            height: 8,
-            bitsPerComponent: 8,
-            bytesPerRow: 32,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        let img = try #require(ctx.makeImage())
+        let img = try makeSolidImage(width: 8, height: 8, rgba: .black)
         let cache = LRUFrameCache<String>(capacity: 128, maxBytes: 128 * 1024)
         let keys = (0..<140).map { "templatehash-0123456789abcdef-\($0)" }
         for i in 0..<128 {
@@ -144,24 +118,16 @@ struct MotionKitBenchmarksTests {
         // Prime 1 frame in cache.
         _ = try await rasterizer.renderFrame(payload: payload, localTime: 1.0, duration: 3.5, canvasSize: canvas)
 
-        let clock = ContinuousClock()
-        var samples: [Double] = []
         var checksum = 0.0
-        for _ in 0..<5 {
-            let start = clock.now
+        let medianUs = try await measureMedianMicroseconds(warmup: 0, iterations: 5) {
             for _ in 0..<2_000 {
                 let img = try await rasterizer.renderFrame(payload: payload, localTime: 1.0, duration: 3.5, canvasSize: canvas)
                 checksum += Double(img.extent.width)
             }
-            let elapsed = start.duration(to: clock.now)
-            let ms = Double(elapsed.components.seconds) * 1_000.0
-                + Double(elapsed.components.attoseconds) / 1e15
-            samples.append(ms)
         }
-        samples.sort()
-        Self.blackHole(checksum)
+        blackBox(checksum)
 
-        print(String(format: "[BENCH][MotionKit] HTMLMotionRasterizer cached renderFrame (2000 calls, 20KB custom HTML): %.3f ms", samples[samples.count / 2]))
+        print(String(format: "[BENCH][MotionKit] HTMLMotionRasterizer cached renderFrame (2000 calls, 20KB custom HTML): %.3f ms", medianUs / 1_000.0))
         await rasterizer.shutdown()
         #expect(checksum > 0)
     }
@@ -298,48 +264,34 @@ struct MotionKitBenchmarksTests {
         // 3. Warm cached strip (12 frames x 200 iterations = 2400 frame lookups):
         //    single-lock batch renderFrames/prewarmFrames vs per-frame renderFrame loop.
         try await batchedTwoR.prewarmFrames(payload: payloadA, localTimes: stripTimes, duration: 3.5, canvasSize: canvas)
-        var seqWarmSamples: [Double] = []
-        var batchWarmSamples: [Double] = []
-        var prewarmWarmSamples: [Double] = []
-
-        for _ in 0..<5 {
-            let s0 = clock.now
+        let seqWarmMs = try await measureMedianMicroseconds(warmup: 0, iterations: 5) {
             for _ in 0..<200 {
                 for t in stripTimes {
                     let img = try await batchedTwoR.renderFrame(payload: payloadA, localTime: t, duration: 3.5, canvasSize: canvas)
                     checksum += Double(img.extent.width)
                 }
             }
-            let e0 = s0.duration(to: clock.now)
-            seqWarmSamples.append(Double(e0.components.seconds) * 1_000.0 + Double(e0.components.attoseconds) / 1e15)
-
-            let s1 = clock.now
+        } / 1_000.0
+        let batchWarmMs = try await measureMedianMicroseconds(warmup: 0, iterations: 5) {
             for _ in 0..<200 {
                 let imgs = try await batchedTwoR.renderFrames(payload: payloadA, localTimes: stripTimes, duration: 3.5, canvasSize: canvas)
                 checksum += Double(imgs.count)
             }
-            let e1 = s1.duration(to: clock.now)
-            batchWarmSamples.append(Double(e1.components.seconds) * 1_000.0 + Double(e1.components.attoseconds) / 1e15)
-
-            let s2 = clock.now
+        } / 1_000.0
+        let prewarmWarmMs = try await measureMedianMicroseconds(warmup: 0, iterations: 5) {
             for _ in 0..<200 {
                 try await batchedTwoR.prewarmFrames(payload: payloadA, localTimes: stripTimes, duration: 3.5, canvasSize: canvas)
             }
-            let e2 = s2.duration(to: clock.now)
-            prewarmWarmSamples.append(Double(e2.components.seconds) * 1_000.0 + Double(e2.components.attoseconds) / 1e15)
-        }
-        seqWarmSamples.sort()
-        batchWarmSamples.sort()
-        prewarmWarmSamples.sort()
-        Self.blackHole(checksum)
+        } / 1_000.0
+        blackBox(checksum)
 
         print(String(format: "[BENCH][MotionKit] 12-frame strip (warmed WebKit, median of 3) sequential renderFrame: %.3f ms", seqFreshSamples[1]))
         print(String(format: "[BENCH][MotionKit] 12-frame strip (warmed WebKit, median of 3) batch renderFrames: %.3f ms", batchFreshSamples[1]))
         print(String(format: "[BENCH][MotionKit] 2-template x 8 frames (1-slot pool) interleaved renderFrame: %.3f ms", interleavedMs))
         print(String(format: "[BENCH][MotionKit] 2-template x 8 frames (1-slot pool) batch renderFrames: %.3f ms", batchedTwoMs))
-        print(String(format: "[BENCH][MotionKit] Warm 12-frame strip x200 (2400 lookups) sequential renderFrame: %.3f ms", seqWarmSamples[2]))
-        print(String(format: "[BENCH][MotionKit] Warm 12-frame strip x200 (2400 lookups) batch renderFrames: %.3f ms", batchWarmSamples[2]))
-        print(String(format: "[BENCH][MotionKit] Warm 12-frame strip x200 (2400 lookups) batch prewarmFrames: %.3f ms", prewarmWarmSamples[2]))
+        print(String(format: "[BENCH][MotionKit] Warm 12-frame strip x200 (2400 lookups) sequential renderFrame: %.3f ms", seqWarmMs))
+        print(String(format: "[BENCH][MotionKit] Warm 12-frame strip x200 (2400 lookups) batch renderFrames: %.3f ms", batchWarmMs))
+        print(String(format: "[BENCH][MotionKit] Warm 12-frame strip x200 (2400 lookups) batch prewarmFrames: %.3f ms", prewarmWarmMs))
 
         await batchedTwoR.shutdown()
         #expect(imgsA.count == 8)

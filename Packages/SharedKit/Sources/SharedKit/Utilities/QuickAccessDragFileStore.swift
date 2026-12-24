@@ -40,7 +40,14 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         private let condition = NSCondition()
         private var result: Result<URL, QuickAccessDragFileStoreError>?
         private var asyncWaiters: [UUID: CheckedContinuation<URL, Error>] = [:]
+        private var syncWaiterCount = 0
         private var removed = false
+
+        var waiterCount: Int {
+            condition.lock()
+            defer { condition.unlock() }
+            return asyncWaiters.count + syncWaiterCount
+        }
 
         var isMarkedRemoved: Bool {
             condition.lock()
@@ -91,9 +98,11 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
 
         func waitSync() throws -> URL {
             condition.lock()
+            syncWaiterCount += 1
             while result == nil {
                 condition.wait()
             }
+            syncWaiterCount -= 1
             let finalResult = result!
             condition.unlock()
             return try finalResult.get()
@@ -330,6 +339,15 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         for operation in matching {
             operation.markRemoved()
         }
+    }
+
+    internal func debugInFlightWaiterCount(for itemID: UUID) -> Int {
+        let matching: [InFlightOperation] = lock.withLock {
+            inFlightOperations.compactMap { key, operation in
+                key.id == itemID ? operation : nil
+            }
+        }
+        return matching.reduce(0) { $0 + $1.waiterCount }
     }
 
     private func removeCachedFileOnIOQueue(for id: UUID) throws {

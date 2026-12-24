@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import CoreGraphics
 import Foundation
 import Synchronization
@@ -124,37 +125,25 @@ struct CGImageCompactCropTests {
         #expect(cropped.colorSpace?.name == CGColorSpace.displayP3)
         #expect(cropped.alphaInfo == .premultipliedFirst || cropped.alphaInfo == .premultipliedLast)
 
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let ctx = try #require(CGContext(
-            data: &pixel,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: p3,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        #expect(abs(Int(pixel[0]) - 128) <= 2)
-        #expect(abs(Int(pixel[1]) - 64) <= 2)
-        #expect(abs(Int(pixel[2]) - 32) <= 2)
-        #expect(abs(Int(pixel[3]) - 128) <= 2)
+        let pixel = samplePixel(cropped, x: 0, y: 0)
+        // Raw premultiplied (128, 64, 32, 128) un-premultiplies to straight (255, 128, 64, 128).
+        #expect(abs(Int(pixel.r) - 255) <= 4)
+        #expect(abs(Int(pixel.g) - 128) <= 4)
+        #expect(abs(Int(pixel.b) - 64) <= 4)
+        #expect(abs(Int(pixel.a) - 128) <= 2)
     }
 
     @Test("Compact crop with cursor overlay composites cursor and decouples parent in a single pass")
     func compactCropWithCursorCompositesAndReleasesParent() throws {
-        let cursorCtx = try #require(CGContext(
-            data: nil,
+        let cursorImg = try makeSolidImage(
             width: 8,
             height: 8,
-            bitsPerComponent: 8,
-            bytesPerRow: 32,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        cursorCtx.setFillColor(red: 0, green: 1, blue: 0, alpha: 1)
-        cursorCtx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
-        let cursorImg = try #require(cursorCtx.makeImage())
+            red: 0,
+            green: 1,
+            blue: 0,
+            alpha: 1,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
 
         let snapshot = try #require(CaptureImageProcessing.CursorOverlaySnapshot.make(
             cursorImage: cursorImg,
@@ -185,34 +174,20 @@ struct CGImageCompactCropTests {
         let result = try #require(cropped)
         #expect(flag.released.withLock { $0 })
 
-        // Pixel inside the green cursor drawRect (x=24, y=10 in CGContext bottom-left coords).
-        var insideCursor = [UInt8](repeating: 0, count: 4)
-        let sampleCtx = try #require(CGContext(
-            data: &insideCursor,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        sampleCtx.draw(result, in: CGRect(x: -24, y: -10, width: result.width, height: result.height))
-        #expect(insideCursor[1] > 200)
-        #expect(insideCursor[0] < 20)
+        // Pixel inside the green cursor drawRect (x=24, y=10 in CGContext bottom-left -> top-left y=height-1-10).
+        let insideCursor = samplePixel(result, x: 24, y: result.height - 1 - 10)
+        #expect(insideCursor.g > 200)
+        #expect(insideCursor.r < 20)
     }
 
     @Test("CursorOverlaySnapshot returns nil when cursor is outside selection")
     func cursorOutsideSelectionReturnsNil() throws {
-        let cursorCtx = try #require(CGContext(
-            data: nil,
+        let cursorImg = try makeSolidImage(
             width: 4,
             height: 4,
-            bitsPerComponent: 8,
-            bytesPerRow: 16,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        let cursorImg = try #require(cursorCtx.makeImage())
+            rgba: .clear,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
         let snapshot = CaptureImageProcessing.CursorOverlaySnapshot.make(
             cursorImage: cursorImg,
             cursorSize: CGSize(width: 4, height: 4),

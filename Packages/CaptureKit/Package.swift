@@ -4,9 +4,12 @@ let package = Package(
     name: "CaptureKit",
     platforms: [.macOS(.v15)],
     products: [.library(name: "CaptureKit", targets: ["CaptureKit"])],
-    dependencies: [.package(path: "../SharedKit")],
+    dependencies: [
+        .package(path: "../SharedKit"),
+        .package(path: "../CapsoTestSupport"),
+    ],
     targets: [
         .target(name: "CaptureKit", dependencies: ["SharedKit"]),
-        .testTarget(name: "CaptureKitTests", dependencies: ["CaptureKit"]),
+        .testTarget(name: "CaptureKitTests", dependencies: ["CaptureKit", "CapsoTestSupport"]),
     ]
 )

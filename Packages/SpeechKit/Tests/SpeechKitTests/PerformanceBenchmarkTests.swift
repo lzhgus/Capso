@@ -1,4 +1,5 @@
 import AVFoundation
+import CapsoTestSupport
 import EditorKit
 import Foundation
 import Testing
@@ -74,51 +75,51 @@ struct SpeechKitPerformanceBenchmarkTests {
         let exportOpts = SRTExportOptions(mode: .bilingualStacked, lineEnding: "\r\n", includeBOM: true)
         let importOpts = SRTImportOptions(parseBilingualLines: true)
         let iterations = 5
-        let clock = ContinuousClock()
 
         let sampleSRT = SRTCodec.serialize(cues, options: exportOpts)
-        _ = SRTCodec.parse(sampleSRT, options: importOpts)
-
-        let t0 = clock.now
-        var serializedBytes = 0
-        for _ in 0..<iterations {
+        var serializedByteCounts: [Int] = []
+        serializedByteCounts.reserveCapacity(1 + iterations)
+        let serMedianUs = measureMedianMicroseconds(warmup: 1, iterations: iterations) {
             let s = SRTCodec.serialize(cues, options: exportOpts)
-            serializedBytes += s.utf8.count
+            serializedByteCounts.append(s.utf8.count)
+            blackBox(s)
         }
-        let serializeElapsed = clock.now - t0
-        let serMs = Double(serializeElapsed.components.seconds) * 1000.0 + Double(serializeElapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH][SpeechKit] SRTCodec.serialize(3000 bilingual cues x%d): %.3f ms (%.3f ms/pass, bytes=%d)", iterations, serMs, serMs / Double(iterations), serializedBytes / iterations))
+        print(String(format: "[BENCH][SpeechKit] SRTCodec.serialize(3000 bilingual cues x%d): %.3f ms/pass (bytes=%d)", iterations, serMedianUs / 1_000.0, serializedByteCounts.last ?? 0))
+        #expect(serializedByteCounts.count == 1 + iterations)
+        #expect(serializedByteCounts.allSatisfy { $0 > 0 })
 
-        let t1 = clock.now
-        var parsedCount = 0
-        for _ in 0..<iterations {
+        var parsedCounts: [Int] = []
+        parsedCounts.reserveCapacity(1 + iterations)
+        let parseMedianUs = measureMedianMicroseconds(warmup: 1, iterations: iterations) {
             let p = SRTCodec.parse(sampleSRT, options: importOpts)
-            parsedCount += p.count
+            parsedCounts.append(p.count)
+            blackBox(p)
         }
-        let parseElapsed = clock.now - t1
-        let parseMs = Double(parseElapsed.components.seconds) * 1000.0 + Double(parseElapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH][SpeechKit] SRTCodec.parse(3000 bilingual cues x%d): %.3f ms (%.3f ms/pass, cues=%d)", iterations, parseMs, parseMs / Double(iterations), parsedCount / iterations))
-        #expect(parsedCount == 3000 * iterations)
+        print(String(format: "[BENCH][SpeechKit] SRTCodec.parse(3000 bilingual cues x%d): %.3f ms/pass (cues=%d)", iterations, parseMedianUs / 1_000.0, parsedCounts.last ?? 0))
+        #expect(parsedCounts.count == 1 + iterations)
+        #expect(parsedCounts.allSatisfy { $0 == 3000 })
     }
 
     @Test("Benchmark SubtitleCueSegmenter.segment on 15,000 transcript words")
     func benchmarkCueSegmentation() {
         let words = Self.makeTranscriptWords(count: 15_000)
         let iterations = 5
-        let clock = ContinuousClock()
 
-        _ = SubtitleCueSegmenter.segment(words: Array(words.prefix(500)))
+        let warmupCues = SubtitleCueSegmenter.segment(words: Array(words.prefix(500)))
+        #expect(!warmupCues.isEmpty)
 
-        let start = clock.now
-        var totalCues = 0
-        for _ in 0..<iterations {
-            totalCues += SubtitleCueSegmenter.segment(words: words).count
+        var cueCounts: [Int] = []
+        cueCounts.reserveCapacity(iterations)
+        let medianUs = measureMedianMicroseconds(warmup: 0, iterations: iterations) {
+            let cues = SubtitleCueSegmenter.segment(words: words)
+            cueCounts.append(cues.count)
+            blackBox(cues)
         }
-        let elapsed = clock.now - start
-        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-        let wordsPerSec = Double(words.count * iterations) / (ms / 1000.0)
-        print(String(format: "[BENCH][SpeechKit] SubtitleCueSegmenter.segment(15k words x%d): %.3f ms (%.3f ms/pass, %.0f words/s, cues=%d)", iterations, ms, ms / Double(iterations), wordsPerSec, totalCues / iterations))
-        #expect(totalCues > 0)
+        let msPerPass = medianUs / 1_000.0
+        let wordsPerSec = Double(words.count) / max(msPerPass / 1_000.0, 1e-9)
+        print(String(format: "[BENCH][SpeechKit] SubtitleCueSegmenter.segment(15k words x%d): %.3f ms/pass (%.0f words/s, cues=%d)", iterations, msPerPass, wordsPerSec, cueCounts.last ?? 0))
+        #expect(cueCounts.count == iterations)
+        #expect(cueCounts.allSatisfy { $0 > 0 })
     }
 
     @Test("Benchmark AcousticEditAnalyzer.estimateSilenceThreshold on 360,000 frames (1 hour)")
@@ -126,20 +127,18 @@ struct SpeechKitPerformanceBenchmarkTests {
         let envelope = Self.makeEnvelope(frameCount: 360_000)
         let config = AcousticAnalysisConfig.default
         let iterations = 10
-        let clock = ContinuousClock()
 
-        _ = AcousticEditAnalyzer.estimateSilenceThreshold(envelopeDBFS: envelope, config: config)
-
-        let start = clock.now
-        var checksum: Double = 0
-        for _ in 0..<iterations {
+        var checksums: [Double] = []
+        checksums.reserveCapacity(1 + iterations)
+        let medianUs = measureMedianMicroseconds(warmup: 1, iterations: iterations) {
             let (floor, threshold) = AcousticEditAnalyzer.estimateSilenceThreshold(envelopeDBFS: envelope, config: config)
-            checksum += Double(floor) + Double(threshold)
+            checksums.append(Double(floor) + Double(threshold))
         }
-        let elapsed = clock.now - start
-        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH][SpeechKit] estimateSilenceThreshold(360k frames x%d): %.3f ms (%.3f ms/pass, sum=%.2f)", iterations, ms, ms / Double(iterations), checksum))
-        #expect(checksum < 0)
+        let totalChecksum = checksums.reduce(0, +)
+        blackBox(totalChecksum)
+        print(String(format: "[BENCH][SpeechKit] estimateSilenceThreshold(360k frames x%d): %.3f ms/pass (sum=%.2f)", iterations, medianUs / 1_000.0, totalChecksum))
+        #expect(checksums.count == 1 + iterations)
+        #expect(checksums.allSatisfy { $0 < 0 })
     }
 
     @Test("Benchmark AcousticEditAnalyzer.analyze on 360,000 frames + 15,000 words")
@@ -148,69 +147,55 @@ struct SpeechKitPerformanceBenchmarkTests {
         let words = Self.makeTranscriptWords(count: 15_000)
         let analyzer = AcousticEditAnalyzer()
         let iterations = 5
-        let clock = ContinuousClock()
 
-        _ = analyzer.analyze(envelopeDBFS: Array(envelope.prefix(10_000)), frameDuration: 0.01, words: Array(words.prefix(500)))
+        let warmupResult = analyzer.analyze(
+            envelopeDBFS: Array(envelope.prefix(10_000)),
+            frameDuration: 0.01,
+            words: Array(words.prefix(500))
+        )
+        #expect(!warmupResult.candidates.isEmpty)
 
-        let start = clock.now
-        var totalCandidates = 0
-        for _ in 0..<iterations {
+        var candidateCounts: [Int] = []
+        candidateCounts.reserveCapacity(iterations)
+        let medianUs = measureMedianMicroseconds(warmup: 0, iterations: iterations) {
             let res = analyzer.analyze(envelopeDBFS: envelope, frameDuration: 0.01, words: words)
-            totalCandidates += res.candidates.count
+            candidateCounts.append(res.candidates.count)
+            blackBox(res)
         }
-        let elapsed = clock.now - start
-        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH][SpeechKit] AcousticEditAnalyzer.analyze(360k frames + 15k words x%d): %.3f ms (%.3f ms/pass, candidates=%d)", iterations, ms, ms / Double(iterations), totalCandidates / iterations))
-        #expect(totalCandidates > 0)
+        print(String(format: "[BENCH][SpeechKit] AcousticEditAnalyzer.analyze(360k frames + 15k words x%d): %.3f ms/pass (candidates=%d)", iterations, medianUs / 1_000.0, candidateCounts.last ?? 0))
+        #expect(candidateCounts.count == iterations)
+        #expect(candidateCounts.allSatisfy { $0 > 0 })
     }
 
     @Test("Benchmark AcousticEditAnalyzer.analyze(mediaURL:) on 60s PCM WAV fixture")
     func benchmarkExtractEnvelopeFromWAV() async throws {
-        // Generate a 60-second 16kHz mono WAV fixture once
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-bench-60s-\(UUID().uuidString).wav")
-        defer { try? FileManager.default.removeItem(at: url) }
-
-        let sampleRate: Double = 16_000
-        let totalFrames = Int(60.0 * sampleRate) // 960,000 samples
-        let fileSettings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: sampleRate,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-        ]
-        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)!
-        let audioFile = try AVAudioFile(forWriting: url, settings: fileSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
-        let chunkFrames = 32_000
-        let pcmBuf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(chunkFrames))!
-        pcmBuf.frameLength = AVAudioFrameCount(chunkFrames)
-        let ptr = pcmBuf.floatChannelData![0]
-        for chunk in 0..<(totalFrames / chunkFrames) {
-            let isSilence = (chunk % 3 == 1)
-            for i in 0..<chunkFrames {
-                ptr[i] = isSilence ? 0 : 0.35 * Float(sin(2.0 * Double.pi * 440.0 * Double(i) / sampleRate))
+        try await withTemporaryDirectory(prefix: "capso-bench-60s") { dir in
+            // Generate a 60-second 16kHz mono WAV fixture (30 x 2s chunks alternating tone & silence).
+            let segments = (0..<30).map { chunk -> AudioToneSegment in
+                chunk % 3 == 1
+                    ? .silence(duration: 2.0)
+                    : .tone(duration: 2.0, frequency: 440, amplitude: 0.35)
             }
-            try audioFile.write(from: pcmBuf)
-        }
-        audioFile.close()
+            let url = try makeWAVFile(
+                url: dir.url(named: "bench-60s.wav"),
+                sampleRate: 16_000,
+                channels: 1,
+                segments: segments
+            )
 
-        let analyzer = AcousticEditAnalyzer()
-        _ = try await analyzer.analyze(mediaURL: url)
-
-        let iterations = 5
-        let clock = ContinuousClock()
-        let start = clock.now
-        var totalEnvelopeFrames = 0
-        for _ in 0..<iterations {
-            let res = try await analyzer.analyze(mediaURL: url)
-            totalEnvelopeFrames += res.envelopeDBFS.count
+            let analyzer = AcousticEditAnalyzer()
+            let iterations = 5
+            var envelopeFrameCounts: [Int] = []
+            envelopeFrameCounts.reserveCapacity(1 + iterations)
+            let medianUs = try await measureMedianMicroseconds(warmup: 1, iterations: iterations) {
+                let res = try await analyzer.analyze(mediaURL: url)
+                envelopeFrameCounts.append(res.envelopeDBFS.count)
+                blackBox(res)
+            }
+            print(String(format: "[BENCH][SpeechKit] analyze(mediaURL: 60s WAV x%d): %.3f ms/60s-file (frames=%d)", iterations, medianUs / 1_000.0, envelopeFrameCounts.last ?? 0))
+            #expect(envelopeFrameCounts.count == 1 + iterations)
+            #expect(envelopeFrameCounts.allSatisfy { $0 >= 5990 })
         }
-        let elapsed = clock.now - start
-        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH][SpeechKit] analyze(mediaURL: 60s WAV x%d): %.3f ms (%.3f ms/60s-file, frames=%d)", iterations, ms, ms / Double(iterations), totalEnvelopeFrames / iterations))
-        #expect(totalEnvelopeFrames >= 5990 * iterations)
     }
 
     // MARK: - Differential & Edge-Case Correctness Tests

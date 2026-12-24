@@ -1,20 +1,26 @@
-import AppKit
 import AVFoundation
+import CapsoTestSupport
 import CaptureKit
+import CoreGraphics
 import CoreMedia
+import Foundation
 import Testing
 
 @Suite("SubtitleSession")
 @MainActor
 struct SubtitleSessionTests {
+    private func redFraction(_ image: CGImage, x: Int = 0, y: Int = 0) -> Double {
+        Double(samplePixel(image, x: x, y: y).r) / 255.0
+    }
+
     @Test("Resuming after editing does not undo the edit or repeat the current subtitle")
     func testResumingAfterEditingDoesNotUndoTheEditOrRepeatTheCurrentSubtitle() async throws {
-        let frames = [makeFrame(0.2), makeFrame(0.4), makeFrame(0.6), makeFrame(0), makeFrame(0.6), makeFrame(1)]
+        let frames = try [makeFrame(0.2), makeFrame(0.4), makeFrame(0.6), makeFrame(0), makeFrame(0.6), makeFrame(1)]
         let source = SubtitleSource(duration: 5.0 / 3, frameInterval: 1 / 30) { time in
             frames[Int((time * 3).rounded())]
         }
         func cue(_ strip: CGImage) -> String {
-            let value = NSBitmapImageRep(cgImage: strip).colorAt(x: 0, y: 0)!.redComponent
+            let value = redFraction(strip)
             return value == 0 ? "" : String(Int((value * 10).rounded()))
         }
         for (manual, deleteLast) in [(true, true), (true, false), (false, true), (false, false)] {
@@ -52,7 +58,7 @@ struct SubtitleSessionTests {
 
     @Test("Consecutive frame steps keep moving at 24fps")
     func testConsecutiveFrameStepsKeepMovingAt24FPS() throws {
-        let image = makeFrame(0)
+        let image = try makeFrame(0)
         let source = SubtitleSource(duration: 1, frameInterval: 1 / 24) { _ in image }
         var time: TimeInterval = 0
         for _ in 0..<12 {
@@ -63,7 +69,7 @@ struct SubtitleSessionTests {
 
     @Test("Screen selection matches the frozen Retina pixels and live capture rect")
     func testScreenSelectionMatchesTheFrozenRetinaPixelsAndLiveCaptureRect() throws {
-        let screen = makeFrame(1, filling: CGRect(x: 20, y: 10, width: 80, height: 40))
+        let screen = try makeFrame(1, filling: CGRect(x: 20, y: 10, width: 80, height: 40))
         let selection = try SubtitleScreenSelection(
             rect: CGRect(x: 10, y: 5, width: 40, height: 20),
             screenSize: CGSize(width: 80, height: 50), frozenImage: screen
@@ -72,16 +78,15 @@ struct SubtitleSessionTests {
         let first = try #require(selection.firstFrame)
         #expect(first.width == 80)
         #expect(first.height == 40)
-        let pixels = NSBitmapImageRep(cgImage: first)
-        #expect(pixels.colorAt(x: 0, y: 0)?.redComponent == 1)
-        #expect(pixels.colorAt(x: 79, y: 39)?.redComponent == 1)
+        #expect(samplePixel(first, x: 0, y: 0).r == 255)
+        #expect(samplePixel(first, x: 79, y: 39).r == 255)
     }
 
     @Test("Fractional selection uses the same pixel boundaries for frozen and live frames")
     func testFractionalSelectionUsesTheSamePixelBoundariesForFrozenAndLiveFrames() throws {
         let selection = try SubtitleScreenSelection(
             rect: CGRect(x: 10.25, y: 5.25, width: 40, height: 22.5),
-            screenSize: CGSize(width: 80, height: 50), frozenImage: makeFrame(1)
+            screenSize: CGSize(width: 80, height: 50), frozenImage: try makeFrame(1)
         )
         let first = try #require(selection.firstFrame)
         #expect(first.width == 81)
@@ -91,29 +96,28 @@ struct SubtitleSessionTests {
 
     @Test("New first frame seeds automatic scan at current video position")
     func testNewFirstFrameSeedsAutomaticScanAtCurrentVideoPosition() async throws {
-        let old = makeFrame(0)
-        let new = makeFrame(1)
+        let old = try makeFrame(0)
+        let new = try makeFrame(1)
         let source = SubtitleSource(duration: 1, frameInterval: 1 / 30) { $0 < 0.5 ? old : new }
         let session = try await SubtitleSession(source: source)
         try await session.seek(to: 0.5)
         try await session.replaceFirstFrame()
         try await session.scan { image in
-            NSBitmapImageRep(cgImage: image).colorAt(x: 0, y: 0)!.redComponent == 1 ? "新首帧" : "原首帧"
+            samplePixel(image, x: 0, y: 0).r == 255 ? "新首帧" : "原首帧"
         }
         #expect(session.stack.strips.isEmpty)
-        #expect(NSBitmapImageRep(cgImage: session.stack.firstFrame).colorAt(x: 0, y: 0)?.redComponent == 1)
+        #expect(samplePixel(session.stack.firstFrame, x: 0, y: 0).r == 255)
     }
 
     @Test("Paused live recognition cannot append late results")
     func testPausedLiveRecognitionCannotAppendLateResults() async throws {
-        let first = makeFrame(0)
-        let second = makeFrame(1)
+        let first = try makeFrame(0)
+        let second = try makeFrame(1)
         let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in second }
         let session = try await SubtitleSession(source: source, firstFrame: first)
         let scan = Task {
             try await session.scan { image in
-                let pixel = NSBitmapImageRep(cgImage: image).colorAt(x: 0, y: 0)!
-                if pixel.redComponent == 0 { return "第一句" }
+                if samplePixel(image, x: 0, y: 0).r == 0 { return "第一句" }
                 withUnsafeCurrentTask { $0?.cancel() }
                 return "取消后才识别完的台词"
             }
@@ -129,14 +133,14 @@ struct SubtitleSessionTests {
 
     @Test("Automatic scan keeps only new bands and includes the last partial interval")
     func testAutomaticScanKeepsOnlyNewBandsAndIncludesTheLastPartialInterval() async throws {
-        let frames = [makeFrame(0), makeFrame(0.25), makeFrame(0.5), makeFrame(1)]
+        let frames = try [makeFrame(0), makeFrame(0.25), makeFrame(0.5), makeFrame(1)]
         let source = SubtitleSource(duration: 1.1, frameInterval: 1 / 30) { time in
             frames[time < 0.4 ? 0 : time < 0.8 ? 1 : time < 1.08 ? 2 : 3]
         }
         let session = try await SubtitleSession(source: source)
         try await session.scan { strip in
             #expect(strip.height == 20)
-            let color = NSBitmapImageRep(cgImage: strip).colorAt(x: 0, y: 0)!.redComponent
+            let color = redFraction(strip)
             if color < 0.1 { return "首句" }
             if color < 0.4 { return "第二句" }
             if color < 0.8 { return "" }
@@ -149,32 +153,40 @@ struct SubtitleSessionTests {
 
     @Test("Live append reads fresh pixels but keeps original selection as first frame")
     func testLiveAppendReadsFreshPixelsButKeepsOriginalSelectionAsFirstFrame() async throws {
-        let first = makeFrame(0)
-        let live = makeFrame(1)
+        let first = try makeFrame(0)
+        let live = try makeFrame(1)
         let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in live }
         let session = try await SubtitleSession(source: source, firstFrame: first)
         try await session.append()
-        let result = NSBitmapImageRep(cgImage: try session.stack.render())
-        #expect(result.pixelsHigh == 120)
-        #expect(result.colorAt(x: 50, y: 99)?.redComponent == 0)
-        #expect(result.colorAt(x: 50, y: 100)?.redComponent == 1)
+        let result = try session.stack.render()
+        #expect(result.height == 120)
+        #expect(samplePixel(result, x: 50, y: 99).r == 0)
+        #expect(samplePixel(result, x: 50, y: 100).r == 255)
     }
 
     @Test("Video scan reaches the end even when samples share a frame", arguments: [Int32(1), 3, 10])
     func testVideoFileScanBatchesDecoding(fps: Int32) async throws {
-        let url = try makeTwoToneVideo(fps: fps)
-        defer { try? FileManager.default.removeItem(at: url) }
+        try await withTemporaryDirectory(prefix: "subtitle-scan") { dir in
+            let url = try await makeVideoFile(
+                url: dir.url(named: "two-tone.mov"),
+                width: 80,
+                height: 60,
+                fps: fps,
+                duration: Double(10) / Double(fps),
+                frameColor: { index, _ in index < 5 ? .black : .white }
+            )
 
-        let source = try await SubtitleSource.video(url: url)
-        let session = try await SubtitleSession(source: source)
-        try await session.scan { strip in
-            let brightness = NSBitmapImageRep(cgImage: strip).colorAt(x: 20, y: 5)!.redComponent
-            return brightness > 0.5 ? "second-line" : "first-line"
+            let source = try await SubtitleSource.video(url: url)
+            let session = try await SubtitleSession(source: source)
+            try await session.scan { strip in
+                let brightness = redFraction(strip, x: 20, y: 5)
+                return brightness > 0.5 ? "second-line" : "first-line"
+            }
+
+            #expect(session.position == source.duration)
+            #expect(session.stack.strips.count == 1)
+            #expect(session.stack.height == session.stack.firstFrame.height + session.band.rows.count)
         }
-
-        #expect(session.position == source.duration)
-        #expect(session.stack.strips.count == 1)
-        #expect(session.stack.height == session.stack.firstFrame.height + session.band.rows.count)
     }
 
     @Test("SubtitleFrameGate skips identical frames ignoring row padding and forces periodic rechecks")
@@ -208,7 +220,7 @@ struct SubtitleSessionTests {
 
     @Test("Automatic scan skips OCR on static frames while still advancing position and resetting on seek")
     func testAutomaticScanSkipsStaticFramesAndResetsOnSeek() async throws {
-        let staticFrame = makeFrame(0.3)
+        let staticFrame = try makeFrame(0.3)
         let source = SubtitleSource(duration: 2.0, frameInterval: 1 / 30) { _ in staticFrame }
         let session = try await SubtitleSession(source: source)
 
@@ -270,8 +282,8 @@ struct SubtitleSessionTests {
 
     @Test("Cancelling automatic scan before commit does not skip a short subtitle on restart")
     func testCancelledScanBeforeCommitDoesNotSkipShortSubtitleOnRestart() async throws {
-        let frameA = makeFrame(0.2)
-        let frameB = makeFrame(0.8)
+        let frameA = try makeFrame(0.2)
+        let frameB = try makeFrame(0.8)
         var step = 0
         let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in
             step += 1
@@ -284,7 +296,7 @@ struct SubtitleSessionTests {
         let cancelledScan = Task {
             try await session.scan(frameGateForceRecheckInterval: 10) { strip in
                 firstScanOCRCalls += 1
-                let shade = NSBitmapImageRep(cgImage: strip).colorAt(x: 0, y: 0)!.redComponent
+                let shade = redFraction(strip)
                 if shade < 0.5 { return "Line A" }
                 withUnsafeCurrentTask { $0?.cancel() }
                 return "Line B"
@@ -301,13 +313,13 @@ struct SubtitleSessionTests {
         // recognize and append B exactly once instead of skipping it.
         let resumedScan = Task {
             try await session.scan(frameGateForceRecheckInterval: 10) { strip in
-                let shade = NSBitmapImageRep(cgImage: strip).colorAt(x: 0, y: 0)!.redComponent
+                let shade = redFraction(strip)
                 return shade < 0.5 ? "Line A" : "Line B"
             }
         }
-        for _ in 0..<40 where session.stack.strips.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(await waitUntil(timeout: .seconds(2)) {
+            !session.stack.strips.isEmpty
+        })
         resumedScan.cancel()
         _ = try? await resumedScan.value
 
@@ -316,8 +328,8 @@ struct SubtitleSessionTests {
 
     @Test("Live scan exits promptly when subtitle band changes instead of looping forever")
     func testLiveScanExitsWhenBandChanges() async throws {
-        let frameA = makeFrame(0.2)
-        let frameB = makeFrame(0.8)
+        let frameA = try makeFrame(0.2)
+        let frameB = try makeFrame(0.8)
         var frameFetches = 0
         let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in
             frameFetches += 1
@@ -330,7 +342,7 @@ struct SubtitleSessionTests {
 
         let scanTask = Task {
             try await session.scan(frameGateForceRecheckInterval: 10) { strip in
-                let shade = NSBitmapImageRep(cgImage: strip).colorAt(x: 0, y: 0)!.redComponent
+                let shade = redFraction(strip)
                 if shade > 0.5 {
                     session.band = shiftedBand
                 }
@@ -397,60 +409,15 @@ struct SubtitleSessionTests {
         )!
     }
 
-    private func makeTwoToneVideo(fps: Int32) throws -> URL {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("subtitle-scan-\(UUID().uuidString).mov")
-        try? FileManager.default.removeItem(at: url)
-
-        let width = 80
-        let height = 60
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: width,
-            AVVideoHeightKey: height,
-        ])
-        input.expectsMediaDataInRealTime = false
-        writer.add(input)
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: input,
-            sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: width,
-                kCVPixelBufferHeightKey as String: height,
-            ]
-        )
-        writer.startWriting()
-        writer.startSession(atSourceTime: .zero)
-
-        for i in 0..<10 {
-            while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
-            var pb: CVPixelBuffer?
-            CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &pb)
-            let buffer = pb!
-            CVPixelBufferLockBaseAddress(buffer, [])
-            let fill: Int32 = i < 5 ? 0 : 255
-            memset(CVPixelBufferGetBaseAddress(buffer)!, fill, CVPixelBufferGetBytesPerRow(buffer) * height)
-            CVPixelBufferUnlockBaseAddress(buffer, [])
-            adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: fps))
-        }
-        input.markAsFinished()
-        let group = DispatchGroup()
-        group.enter()
-        writer.finishWriting { group.leave() }
-        group.wait()
-        return url
-    }
-
     private func makeFrame(
         _ shade: CGFloat, filling rect: CGRect = CGRect(x: 0, y: 0, width: 160, height: 100)
-    ) -> CGImage {
-        let context = CGContext(
-            data: nil, width: 160, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
-        context.setFillColor(CGColor(gray: shade, alpha: 1))
+    ) throws -> CGImage {
+        if rect == CGRect(x: 0, y: 0, width: 160, height: 100) {
+            return try makeSolidImage(width: 160, height: 100, red: shade, green: shade, blue: shade, alpha: 1)
+        }
+        let context = try makeBitmapContext(width: 160, height: 100)
+        context.setFillColor(red: shade, green: shade, blue: shade, alpha: 1)
         context.fill(rect)
-        return context.makeImage()!
+        return try #require(context.makeImage())
     }
 }

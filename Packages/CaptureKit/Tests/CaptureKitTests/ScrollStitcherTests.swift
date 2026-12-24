@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import CoreGraphics
 import Synchronization
 import Testing
@@ -7,7 +8,7 @@ import Testing
 struct ScrollStitcherTests {
     @Test("A slightly changing fixed header is not repeated in the stitched image")
     func changingFixedHeaderIsNotRepeated() throws {
-        let first = makeFrame(rowsTopToBottom: [
+        let first = try makeFrame(rowsTopToBottom: [
             .red,
             .orange,
             .yellow,
@@ -15,7 +16,7 @@ struct ScrollStitcherTests {
             .cyan,
             .blue,
         ])
-        let next = makeFrame(
+        let next = try makeFrame(
             rowsTopToBottom: [
                 .red,
                 .green,
@@ -48,11 +49,11 @@ struct ScrollStitcherTests {
     @Test("Growing buffer stitches beyond initial capacity")
     func growingBufferBeyondInitialCapacity() throws {
         let stitcher = ScrollStitcher()
-        let initial = makeFrame(rowsTopToBottom: Array(repeating: .red, count: 600))
+        let initial = try makeFrame(rowsTopToBottom: Array(repeating: .red, count: 600))
         stitcher.setInitialFrame(initial)
 
         // Stitch enough frames to trigger buffer reallocation beyond initial 1200-row capacity.
-        let frameBlue = makeFrame(rowsTopToBottom: Array(repeating: .blue, count: 600))
+        let frameBlue = try makeFrame(rowsTopToBottom: Array(repeating: .blue, count: 600))
         for _ in 0..<4 {
             guard case .stitched(300) = stitcher.stitch(newFrame: frameBlue, detectedOffset: 300) else {
                 Issue.record("Expected stitched(300)")
@@ -62,15 +63,15 @@ struct ScrollStitcherTests {
         #expect(stitcher.totalHeight == 1800)
         let finalImage = try #require(stitcher.finish())
         #expect(finalImage.height == 1800)
-        // Top row stays red, bottom row is blue.
-        #expect(classify(samplePixel(finalImage, x: 16, y: 1799)) == .red)
-        #expect(classify(samplePixel(finalImage, x: 16, y: 0)) == .blue)
+        // Top row stays red, bottom row is blue (top-left coordinates).
+        #expect(classify(samplePixel(finalImage, x: 16, y: 0)) == .red)
+        #expect(classify(samplePixel(finalImage, x: 16, y: 1799)) == .blue)
     }
 
     @Test("Incremental previewImage stays bounded across wide and tall stitches")
     func incrementalPreviewImageBoundedAcrossMultipleStitches() throws {
         let stitcher = ScrollStitcher()
-        let initial = makeSolidFrame(width: 1120, height: 1000, color: .red)
+        let initial = try makeSolidFrame(width: 1120, height: 1000, color: .red)
         stitcher.setInitialFrame(initial)
 
         let preview1 = try #require(stitcher.previewImage)
@@ -78,10 +79,10 @@ struct ScrollStitcherTests {
         #expect(preview1 === preview1Cached)
         #expect(preview1.width == 560)
         #expect(preview1.height == 500)
-        #expect(classify(samplePixel(preview1, x: preview1.width / 2, y: preview1.height - 1)) == .red)
+        #expect(classify(samplePixel(preview1, x: preview1.width / 2, y: 0)) == .red)
 
         // Stitch past 5000px so scaled height exceeds 2400px and triggers preview compaction.
-        let greenFrame = makeSolidFrame(width: 1120, height: 1000, color: .green)
+        let greenFrame = try makeSolidFrame(width: 1120, height: 1000, color: .green)
         for _ in 0..<5 {
             guard case .stitched(800) = stitcher.stitch(newFrame: greenFrame, detectedOffset: 800) else {
                 Issue.record("Expected stitched(800)")
@@ -94,7 +95,7 @@ struct ScrollStitcherTests {
         }
 
         // Append a blue strip at the bottom and verify both ends + sticky footer compositing.
-        let blueFrame = makeBandedFrame(width: 1120, topHeight: 900, topColor: .blue, bottomHeight: 100, bottomColor: .yellow)
+        let blueFrame = try makeBandedFrame(width: 1120, topHeight: 900, topColor: .blue, bottomHeight: 100, bottomColor: .yellow)
         stitcher.setFooterHeight(100)
         guard case .stitched(600) = stitcher.stitch(newFrame: blueFrame, detectedOffset: 600) else {
             Issue.record("Expected stitched(600)")
@@ -105,8 +106,8 @@ struct ScrollStitcherTests {
         #expect(finalPreview !== preview1)
         #expect(finalPreview.width <= 560)
         #expect(finalPreview.height <= 2400)
-        #expect(classify(samplePixel(finalPreview, x: finalPreview.width / 2, y: finalPreview.height - 1)) == .red)
-        #expect(classify(samplePixel(finalPreview, x: finalPreview.width / 2, y: 0)) == .yellow)
+        #expect(classify(samplePixel(finalPreview, x: finalPreview.width / 2, y: 0)) == .red)
+        #expect(classify(samplePixel(finalPreview, x: finalPreview.width / 2, y: finalPreview.height - 1)) == .yellow)
     }
 
     @Test("Pixel and bitmap byte budgets are enforced across initial frame, stitch, and capacity growth")
@@ -114,20 +115,20 @@ struct ScrollStitcherTests {
         // Width 100 px -> 400 bytes/row. maxBitmapBytes = 400 * 150 = 60_000 bytes -> effective max 150 rows.
         let stitcher = ScrollStitcher(maxHeight: 30_000, maxPixels: 1_000_000, maxBitmapBytes: 60_000)
         // Initial frame taller than effective budget (200 > 150) is rejected.
-        let oversized = makeSolidFrame(width: 100, height: 200, color: .red)
+        let oversized = try makeSolidFrame(width: 100, height: 200, color: .red)
         stitcher.setInitialFrame(oversized)
         #expect(stitcher.totalHeight == 0)
         #expect(!stitcher.hasLiveBodyBufferForTesting)
 
         // Valid initial frame of 100 rows fits; capacity growth is capped at 150 rows (never 1024).
-        let initial = makeSolidFrame(width: 100, height: 100, color: .red)
+        let initial = try makeSolidFrame(width: 100, height: 100, color: .red)
         stitcher.setInitialFrame(initial)
         #expect(stitcher.totalHeight == 100)
         #expect(stitcher.effectiveMaxHeight == 150)
         #expect(stitcher.allocatedBodyCapacityRowsForTesting <= 150)
 
         // Stitching 40 rows brings total to 140 <= 150.
-        let green = makeSolidFrame(width: 100, height: 100, color: .green)
+        let green = try makeSolidFrame(width: 100, height: 100, color: .green)
         guard case .stitched(40) = stitcher.stitch(newFrame: green, detectedOffset: 40) else {
             Issue.record("Expected stitched(40)")
             return
@@ -149,11 +150,11 @@ struct ScrollStitcherTests {
         let released = Mutex(false)
         stitcher.onBodyBufferReleased = { released.withLock { $0 = true } }
 
-        let initial = makeBandedFrame(width: 64, topHeight: 80, topColor: .red, bottomHeight: 20, bottomColor: .yellow)
+        let initial = try makeBandedFrame(width: 64, topHeight: 80, topColor: .red, bottomHeight: 20, bottomColor: .yellow)
         stitcher.setInitialFrame(initial)
         stitcher.setFooterHeight(20)
 
-        let next = makeBandedFrame(width: 64, topHeight: 80, topColor: .blue, bottomHeight: 20, bottomColor: .yellow)
+        let next = try makeBandedFrame(width: 64, topHeight: 80, topColor: .blue, bottomHeight: 20, bottomColor: .yellow)
         guard case .stitched(40) = stitcher.stitch(newFrame: next, detectedOffset: 40) else {
             Issue.record("Expected stitched(40)")
             return
@@ -166,9 +167,9 @@ struct ScrollStitcherTests {
             let image = try #require(stitcher.finish())
             #expect(!stitcher.hasLiveBodyBufferForTesting)
             #expect(image.height == 140)
-            #expect(classify(samplePixel(image, x: 32, y: 139)) == .red)
-            #expect(classify(samplePixel(image, x: 32, y: 30)) == .blue)
-            #expect(classify(samplePixel(image, x: 32, y: 5)) == .yellow)
+            #expect(classify(samplePixel(image, x: 32, y: 0)) == .red)
+            #expect(classify(samplePixel(image, x: 32, y: 109)) == .blue)
+            #expect(classify(samplePixel(image, x: 32, y: 134)) == .yellow)
             #expect(!released.withLock { $0 })
 
             // Calling finish() or stitch() after terminal finish is rejected safely.
@@ -189,7 +190,7 @@ struct ScrollStitcherTests {
         let released = Mutex(false)
         stitcher.onBodyBufferReleased = { released.withLock { $0 = true } }
 
-        let initial = makeSolidFrame(width: 64, height: 100, color: .red)
+        let initial = try makeSolidFrame(width: 64, height: 100, color: .red)
         stitcher.setInitialFrame(initial)
         // Initial allocation over-allocates beyond 100 rows (baseline 1024).
         #expect(stitcher.allocatedBodyCapacityRowsForTesting > 100)
@@ -202,7 +203,7 @@ struct ScrollStitcherTests {
         #expect(!released.withLock { $0 })
 
         // Subsequent stitch beyond 100 rows must grow capacity rather than writing out of bounds.
-        let blue = makeSolidFrame(width: 64, height: 220, color: .blue)
+        let blue = try makeSolidFrame(width: 64, height: 220, color: .blue)
         guard case .stitched(200) = stitcher.stitch(newFrame: blue, detectedOffset: 200) else {
             Issue.record("Expected stitched(200) after failed finish shrink")
             return
@@ -217,8 +218,8 @@ struct ScrollStitcherTests {
         do {
             let finalImage = try #require(stitcher.finish())
             #expect(finalImage.height == 300)
-            #expect(classify(samplePixel(finalImage, x: 32, y: 299)) == .red)
-            #expect(classify(samplePixel(finalImage, x: 32, y: 0)) == .blue)
+            #expect(classify(samplePixel(finalImage, x: 32, y: 0)) == .red)
+            #expect(classify(samplePixel(finalImage, x: 32, y: 299)) == .blue)
             #expect(!released.withLock { $0 })
         }
         #expect(released.withLock { $0 })
@@ -227,11 +228,11 @@ struct ScrollStitcherTests {
     @Test("finish freezes previewImage with sticky footer before clearing lastFrame")
     func finishPreservesStickyFooterInPostFinishPreviewImage() throws {
         let stitcher = ScrollStitcher()
-        let initial = makeBandedFrame(width: 64, topHeight: 80, topColor: .red, bottomHeight: 20, bottomColor: .yellow)
+        let initial = try makeBandedFrame(width: 64, topHeight: 80, topColor: .red, bottomHeight: 20, bottomColor: .yellow)
         stitcher.setInitialFrame(initial)
         stitcher.setFooterHeight(20)
 
-        let next = makeBandedFrame(width: 64, topHeight: 80, topColor: .blue, bottomHeight: 20, bottomColor: .yellow)
+        let next = try makeBandedFrame(width: 64, topHeight: 80, topColor: .blue, bottomHeight: 20, bottomColor: .yellow)
         guard case .stitched(40) = stitcher.stitch(newFrame: next, detectedOffset: 40) else {
             Issue.record("Expected stitched(40)")
             return
@@ -243,8 +244,8 @@ struct ScrollStitcherTests {
 
         // Post-finish previewImage must still include the yellow sticky footer.
         let postFinishPreview = try #require(stitcher.previewImage)
-        #expect(classify(samplePixel(postFinishPreview, x: postFinishPreview.width / 2, y: postFinishPreview.height - 1)) == .red)
-        #expect(classify(samplePixel(postFinishPreview, x: postFinishPreview.width / 2, y: 0)) == .yellow)
+        #expect(classify(samplePixel(postFinishPreview, x: postFinishPreview.width / 2, y: 0)) == .red)
+        #expect(classify(samplePixel(postFinishPreview, x: postFinishPreview.width / 2, y: postFinishPreview.height - 1)) == .yellow)
     }
 
     @Test("Reinitializing stitcher to wider width reallocates footer buffer by byte count without overflow")
@@ -252,7 +253,7 @@ struct ScrollStitcherTests {
         let stitcher = ScrollStitcher()
 
         // 1. Initialize 100px-wide frame and extract 10 footer rows (allocating 10 * 400 = 4000 bytes).
-        let narrow = makeBandedFrame(width: 100, topHeight: 30, topColor: .red, bottomHeight: 10, bottomColor: .yellow)
+        let narrow = try makeBandedFrame(width: 100, topHeight: 30, topColor: .red, bottomHeight: 10, bottomColor: .yellow)
         stitcher.setInitialFrame(narrow)
         stitcher.setFooterHeight(10)
 
@@ -310,20 +311,9 @@ struct ScrollStitcherTests {
         }
     }
 
-    private func makeSolidFrame(width: Int, height: Int, color: RowColor) -> CGImage {
-        let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
+    private func makeSolidFrame(width: Int, height: Int, color: RowColor) throws -> CGImage {
         let c = color.components
-        context.setFillColor(red: c.0, green: c.1, blue: c.2, alpha: c.3)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        return context.makeImage()!
+        return try makeSolidImage(width: width, height: height, red: c.0, green: c.1, blue: c.2, alpha: c.3)
     }
 
     private func makeBandedFrame(
@@ -332,24 +322,16 @@ struct ScrollStitcherTests {
         topColor: RowColor,
         bottomHeight: Int,
         bottomColor: RowColor
-    ) -> CGImage {
+    ) throws -> CGImage {
         let totalHeight = topHeight + bottomHeight
-        let context = CGContext(
-            data: nil,
-            width: width,
-            height: totalHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
+        let context = try makeBitmapContext(width: width, height: totalHeight)
         let tc = topColor.components
         context.setFillColor(red: tc.0, green: tc.1, blue: tc.2, alpha: tc.3)
         context.fill(CGRect(x: 0, y: bottomHeight, width: width, height: topHeight))
         let bc = bottomColor.components
         context.setFillColor(red: bc.0, green: bc.1, blue: bc.2, alpha: bc.3)
         context.fill(CGRect(x: 0, y: 0, width: width, height: bottomHeight))
-        return context.makeImage()!
+        return try #require(context.makeImage())
     }
 
     private enum RowColor: Equatable {
@@ -372,18 +354,10 @@ struct ScrollStitcherTests {
     private func makeFrame(
         rowsTopToBottom: [RowColor],
         changedHeaderPixel: Bool = false
-    ) -> CGImage {
+    ) throws -> CGImage {
         let width = 32
         let height = rowsTopToBottom.count
-        let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
+        let context = try makeBitmapContext(width: width, height: height)
 
         for (topRow, color) in rowsTopToBottom.enumerated() {
             let components = color.components
@@ -401,39 +375,16 @@ struct ScrollStitcherTests {
             context.fill(CGRect(x: 0, y: height - 1, width: 1, height: 1))
         }
 
-        return context.makeImage()!
+        return try #require(context.makeImage())
     }
 
     private func rowsTopToBottom(in image: CGImage) -> [RowColor] {
         (0..<image.height).map { topRow in
-            classify(samplePixel(image, x: image.width / 2, y: image.height - topRow - 1))
+            classify(samplePixel(image, x: image.width / 2, y: topRow))
         }
     }
 
-    private func samplePixel(
-        _ image: CGImage,
-        x: Int,
-        y: Int
-    ) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let context = CGContext(
-            data: &pixel,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
-        context.draw(image, in: CGRect(x: -x, y: -y, width: image.width, height: image.height))
-        return (
-            CGFloat(pixel[0]) / 255,
-            CGFloat(pixel[1]) / 255,
-            CGFloat(pixel[2]) / 255
-        )
-    }
-
-    private func classify(_ pixel: (r: CGFloat, g: CGFloat, b: CGFloat)) -> RowColor {
+    private func classify(_ pixel: (r: UInt8, g: UInt8, b: UInt8, a: UInt8)) -> RowColor {
         let candidates: [RowColor] = [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .white]
         return candidates.min { lhs, rhs in
             distance(pixel, from: lhs) < distance(pixel, from: rhs)
@@ -441,12 +392,12 @@ struct ScrollStitcherTests {
     }
 
     private func distance(
-        _ pixel: (r: CGFloat, g: CGFloat, b: CGFloat),
+        _ pixel: (r: UInt8, g: UInt8, b: UInt8, a: UInt8),
         from color: RowColor
     ) -> CGFloat {
         let components = color.components
-        return abs(pixel.r - components.0)
-            + abs(pixel.g - components.1)
-            + abs(pixel.b - components.2)
+        return abs(CGFloat(pixel.r) / 255 - components.0)
+            + abs(CGFloat(pixel.g) / 255 - components.1)
+            + abs(CGFloat(pixel.b) / 255 - components.2)
     }
 }

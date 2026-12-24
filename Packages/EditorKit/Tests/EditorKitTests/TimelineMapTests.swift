@@ -169,11 +169,9 @@ struct TimelineMapTests {
         #expect(fullyTrimmed.outputDuration == 0.0)
         #expect(fullyTrimmed.sourceTime(forOutputTime: 0.0) == nil)
 
-        var project = RecordingProject(
-            sourceVideoURL: URL(fileURLWithPath: "/tmp/test.mov"),
+        var project = makeTestProject(
             videoDuration: 8.0,
             videoSize: CGSize(width: 1280, height: 720),
-            recordingAreaSize: CGSize(width: 1280, height: 720),
             trimRegions: [TrimRegion(startTime: 2.0, endTime: 4.0)],
             speedSegments: [SpeedSegment(startTime: 4.0, endTime: 8.0, rate: 2.0)],
             freezeFrameSegments: [FreezeFrameSegment(sourceTime: 1.0, duration: 0.5)]

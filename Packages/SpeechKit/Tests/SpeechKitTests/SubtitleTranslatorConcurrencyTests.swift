@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import EditorKit
 import Foundation
 import os
@@ -16,17 +17,17 @@ private final class ConcurrentMockTranslationSession: TranslationSessioning, @un
         var mismatchBatchContaining: String?
     }
 
-    private let delayNs: UInt64
+    private let concurrencyBarrier: (gate: AsyncGate, threshold: Int)?
     private let detectedSource: String
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     init(
-        delayMs: Int = 25,
+        requiredConcurrency: Int? = nil,
         detectedSource: String = "en",
         failBatchContaining: String? = nil,
         mismatchBatchContaining: String? = nil
     ) {
-        self.delayNs = UInt64(max(0, delayMs)) * 1_000_000
+        self.concurrencyBarrier = requiredConcurrency.map { (AsyncGate(isOpen: false), $0) }
         self.detectedSource = detectedSource
         self.state.withLock {
             $0.failBatchContaining = failBatchContaining
@@ -44,7 +45,7 @@ private final class ConcurrentMockTranslationSession: TranslationSessioning, @un
         from: String?,
         to target: String
     ) async throws -> TranslationSessionResult {
-        let (shouldFail, shouldMismatch) = state.withLock { s -> (Bool, Bool) in
+        let (shouldFail, shouldMismatch, currentActive) = state.withLock { s -> (Bool, Bool, Int) in
             s.activeCalls += 1
             if s.activeCalls > s.peakConcurrency {
                 s.peakConcurrency = s.activeCalls
@@ -54,15 +55,20 @@ private final class ConcurrentMockTranslationSession: TranslationSessioning, @un
             s.recordedBatches.append(sources)
             return (
                 s.failBatchContaining.map { sources.contains($0) } ?? false,
-                s.mismatchBatchContaining.map { sources.contains($0) } ?? false
+                s.mismatchBatchContaining.map { sources.contains($0) } ?? false,
+                s.activeCalls
             )
         }
         defer {
             state.withLock { $0.activeCalls -= 1 }
         }
 
-        if delayNs > 0 {
-            try await Task.sleep(nanoseconds: delayNs)
+        if let barrier = concurrencyBarrier {
+            if currentActive >= barrier.threshold {
+                barrier.gate.open()
+            } else {
+                _ = try await barrier.gate.wait(timeout: .seconds(1))
+            }
         }
         try Task.checkCancellation()
 
@@ -93,7 +99,7 @@ struct SubtitleTranslatorConcurrencyTests {
 
     @Test("deduplicateIdenticalTexts coalesces repeated cues and restores exact indices")
     func deduplicationRestoresExactIndices() async throws {
-        let session = ConcurrentMockTranslationSession(delayMs: 0)
+        let session = ConcurrentMockTranslationSession()
         let translator = SubtitleTranslator(session: session, batchSize: 4)
 
         let cues = [
@@ -147,7 +153,7 @@ struct SubtitleTranslatorConcurrencyTests {
 
     @Test("high-throughput API bounds concurrent batches and preserves exact cue ordering")
     func boundedConcurrentBatches() async throws {
-        let session = ConcurrentMockTranslationSession(delayMs: 35)
+        let session = ConcurrentMockTranslationSession(requiredConcurrency: 2)
         let translator = SubtitleTranslator(session: session, batchSize: 10)
 
         // 160 cues: 80 unique + 80 repeated conversational cues -> 8 unique batches.
@@ -192,7 +198,7 @@ struct SubtitleTranslatorConcurrencyTests {
 
     @Test("options preset .highThroughput matches explicit deduplicate + concurrency behavior")
     func highThroughputPreset() async throws {
-        let session = ConcurrentMockTranslationSession(delayMs: 20)
+        let session = ConcurrentMockTranslationSession(requiredConcurrency: 2)
         let translator = SubtitleTranslator(session: session, batchSize: 5)
 
         let cues = (0..<40).map { i in
@@ -221,7 +227,7 @@ struct SubtitleTranslatorConcurrencyTests {
             SubtitleCue(startTime: Double(i), endTime: Double(i) + 0.5, primaryText: "Cue \(i)")
         }
 
-        let failingSession = ConcurrentMockTranslationSession(delayMs: 15, failBatchContaining: "Cue 15")
+        let failingSession = ConcurrentMockTranslationSession(failBatchContaining: "Cue 15")
         let failingTranslator = SubtitleTranslator(session: failingSession, batchSize: 5)
         do {
             _ = try await failingTranslator.translate(
@@ -238,7 +244,7 @@ struct SubtitleTranslatorConcurrencyTests {
             Issue.record("Unexpected error: \(error)")
         }
 
-        let mismatchSession = ConcurrentMockTranslationSession(delayMs: 15, mismatchBatchContaining: "Cue 20")
+        let mismatchSession = ConcurrentMockTranslationSession(mismatchBatchContaining: "Cue 20")
         let mismatchTranslator = SubtitleTranslator(session: mismatchSession, batchSize: 5)
         do {
             _ = try await mismatchTranslator.translate(

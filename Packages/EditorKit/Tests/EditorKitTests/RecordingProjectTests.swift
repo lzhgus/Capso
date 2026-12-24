@@ -12,12 +12,9 @@ private func makeProject(
     zoomSegments: [ZoomSegment] = [],
     showsCursor: Bool = true
 ) -> RecordingProject {
-    RecordingProject(
-        sourceVideoURL: URL(fileURLWithPath: "/tmp/test.mov"),
+    makeTestProject(
         showsCursor: showsCursor,
         videoDuration: duration,
-        videoSize: CGSize(width: 1920, height: 1080),
-        recordingAreaSize: CGSize(width: 1920, height: 1080),
         trimRegions: trimRegions,
         zoomSegments: zoomSegments
     )
@@ -73,7 +70,12 @@ struct RecordingProjectTests {
 
     @Test("Cursor scale round-trips, defaults to 1 for older projects, and is clamped for drawing")
     func cursorScale() throws {
-        var project = makeProject()
+        var project = RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/t.mov"),
+            videoDuration: 10,
+            videoSize: CGSize(width: 1920, height: 1080),
+            recordingAreaSize: CGSize(width: 1920, height: 1080)
+        )
         #expect(project.cursorScale == 1)
         project.cursorScale = 1.7
         let data = try JSONEncoder().encode(project)
@@ -287,32 +289,15 @@ struct RecordingProjectTests {
         #expect(!project(SpeedEffectPayload(rate: 2), trims: [TrimRegion(startTime: 5, endTime: 25)]).hasSpeedChanges)
     }
 
-    @Test("effectiveDuration subtracts trim regions")
-    func effectiveDurationSubtractsTrim() {
-        let trims = [
-            TrimRegion(startTime: 0, endTime: 5),   // 5s
-            TrimRegion(startTime: 20, endTime: 25),  // 5s
-        ]
-        let project = makeProject(duration: 60.0, trimRegions: trims)
-        #expect(project.effectiveDuration == 50.0)
-    }
-
-    @Test("effectiveDuration counts overlapping trim regions once")
-    func effectiveDurationOverlappingTrims() {
-        let trims = [
-            TrimRegion(startTime: 10, endTime: 20),
-            TrimRegion(startTime: 15, endTime: 25),
-            TrimRegion(startTime: 12, endTime: 14),
-        ]
-        let project = makeProject(duration: 60.0, trimRegions: trims)
-        #expect(project.effectiveDuration == 45.0)
-    }
-
-    @Test("effectiveDuration never goes negative")
-    func effectiveDurationClampedToZero() {
-        let trims = [TrimRegion(startTime: 0, endTime: 100)]
-        let project = makeProject(duration: 30.0, trimRegions: trims)
-        #expect(project.effectiveDuration == 0.0)
+    @Test("effectiveDuration subtracts trims, merges overlaps, and clamps to zero", arguments: [
+        (60.0, [(0.0, 5.0), (20.0, 25.0)], 50.0),
+        (60.0, [(10.0, 20.0), (15.0, 25.0), (12.0, 14.0)], 45.0),
+        (30.0, [(0.0, 100.0)], 0.0),
+    ])
+    func effectiveDurationWithTrims(duration: TimeInterval, trimBounds: [(Double, Double)], expected: TimeInterval) {
+        let trims = trimBounds.map { TrimRegion(startTime: $0.0, endTime: $0.1) }
+        let project = makeProject(duration: duration, trimRegions: trims)
+        #expect(project.effectiveDuration == expected)
     }
 
     @Test("W0 new fields and effect payloads round-trip and ownsSourceFile is not serialized")
@@ -608,22 +593,13 @@ struct BackgroundStyleTests {
         #expect(decoded.shadowEnabled == style.shadowEnabled)
     }
 
-    @Test("BackgroundStyle corner radius clamps to the editor max")
-    func cornerRadiusClamp() {
-        // Frame 300×120 → geometric cap = 60. With the editor max also at 60,
-        // a radius of 400 should be clamped to the smaller of the two = 60.
+    @Test("BackgroundStyle corner radius clamps to the smaller of editor max and geometric cap", arguments: [
+        (CGSize(width: 300, height: 120), min(BackgroundStyle.maxCornerRadius, 60.0)),
+        (CGSize(width: 60, height: 40), 20.0),
+    ])
+    func cornerRadiusClamp(frameSize: CGSize, expected: Double) {
         let style = BackgroundStyle(cornerRadius: 400)
-        let clamped = style.clampedCornerRadius(for: CGSize(width: 300, height: 120))
-        #expect(clamped == min(BackgroundStyle.maxCornerRadius, 60.0))
-    }
-
-    @Test("BackgroundStyle corner radius clamps below the geometric cap")
-    func cornerRadiusClampsToGeometry() {
-        // Frame 60×40 → geometric cap = 20, well below the editor max.
-        // The clamp should honour the smaller (geometric) limit.
-        let style = BackgroundStyle(cornerRadius: 400)
-        let clamped = style.clampedCornerRadius(for: CGSize(width: 60, height: 40))
-        #expect(clamped == 20)
+        #expect(style.clampedCornerRadius(for: frameSize) == expected)
     }
 
     @Test("Styles saved without an aspect ratio still decode")
@@ -711,11 +687,9 @@ struct CursorSmoothingConfigTests {
 
 @Suite("RecordingProject camera")
 struct RecordingProjectCameraTests {
-    private let project = RecordingProject(
+    private let project = makeTestProject(
         sourceVideoURL: URL(fileURLWithPath: "/tmp/video.mov"),
         cameraVideoURL: URL(fileURLWithPath: "/tmp/camera.mov"),
-        videoDuration: 10,
-        videoSize: CGSize(width: 1920, height: 1080),
         recordingAreaSize: CGSize(width: 960, height: 540),
         cameraOverlay: CameraOverlayStyle(
             position: .topRight, shape: .square, sizeFraction: 0.35, cornerRadius: 8,

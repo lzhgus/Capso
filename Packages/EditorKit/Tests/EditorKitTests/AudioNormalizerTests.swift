@@ -84,10 +84,6 @@ struct AudioNormalizerTests {
 
     // MARK: - Analyzing files
 
-    private func mix(_ volumes: [Double]) -> [AudioTrackMix] {
-        volumes.enumerated().map { AudioTrackMix(id: $0, label: "", volume: $1, isMuted: $1 == 0) }
-    }
-
     @Test("Volume and mute change the measured loudness, in mono and stereo", arguments: [1, 2] as [AVAudioChannelCount])
     func analyzeMix(channels: AVAudioChannelCount) async throws {
         let movie = try await ToneMovie(
@@ -98,17 +94,17 @@ struct AudioNormalizerTests {
         #expect(abs(full.activeRMSDecibels + 23) < 0.2, "\(full)")
         #expect(abs(full.peakLinear - 0.1) < 0.005)
 
-        let half = try await AudioNormalizer.analyze(url: movie.url, audioTracks: mix([0.5, 0]))
+        let half = try await AudioNormalizer.analyze(url: movie.url, audioTracks: makeAudioTrackMix([0.5, 0]))
         #expect(abs(half.activeRMSDecibels + 29) < 0.2, "\(half)")
         #expect(abs(half.peakLinear - 0.05) < 0.005)
 
-        #expect(try await AudioNormalizer.analyze(url: movie.url, audioTracks: mix([0, 0])) == .identity)
+        #expect(try await AudioNormalizer.analyze(url: movie.url, audioTracks: makeAudioTrackMix([0, 0])) == .identity)
     }
 
     @Test("Only the kept parts and the time range are measured")
     func analyzeRanges() async throws {
         let movie = try await ToneMovie(tracks: [[0...1], [2...3]], duration: 4, amplitude: 0.1)
-        let tracks = mix([1, 0.25])
+        let tracks = makeAudioTrackMix([1, 0.25])
         func analyze(_ ranges: [TrimRegion.TimeRange]) async throws -> AudioNormalizationPlan {
             try await AudioNormalizer.analyze(url: movie.url, audioTracks: tracks, keptRanges: ranges)
         }
@@ -180,9 +176,9 @@ struct AudioNormalizerTests {
 
         let full = data.mixedAmplitudes(audioTracks: [])
         #expect(abs(full[5] - 0.2) < 0.02 && abs(full[25] - 0.2) < 0.02 && full[15] < 0.005)
-        let changed = data.mixedAmplitudes(audioTracks: mix([0, 0.5]))
+        let changed = data.mixedAmplitudes(audioTracks: makeAudioTrackMix([0, 0.5]))
         #expect(changed[5] == 0 && abs(changed[25] - 0.1) < 0.01)
-        let boosted = data.mixedAmplitudes(audioTracks: mix([1, 0.5]), gain: 4, applyLimiter: true)
+        let boosted = data.mixedAmplitudes(audioTracks: makeAudioTrackMix([1, 0.5]), gain: 4, applyLimiter: true)
         #expect(boosted[5] > AudioGainLimiter.kneeStartLinear && boosted[5] <= AudioGainLimiter.ceilingLinear)
         #expect(abs(boosted[25] - 0.4) < 0.04)
         #expect(data.mixedAmplitudes(audioTracks: [], gain: 10)[5] == 1)
@@ -218,9 +214,10 @@ struct AudioNormalizerTests {
 
     @Test("Cuts and muted speed segments aren't audible")
     func audibleRanges() {
-        var project = RecordingProject(
-            sourceVideoURL: URL(fileURLWithPath: "/tmp/a.mov"), videoDuration: 10,
-            videoSize: CGSize(width: 100, height: 100), recordingAreaSize: CGSize(width: 100, height: 100),
+        var project = makeTestProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/a.mov"),
+            videoDuration: 10,
+            videoSize: CGSize(width: 100, height: 100),
             trimRegions: [TrimRegion(startTime: 0, endTime: 2)]
         )
         #expect(project.audibleRanges == [.init(start: 2, end: 10)])
@@ -232,9 +229,10 @@ struct AudioNormalizerTests {
 
     @Test("The setting round-trips and is off for older projects")
     func projectCoding() throws {
-        let project = RecordingProject(
-            sourceVideoURL: URL(fileURLWithPath: "/tmp/a.mov"), videoDuration: 10,
-            videoSize: CGSize(width: 100, height: 100), recordingAreaSize: CGSize(width: 100, height: 100),
+        let project = makeTestProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/a.mov"),
+            videoDuration: 10,
+            videoSize: CGSize(width: 100, height: 100),
             normalizeAudio: true
         )
         let data = try JSONEncoder().encode(project)

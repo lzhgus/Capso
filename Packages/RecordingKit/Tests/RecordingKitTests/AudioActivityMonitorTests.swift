@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import Testing
 import CoreMedia
 import Foundation
@@ -241,30 +242,13 @@ struct AudioActivityMonitorTests {
     }
 
     private func makeFloatBuffer(samples: [Float]) throws -> CMSampleBuffer {
-        var asbd = AudioStreamBasicDescription(
-            mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4,
-            mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0)
-        var format: CMAudioFormatDescription?
-        CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil,
-                                       magicCookieSize: 0, magicCookie: nil, extensions: nil,
-                                       formatDescriptionOut: &format)
-        let bytes = samples.count * MemoryLayout<Float>.size
-        var block: CMBlockBuffer?
-        CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: bytes,
-                                           blockAllocator: nil, customBlockSource: nil, offsetToData: 0,
-                                           dataLength: bytes, flags: kCMBlockBufferAssureMemoryNowFlag,
-                                           blockBufferOut: &block)
-        _ = samples.withUnsafeBytes {
-            CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block!,
-                                          offsetIntoDestination: 0, dataLength: bytes)
-        }
-        var buffer: CMSampleBuffer?
-        CMAudioSampleBufferCreateReadyWithPacketDescriptions(
-            allocator: nil, dataBuffer: block!, formatDescription: try #require(format),
-            sampleCount: samples.count, presentationTimeStamp: .zero,
-            packetDescriptions: nil, sampleBufferOut: &buffer)
-        return try #require(buffer)
+        try makeAudioSampleBuffer(
+            sampleRate: 48_000,
+            channels: 1,
+            frameCount: samples.count,
+            pts: .zero,
+            value: { frameIndex, _ in samples[frameIndex] },
+            interleaved: true
+        )
     }
 }

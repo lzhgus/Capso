@@ -1,6 +1,6 @@
 import AVFoundation
+import CapsoTestSupport
 import Foundation
-import ImageIO
 import SharedKit
 import Testing
 
@@ -51,41 +51,12 @@ struct CaptionExportTests {
         }
     }
 
-    private func delay(of index: Int, in gif: CGImageSource) throws -> Double {
-        let properties = CGImageSourceCopyPropertiesAtIndex(gif, index, nil) as? [CFString: Any]
-        let info = try #require(properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any])
-        return info[kCGImagePropertyGIFUnclampedDelayTime] as? Double ?? 0
-    }
-
-    private func image(in url: URL, at time: Double) async throws -> CGImage {
-        if url.pathExtension == "gif" {
-            let gif = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
-            var index = 0
-            var end = try delay(of: 0, in: gif)
-            while end <= time, index + 1 < CGImageSourceGetCount(gif) {
-                index += 1
-                end += try delay(of: index, in: gif)
-            }
-            return try #require(CGImageSourceCreateImageAtIndex(gif, index, nil))
-        }
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        return try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
-    }
-
     /// Width of the bright panel along a row just above its lower edge, below the text; 0 without
     /// a caption, as the recording itself is black.
     private func panelWidth(in url: URL, at time: Double) async throws -> Int {
-        let image = try await image(in: url, at: time)
+        let image = try await extractMediaFrame(from: url, at: time)
         let (width, height) = (image.width, image.height)
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        let context = try #require(CGContext(
-            data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let bytes = try rasterizeRGBA(image)
         let origin = CaptionOverlayRenderer.badgeOrigin(
             badgeSize: CGSize(width: 10, height: 10), canvasSize: Self.size, position: .bottom
         )

@@ -1,5 +1,6 @@
 // Packages/OCRKit/Tests/OCRKitTests/VisionImageAnalyzerTests.swift
 
+import CapsoTestSupport
 import CoreGraphics
 import CoreImage
 import CoreImage.CIFilterBuiltins
@@ -21,16 +22,8 @@ struct VisionImageAnalyzerTests {
 
     /// Renders a composite screenshot containing printed text, a URL, a sensitive email, and a real QR code.
     private static func makeCompositeImage(width: Int, height: Int) throws -> CGImage {
-        let context = try #require(CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        let context = try makeBitmapContext(width: width, height: height)
+        context.setFillColor(TestRGBA.white.cgColor)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
 
         let scale = CGFloat(width) / 1280.0
@@ -242,24 +235,19 @@ struct VisionImageAnalyzerTests {
         )
 
         let iterations = 3
-        let clock = ContinuousClock()
 
         // BEFORE (3-pass): TextRecognizer + BarcodeRecognizer + SensitiveDataDetector (3 separate VNImageRequestHandlers + 2 text passes)
-        let before3Start = clock.now
         var before3Total = 0
-        for _ in 0..<iterations {
+        let before3Ms = try await measureMedianMicroseconds(warmup: 0, iterations: iterations) {
             let text = try await TextRecognizer.recognize(image: image5K, languages: ["en-US"], level: .accurate, detectURLs: true)
             let qr = try await BarcodeRecognizer.detectQRCodes(in: image5K)
             let sensitive = try await SensitiveDataDetector.detectRegions(in: image5K, languages: ["en-US"], level: .accurate)
             before3Total += text.count + qr.count + sensitive.count
-        }
-        let before3Elapsed = clock.now - before3Start
-        let before3Ms = (Double(before3Elapsed.components.seconds) * 1000.0 + Double(before3Elapsed.components.attoseconds) / 1e15) / Double(iterations)
+        } / 1000.0
 
         // AFTER (1-pass, all 3 outputs): ONE VNImageRequestHandler.perform([barcodeRequest, textRequest]) + observation reuse
-        let after3Start = clock.now
         var after3Total = 0
-        for _ in 0..<iterations {
+        let after3Ms = try await measureMedianMicroseconds(warmup: 0, iterations: iterations) {
             let unified = try await VisionImageAnalyzer.analyze(
                 image: image5K,
                 options: VisionImageAnalysisOptions(
@@ -273,23 +261,17 @@ struct VisionImageAnalyzerTests {
                 )
             )
             after3Total += unified.textRegions.count + unified.barcodeRegions.count + unified.sensitiveRegions.count
-        }
-        let after3Elapsed = clock.now - after3Start
-        let after3Ms = (Double(after3Elapsed.components.seconds) * 1000.0 + Double(after3Elapsed.components.attoseconds) / 1e15) / Double(iterations)
+        } / 1000.0
 
         // BEFORE (2-pass OCR+QR as in OCRContent): TextRecognizer + BarcodeRecognizer (2 separate 5K VNImageRequestHandlers)
-        let before2Start = clock.now
-        for _ in 0..<iterations {
+        let before2Ms = try await measureMedianMicroseconds(warmup: 0, iterations: iterations) {
             async let qr = BarcodeRecognizer.detectQRCodes(in: image5K)
             let text = try await TextRecognizer.recognize(image: image5K, languages: ["en-US"], level: .accurate, detectURLs: true)
-            _ = try await qr.count + text.count
-        }
-        let before2Elapsed = clock.now - before2Start
-        let before2Ms = (Double(before2Elapsed.components.seconds) * 1000.0 + Double(before2Elapsed.components.attoseconds) / 1e15) / Double(iterations)
+            blackBox(try await qr.count + text.count)
+        } / 1000.0
 
         // AFTER (1-pass OCR+QR): ONE VNImageRequestHandler.perform([barcodeRequest, textRequest])
-        let after2Start = clock.now
-        for _ in 0..<iterations {
+        let after2Ms = try await measureMedianMicroseconds(warmup: 0, iterations: iterations) {
             let unified = try await VisionImageAnalyzer.analyze(
                 image: image5K,
                 options: VisionImageAnalysisOptions(
@@ -301,10 +283,8 @@ struct VisionImageAnalyzerTests {
                     level: .accurate
                 )
             )
-            _ = unified.textRegions.count + unified.barcodeRegions.count
-        }
-        let after2Elapsed = clock.now - after2Start
-        let after2Ms = (Double(after2Elapsed.components.seconds) * 1000.0 + Double(after2Elapsed.components.attoseconds) / 1e15) / Double(iterations)
+            blackBox(unified.textRegions.count + unified.barcodeRegions.count)
+        } / 1000.0
 
         print(String(format: "[BENCH][OCRKit][5K Unified 3-in-1 (OCR+QR+Redact)] BEFORE(3-pass)=%.2f ms vs AFTER(1-pass)=%.2f ms (%.2fx speedup)", before3Ms, after3Ms, before3Ms / max(after3Ms, 0.001)))
         print(String(format: "[BENCH][OCRKit][5K Unified 2-in-1 (OCR+QR)]        BEFORE(2-pass)=%.2f ms vs AFTER(1-pass)=%.2f ms (%.2fx speedup)", before2Ms, after2Ms, before2Ms / max(after2Ms, 0.001)))
@@ -333,11 +313,6 @@ private final class WeakMultiVisionProbe: @unchecked Sendable {
     }
 
     func waitForDeallocation(timeout: Duration = .seconds(2)) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if isDeallocated { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return isDeallocated
+        (try? await waitUntil(timeout: timeout) { self.isDeallocated }) ?? isDeallocated
     }
 }

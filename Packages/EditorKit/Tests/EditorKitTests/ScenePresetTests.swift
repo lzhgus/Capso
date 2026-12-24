@@ -70,12 +70,7 @@ struct ScenePresetTests {
 
     @Test("Applying a scene preset updates RecordingProject background, deviceFrame, and aspectRatio")
     func applyToProject() {
-        var project = RecordingProject(
-            sourceVideoURL: URL(fileURLWithPath: "/tmp/demo.mov"),
-            videoDuration: 10,
-            videoSize: CGSize(width: 1920, height: 1080),
-            recordingAreaSize: CGSize(width: 1920, height: 1080)
-        )
+        var project = makeTestProject(sourceVideoURL: URL(fileURLWithPath: "/tmp/demo.mov"))
 
         #expect(project.deviceFrame != ScenePreset.browserShowcase.deviceFrame)
         ScenePreset.browserShowcase.apply(to: &project)

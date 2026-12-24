@@ -10,10 +10,6 @@ import Testing
 @Suite("EditorPerformanceFixes")
 struct EditorPerformanceFixesTests {
 
-    private func makeTestImage(width: Int, height: Int, color: CIColor = .white) -> CIImage {
-        CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
-    }
-
     // MARK: - P1-15: BoundedCache Byte Budget & Shrinking
 
     @Test("BoundedCache enforces maxCost byte budget with LRU eviction and oversized-entry guard")
@@ -52,7 +48,7 @@ struct EditorPerformanceFixesTests {
     @Test("DeviceFrameRenderer and SubtitleRenderer honor byte budgets and shrinkCache")
     func rendererByteBudgetAndShrink() {
         let deviceRenderer = DeviceFrameRenderer(maxCacheEntries: 16, maxCacheCostBytes: 4 * 1024 * 1024)
-        let content = makeTestImage(width: 400, height: 240, color: .blue)
+        let content = makeSolidCIImage(width: 400, height: 240, color: .blue)
         _ = deviceRenderer.composite(content: content, style: DeviceFrameStyle(kind: .macOSWindow, appearance: .dark), scale: 1.0)
         let costAfterOne = deviceRenderer.cacheCostBytes()
         #expect(costAfterOne > 0)
@@ -307,11 +303,9 @@ struct EditorPerformanceFixesTests {
 
     @Test("TimelineSnapEngine binary-search sorted snapping matches unsorted scan")
     func timelineSnapEngineSortedBinarySearchParity() {
-        var project = RecordingProject(
+        var project = makeTestProject(
             sourceVideoURL: URL(fileURLWithPath: "/tmp/snap.mov"),
-            videoDuration: 30.0,
-            videoSize: CGSize(width: 1920, height: 1080),
-            recordingAreaSize: CGSize(width: 1920, height: 1080)
+            videoDuration: 30.0
         )
         project.markers = [
             RecordingMarker(time: 4.5),

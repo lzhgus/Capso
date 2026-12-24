@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import CoreGraphics
 import CoreVideo
 import Foundation
@@ -41,14 +42,16 @@ struct ScrollCapturePipelineTests {
     }
 
     /// The window as it looks when the page is scrolled down by `scroll` rows.
-    private func frame(scrolledTo scroll: Int) -> CGImage {
+    private func frame(scrolledTo scroll: Int, localAnimationAtRow animationRow: Int? = nil) -> CGImage {
         let height = header + viewport + footer
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         for row in 0..<height {
             for col in 0..<width {
                 let i = (row * width + col) * 4
                 let color: [UInt8]
-                if row < header {
+                if let animationRow, (animationRow..<(animationRow + 16)).contains(row), (120..<140).contains(col) {
+                    color = [10, 220, 10]
+                } else if row < header {
                     color = [30, 60, 200]
                 } else if row >= header + viewport {
                     color = [200, 40, 40]
@@ -63,6 +66,22 @@ struct ScrollCapturePipelineTests {
             }
         }
         return makeImage(pixels, height: height)
+    }
+
+    private func awaitWorker(_ worker: Task<Void, Never>) async {
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(5))
+            worker.cancel()
+        }
+        await worker.value
+        timeout.cancel()
+        #expect(!worker.isCancelled)
+    }
+
+    private final class PixelBufferQueue: @unchecked Sendable {
+        var remaining: [CVPixelBuffer]
+        init(_ frames: [CVPixelBuffer]) { self.remaining = frames }
+        func pop() -> CVPixelBuffer? { remaining.isEmpty ? nil : remaining.removeFirst() }
     }
 
     private func makeImage(_ pixels: [UInt8], height: Int) -> CGImage {
@@ -150,13 +169,7 @@ struct ScrollCapturePipelineTests {
             output.withLock { $0.append(image?.height) }
         }
         // Bound the wait even if a regression prevents the two test frames from matching.
-        let timeout = Task {
-            try await Task.sleep(for: .seconds(5))
-            worker.cancel()
-        }
-        await worker.value
-        timeout.cancel()
-        #expect(!worker.isCancelled)
+        await awaitWorker(worker)
         #expect(controller.currentPreviewImage != nil)
         let receivedPreviews = progressPreviews.withLock { $0 }
         #expect(receivedPreviews.count == 2)
@@ -240,14 +253,7 @@ struct ScrollCapturePipelineTests {
         } onComplete: { image in
             output.withLock { $0 = image }
         }
-        let timeout = Task {
-            try await Task.sleep(for: .seconds(5))
-            worker.cancel()
-        }
-        await worker.value
-        timeout.cancel()
-
-        #expect(!worker.isCancelled)
+        await awaitWorker(worker)
         #expect(controller.lockedFixedRegionsForTesting == ScrollCaptureController.FixedRegions(header: header, footer: footer))
         let result = try #require(output.withLock { $0 })
         #expect(result.height == frame0.height + 260)
@@ -258,46 +264,10 @@ struct ScrollCapturePipelineTests {
         #expect(Array(rows[(rows.count - footer)...]) == Array(firstRows[(firstRows.count - footer)...]))
     }
 
-    private func frame(scrolledTo scroll: Int, localAnimationAtRow animationRow: Int) -> CGImage {
-        let height = header + viewport + footer
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        for row in 0..<height {
-            for col in 0..<width {
-                let i = (row * width + col) * 4
-                let color: [UInt8]
-                if (animationRow..<(animationRow + 16)).contains(row), (120..<140).contains(col) {
-                    color = [10, 220, 10]
-                } else if row < header {
-                    color = [30, 60, 200]
-                } else if row >= header + viewport {
-                    color = [200, 40, 40]
-                } else if col >= width - scrollbar {
-                    let thumbTop = header + scroll * viewport / pageHeight
-                    color = (thumbTop..<thumbTop + 80).contains(row) ? [90, 90, 90] : [240, 240, 240]
-                } else {
-                    let p = ((scroll + row - header) * width + col) * 4
-                    color = [page[p], page[p + 1], page[p + 2]]
-                }
-                pixels[i] = color[0]; pixels[i + 1] = color[1]; pixels[i + 2] = color[2]; pixels[i + 3] = 255
-            }
-        }
-        return makeImage(pixels, height: height)
-    }
-
     private func pixelBufferFrame(scrolledTo scroll: Int, localAnimationAtRow animationRow: Int? = nil) throws -> CVPixelBuffer {
         let height = header + viewport + footer
-        var pb: CVPixelBuffer?
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            width,
-            height,
-            kCVPixelFormatType_32BGRA,
-            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
-            &pb
-        )
-        #expect(status == kCVReturnSuccess)
-        let buffer = try #require(pb)
-        CVPixelBufferLockBaseAddress(buffer, [])
+        let buffer = try makeBGRAPixelBuffer(width: width, height: height)
+        try #require(CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess)
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         let base = try #require(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
         let bpr = CVPixelBufferGetBytesPerRow(buffer)
@@ -361,21 +331,24 @@ struct ScrollCapturePipelineTests {
         #expect(detected.footer == footer)
 
         let stitcher = ScrollStitcher()
-        CVPixelBufferLockBaseAddress(pb0, .readOnly)
-        stitcher.setInitialRawBGRA(
-            baseAddress: try #require(CVPixelBufferGetBaseAddress(pb0)),
-            width: CVPixelBufferGetWidth(pb0),
-            height: CVPixelBufferGetHeight(pb0),
-            bytesPerRow: CVPixelBufferGetBytesPerRow(pb0)
-        )
-        CVPixelBufferUnlockBaseAddress(pb0, .readOnly)
+        do {
+            try #require(CVPixelBufferLockBaseAddress(pb0, .readOnly) == kCVReturnSuccess)
+            defer { CVPixelBufferUnlockBaseAddress(pb0, .readOnly) }
+            stitcher.setInitialRawBGRA(
+                baseAddress: try #require(CVPixelBufferGetBaseAddress(pb0)),
+                width: CVPixelBufferGetWidth(pb0),
+                height: CVPixelBufferGetHeight(pb0),
+                bytesPerRow: CVPixelBufferGetBytesPerRow(pb0)
+            )
+        }
         stitcher.setFooterHeight(footer)
 
         var lastPos = positions[0]
         for pos in positions.dropFirst() {
             let nextPB = try pixelBufferFrame(scrolledTo: pos)
             let offset = pos - lastPos
-            CVPixelBufferLockBaseAddress(nextPB, .readOnly)
+            try #require(CVPixelBufferLockBaseAddress(nextPB, .readOnly) == kCVReturnSuccess)
+            defer { CVPixelBufferUnlockBaseAddress(nextPB, .readOnly) }
             let stitched = stitcher.stitchRawBGRA(
                 baseAddress: try #require(CVPixelBufferGetBaseAddress(nextPB)),
                 width: CVPixelBufferGetWidth(nextPB),
@@ -383,7 +356,6 @@ struct ScrollCapturePipelineTests {
                 bytesPerRow: CVPixelBufferGetBytesPerRow(nextPB),
                 detectedOffset: offset
             )
-            CVPixelBufferUnlockBaseAddress(nextPB, .readOnly)
             guard case .stitched = stitched else { continue }
             lastPos = pos
         }
@@ -446,14 +418,7 @@ struct ScrollCapturePipelineTests {
             output.withLock { $0 = image }
         }
 
-        let timeout = Task {
-            try await Task.sleep(for: .seconds(5))
-            worker.cancel()
-        }
-        await worker.value
-        timeout.cancel()
-
-        #expect(!worker.isCancelled)
+        await awaitWorker(worker)
         #expect(stream.stopped.withLock { $0 })
         #expect(!controller.didFallbackToPollingForTesting)
         #expect(controller.lockedFixedRegionsForTesting == ScrollCaptureController.FixedRegions(header: header, footer: footer))
@@ -533,10 +498,7 @@ struct ScrollCapturePipelineTests {
         } onComplete: { img in
             out1.withLock { $0 = img }
         }
-        let timeout1 = Task { try await Task.sleep(for: .seconds(5)); worker1.cancel() }
-        await worker1.value
-        timeout1.cancel()
-        #expect(!worker1.isCancelled)
+        await awaitWorker(worker1)
         #expect(controller1.didFallbackToPollingForTesting)
         #expect(out1.withLock { $0 }?.height == cg0.height + 130)
 
@@ -560,10 +522,7 @@ struct ScrollCapturePipelineTests {
             out2.withLock { $0 = img }
         }
 
-        let timeout2 = Task { try await Task.sleep(for: .seconds(5)); worker2.cancel() }
-        await worker2.value
-        timeout2.cancel()
-        #expect(!worker2.isCancelled)
+        await awaitWorker(worker2)
         #expect(controller2.didFallbackToPollingForTesting)
         #expect(controller2.activeTransport == .polling)
         #expect(out2.withLock { $0 }?.height == cg0.height + 260)
@@ -583,10 +542,7 @@ struct ScrollCapturePipelineTests {
             out3.withLock { $0 = img }
         }
         stream3.mailbox.markStreamEnded(hadError: false)
-        let timeout3 = Task { try await Task.sleep(for: .seconds(5)); worker3.cancel() }
-        await worker3.value
-        timeout3.cancel()
-        #expect(!worker3.isCancelled)
+        await awaitWorker(worker3)
         #expect(controller3.didFallbackToPollingForTesting)
         #expect(out3.withLock { $0 }?.height == cg0.height + 130)
     }
@@ -605,13 +561,8 @@ struct ScrollCapturePipelineTests {
 
         // Pre-build frames and deliver each next frame deterministically from onProgress
         // (zero sleep flakiness, zero mailbox drop under Debug load).
-        final class FrameQueue: @unchecked Sendable {
-            var remaining: [CVPixelBuffer]
-            init(_ frames: [CVPixelBuffer]) { self.remaining = frames }
-            func pop() -> CVPixelBuffer? { remaining.isEmpty ? nil : remaining.removeFirst() }
-        }
         let pb0 = try pixelBufferFrame(scrolledTo: 0)
-        let queue = FrameQueue([
+        let queue = PixelBufferQueue([
             try pixelBufferFrame(scrolledTo: 100),
             try pixelBufferFrame(scrolledTo: 200),
             try pixelBufferFrame(scrolledTo: 300),
@@ -642,11 +593,7 @@ struct ScrollCapturePipelineTests {
 
         stream.mailbox.deliver(pb0)
 
-        let timeout = Task { try await Task.sleep(for: .seconds(5)); worker.cancel() }
-        await worker.value
-        timeout.cancel()
-
-        #expect(!worker.isCancelled)
+        await awaitWorker(worker)
         #expect(transportObserved.withLock { $0 } == .liveStream)
         let recordedPreviews = previews.withLock { $0 }
         let recordedHeights = heights.withLock { $0 }
@@ -661,13 +608,8 @@ struct ScrollCapturePipelineTests {
             captureRect: CGRect(x: 0, y: 0, width: width, height: header + viewport + footer),
             displayID: 1
         )
-        final class BurstQueue: @unchecked Sendable {
-            var remaining: [CVPixelBuffer]
-            init(_ frames: [CVPixelBuffer]) { self.remaining = frames }
-            func pop() -> CVPixelBuffer? { remaining.isEmpty ? nil : remaining.removeFirst() }
-        }
         let pb0 = try pixelBufferFrame(scrolledTo: 0)
-        let queue = BurstQueue([
+        let queue = PixelBufferQueue([
             try pixelBufferFrame(scrolledTo: 120),
             try pixelBufferFrame(scrolledTo: 240),
         ])
@@ -694,11 +636,7 @@ struct ScrollCapturePipelineTests {
 
         stream.mailbox.deliver(pb0)
 
-        let timeout = Task { try await Task.sleep(for: .seconds(5)); worker.cancel() }
-        await worker.value
-        timeout.cancel()
-
-        #expect(!worker.isCancelled)
+        await awaitWorker(worker)
         let recorded = events.withLock { $0 }
         // Must receive initial preview (frame 1), reach frame 3 at height +240, and finish with a non-nil preview at frame 3.
         #expect(recorded.first?.hasPreview == true)

@@ -1,4 +1,5 @@
 import AVFoundation
+import CapsoTestSupport
 import CoreMedia
 import Foundation
 import ScreenCaptureKit
@@ -8,59 +9,17 @@ import Testing
 @Suite("RecordingKit Performance Benchmarks", .serialized)
 struct RecordingKitPerformanceBenchmarks {
     private static func makeFloatAudioBuffer(frames: Int = 1024, channels: UInt32 = 2, planar: Bool = true) throws -> CMSampleBuffer {
-        let layoutFlag: AudioFormatFlags = planar ? kAudioFormatFlagIsNonInterleaved : 0
-        let bytesPerFrame: UInt32 = planar ? 4 : (4 * channels)
-        var asbd = AudioStreamBasicDescription(
-            mSampleRate: 48_000,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | layoutFlag,
-            mBytesPerPacket: bytesPerFrame,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: bytesPerFrame,
-            mChannelsPerFrame: channels,
-            mBitsPerChannel: 32,
-            mReserved: 0
+        try makeAudioSampleBuffer(
+            sampleRate: 48_000,
+            channels: channels,
+            frameCount: frames,
+            pts: CMTime(value: 48_000, timescale: 48_000),
+            value: { frame, ch in (ch == 0 && frame == frames / 2) ? 0.8 : 0.25 },
+            interleaved: !planar
         )
-        var format: CMAudioFormatDescription?
-        CMAudioFormatDescriptionCreate(
-            allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil,
-            magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &format
-        )
-        let totalFloats = frames * Int(channels)
-        var samples = [Float](repeating: 0.25, count: totalFloats)
-        samples[frames / 2] = 0.8
-        let byteLen = totalFloats * 4
-        var block: CMBlockBuffer?
-        CMBlockBufferCreateWithMemoryBlock(
-            allocator: nil, memoryBlock: nil, blockLength: byteLen,
-            blockAllocator: nil, customBlockSource: nil,
-            offsetToData: 0, dataLength: byteLen,
-            flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block
-        )
-        let data = try #require(block)
-        _ = samples.withUnsafeBytes {
-            CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: data, offsetIntoDestination: 0, dataLength: byteLen)
-        }
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: 48_000),
-            presentationTimeStamp: CMTime(value: 48_000, timescale: 48_000),
-            decodeTimeStamp: .invalid
-        )
-        var buffer: CMSampleBuffer?
-        CMSampleBufferCreate(
-            allocator: nil, dataBuffer: data, dataReady: true,
-            makeDataReadyCallback: nil, refcon: nil,
-            formatDescription: format,
-            sampleCount: frames,
-            sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-            sampleSizeEntryCount: 0, sampleSizeArray: nil,
-            sampleBufferOut: &buffer
-        )
-        return try #require(buffer)
     }
 
-    @Test("Benchmark: PauseTimeline.adjustedTime & audioSegments (50 pauses, 50_000 frames)")
-    func benchPauseTimelineMultiPause() {
+    private static func makeTimelineWith50Pauses() -> PauseTimeline {
         let timeline = PauseTimeline()
         for p in 0..<50 {
             let start = CMTime(value: Int64(p * 10 + 5), timescale: 1)
@@ -68,11 +27,15 @@ struct RecordingKitPerformanceBenchmarks {
             timeline.pause(at: start)
             timeline.resume(at: end)
         }
+        return timeline
+    }
 
+    @Test("Benchmark: PauseTimeline.adjustedTime & audioSegments (50 pauses, 50_000 frames)")
+    func benchPauseTimelineMultiPause() {
+        let timeline = Self.makeTimelineWith50Pauses()
         let iterations = 50_000
-        let clock = ContinuousClock()
         var checksum: Int64 = 0
-        let elapsedAdj = clock.measure {
+        let adjUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for i in 0..<iterations {
                 let pts = CMTime(value: Int64(600 * 60 + i), timescale: 60)
                 if let adj = timeline.adjustedTime(for: pts) {
@@ -80,22 +43,22 @@ struct RecordingKitPerformanceBenchmarks {
                 }
             }
         }
+        blackBox(checksum)
         #expect(checksum > 0)
-        let adjNs = (Double(elapsedAdj.components.seconds) * 1e9
-            + Double(elapsedAdj.components.attoseconds) / 1e9) / Double(iterations)
+        let adjNs = (adjUs * 1_000.0) / Double(iterations)
 
         var segChecksum = 0
         let dur = CMTime(value: 1024, timescale: 48_000)
-        let elapsedSeg = clock.measure {
+        let segUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for i in 0..<iterations {
                 let pts = CMTime(value: Int64(600 * 48_000 + i * 1024), timescale: 48_000)
                 let segs = timeline.audioSegments(pts: pts, duration: dur, sampleCount: 1024)
                 segChecksum &+= segs.count
             }
         }
+        blackBox(segChecksum)
         #expect(segChecksum == iterations)
-        let segNs = (Double(elapsedSeg.components.seconds) * 1e9
-            + Double(elapsedSeg.components.attoseconds) / 1e9) / Double(iterations)
+        let segNs = (segUs * 1_000.0) / Double(iterations)
 
         print(String(format: "[BENCH][RecordingKit] PauseTimeline (50 pauses): adjustedTime=%.1f ns/call, audioSegments=%.1f ns/call",
                      adjNs, segNs))
@@ -106,51 +69,49 @@ struct RecordingKitPerformanceBenchmarks {
         let timeline = PauseTimeline()
         let iterations = 100_000
         let dur = CMTime(value: 1024, timescale: 48_000)
-        let clock = ContinuousClock()
         var segChecksum = 0
-        let elapsed = clock.measure {
+        let elapsedUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for i in 0..<iterations {
                 let pts = CMTime(value: Int64(i * 1024), timescale: 48_000)
                 let segs = timeline.audioSegments(pts: pts, duration: dur, sampleCount: 1024)
                 segChecksum &+= segs.count
             }
         }
+        blackBox(segChecksum)
         #expect(segChecksum == iterations)
-        let ns = (Double(elapsed.components.seconds) * 1e9
-            + Double(elapsed.components.attoseconds) / 1e9) / Double(iterations)
-        print(String(format: "[BENCH][RecordingKit] PauseTimeline.audioSegments (0 pauses): %.1f ns/call", ns))
+        print(String(format: "[BENCH][RecordingKit] PauseTimeline.audioSegments (0 pauses): %.1f ns/call",
+                     (elapsedUs * 1_000.0) / Double(iterations)))
     }
 
     @Test("Benchmark: AudioLevel.peakDecibels + AudioActivityMonitor.needsMicrophonePeak")
     func benchAudioLevelAndMonitor() throws {
         let buf = try Self.makeFloatAudioBuffer(frames: 1024, channels: 2, planar: true)
         let iterations = 20_000
-        let clock = ContinuousClock()
         var peakSum: Float = 0
-        let elapsedPeak = clock.measure {
+        let peakUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for _ in 0..<iterations {
                 if let db = AudioLevel.peakDecibels(of: buf) {
                     peakSum += db
                 }
             }
         }
+        blackBox(peakSum)
         #expect(peakSum.isFinite && peakSum < 0)
-        let peakNs = (Double(elapsedPeak.components.seconds) * 1e9
-            + Double(elapsedPeak.components.attoseconds) / 1e9) / Double(iterations)
+        let peakNs = (peakUs * 1_000.0) / Double(iterations)
 
         let monitor = AudioActivityMonitor()
         monitor.start(expectMicrophone: true, expectSystemAudio: false, at: Date())
         monitor.microphoneBuffer(peak: .measured(-12), at: Date())
         let checkIterations = 200_000
         var needCount = 0
-        let elapsedCheck = clock.measure {
+        let checkUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for _ in 0..<checkIterations {
                 if monitor.needsMicrophonePeak { needCount += 1 }
             }
         }
+        blackBox(needCount)
         #expect(needCount == 0)
-        let checkNs = (Double(elapsedCheck.components.seconds) * 1e9
-            + Double(elapsedCheck.components.attoseconds) / 1e9) / Double(checkIterations)
+        let checkNs = (checkUs * 1_000.0) / Double(checkIterations)
 
         print(String(format: "[BENCH][RecordingKit] AudioLevel.peakDecibels=%.1f ns/call, needsMicrophonePeak=%.1f ns/call",
                      peakNs, checkNs))
@@ -164,26 +125,23 @@ struct RecordingKitPerformanceBenchmarks {
         let seg = PauseTimeline.AudioSegment(sampleRange: 0..<1024, presentationTime: CMTime(value: 1, timescale: 1))
 
         let iterations = 10_000
-        let clock = ContinuousClock()
         var checksum = 0
-        let elapsed = clock.measure {
+        let elapsedUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for _ in 0..<iterations {
                 if let clean = RecordingWriter.createCleanAudioBuffer(buf, segment: seg, formatDesc: formatDesc, asbd: asbd) {
                     checksum &+= CMSampleBufferGetNumSamples(clean)
                 }
             }
         }
+        blackBox(checksum)
         #expect(checksum == iterations * 1024)
-        let ns = (Double(elapsed.components.seconds) * 1e9
-            + Double(elapsed.components.attoseconds) / 1e9) / Double(iterations)
-        print(String(format: "[BENCH][RecordingKit] createCleanAudioBuffer (1024 stereo planar): %.1f ns/call", ns))
+        print(String(format: "[BENCH][RecordingKit] createCleanAudioBuffer (1024 stereo planar): %.1f ns/call",
+                     (elapsedUs * 1_000.0) / Double(iterations)))
     }
 
     @Test("Benchmark: StreamOutput.isCompleteVideoFrame vs bridged dictionary cast (100_000 frames)")
     func benchStreamOutputFrameStatusCheck() throws {
-        var pb: CVPixelBuffer?
-        CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA, nil, &pb)
-        let image = try #require(pb)
+        let image = try makeBGRAPixelBuffer(width: 16, height: 16)
         var fmt: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image, formatDescriptionOut: &fmt)
         var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
@@ -210,9 +168,8 @@ struct RecordingKitPerformanceBenchmarks {
         setVal(.contentRect, CGRect(x: 0, y: 0, width: 1920, height: 1080).dictionaryRepresentation)
 
         let iterations = 100_000
-        let clock = ContinuousClock()
         var oldHits = 0
-        let oldElapsed = clock.measure {
+        let oldUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for _ in 0..<iterations {
                 if let att = CMSampleBufferGetSampleAttachmentsArray(buf, createIfNecessary: false)
                     as? [[SCStreamFrameInfo: Any]],
@@ -223,33 +180,30 @@ struct RecordingKitPerformanceBenchmarks {
             }
         }
         var newHits = 0
-        let newElapsed = clock.measure {
+        let newUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for _ in 0..<iterations {
                 if StreamOutput.isCompleteVideoFrame(buf) {
                     newHits += 1
                 }
             }
         }
+        blackBox(oldHits)
+        blackBox(newHits)
         #expect(oldHits == iterations)
         #expect(newHits == iterations)
-        let oldNs = (Double(oldElapsed.components.seconds) * 1e9 + Double(oldElapsed.components.attoseconds) / 1e9) / Double(iterations)
-        let newNs = (Double(newElapsed.components.seconds) * 1e9 + Double(newElapsed.components.attoseconds) / 1e9) / Double(iterations)
+        let oldNs = (oldUs * 1_000.0) / Double(iterations)
+        let newNs = (newUs * 1_000.0) / Double(iterations)
         print(String(format: "[BENCH][RecordingKit] StreamOutput status check: bridged=%.1f ns/call, directCF=%.1f ns/call (%.1fx)",
                      oldNs, newNs, oldNs / max(newNs, 0.1)))
     }
 
     @Test("Benchmark: PauseTimeline.forEachAudioSegment (50 pauses, 50_000 audio buffers)")
     func benchPauseTimelineForEachAudioSegment() {
-        let timeline = PauseTimeline()
-        for p in 0..<50 {
-            timeline.pause(at: CMTime(value: Int64(p * 10 + 5), timescale: 1))
-            timeline.resume(at: CMTime(value: Int64(p * 10 + 7), timescale: 1))
-        }
+        let timeline = Self.makeTimelineWith50Pauses()
         let iterations = 50_000
         let dur = CMTime(value: 1024, timescale: 48_000)
-        let clock = ContinuousClock()
         var totalSamples = 0
-        let elapsed = clock.measure {
+        let elapsedUs = measureMedianMicroseconds(warmup: 0, iterations: 1) {
             for i in 0..<iterations {
                 let pts = CMTime(value: Int64(600 * 48_000 + i * 1024), timescale: 48_000)
                 timeline.forEachAudioSegment(pts: pts, duration: dur, sampleCount: 1024) { seg in
@@ -257,8 +211,9 @@ struct RecordingKitPerformanceBenchmarks {
                 }
             }
         }
+        blackBox(totalSamples)
         #expect(totalSamples == iterations * 1024)
-        let ns = (Double(elapsed.components.seconds) * 1e9 + Double(elapsed.components.attoseconds) / 1e9) / Double(iterations)
-        print(String(format: "[BENCH][RecordingKit] PauseTimeline.forEachAudioSegment (50 pauses): %.1f ns/call", ns))
+        print(String(format: "[BENCH][RecordingKit] PauseTimeline.forEachAudioSegment (50 pauses): %.1f ns/call",
+                     (elapsedUs * 1_000.0) / Double(iterations)))
     }
 }

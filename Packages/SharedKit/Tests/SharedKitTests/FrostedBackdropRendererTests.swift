@@ -1,4 +1,5 @@
 // Packages/SharedKit/Tests/SharedKitTests/FrostedBackdropRendererTests.swift
+import CapsoTestSupport
 import CoreGraphics
 import Testing
 @testable import SharedKit
@@ -122,17 +123,7 @@ struct FrostedBackdropRendererTests {
     @Test("contrast adjustment preserves transparent (0,0,0,0) pixels and valid premultiplied alpha")
     func contrastPreservesTransparentPixels() throws {
         // 1. Fully transparent source image at contrast = 0.95 must stay (0,0,0,0), never RGB > A.
-        let transparentCtx = try #require(CGContext(
-            data: nil,
-            width: 32,
-            height: 32,
-            bitsPerComponent: 8,
-            bytesPerRow: 32 * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        transparentCtx.clear(CGRect(x: 0, y: 0, width: 32, height: 32))
-        let transparentSource = try #require(transparentCtx.makeImage())
+        let transparentSource = try makeSolidImage(width: 32, height: 32, rgba: .clear)
 
         let renderedTransparent = try #require(FrostedBackdropRenderer.render(
             from: transparentSource,
@@ -189,17 +180,6 @@ struct FrostedBackdropRendererTests {
     }
 
     private func makeCGImage(width: Int, height: Int) throws -> CGImage {
-        let ctx = try #require(CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        ctx.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.9, alpha: 1))
-        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        return try #require(ctx.makeImage())
+        try makeSolidImage(width: width, height: height, red: 0.2, green: 0.5, blue: 0.9)
     }
 }

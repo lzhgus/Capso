@@ -16,23 +16,12 @@ struct SilenceDetectorTests {
         }
     }
 
-    private func expectRegions(
-        _ regions: [TrimRegion], _ expected: [(Double, Double)], tolerance: Double = 1e-6,
-        sourceLocation: SourceLocation = #_sourceLocation
-    ) {
-        #expect(regions.count == expected.count, sourceLocation: sourceLocation)
-        for (region, range) in zip(regions, expected) {
-            #expect(abs(region.startTime - range.0) <= tolerance, "\(region)", sourceLocation: sourceLocation)
-            #expect(abs(region.endTime - range.1) <= tolerance, "\(region)", sourceLocation: sourceLocation)
-        }
-    }
-
     @Test("Every long silence is cut, keeping padding next to sound")
     func severalSilences() {
         let regions = SilenceDetector.detectSilences(
             windowDecibels: windows(10, silences: [2...4, 5...5.5, 6...7]), totalDuration: 10
         )
-        expectRegions(regions, [(2.15, 3.85), (6.15, 6.85)])
+        expectTrimRegions(regions, [(2.15, 3.85), (6.15, 6.85)])
     }
 
     @Test("Silence at either end is cut up to the edge of the recording")
@@ -40,7 +29,7 @@ struct SilenceDetectorTests {
         let regions = SilenceDetector.detectSilences(
             windowDecibels: windows(10, silences: [0...2, 8...10]), totalDuration: 10
         )
-        expectRegions(regions, [(0, 1.85), (8.15, 10)])
+        expectTrimRegions(regions, [(0, 1.85), (8.15, 10)])
     }
 
     @Test("The last window may reach past the end")
@@ -48,7 +37,7 @@ struct SilenceDetectorTests {
         let regions = SilenceDetector.detectSilences(
             windowDecibels: windows(5.01, silences: [3...6]), totalDuration: 5.01
         )
-        expectRegions(regions, [(3.15, 5.01)])
+        expectTrimRegions(regions, [(3.15, 5.01)])
     }
 
     @Test("Silence counts from the minimum duration on")
@@ -98,7 +87,7 @@ struct SilenceDetectorTests {
     func silenceInMovie() async throws {
         let movie = try await ToneMovie(tracks: [[0...2, 4...6]], duration: 6)
         let regions = try await SilenceDetector.detectSilences(in: movie.url)
-        expectRegions(regions, [(2.15, 3.85)], tolerance: 0.05)
+        expectTrimRegions(regions, [(2.15, 3.85)], tolerance: 0.05)
     }
 
     @Test("Muted tracks are ignored, and others can fill the silence")
@@ -111,8 +100,8 @@ struct SilenceDetectorTests {
             ])
         }
         #expect(try await detect((1, false), (1, false)).isEmpty)
-        expectRegions(try await detect((1, false), (1, true)), [(2.15, 3.85)], tolerance: 0.05)
-        expectRegions(try await detect((1, false), (0, false)), [(2.15, 3.85)], tolerance: 0.05)
+        expectTrimRegions(try await detect((1, false), (1, true)), [(2.15, 3.85)], tolerance: 0.05)
+        expectTrimRegions(try await detect((1, false), (0, false)), [(2.15, 3.85)], tolerance: 0.05)
         #expect(try await detect((1, true), (0, false)).isEmpty)
     }
 

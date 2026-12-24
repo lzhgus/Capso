@@ -1,4 +1,5 @@
 // Packages/AnnotationKit/Tests/AnnotationKitTests/FreehandObjectTests.swift
+import CapsoTestSupport
 import Testing
 import Foundation
 import CoreGraphics
@@ -45,14 +46,14 @@ struct FreehandObjectTests {
         #expect(incrementalPixels == batchPixels)
 
         // Also verify AnnotationRenderer export matches incremental rendering.
-        let baseImage = try makeSolidImage(width: 340, height: 200)
+        let baseImage = try makeSolidImage(width: 340, height: 200, red: 0.15, green: 0.2, blue: 0.25)
         let renderedIncremental = try #require(
             AnnotationRenderer.render(sourceImage: baseImage, objects: [incremental])
         )
         let renderedBatch = try #require(
             AnnotationRenderer.render(sourceImage: baseImage, objects: [batch])
         )
-        #expect(try imagePixels(renderedIncremental) == imagePixels(renderedBatch))
+        #expect(maxChannelDifference(renderedIncremental, renderedBatch) == 0)
     }
 
     @Test("Incremental path matches batch for 0, 1, 2, 3, and 4 points")
@@ -333,49 +334,11 @@ struct FreehandObjectTests {
     private func renderPixels(size: CGSize, draw: (CGContext) -> Void) throws -> [UInt8] {
         let width = Int(size.width)
         let height = Int(size.height)
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        let ctx = try #require(CGContext(
-            data: &pixels,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
+        let ctx = try makeBitmapContext(width: width, height: height)
         ctx.translateBy(x: 0, y: size.height)
         ctx.scaleBy(x: 1, y: -1)
         draw(ctx)
-        return pixels
-    }
-
-    private func makeSolidImage(width: Int, height: Int) throws -> CGImage {
-        let ctx = try #require(CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        ctx.setFillColor(CGColor(red: 0.15, green: 0.2, blue: 0.25, alpha: 1))
-        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        return try #require(ctx.makeImage())
-    }
-
-    private func imagePixels(_ image: CGImage) throws -> [UInt8] {
-        var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
-        let ctx = try #require(CGContext(
-            data: &pixels,
-            width: image.width,
-            height: image.height,
-            bitsPerComponent: 8,
-            bytesPerRow: image.width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        return pixels
+        let ptr = try #require(ctx.data).assumingMemoryBound(to: UInt8.self)
+        return Array(UnsafeBufferPointer(start: ptr, count: width * height * 4))
     }
 }

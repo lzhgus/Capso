@@ -4,44 +4,18 @@ import Testing
 
 @Suite("RecordingVideoGeometry")
 struct RecordingVideoGeometryTests {
-    @Test("Uses actual 1x display scale without doubling")
-    func dimensionsForOneXDisplay() {
-        let dims = RecordingVideoGeometry.dimensions(
-            for: CGRect(x: 0, y: 0, width: 863, height: 604),
-            pointPixelScale: 1
-        )
-
-        #expect(dims == RecordingVideoDimensions(w: 864, h: 604))
-    }
-
-    @Test("Uses actual 2x display scale for Retina output")
-    func dimensionsForTwoXDisplay() {
-        let dims = RecordingVideoGeometry.dimensions(
-            for: CGRect(x: 0, y: 0, width: 863, height: 604),
-            pointPixelScale: 2
-        )
-
-        #expect(dims == RecordingVideoDimensions(w: 1726, h: 1208))
-    }
-
-    @Test("Rounds fractional scaled dimensions up to even encoder sizes")
-    func dimensionsRoundUpToEvenSizes() {
-        let dims = RecordingVideoGeometry.dimensions(
-            for: CGRect(x: 0, y: 0, width: 863.5, height: 604.5),
-            pointPixelScale: 2
-        )
-
-        #expect(dims == RecordingVideoDimensions(w: 1728, h: 1210))
-    }
-
-    @Test("Clamps invalid scale to 1x")
-    func dimensionsClampScale() {
-        let dims = RecordingVideoGeometry.dimensions(
-            for: CGRect(x: 0, y: 0, width: 320, height: 241),
-            pointPixelScale: 0
-        )
-
-        #expect(dims == RecordingVideoDimensions(w: 320, h: 242))
+    @Test(
+        "Scales capture rect to even encoder dimensions and clamps invalid scale to 1x",
+        arguments: [
+            (CGRect(x: 0, y: 0, width: 863, height: 604), CGFloat(1), RecordingVideoDimensions(w: 864, h: 604)),
+            (CGRect(x: 0, y: 0, width: 863, height: 604), CGFloat(2), RecordingVideoDimensions(w: 1726, h: 1208)),
+            (CGRect(x: 0, y: 0, width: 863.5, height: 604.5), CGFloat(2), RecordingVideoDimensions(w: 1728, h: 1210)),
+            (CGRect(x: 0, y: 0, width: 320, height: 241), CGFloat(0), RecordingVideoDimensions(w: 320, h: 242)),
+        ]
+    )
+    func dimensionsForDisplayScale(rect: CGRect, scale: CGFloat, expected: RecordingVideoDimensions) {
+        let dims = RecordingVideoGeometry.dimensions(for: rect, pointPixelScale: scale)
+        #expect(dims == expected)
     }
     @Test("Resolution fits the selected pixels without stretching or upscaling")
     func limitsRecordingResolution() {

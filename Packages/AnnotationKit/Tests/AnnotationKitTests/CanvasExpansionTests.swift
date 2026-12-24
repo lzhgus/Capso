@@ -1,26 +1,10 @@
+import CapsoTestSupport
 import Testing
 import CoreGraphics
 @testable import AnnotationKit
 
 @Suite("Canvas expansion")
 struct CanvasExpansionTests {
-    private func redImage(_ size: Int) -> CGImage {
-        let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
-                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        ctx.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
-        ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
-        return ctx.makeImage()!
-    }
-
-    /// RGBA of the pixel at (x, y), top-left origin.
-    private func pixel(_ image: CGImage, _ x: Int, _ y: Int) -> [UInt8] {
-        var p = [UInt8](repeating: 0, count: 4)
-        let ctx = CGContext(data: &p, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        ctx.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
-        return p
-    }
-
     private let outside = RectangleObject(rect: CGRect(x: -40, y: 20, width: 30, height: 30))
 
     @Test("Annotations inside the image leave the canvas alone")
@@ -38,23 +22,25 @@ struct CanvasExpansionTests {
 
     @Test("Expanded output is bigger, transparent outside the image, and keeps the image in place")
     func rendersExpanded() throws {
-        let output = try #require(AnnotationRenderer.render(sourceImage: redImage(100), objects: [outside], expandsCanvas: true))
+        let source = try makeSolidImage(width: 100, height: 100, rgba: .red)
+        let output = try #require(AnnotationRenderer.render(sourceImage: source, objects: [outside], expandsCanvas: true))
         #expect(output.width == 152 && output.height == 100)
-        #expect(pixel(output, 2, 2)[3] == 0)
-        let first = pixel(output, 52, 80)
-        #expect(first[0] > 240 && first[2] < 20 && first[3] == 255)
-        #expect(pixel(output, 51, 80)[3] == 0)
-        #expect(pixel(output, 52 - 40, 35)[3] == 255)
+        #expect(samplePixel(output, x: 2, y: 2).a == 0)
+        let first = samplePixel(output, x: 52, y: 80)
+        #expect(first.r > 240 && first.b < 20 && first.a == 255)
+        #expect(samplePixel(output, x: 51, y: 80).a == 0)
+        #expect(samplePixel(output, x: 52 - 40, y: 35).a == 255)
     }
 
     @Test("A fractional edge still puts the image on whole pixels")
     func fractionalEdge() throws {
+        let source = try makeSolidImage(width: 100, height: 100, rgba: .red)
         let object = RectangleObject(rect: CGRect(x: -40.4, y: 20, width: 30, height: 30))
-        let output = try #require(AnnotationRenderer.render(sourceImage: redImage(100), objects: [object], expandsCanvas: true))
+        let output = try #require(AnnotationRenderer.render(sourceImage: source, objects: [object], expandsCanvas: true))
         #expect(output.width == 153)
-        #expect(pixel(output, 52, 80)[3] == 0)
-        #expect(pixel(output, 53, 80)[3] == 255)
-        #expect(pixel(output, 152, 80)[3] == 255)
+        #expect(samplePixel(output, x: 52, y: 80).a == 0)
+        #expect(samplePixel(output, x: 53, y: 80).a == 255)
+        #expect(samplePixel(output, x: 152, y: 80).a == 255)
     }
 
     @Test("Growing to the left never adds a column on the right")
@@ -68,10 +54,11 @@ struct CanvasExpansionTests {
 
     @Test("Without expansion, or with a crop, output stays the image size")
     func noExpansionByDefault() throws {
-        let plain = try #require(AnnotationRenderer.render(sourceImage: redImage(100), objects: [outside]))
+        let source = try makeSolidImage(width: 100, height: 100, rgba: .red)
+        let plain = try #require(AnnotationRenderer.render(sourceImage: source, objects: [outside]))
         #expect(plain.width == 100)
         let cropped = try #require(AnnotationRenderer.render(
-            sourceImage: redImage(100), objects: [outside],
+            sourceImage: source, objects: [outside],
             cropRect: CGRect(x: 10, y: 10, width: 50, height: 50), expandsCanvas: true))
         #expect(cropped.width == 50)
     }

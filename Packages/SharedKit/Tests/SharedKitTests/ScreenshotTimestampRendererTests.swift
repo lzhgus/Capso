@@ -1,4 +1,5 @@
 import AppKit
+import CapsoTestSupport
 import CoreGraphics
 import Testing
 @testable import SharedKit
@@ -7,7 +8,7 @@ import Testing
 struct ScreenshotTimestampRendererTests {
     @Test("Renderer keeps image size and changes pixels when enabled")
     func rendererKeepsImageSizeAndChangesPixelsWhenEnabled() throws {
-        let image = try makeSolidImage(width: 320, height: 180, color: CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        let image = try makeSolidImage(width: 320, height: 180, rgba: .white)
         let date = Date(timeIntervalSince1970: 1_705_348_800)
         let options = ScreenshotTimestampOptions(
             isEnabled: true,
@@ -21,12 +22,12 @@ struct ScreenshotTimestampRendererTests {
 
         #expect(rendered.width == image.width)
         #expect(rendered.height == image.height)
-        #expect(try pixelData(rendered) != pixelData(image))
+        #expect(maxChannelDifference(rendered, image) > 0)
     }
 
     @Test("Renderer returns original image when disabled")
     func rendererReturnsOriginalWhenDisabled() throws {
-        let image = try makeSolidImage(width: 64, height: 64, color: CGColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1))
+        let image = try makeSolidImage(width: 64, height: 64, red: 0.2, green: 0.4, blue: 0.8)
         let options = ScreenshotTimestampOptions(isEnabled: false)
 
         let rendered = ScreenshotTimestampRenderer.render(image: image, date: Date(), options: options)
@@ -36,8 +37,7 @@ struct ScreenshotTimestampRendererTests {
 
     @Test("Renderer matches full-canvas reference across all 8 positions and 4 formats while preserving exterior pixels")
     func rendererMatchesFullCanvasReferenceAcrossPositionsAndFormats() throws {
-        let image = try makeGradientImage(width: 640, height: 360)
-        let sourcePixels = try pixelData(image)
+        let image = try makeBGRADiagonalGradientImage(width: 640, height: 360)
         let date = Date(timeIntervalSince1970: 1_705_348_800)
 
         for position in ScreenshotTimestampPosition.allCases {
@@ -53,26 +53,12 @@ struct ScreenshotTimestampRendererTests {
             #expect(actual.width == reference.width)
             #expect(actual.height == reference.height)
 
-            let refPixels = try pixelData(reference)
-            let actualPixels = try pixelData(actual)
-            var maxDiff = 0
-            var diffCount = 0
-            var changedFromSource = 0
-            for i in 0..<refPixels.count {
-                let d = abs(Int(refPixels[i]) - Int(actualPixels[i]))
-                if d > maxDiff { maxDiff = d }
-                if d > 2 { diffCount += 1 }
-                if actualPixels[i] != sourcePixels[i] { changedFromSource += 1 }
-            }
-            #expect(changedFromSource > 0, "Position \(position) produced no visible timestamp")
-            #expect(maxDiff <= 3, "Position \(position) max channel diff \(maxDiff) exceeded tolerance")
-            #expect(diffCount == 0, "Position \(position) had \(diffCount) channels differing by >2")
+            #expect(maxChannelDifference(actual, image) > 0, "Position \(position) produced no visible timestamp")
+            let maxDiff = maxChannelDifference(reference, actual)
+            #expect(maxDiff <= 2, "Position \(position) max channel diff \(maxDiff) exceeded tolerance")
 
             // Center pixel (320, 180) is far outside every edge/corner timestamp badge and must remain untouched.
-            let centerOff = (180 * 640 + 320) * 4
-            for c in 0..<4 {
-                #expect(actualPixels[centerOff + c] == sourcePixels[centerOff + c], "Position \(position) altered exterior center pixel")
-            }
+            #expect(samplePixel(actual, x: 320, y: 180) == samplePixel(image, x: 320, y: 180), "Position \(position) altered exterior center pixel")
         }
 
         for format in ScreenshotTimestampFormat.allCases {
@@ -88,26 +74,17 @@ struct ScreenshotTimestampRendererTests {
             #expect(actual.width == reference.width)
             #expect(actual.height == reference.height)
 
-            let refPixels = try pixelData(reference)
-            let actualPixels = try pixelData(actual)
-            var maxDiff = 0
-            for i in 0..<refPixels.count {
-                let d = abs(Int(refPixels[i]) - Int(actualPixels[i]))
-                if d > maxDiff { maxDiff = d }
-            }
+            let maxDiff = maxChannelDifference(reference, actual)
             #expect(maxDiff <= 3, "Format \(format) max channel diff \(maxDiff) exceeded tolerance")
 
             // Top-left exterior pixel (16, 16) must be byte-identical to source for bottomRight timestamp.
-            let topLeftOff = (16 * 640 + 16) * 4
-            for c in 0..<4 {
-                #expect(actualPixels[topLeftOff + c] == sourcePixels[topLeftOff + c], "Format \(format) altered exterior top-left pixel")
-            }
+            #expect(samplePixel(actual, x: 16, y: 16) == samplePixel(image, x: 16, y: 16), "Format \(format) altered exterior top-left pixel")
         }
     }
 
     @Test("Renderer recovers via bitmap fallback when fast-path construction fails")
     func rendererRecoversViaFallbackOnFastPathFailure() throws {
-        let image = try makeGradientImage(width: 480, height: 270)
+        let image = try makeBGRADiagonalGradientImage(width: 480, height: 270)
         let date = Date(timeIntervalSince1970: 1_705_348_800)
         let options = ScreenshotTimestampOptions(
             isEnabled: true,
@@ -117,7 +94,6 @@ struct ScreenshotTimestampRendererTests {
             fontSize: 18
         )
         let expected = try #require(ScreenshotTimestampRenderer.render(image: image, date: date, options: options))
-        let expectedPixels = try pixelData(expected)
 
         for stage in [
             ScreenshotTimestampRenderer.FastRenderStage.context,
@@ -135,11 +111,7 @@ struct ScreenshotTimestampRendererTests {
             #expect(recovered.width == image.width)
             #expect(recovered.height == image.height)
 
-            let recoveredPixels = try pixelData(recovered)
-            var maxDiff = 0
-            for i in 0..<expectedPixels.count {
-                maxDiff = max(maxDiff, abs(Int(expectedPixels[i]) - Int(recoveredPixels[i])))
-            }
+            let maxDiff = maxChannelDifference(expected, recovered)
             #expect(maxDiff <= 1, "Fallback for stage \(stage) diverged by \(maxDiff)")
         }
     }
@@ -147,51 +119,13 @@ struct ScreenshotTimestampRendererTests {
 
 private let testSRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
-private func pixelData(_ image: CGImage) throws -> [UInt8] {
-    let width = image.width
-    let height = image.height
-    var pixels = [UInt8](repeating: 0, count: width * height * 4)
-    let context = try pixels.withUnsafeMutableBytes { buffer in
-        try #require(CGContext(
-            data: buffer.baseAddress,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: testSRGBColorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-    }
-    context.setBlendMode(.copy)
-    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-    return pixels
-}
-
-private func makeSolidImage(width: Int, height: Int, color: CGColor) throws -> CGImage {
-    let context = try #require(CGContext(
-        data: nil,
+private func makeBGRADiagonalGradientImage(width: Int, height: Int) throws -> CGImage {
+    let context = try makeBitmapContext(
         width: width,
         height: height,
-        bitsPerComponent: 8,
-        bytesPerRow: width * 4,
-        space: testSRGBColorSpace,
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    ))
-    context.setFillColor(color)
-    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-    return try #require(context.makeImage())
-}
-
-private func makeGradientImage(width: Int, height: Int) throws -> CGImage {
-    let context = try #require(CGContext(
-        data: nil,
-        width: width,
-        height: height,
-        bitsPerComponent: 8,
-        bytesPerRow: width * 4,
-        space: testSRGBColorSpace,
+        colorSpace: testSRGBColorSpace,
         bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-    ))
+    )
     let grad = try #require(CGGradient(
         colorsSpace: testSRGBColorSpace,
         colors: [

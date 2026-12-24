@@ -69,26 +69,18 @@ struct CursorSmootherTests {
         #expect(abs(pos.y - 0.2) < 1e-10)
     }
 
-    @Test("Raw position clamps before first event")
-    func rawPositionClampsBeforeFirst() {
+    @Test("Raw position clamps before first and after last event", arguments: [
+        (-1.0, 0.1, 0.1),
+        (99.0, 0.9, 0.1),
+    ])
+    func rawPositionClampsEndpoints(time: TimeInterval, expectedX: Double, expectedY: Double) {
         let smoother = CursorSmoother(
             telemetry: makeTelemetry(),
             config: .smooth
         )
-        let pos = smoother.rawPosition(at: -1.0)
-        #expect(abs(pos.x - 0.1) < 1e-10)
-        #expect(abs(pos.y - 0.1) < 1e-10)
-    }
-
-    @Test("Raw position clamps after last event")
-    func rawPositionClampsAfterLast() {
-        let smoother = CursorSmoother(
-            telemetry: makeTelemetry(),
-            config: .smooth
-        )
-        let pos = smoother.rawPosition(at: 99.0)
-        #expect(abs(pos.x - 0.9) < 1e-10)
-        #expect(abs(pos.y - 0.1) < 1e-10)
+        let pos = smoother.rawPosition(at: time)
+        #expect(abs(pos.x - expectedX) < 1e-10)
+        #expect(abs(pos.y - expectedY) < 1e-10)
     }
 
     // MARK: - Smoothed timeline tests

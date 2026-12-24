@@ -1,3 +1,4 @@
+import CapsoTestSupport
 import CryptoKit
 import Foundation
 import Network
@@ -391,9 +392,9 @@ final class MockS3LoopbackServer: @unchecked Sendable {
 
 @Suite("S3/R2 Multipart Parallel Upload & UNSIGNED-PAYLOAD")
 struct S3MultipartUploadTests {
-    private static let fixedDate = ISO8601DateFormatter().date(from: "2026-07-30T12:00:00Z")!
+    private static let fixedDate = S3CompatibleHTTPTests.fixedDate
 
-    private static func makeTempFile(size: Int, seed: UInt64 = 0xCAFE_BABE_0001) throws -> (url: URL, data: Data) {
+    private static func makeTempFile(size: Int, seed: UInt64 = 0xCAFE_BABE_0001) throws -> (dir: TemporaryTestDirectory, url: URL, data: Data) {
         var data = Data(count: size)
         var s = seed
         data.withUnsafeMutableBytes { raw in
@@ -411,10 +412,10 @@ struct S3MultipartUploadTests {
                 i += 1
             }
         }
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-mp-\(UUID().uuidString).bin")
+        let dir = try TemporaryTestDirectory(prefix: "capso-mp")
+        let url = dir.url(named: "payload.bin")
         try data.write(to: url)
-        return (url, data)
+        return (dir, url, data)
     }
 
     // MARK: - SigV4 Multipart Signing & UNSIGNED-PAYLOAD Security
@@ -490,8 +491,8 @@ struct S3MultipartUploadTests {
         // High-level putObject rejects HTTP + unsignedPayloadOverHTTPS before touching network
         let server = try await MockS3LoopbackServer()
         defer { server.stop() }
-        let (file, _) = try Self.makeTempFile(size: 16 * 1024)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let (dir, file, _) = try Self.makeTempFile(size: 16 * 1024)
+        defer { dir.cleanup() }
 
         let target = S3CompatibleHTTP.amazonS3Target(
             bucket: "capso",
@@ -537,7 +538,7 @@ struct S3MultipartUploadTests {
         )
         #expect(createReq.httpMethod == "POST")
         #expect(createReq.url?.absoluteString == "https://abc123.r2.cloudflarestorage.com/capso/clips/demo.mp4?uploads")
-        #expect(createReq.value(forHTTPHeaderField: "Authorization") == Self.independentAuth(
+        #expect(createReq.value(forHTTPHeaderField: "Authorization") == S3CompatibleHTTPTests.independentAuthorization(
             method: "POST",
             host: target.host,
             canonicalURI: target.canonicalURI,
@@ -561,7 +562,7 @@ struct S3MultipartUploadTests {
             contentLength: 8_388_608,
             now: Self.fixedDate
         )
-        #expect(uploadPartReq.value(forHTTPHeaderField: "Authorization") == Self.independentAuth(
+        #expect(uploadPartReq.value(forHTTPHeaderField: "Authorization") == S3CompatibleHTTPTests.independentAuthorization(
             method: "PUT",
             host: target.host,
             canonicalURI: target.canonicalURI,
@@ -581,8 +582,8 @@ struct S3MultipartUploadTests {
     func multipartParallelExactByteReconstruction() async throws {
         // 2.5 MiB + 137 odd trailing bytes across 10 parts of 256 KiB + 1 remainder part = 11 parts.
         let fileSize = 2_621_440 + 137
-        let (file, originalData) = try Self.makeTempFile(size: fileSize)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let (dir, file, originalData) = try Self.makeTempFile(size: fileSize)
+        defer { dir.cleanup() }
 
         let server = try await MockS3LoopbackServer(behavior: .init(uploadPartDelayMs: 30))
         defer { server.stop() }
@@ -632,8 +633,8 @@ struct S3MultipartUploadTests {
 
     @Test("multipart upload aborts cleanly when an UploadPart fails")
     func multipartAbortOnPartFailure() async throws {
-        let (file, _) = try Self.makeTempFile(size: 1_024 * 1024)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let (dir, file, _) = try Self.makeTempFile(size: 1_024 * 1024)
+        defer { dir.cleanup() }
 
         let server = try await MockS3LoopbackServer(behavior: .init(
             uploadPartDelayMs: 10,
@@ -679,8 +680,8 @@ struct S3MultipartUploadTests {
 
     @Test("multipart upload aborts cleanly when CompleteMultipartUpload returns HTTP 200 XML Error")
     func multipartAbortOnComplete200XMLError() async throws {
-        let (file, _) = try Self.makeTempFile(size: 512 * 1024)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let (dir, file, _) = try Self.makeTempFile(size: 512 * 1024)
+        defer { dir.cleanup() }
 
         let server = try await MockS3LoopbackServer(behavior: .init(
             failCompleteWithXMLErrorIn200: true,
@@ -724,14 +725,14 @@ struct S3MultipartUploadTests {
 
     @Test("multipart upload guarantees AbortMultipartUpload on Task cancellation")
     func multipartAbortOnTaskCancellation() async throws {
-        let (file, _) = try Self.makeTempFile(size: 1_024 * 1024)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let (dir, file, _) = try Self.makeTempFile(size: 1_024 * 1024)
+        defer { dir.cleanup() }
 
-        let partReceived = AsyncStream<Int>.makeStream()
+        let partReceived = AsyncSignal()
         let server = try await MockS3LoopbackServer(behavior: .init(
             uploadIdToIssue: "cancelled-upload-id",
             holdPartsUntilReleased: true,
-            onUploadPartReceived: { part in partReceived.continuation.yield(part) }
+            onUploadPartReceived: { _ in partReceived.signal() }
         ))
         defer { server.stop() }
 
@@ -751,7 +752,6 @@ struct S3MultipartUploadTests {
         )
 
         let uploadTask = Task {
-            defer { partReceived.continuation.finish() }
             try await S3CompatibleHTTP.putObject(
                 file: file,
                 target: target,
@@ -764,13 +764,8 @@ struct S3MultipartUploadTests {
             )
         }
 
-        // Wait deterministically until the server receives the first UploadPart (or task fails early).
-        var sawPart = false
-        for await _ in partReceived.stream {
-            sawPart = true
-            break
-        }
-        #expect(sawPart)
+        // Wait deterministically until the server receives the first UploadPart.
+        #expect(try await partReceived.wait(timeout: .seconds(5)))
         uploadTask.cancel()
         server.releaseHeldParts()
 
@@ -797,8 +792,8 @@ struct S3MultipartUploadTests {
         defer { session.invalidateAndCancel() }
 
         // 1. Below threshold -> single PUT
-        let (smallFile, smallData) = try Self.makeTempFile(size: 64 * 1024)
-        defer { try? FileManager.default.removeItem(at: smallFile) }
+        let (smallDir, smallFile, smallData) = try Self.makeTempFile(size: 64 * 1024)
+        defer { smallDir.cleanup() }
 
         let config = ShareConfig(
             provider: .s3,
@@ -825,8 +820,8 @@ struct S3MultipartUploadTests {
         #expect(server.snapshot.completedObject == smallData)
 
         // 2. Above threshold -> multipart through S3Destination
-        let (largeFile, largeData) = try Self.makeTempFile(size: 600 * 1024)
-        defer { try? FileManager.default.removeItem(at: largeFile) }
+        let (largeDir, largeFile, largeData) = try Self.makeTempFile(size: 600 * 1024)
+        defer { largeDir.cleanup() }
 
         let largeURL = try await dest.upload(file: largeFile, key: "large.bin", contentType: "application/octet-stream")
         #expect(largeURL.absoluteString == "https://cdn.example.com/large.bin")
@@ -838,8 +833,8 @@ struct S3MultipartUploadTests {
 
     @Test("deterministic repeated multipart cancellations clean up every initiated upload without races")
     func rapidRepeatedMultipartCancellations() async throws {
-        let (file, _) = try Self.makeTempFile(size: 1_024 * 1024)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let (dir, file, _) = try Self.makeTempFile(size: 1_024 * 1024)
+        defer { dir.cleanup() }
 
         let options = S3UploadOptions(
             multipartThresholdBytes: 256 * 1024,
@@ -855,14 +850,25 @@ struct S3MultipartUploadTests {
         }
 
         for (cycle, stage) in (CancelStage.allCases + CancelStage.allCases).enumerated() {
-            let startGate = AsyncStream<Void>.makeStream()
-            let createGate = AsyncStream<Void>.makeStream()
-            let partGate = AsyncStream<Int>.makeStream()
+            let startBarrier = NonThrowingBarrier()
+            defer { startBarrier.release() }
+            let reachedPutObject = OSAllocatedUnfairLock(initialState: false)
+            let createSignal = AsyncSignal()
+            let partCount = OSAllocatedUnfairLock(initialState: 0)
+            let firstPartSignal = AsyncSignal()
+            let secondPartSignal = AsyncSignal()
             let server = try await MockS3LoopbackServer(behavior: .init(
                 uploadIdToIssue: "cancel-cycle-\(cycle)",
                 holdPartsUntilReleased: true,
-                onCreateReceived: { createGate.continuation.yield(()) },
-                onUploadPartReceived: { part in partGate.continuation.yield(part) }
+                onCreateReceived: { createSignal.signal() },
+                onUploadPartReceived: { _ in
+                    let count = partCount.withLock { c -> Int in
+                        c += 1
+                        return c
+                    }
+                    if count >= 1 { firstPartSignal.signal() }
+                    if count >= 2 { secondPartSignal.signal() }
+                }
             ))
             defer { server.stop() }
 
@@ -877,13 +883,10 @@ struct S3MultipartUploadTests {
 
             let waitForStartGate = (stage == .beforeStart)
             let task = Task {
-                defer {
-                    createGate.continuation.finish()
-                    partGate.continuation.finish()
-                }
                 if waitForStartGate {
-                    for await _ in startGate.stream {}
+                    await startBarrier.wait()
                 }
+                reachedPutObject.withLock { $0 = true }
                 try await S3CompatibleHTTP.putObject(
                     file: file,
                     target: target,
@@ -898,27 +901,18 @@ struct S3MultipartUploadTests {
 
             switch stage {
             case .beforeStart:
-                // Deterministically cancel before releasing the startup gate so putObject
-                // always observes pre-start cancellation without racing task scheduling.
+                // Deterministically cancel before releasing the nonthrowing startup barrier so
+                // execution always enters putObject with Task.isCancelled == true.
                 task.cancel()
-                startGate.continuation.finish()
+                startBarrier.release()
             case .afterCreate:
-                var sawCreate = false
-                for await _ in createGate.stream { sawCreate = true; break }
-                #expect(sawCreate)
+                #expect(try await createSignal.wait(timeout: .seconds(5)))
                 task.cancel()
             case .afterFirstPart:
-                var sawPart = false
-                for await _ in partGate.stream { sawPart = true; break }
-                #expect(sawPart)
+                #expect(try await firstPartSignal.wait(timeout: .seconds(5)))
                 task.cancel()
             case .afterSecondPart:
-                var seen = 0
-                for await _ in partGate.stream {
-                    seen += 1
-                    if seen >= 2 { break }
-                }
-                #expect(seen >= 2)
+                #expect(try await secondPartSignal.wait(timeout: .seconds(5)))
                 task.cancel()
             }
             server.releaseHeldParts()
@@ -929,6 +923,7 @@ struct S3MultipartUploadTests {
             } catch {
                 #expect(error is CancellationError)
             }
+            #expect(reachedPutObject.withLock { $0 }, "Expected task to reach putObject on cycle \(cycle) (\(stage))")
 
             let snap = server.snapshot
             #expect(snap.completeCount == 0)
@@ -953,8 +948,9 @@ struct S3MultipartUploadTests {
     @Test("overflow-safe multipartPlan handles 1 TiB sparse files, extreme Int options, and 32 MiB RAM budget")
     func multipartPlanOverflowSafetyAndSparseFile() throws {
         // 1. Real 1 TiB sparse file via ftruncate — openRegularFile + multipartPlan never overflows or allocates.
-        let sparseURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-sparse-1tb-\(UUID().uuidString).bin")
+        let sparseDir = try TemporaryTestDirectory(prefix: "capso-sparse-1tb")
+        defer { sparseDir.cleanup() }
+        let sparseURL = sparseDir.url(named: "sparse-1tb.bin")
         let createFD = sparseURL.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { return -1 }
             return Darwin.open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
@@ -963,7 +959,6 @@ struct S3MultipartUploadTests {
         let oneTiB: Int64 = 1 << 40
         #expect(Darwin.ftruncate(createFD, off_t(oneTiB)) == 0)
         Darwin.close(createFD)
-        defer { try? FileManager.default.removeItem(at: sparseURL) }
 
         let (fd, size) = try S3CompatibleHTTP.openRegularFile(sparseURL)
         Darwin.close(fd)
@@ -1001,8 +996,8 @@ struct S3MultipartUploadTests {
     func oversizedRangeStreamedSliceUpload() async throws {
         // 17 MiB > 16 MiB maxInMemoryPartBytes exercises the streamed temp-slice path.
         let size = 17 * 1024 * 1024 + 37
-        let (file, originalData) = try Self.makeTempFile(size: size, seed: 0xDEAD_BEEF)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let (dir, file, originalData) = try Self.makeTempFile(size: size, seed: 0xDEAD_BEEF)
+        defer { dir.cleanup() }
 
         let server = try await MockS3LoopbackServer()
         defer { server.stop() }
@@ -1054,8 +1049,8 @@ struct S3MultipartUploadTests {
 
     @Test("rejects oversized (>64 KiB) responses and HTTP redirects for both single PUT and multipart")
     func rejectsOversizedResponsesAndRedirects() async throws {
-        let (file, _) = try Self.makeTempFile(size: 512 * 1024)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let (dir, file, _) = try Self.makeTempFile(size: 512 * 1024)
+        defer { dir.cleanup() }
 
         let singleOptions = S3UploadOptions(multipartThresholdBytes: 1024 * 1024)
         let multiOptions = S3UploadOptions(
@@ -1156,29 +1151,29 @@ struct S3MultipartUploadTests {
 
     @Test("openRegularFile and putObject reject named pipes (FIFO) immediately without blocking for a writer")
     func rejectsFIFONonBlocking() async throws {
-        let fifoURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-fifo-\(UUID().uuidString).pipe")
-        let rc = fifoURL.withUnsafeFileSystemRepresentation { path -> Int32 in
-            guard let path else { return -1 }
-            return Darwin.mkfifo(path, 0o600)
-        }
-        #expect(rc == 0)
-        defer { try? FileManager.default.removeItem(at: fifoURL) }
+        try await withTemporaryDirectory(prefix: "capso-fifo") { dir in
+            let fifoURL = dir.url(named: "test.pipe")
+            let rc = fifoURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+                guard let path else { return -1 }
+                return Darwin.mkfifo(path, 0o600)
+            }
+            #expect(rc == 0)
 
-        #expect(throws: ShareError.unknown("Upload target is not a regular file")) {
-            _ = try S3CompatibleHTTP.openRegularFile(fifoURL)
-        }
+            #expect(throws: ShareError.unknown("Upload target is not a regular file")) {
+                _ = try S3CompatibleHTTP.openRegularFile(fifoURL)
+            }
 
-        let target = S3CompatibleHTTP.Target(scheme: "http", host: "127.0.0.1:1", canonicalURI: "/b/k")
-        await #expect(throws: ShareError.unknown("Upload target is not a regular file")) {
-            try await S3CompatibleHTTP.putObject(
-                file: fifoURL,
-                target: target,
-                region: "us-east-1",
-                accessKeyId: "AKID",
-                secretAccessKey: "SECRET",
-                contentType: "application/octet-stream"
-            )
+            let target = S3CompatibleHTTP.Target(scheme: "http", host: "127.0.0.1:1", canonicalURI: "/b/k")
+            await #expect(throws: ShareError.unknown("Upload target is not a regular file")) {
+                try await S3CompatibleHTTP.putObject(
+                    file: fifoURL,
+                    target: target,
+                    region: "us-east-1",
+                    accessKeyId: "AKID",
+                    secretAccessKey: "SECRET",
+                    contentType: "application/octet-stream"
+                )
+            }
         }
     }
 
@@ -1292,8 +1287,8 @@ struct S3MultipartUploadTests {
     @Test("readFileRange and uploadSinglePart report errors on premature EOF and pread failures")
     func readFileRangeReportsPrematureEOFAndPreadErrors() async throws {
         // 1. Premature EOF: file is 1024 bytes, requested 4096 bytes.
-        let (file, _) = try Self.makeTempFile(size: 1024)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let (dir, file, _) = try Self.makeTempFile(size: 1024)
+        defer { dir.cleanup() }
 
         let (fd, _) = try S3CompatibleHTTP.openRegularFile(file)
         defer { Darwin.close(fd) }
@@ -1412,8 +1407,8 @@ struct S3MultipartUploadTests {
         }
 
         // 5. End-to-end loopback checks: namespaced <Error xmlns=...>, truncated XML, wrapped root, and empty 200 all trigger AbortMultipartUpload.
-        let (file, _) = try Self.makeTempFile(size: 512 * 1024)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let (dir, file, _) = try Self.makeTempFile(size: 512 * 1024)
+        defer { dir.cleanup() }
         let options = S3UploadOptions(
             multipartThresholdBytes: 256 * 1024,
             multipartPartSizeBytes: 256 * 1024,
@@ -1475,68 +1470,40 @@ struct S3MultipartUploadTests {
             )
         }
     }
+}
 
-    // MARK: - Independent SigV4 Helper
+/// Nonthrowing barrier that ignores task cancellation so tests can deterministically
+/// deliver a pre-cancelled task into a production entry point.
+private final class NonThrowingBarrier: Sendable {
+    private struct State {
+        var released = false
+        var waiters: [CheckedContinuation<Void, Never>] = []
+    }
 
-    private static func independentAuth(
-        method: String,
-        host: String,
-        canonicalURI: String,
-        canonicalQuery: String,
-        region: String,
-        accessKeyId: String,
-        secretAccessKey: String,
-        contentType: String?,
-        payloadHash: String,
-        now: Date
-    ) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "GMT")
-        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
-        let amzDate = formatter.string(from: now)
-        formatter.dateFormat = "yyyyMMdd"
-        let dateStamp = formatter.string(from: now)
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
-        let canonicalHeaders: String
-        let signedHeaders: String
-        if let contentType {
-            canonicalHeaders =
-                "content-type:\(contentType)\n" +
-                "host:\(host)\n" +
-                "x-amz-content-sha256:\(payloadHash)\n" +
-                "x-amz-date:\(amzDate)\n"
-            signedHeaders = "content-type;host;x-amz-content-sha256;x-amz-date"
-        } else {
-            canonicalHeaders =
-                "host:\(host)\n" +
-                "x-amz-content-sha256:\(payloadHash)\n" +
-                "x-amz-date:\(amzDate)\n"
-            signedHeaders = "host;x-amz-content-sha256;x-amz-date"
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let shouldResume = state.withLock { s -> Bool in
+                if s.released { return true }
+                s.waiters.append(continuation)
+                return false
+            }
+            if shouldResume {
+                continuation.resume()
+            }
         }
+    }
 
-        let canonicalRequest = [
-            method,
-            canonicalURI,
-            canonicalQuery,
-            canonicalHeaders,
-            signedHeaders,
-            payloadHash,
-        ].joined(separator: "\n")
-
-        let canonicalHash = SHA256.hash(data: Data(canonicalRequest.utf8))
-            .map { String(format: "%02x", $0) }.joined()
-        let scope = "\(dateStamp)/\(region)/s3/aws4_request"
-        let stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, canonicalHash].joined(separator: "\n")
-
-        func hmac(_ key: Data, _ msg: Data) -> Data {
-            Data(HMAC<SHA256>.authenticationCode(for: msg, using: SymmetricKey(data: key)))
+    func release() {
+        let waiters = state.withLock { s -> [CheckedContinuation<Void, Never>] in
+            s.released = true
+            let pending = s.waiters
+            s.waiters.removeAll()
+            return pending
         }
-        let kDate = hmac(Data("AWS4\(secretAccessKey)".utf8), Data(dateStamp.utf8))
-        let kRegion = hmac(kDate, Data(region.utf8))
-        let kService = hmac(kRegion, Data("s3".utf8))
-        let kSigning = hmac(kService, Data("aws4_request".utf8))
-        let sig = hmac(kSigning, Data(stringToSign.utf8)).map { String(format: "%02x", $0) }.joined()
-        return "AWS4-HMAC-SHA256 Credential=\(accessKeyId)/\(scope), SignedHeaders=\(signedHeaders), Signature=\(sig)"
+        for waiter in waiters {
+            waiter.resume()
+        }
     }
 }

@@ -9,6 +9,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../SharedKit"),
+        .package(path: "../CapsoTestSupport"),
     ],
     targets: [
         .target(
@@ -19,7 +20,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ShareKitTests",
-            dependencies: ["ShareKit", "SharedKit"]
+            dependencies: ["ShareKit", "SharedKit", "CapsoTestSupport"]
         ),
     ]
 )

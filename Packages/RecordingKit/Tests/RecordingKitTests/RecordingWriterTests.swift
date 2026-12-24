@@ -1,4 +1,5 @@
 import AVFoundation
+import CapsoTestSupport
 import Foundation
 import Testing
 @testable import RecordingKit
@@ -53,68 +54,50 @@ struct RecordingWriterTests {
 
     @MainActor
     private func checkRecording(config: RecordingConfig) async throws -> [String] {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let writer = RecordingWriter()
-        try writer.setup(outputURL: url, config: config, videoWidth: 160, videoHeight: 120)
-        writer.activate()
-        writer.appendVideo(try makeVideoFrame())
-        try #require(writer.hasWrittenFrames)
+        try await withTemporaryDirectory(prefix: "capso-writer") { dir in
+            let url = dir.url(named: "recording.mov")
+            let writer = RecordingWriter()
+            try writer.setup(outputURL: url, config: config, videoWidth: 160, videoHeight: 120)
+            writer.activate()
+            writer.appendVideo(try makeVideoFrame())
+            try #require(writer.hasWrittenFrames)
 
-        let format = try #require(AVAudioFormat(
-            commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: true
-        ))
-        let bytesPerFrame = Int(format.streamDescription.pointee.mBytesPerFrame)
-        let framesPerBuffer = 1024
-        let bufferDuration = CMTime(value: Int64(framesPerBuffer), timescale: 48_000)
-        let silence = try CMBlockBuffer(length: framesPerBuffer * bytesPerFrame)
-        try silence.fillDataBytes(with: 0)
-        for index in 0..<6 {
-            let timing = CMSampleTimingInfo(
-                duration: CMTime(value: 1, timescale: 48_000),
-                presentationTimeStamp: CMTimeMultiply(bufferDuration, multiplier: Int32(index)),
-                decodeTimeStamp: .invalid
-            )
-            let sample = try CMSampleBuffer(
-                dataBuffer: silence, formatDescription: format.formatDescription,
-                numSamples: framesPerBuffer, sampleTimings: [timing], sampleSizes: [bytesPerFrame]
-            )
-            if config.captureSystemAudio { writer.appendSystemAudio(sample) }
-            if config.captureMicrophone { writer.appendMicAudio(sample) }
-            try await Task.sleep(for: .seconds(bufferDuration.seconds))
-        }
-        writer.deactivate()
-        await writer.finalize()
-        #expect(writer.error == nil)
+            let framesPerBuffer = 1024
+            let bufferDuration = CMTime(value: Int64(framesPerBuffer), timescale: 48_000)
+            for index in 0..<6 {
+                let sample = try makeAudioSampleBuffer(
+                    sampleRate: 48_000,
+                    channels: 2,
+                    frameCount: framesPerBuffer,
+                    pts: CMTimeMultiply(bufferDuration, multiplier: Int32(index)),
+                    value: 0,
+                    interleaved: true
+                )
+                if config.captureSystemAudio { writer.appendSystemAudio(sample) }
+                if config.captureMicrophone { writer.appendMicAudio(sample) }
+                try await Task.sleep(for: .seconds(bufferDuration.seconds))
+            }
+            writer.deactivate()
+            await writer.finalize()
+            #expect(writer.error == nil)
 
-        let asset = AVURLAsset(url: url)
-        let tracks = try await asset.loadTracks(withMediaType: .audio)
-        let expectedCount = (config.captureSystemAudio ? 1 : 0) + (config.captureMicrophone ? 1 : 0)
-        #expect(tracks.count == expectedCount)
-        var titles: [String] = []
-        for track in tracks {
-            let range = try await track.load(.timeRange)
-            #expect(range.duration > bufferDuration)
-            let commonMetadata = try await track.load(.commonMetadata)
-            let titleItems = AVMetadataItem.metadataItems(
-                from: commonMetadata,
-                filteredByIdentifier: .commonIdentifierTitle
-            )
-            let title = try await titleItems.first?.load(.stringValue)
-            titles.append(try #require(title))
+            let asset = AVURLAsset(url: url)
+            let tracks = try await asset.loadTracks(withMediaType: .audio)
+            let expectedCount = (config.captureSystemAudio ? 1 : 0) + (config.captureMicrophone ? 1 : 0)
+            #expect(tracks.count == expectedCount)
+            var titles: [String] = []
+            for track in tracks {
+                let range = try await track.load(.timeRange)
+                #expect(range.duration > bufferDuration)
+                let title = try await metadataTitle(in: track.load(.commonMetadata))
+                titles.append(try #require(title))
+            }
+            return titles
         }
-        return titles
     }
 
     private func makeVideoFrame() throws -> CMSampleBuffer {
-        var buffer: CVPixelBuffer?
-        let result = CVPixelBufferCreate(nil, 160, 120, kCVPixelFormatType_32BGRA, nil, &buffer)
-        try #require(result == kCVReturnSuccess)
-        let image = try #require(buffer)
-        try #require(CVPixelBufferLockBaseAddress(image, []) == kCVReturnSuccess)
-        defer { CVPixelBufferUnlockBaseAddress(image, []) }
-        let pixels = try #require(CVPixelBufferGetBaseAddress(image))
-        memset(pixels, 0, CVPixelBufferGetDataSize(image))
+        let image = try makeBGRAPixelBuffer(width: 160, height: 120, fill: .clear)
         return try CMSampleBuffer(
             imageBuffer: image, formatDescription: CMVideoFormatDescription(imageBuffer: image),
             sampleTiming: CMSampleTimingInfo(
@@ -123,59 +106,16 @@ struct RecordingWriterTests {
         )
     }
 
-    private func makeVideo(at pts: CMTime) throws -> CMSampleBuffer {
-        var pixels: CVPixelBuffer?
-        CVPixelBufferCreate(
-            nil, 160, 120, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pixels
-        )
-        let image = try #require(pixels)
-        var format: CMVideoFormatDescription?
-        CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image, formatDescriptionOut: &format)
-        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: pts, decodeTimeStamp: .invalid)
-        var buffer: CMSampleBuffer?
-        CMSampleBufferCreateReadyWithImageBuffer(
-            allocator: nil, imageBuffer: image, formatDescription: try #require(format),
-            sampleTiming: &timing, sampleBufferOut: &buffer
-        )
-        return try #require(buffer)
-    }
-
     /// Stereo Float32 whose samples count up, with the right channel offset by 10 000.
     private func makeAudio(at pts: CMTime, frames: Int, planar: Bool) throws -> CMSampleBuffer {
-        let layoutFlag = planar ? kAudioFormatFlagIsNonInterleaved : 0
-        let bytesPerFrame: UInt32 = planar ? 4 : 8
-        var asbd = AudioStreamBasicDescription(
-            mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | layoutFlag,
-            mBytesPerPacket: bytesPerFrame, mFramesPerPacket: 1, mBytesPerFrame: bytesPerFrame,
-            mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0
+        try makeAudioSampleBuffer(
+            sampleRate: 48_000,
+            channels: 2,
+            frameCount: frames,
+            pts: pts,
+            value: { frame, ch in Float(frame) + (ch == 1 ? 10_000 : 0) },
+            interleaved: !planar
         )
-        var format: CMAudioFormatDescription?
-        CMAudioFormatDescriptionCreate(
-            allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil,
-            magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &format
-        )
-        let left = (0..<frames).map(Float.init), right = left.map { $0 + 10_000 }
-        let samples = planar ? left + right : zip(left, right).flatMap { [$0, $1] }
-        var block: CMBlockBuffer?
-        CMBlockBufferCreateWithMemoryBlock(
-            allocator: nil, memoryBlock: nil, blockLength: samples.count * 4, blockAllocator: nil,
-            customBlockSource: nil, offsetToData: 0, dataLength: samples.count * 4,
-            flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block
-        )
-        let data = try #require(block)
-        CMBlockBufferReplaceDataBytes(with: samples, blockBuffer: data, offsetIntoDestination: 0, dataLength: samples.count * 4)
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: 48_000), presentationTimeStamp: pts, decodeTimeStamp: .invalid
-        )
-        var buffer: CMSampleBuffer?
-        CMSampleBufferCreate(
-            allocator: nil, dataBuffer: data, dataReady: true, makeDataReadyCallback: nil, refcon: nil,
-            formatDescription: format, sampleCount: frames, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-            sampleSizeEntryCount: 0, sampleSizeArray: nil, sampleBufferOut: &buffer
-        )
-        return try #require(buffer)
     }
 
     @Test("Cutting an audio buffer keeps both channels lined up", arguments: [true, false])
@@ -201,68 +141,56 @@ struct RecordingWriterTests {
 
     @Test("A paused second is missing from video and both audio tracks of the file")
     func pausedRecording() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("writer_\(UUID().uuidString).mov")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let start = CMTime(value: 1_000 * 48_000, timescale: 48_000)
-        func at(_ samples: Int) -> CMTime { start + CMTime(value: CMTimeValue(samples), timescale: 48_000) }
+        try await withTemporaryDirectory(prefix: "capso-writer-paused") { dir in
+            let url = dir.url(named: "paused.mov")
+            let start = CMTime(value: 1_000 * 48_000, timescale: 48_000)
+            func at(_ samples: Int) -> CMTime { start + CMTime(value: CMTimeValue(samples), timescale: 48_000) }
 
-        let timeline = PauseTimeline()
-        timeline.pause(at: at(48_100))
-        timeline.resume(at: at(96_100))
+            let timeline = PauseTimeline()
+            timeline.pause(at: at(48_100))
+            timeline.resume(at: at(96_100))
 
-        let firstFrame = FirstFrame()
-        let writer = RecordingWriter()
-        let config = RecordingConfig(
-            target: .window(windowID: 1),
-            profile: .init(format: .mp4, resolution: .original, fps: 30),
-            captureSystemAudio: true,
-            captureMicrophone: true,
-            showCursor: true
-        )
-        try writer.setup(
-            outputURL: url, config: config, videoWidth: 160, videoHeight: 120,
-            pauseTimeline: timeline, onFirstVideoFrame: { firstFrame.times.append($0) }
-        )
-        writer.activate()
+            let firstFrame = FirstFrame()
+            let writer = RecordingWriter()
+            let config = RecordingConfig(
+                target: .window(windowID: 1),
+                profile: .init(format: .mp4, resolution: .original, fps: 30),
+                captureSystemAudio: true,
+                captureMicrophone: true,
+                showCursor: true
+            )
+            try writer.setup(
+                outputURL: url, config: config, videoWidth: 160, videoHeight: 120,
+                pauseTimeline: timeline, onFirstVideoFrame: { firstFrame.times.append($0) }
+            )
+            writer.activate()
 
-        // Audio from before the first frame must not start the file.
-        writer.appendSystemAudio(try makeAudio(at: at(-1600), frames: 1600, planar: true))
-        for frame in 0..<90 {
-            let pts = at(frame * 1600)
-            writer.appendVideo(try makeVideo(at: pts))
-            writer.appendSystemAudio(try makeAudio(at: pts, frames: 1600, planar: true))
-            writer.appendMicAudio(try makeAudio(at: pts, frames: 1600, planar: false))
-            try await Task.sleep(for: .milliseconds(5))
+            // Audio from before the first frame must not start the file.
+            writer.appendSystemAudio(try makeAudio(at: at(-1600), frames: 1600, planar: true))
+            for frame in 0..<90 {
+                let pts = at(frame * 1600)
+                writer.appendVideo(try makeNV12VideoSampleBuffer(pts: pts))
+                writer.appendSystemAudio(try makeAudio(at: pts, frames: 1600, planar: true))
+                writer.appendMicAudio(try makeAudio(at: pts, frames: 1600, planar: false))
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            writer.deactivate()
+            await writer.finalize()
+            #expect(writer.error == nil)
+            #expect(firstFrame.times == [1000])
+
+            let asset = AVURLAsset(url: url)
+            let video = try #require(try await asset.loadTracks(withMediaType: .video).first)
+            let videoDuration = try await video.load(.timeRange).duration.seconds
+            #expect(abs(videoDuration - 2) < 0.1)
+            let audio = try await asset.loadTracks(withMediaType: .audio)
+            #expect(audio.count == 2)
+            for track in audio {
+                let duration = try await track.load(.timeRange).duration.seconds
+                #expect(abs(duration - 2) < 0.1)
+            }
+            #expect(try await audioTrackTitles(of: audio) == ["System Audio", "Microphone"])
         }
-        writer.deactivate()
-        await writer.finalize()
-        #expect(writer.error == nil)
-        #expect(firstFrame.times == [1000])
-
-        let asset = AVURLAsset(url: url)
-        let video = try #require(try await asset.loadTracks(withMediaType: .video).first)
-        let videoDuration = try await video.load(.timeRange).duration.seconds
-        #expect(abs(videoDuration - 2) < 0.1)
-        let audio = try await asset.loadTracks(withMediaType: .audio)
-        #expect(audio.count == 2)
-        for track in audio {
-            let duration = try await track.load(.timeRange).duration.seconds
-            #expect(abs(duration - 2) < 0.1)
-        }
-        #expect(try await titles(of: audio) == ["System Audio", "Microphone"])
-    }
-
-    private func titles(of tracks: [AVAssetTrack]) async throws -> [String?] {
-        var titles: [String?] = []
-        for track in tracks {
-            titles.append(try await title(in: track.load(.commonMetadata)))
-        }
-        return titles
-    }
-
-    private func title(in metadata: [AVMetadataItem]) async throws -> String? {
-        try await AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierTitle)
-            .first?.load(.stringValue)
     }
 
     @Test("Each audio source has its own track title", arguments: [
@@ -270,7 +198,7 @@ struct RecordingWriterTests {
         (.microphone, "Microphone"),
     ])
     func trackTitleMetadata(source: RecordingAudioTrackMetadata, expected: String) async throws {
-        #expect(try await title(in: source.items) == expected)
+        #expect(try await metadataTitle(in: source.items) == expected)
     }
 
     @Test("createCleanAudioBuffer produces independent CoreMedia-owned buffers with exact planar ABL layout")
