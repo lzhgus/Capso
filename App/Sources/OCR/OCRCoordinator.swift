@@ -218,7 +218,7 @@ final class OCRCoordinator {
             if let onTranslateText = self.onTranslateText {
                 onTranslateText(text, screen)
             } else if let translator = self.translationCoordinator ?? AppDelegate.shared?.translationCoordinator {
-                translator.translate(text: text, anchorScreen: screen)
+                translator.translate(text: text, anchorScreen: screen, sourceWindow: window)
             }
         }
         window.onClose = { [weak self] in

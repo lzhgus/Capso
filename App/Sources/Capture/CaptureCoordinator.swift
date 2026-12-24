@@ -54,6 +54,7 @@ final class CaptureCoordinator {
     @ObservationIgnored private var needsOverlayDismissCommitWait = false
     private enum ScrollOutputAction {
         case done
+        case annotate
         case copy
         case savePNG
     }
@@ -988,7 +989,16 @@ final class CaptureCoordinator {
                     )
                     switch output {
                     case .done:
-                        guard self.deliverCaptureResult(result, action: .default, captureID: id) else {
+                        let action = PostCaptureAction.resolved(
+                            .default,
+                            opensEditorAfterCapture: self.settings.openEditorAfterCapture,
+                            isAutomated: false
+                        )
+                        guard self.deliverCaptureResult(result, action: action, captureID: id) else {
+                            throw CocoaError(.fileWriteUnknown)
+                        }
+                    case .annotate:
+                        guard self.deliverCaptureResult(result, action: .annotate, captureID: id) else {
                             throw CocoaError(.fileWriteUnknown)
                         }
                     case .copy, .png:
@@ -3019,6 +3029,10 @@ final class CaptureCoordinator {
                 frameCount: overlay.model.frameCount
             )
         }
+        overlay.model.onAnnotate = { [weak self] in
+            self?.pendingScrollOutputAction = .annotate
+            self?.scrollCaptureController?.stop()
+        }
         overlay.model.onCopy = { [weak self] in
             self?.pendingScrollOutputAction = .copy
             self?.scrollCaptureController?.stop()
@@ -3105,6 +3119,8 @@ final class CaptureCoordinator {
                     switch outputAction {
                     case .done:
                         self.handleCaptureResult(result, metadataSnapshot: metadata)
+                    case .annotate:
+                        self.handleCaptureResult(result, metadataSnapshot: metadata.withAction(.annotate))
                     case .copy:
                         self.recordLastCaptureMetadata(for: result)
                         self.copyRenderedImageAsync(

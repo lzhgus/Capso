@@ -129,17 +129,37 @@ final class TranslationCoordinator {
     }
 
     /// Direct text handoff (e.g. from `OCRWindow` via `Translate (⌘T)`).
-    func translate(text: String, anchorScreen: NSScreen? = nil) {
+    /// When `sourceWindow` is provided, reuses any visible companion panel already paired
+    /// with `sourceWindow` (preserving pin/target/drag state) or opens side-by-side.
+    func translate(text: String, anchorScreen: NSScreen? = nil, sourceWindow: NSWindow? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let options = TranslationRequestOptions(settings: settings, networkPolicy: networkPolicy)
-        _ = beginTranslationRequest()
+        var options = TranslationRequestOptions(settings: settings, networkPolicy: networkPolicy)
         let region = TextRegion(text: text, boundingBox: .zero, confidence: 1)
+        let targetScreen = sourceWindow?.screen ?? anchorScreen ?? NSScreen.main
+
+        let reusablePanel: TranslationPanel?
+        if let sourceWindow,
+           let existing = resultWindow,
+           existing.companionWindow === sourceWindow,
+           existing.isVisible {
+            reusablePanel = existing
+            options.target = existing.panelState.target
+            existing.panelState.sourceImage = nil
+            existing.onOpenInOCR = nil
+            existing.onRetryOCR = nil
+        } else {
+            reusablePanel = nil
+        }
+
+        _ = beginTranslationRequest(closingResultWindow: reusablePanel == nil)
         showTranslation(
+            in: reusablePanel,
             regions: [region],
             options: options,
             anchor: nil,
-            anchorScreen: anchorScreen ?? NSScreen.main
+            anchorScreen: targetScreen,
+            companionWindow: sourceWindow
         )
     }
 
@@ -298,14 +318,16 @@ final class TranslationCoordinator {
     ) {
         guard translationGeneration.isCurrent(requestID) else { return }
         let window = existingWindow ?? makeResultWindow(anchor: anchor, anchorScreen: anchorScreen, options: options)
+        window.panelState.sourceImage = image
         window.onRetryOCR = { [weak self, weak window] in
-            guard let self, let window, self.resultWindow === window else { return }
+            guard let self, let window, self.resultWindow === window,
+                  let sourceImage = window.panelState.sourceImage else { return }
             let retryID = self.translationGeneration.begin()
             self.translationTask?.cancel()
             var latestOptions = options
             latestOptions.target = window.panelState.target
             self.performTranslation(
-                image: image,
+                image: sourceImage,
                 anchor: anchor,
                 anchorScreen: anchorScreen,
                 requestID: retryID,
@@ -314,14 +336,18 @@ final class TranslationCoordinator {
             )
         }
         window.onOpenInOCR = { [weak self, weak window] in
-            guard let self, let window, self.resultWindow === window else { return }
-            let screen = anchorScreen ?? window.screen
+            guard let self, let window, self.resultWindow === window,
+                  let sourceImage = window.panelState.sourceImage else { return }
+            let screen = window.screen ?? anchorScreen
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             self.closeResultWindow(window)
             if let onOpenInOCR = self.onOpenInOCR {
-                onOpenInOCR(image, screen)
+                onOpenInOCR(sourceImage, screen)
             } else if let ocr = self.ocrCoordinator ?? AppDelegate.shared?.ocrCoordinator {
-                ocr.startOCR(image: image, anchorScreen: screen)
+                ocr.startOCR(image: sourceImage, anchorScreen: screen)
             }
+            CATransaction.commit()
         }
         window.showRecognizing()
 
@@ -363,14 +389,16 @@ final class TranslationCoordinator {
     private func makeResultWindow(
         anchor: NSRect?,
         anchorScreen: NSScreen?,
-        options: TranslationRequestOptions? = nil
+        options: TranslationRequestOptions? = nil,
+        companionWindow: NSWindow? = nil
     ) -> TranslationPanel {
         resultWindow?.close()
         let window = TranslationPanel(
             settings: settings,
             anchor: anchor,
             anchorScreen: anchorScreen,
-            options: options
+            options: options,
+            companionWindow: companionWindow
         )
         window.onClose = { [weak self, weak window] in
             guard let self, let window, self.resultWindow === window else { return }
@@ -389,9 +417,15 @@ final class TranslationCoordinator {
         regions: [TextRegion],
         options: TranslationRequestOptions,
         anchor: NSRect?,
-        anchorScreen: NSScreen?
+        anchorScreen: NSScreen?,
+        companionWindow: NSWindow? = nil
     ) {
-        let window = existingWindow ?? makeResultWindow(anchor: anchor, anchorScreen: anchorScreen, options: options)
+        let window = existingWindow ?? makeResultWindow(
+            anchor: anchor,
+            anchorScreen: anchorScreen,
+            options: options,
+            companionWindow: companionWindow
+        )
         window.showTranslation(regions: regions, options: options)
     }
 
@@ -487,12 +521,14 @@ final class TranslationCoordinator {
     }
 
     @discardableResult
-    private func beginTranslationRequest() -> UUID {
+    private func beginTranslationRequest(closingResultWindow: Bool = true) -> UUID {
         dismissOverlay()
         translationTask?.cancel()
         translationTask = nil
-        resultWindow?.close()
-        resultWindow = nil
+        if closingResultWindow {
+            resultWindow?.close()
+            resultWindow = nil
+        }
         return translationGeneration.begin()
     }
 

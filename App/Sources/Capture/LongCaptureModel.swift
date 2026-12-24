@@ -3,6 +3,7 @@ import CaptureKit
 import Observation
 
 enum LongCapturePendingAction: Equatable {
+    case annotate
     case copy
     case savePNG
     case done
@@ -39,6 +40,7 @@ final class LongCaptureModel {
 
     @ObservationIgnored var onStart: (() -> Void)?
     @ObservationIgnored var onDone: (() -> Void)?
+    @ObservationIgnored var onAnnotate: (() -> Void)?
     @ObservationIgnored var onCopy: (() -> Void)?
     @ObservationIgnored var onSavePNG: (() -> Void)?
     @ObservationIgnored var onCancel: (() -> Void)?
@@ -191,6 +193,8 @@ final class LongCaptureModel {
 
     func perform(_ action: LongCapturePendingAction) {
         switch action {
+        case .annotate:
+            annotate()
         case .copy:
             copy()
         case .savePNG:
@@ -209,17 +213,30 @@ final class LongCaptureModel {
         }
     }
 
-    func copy() {
-        guard canExport else { return }
-        activeAction = .copy
+    private func finishExport(
+        action: LongCapturePendingAction,
+        subtitleOutput: SubtitleCaptureController.Output,
+        onScroll: (() -> Void)?
+    ) {
+        activeAction = action
         if let subtitles {
             subtitles.stopCapture()
-            subtitles.finish(.copy)
+            subtitles.finish(subtitleOutput)
         } else {
             phase = .finishing
-            onCopy?()
+            onScroll?()
         }
         clearActiveActionIfIdle()
+    }
+
+    func annotate() {
+        guard canExport else { return }
+        finishExport(action: .annotate, subtitleOutput: .annotate, onScroll: onAnnotate)
+    }
+
+    func copy() {
+        guard canExport else { return }
+        finishExport(action: .copy, subtitleOutput: .copy, onScroll: onCopy)
     }
 
     func savePNG() {
@@ -240,15 +257,7 @@ final class LongCaptureModel {
 
     func finish() {
         guard phase == .capturing, !isBusy else { return }
-        activeAction = .done
-        if let subtitles {
-            subtitles.stopCapture()
-            subtitles.finish(.done)
-        } else {
-            phase = .finishing
-            onDone?()
-        }
-        clearActiveActionIfIdle()
+        finishExport(action: .done, subtitleOutput: .done, onScroll: onDone)
     }
 
     func cancel() {
@@ -291,6 +300,7 @@ final class LongCaptureModel {
         onPreviewVisibilityChanged = nil
         onStart = nil
         onDone = nil
+        onAnnotate = nil
         onCopy = nil
         onSavePNG = nil
         onCancel = nil

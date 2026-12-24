@@ -157,6 +157,7 @@ struct SubtitleCaptureView: View {
             Spacer()
             if !idle { ProgressView().controlSize(.small) }
             Group {
+                Button("Annotate", systemImage: "pencil.tip.crop.circle") { controller.finish(.annotate) }
                 Button { controller.finish(.copy) } label: { Label("Copy", systemImage: "doc.on.doc") }
                     .keyboardShortcut("c", modifiers: .command)
                 Button("Save PNG…", systemImage: "square.and.arrow.down") { controller.savePNG() }
