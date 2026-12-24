@@ -168,6 +168,8 @@ final class CaptureOverlayWindow: NSPanel {
     func deactivate() {
         overlayView.restoreCursorIfNeeded()
         removeKeyMonitor()
+        // The default fade-out would leave the overlay's edges in the capture that follows.
+        animationBehavior = .none
         orderOut(nil)
     }
 

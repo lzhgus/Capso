@@ -41,6 +41,16 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertTrue(panel.isDraggingSelection)
     }
 
+    func testDeactivateClosesWithoutFadeSoOverlayStaysOutOfCaptures() throws {
+        let (settings, suite) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let panel = CaptureOverlayWindow(
+            screen: try XCTUnwrap(NSScreen.main), settings: settings, handlesGlobalKeyEvents: false
+        )
+        panel.deactivate()
+        XCTAssertEqual(panel.animationBehavior, .none)
+    }
+
     func testEscapeEventClearsMultiSelectionWithoutCancellingOtherDisplayOverlay() throws {
         let (settings, defaultsSuiteName) = makeSettings()
         defer { UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName) }
