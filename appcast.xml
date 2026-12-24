@@ -6,10 +6,10 @@
     <description>Open-source screenshot and screen recording for macOS</description>
     <language>en</language>
     <item>
-      <title>Version 1.4.3</title>
-      <pubDate>Wed, 23 Dec 2026 20:00:45 +0000</pubDate>
-      <sparkle:version>80</sparkle:version>
-      <sparkle:shortVersionString>1.4.3</sparkle:shortVersionString>
+      <title>Version 1.4.4</title>
+      <pubDate>Thu, 24 Dec 2026 08:37:58 +0000</pubDate>
+      <sparkle:version>81</sparkle:version>
+      <sparkle:shortVersionString>1.4.4</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <description>&lt;style&gt;
   :root { color-scheme: light dark; }
@@ -30,29 +30,17 @@
 &lt;/style&gt;
 &lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;fix: open the Quick Access context menu on right-click by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/504"&gt;#504&lt;/a&gt;
+&lt;li&gt;feat(settings): use the native glass sidebar on macOS 26 by @bercedev in &lt;a href="https://github.com/lzhgus/Capso/pull/520"&gt;#520&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;feat: drag a screenshot straight from the Quick Access image by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/505"&gt;#505&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;feat: swipe a Quick Access card away on the trackpad by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/506"&gt;#506&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;feat: swipe Quick Access cards down to tuck them away by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/507"&gt;#507&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;feat(menu-bar): let users choose and reorder menu bar items by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/503"&gt;#503&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;feat: choose the image format in the Save As panel by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/512"&gt;#512&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;feat(settings): add settings search by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/511"&gt;#511&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;feat: make Scrolling Capture easier to find by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/515"&gt;#515&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;feat: duplicate annotations by Option-dragging by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/516"&gt;#516&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;feat: choose the interface language in Settings, add MacWard to More Apps by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/517"&gt;#517&lt;/a&gt;
+&lt;li&gt;feat: use a two-row toolbar in the annotation editor by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/523"&gt;#523&lt;/a&gt;
 &lt;/li&gt;&lt;/ul&gt;
-&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.4.2...v1.4.3"&gt;https://github.com/lzhgus/Capso/compare/v1.4.2...v1.4.3&lt;/a&gt;&lt;/p&gt;
+&lt;h2&gt;New Contributors&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;@bercedev made their first contribution in &lt;a href="https://github.com/lzhgus/Capso/pull/520"&gt;#520&lt;/a&gt;
+&lt;/li&gt;&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.4.3...v1.4.4"&gt;https://github.com/lzhgus/Capso/compare/v1.4.3...v1.4.4&lt;/a&gt;&lt;/p&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://macward.lzhgus.com/"&gt;MacWard&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
-      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.4.3/Capso-1.4.3.dmg" type="application/octet-stream" sparkle:edSignature="EPKPySjD0ppyfopYQMXg51n8tugIabXtODiTgINcQ/K4/mZVLUWqO6GlkV7FjITu1/7I8a+LviqgjU+JZSMfBQ==" length="12256665" />
+      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.4.4/Capso-1.4.4.dmg" type="application/octet-stream" sparkle:edSignature="3VTqIpQxaLw2dgefgaFQFaqs+SUr3xauS/T/0bLUeza79pOTRkauPvAX1Hk64FKEzfW3sMQFSmGlRkAlplGsCQ==" length="12304728" />
     </item>
   </channel>
 </rss>
