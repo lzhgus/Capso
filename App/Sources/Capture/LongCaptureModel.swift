@@ -3,6 +3,7 @@ import CaptureKit
 import Observation
 
 enum LongCapturePendingAction: Equatable {
+    case annotate
     case copy
     case savePNG
     case done
@@ -11,11 +12,7 @@ enum LongCapturePendingAction: Equatable {
 @MainActor
 @Observable
 final class LongCaptureModel {
-    enum CaptureMode: Equatable, Hashable, CaseIterable {
-        case still
-        case scroll
-        case subtitles
-    }
+    typealias CaptureMode = CaptureStageMode
 
     enum Phase: Equatable {
         case ready
@@ -34,6 +31,8 @@ final class LongCaptureModel {
         }
     }
     private(set) var activeAction: LongCapturePendingAction?
+    private(set) var isTransitioning = false
+    var canSwitchToSubtitles = true
     var previewVisible = true
     private(set) var previewImage: NSImage?
     private(set) var currentHeight = 0
@@ -41,10 +40,12 @@ final class LongCaptureModel {
 
     @ObservationIgnored var onStart: (() -> Void)?
     @ObservationIgnored var onDone: (() -> Void)?
+    @ObservationIgnored var onAnnotate: (() -> Void)?
     @ObservationIgnored var onCopy: (() -> Void)?
     @ObservationIgnored var onSavePNG: (() -> Void)?
     @ObservationIgnored var onCancel: (() -> Void)?
     @ObservationIgnored var onSwitchMode: ((CaptureMode) -> Void)?
+    @ObservationIgnored var onSelectionChanged: ((CGRect, Bool) -> Void)?
     @ObservationIgnored var onPresentationChange: (() -> Void)?
     @ObservationIgnored var onPreviewVisibilityChanged: ((Bool) -> Void)?
 
@@ -56,8 +57,16 @@ final class LongCaptureModel {
         subtitles != nil ? .subtitles : .scroll
     }
 
+    var showsModeSwitcher: Bool {
+        onSwitchMode != nil && phase == .ready
+    }
+
     var canSwitchMode: Bool {
-        onSwitchMode != nil && phase == .ready && !isBusy
+        showsModeSwitcher && !isBusy
+    }
+
+    var canResizeSelection: Bool {
+        phase == .ready && !isBusy
     }
 
     var editingBand: Bool {
@@ -73,7 +82,7 @@ final class LongCaptureModel {
     }
 
     var canRetakeFirstFrame: Bool {
-        guard let subtitles, phase == .ready || phase == .capturing else { return false }
+        guard let subtitles, phase == .ready || phase == .capturing, !isBusy else { return false }
         return subtitles.activity == .idle && subtitles.session.stack.strips.isEmpty
     }
 
@@ -89,10 +98,17 @@ final class LongCaptureModel {
     }
 
     var isBusy: Bool {
+        if isTransitioning || phase == .finishing { return true }
         switch subtitles?.activity {
         case .choosingFile, .exporting, .reading: return true
-        default: return phase == .finishing
+        default: return false
         }
+    }
+
+    func setTransitioning(_ active: Bool) {
+        guard isTransitioning != active else { return }
+        isTransitioning = active
+        onPresentationChange?()
     }
 
     var statusText: String {
@@ -128,10 +144,9 @@ final class LongCaptureModel {
     func start() {
         guard phase == .ready, !isBusy else { return }
         phase = .capturing
-        if let subtitles {
-            if subtitles.mode == .automatic { subtitles.capture() }
-        } else {
-            onStart?()
+        onStart?()
+        if let subtitles, subtitles.mode == .automatic {
+            subtitles.capture()
         }
     }
 
@@ -178,6 +193,8 @@ final class LongCaptureModel {
 
     func perform(_ action: LongCapturePendingAction) {
         switch action {
+        case .annotate:
+            annotate()
         case .copy:
             copy()
         case .savePNG:
@@ -196,17 +213,30 @@ final class LongCaptureModel {
         }
     }
 
-    func copy() {
-        guard canExport else { return }
-        activeAction = .copy
+    private func finishExport(
+        action: LongCapturePendingAction,
+        subtitleOutput: SubtitleCaptureController.Output,
+        onScroll: (() -> Void)?
+    ) {
+        activeAction = action
         if let subtitles {
             subtitles.stopCapture()
-            subtitles.finish(.copy)
+            subtitles.finish(subtitleOutput)
         } else {
             phase = .finishing
-            onCopy?()
+            onScroll?()
         }
         clearActiveActionIfIdle()
+    }
+
+    func annotate() {
+        guard canExport else { return }
+        finishExport(action: .annotate, subtitleOutput: .annotate, onScroll: onAnnotate)
+    }
+
+    func copy() {
+        guard canExport else { return }
+        finishExport(action: .copy, subtitleOutput: .copy, onScroll: onCopy)
     }
 
     func savePNG() {
@@ -227,15 +257,7 @@ final class LongCaptureModel {
 
     func finish() {
         guard phase == .capturing, !isBusy else { return }
-        activeAction = .done
-        if let subtitles {
-            subtitles.stopCapture()
-            subtitles.finish(.done)
-        } else {
-            phase = .finishing
-            onDone?()
-        }
-        clearActiveActionIfIdle()
+        finishExport(action: .done, subtitleOutput: .done, onScroll: onDone)
     }
 
     func cancel() {
@@ -273,14 +295,17 @@ final class LongCaptureModel {
 
     func close() {
         activeAction = nil
+        isTransitioning = false
         onPresentationChange = nil
         onPreviewVisibilityChanged = nil
         onStart = nil
         onDone = nil
+        onAnnotate = nil
         onCopy = nil
         onSavePNG = nil
         onCancel = nil
         onSwitchMode = nil
+        onSelectionChanged = nil
         phase = .closed
     }
 }

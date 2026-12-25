@@ -38,15 +38,17 @@ public enum SelectionRectGeometry {
         in bounds: CGRect,
         minSize: CGSize
     ) -> CGRect {
-        let rect = selectionRect.standardized
+        let standardized = selectionRect.standardized
         let point = clamp(point, to: bounds)
         let minWidth = min(max(1, minSize.width), bounds.width)
         let minHeight = min(max(1, minSize.height), bounds.height)
 
-        var minX = rect.minX
-        var maxX = rect.maxX
-        var minY = rect.minY
-        var maxY = rect.maxY
+        // Ensure the starting rect fits within `bounds` with at least `minSize` so
+        // dragging any handle can never invert `minX > maxX` or `minY > maxY`.
+        var minX = clamp(standardized.minX, min: bounds.minX, max: bounds.maxX - minWidth)
+        var maxX = clamp(standardized.maxX, min: minX + minWidth, max: bounds.maxX)
+        var minY = clamp(standardized.minY, min: bounds.minY, max: bounds.maxY - minHeight)
+        var maxY = clamp(standardized.maxY, min: minY + minHeight, max: bounds.maxY)
 
         switch handle {
         case .topLeft:

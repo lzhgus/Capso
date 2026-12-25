@@ -47,11 +47,14 @@ final class CaptureCoordinator {
     private var pinnedControllers: [PinnedScreenshotController] = []
     /// Opaque freeze-screen windows (one per display) that replace the live desktop
     private var freezeWindows: [NSWindow] = []
+    /// Frozen full-display screenshots currently backing `freezeWindows` (keyed by display ID).
+    private var activeFrozenImagesByDisplayID: [CGDirectDisplayID: CGImage] = [:]
     /// Passive 0.38-alpha dimming overlays kept on non-active displays while All-in-One is active.
     private var secondaryDimWindows: [NSWindow] = []
     @ObservationIgnored private var needsOverlayDismissCommitWait = false
     private enum ScrollOutputAction {
         case done
+        case annotate
         case copy
         case savePNG
     }
@@ -59,6 +62,13 @@ final class CaptureCoordinator {
     private var scrollCaptureController: ScrollCaptureController?
     private var pendingScrollOutputAction: ScrollOutputAction = .done
     private(set) var longCaptureOverlay: LongCaptureOverlay?
+    private(set) var captureStageController: CaptureStageController?
+    @ObservationIgnored var captureLiveDisplaySnapshot: @MainActor (NSScreen) -> CGImage? = { screen in
+        CaptureCoordinator.syncCaptureDisplay(screen.displayID)
+    }
+    @ObservationIgnored var snapshotWindowSnapCandidates: @MainActor () -> [WindowInfo] = {
+        ContentEnumerator.windowsSnapshot()
+    }
     @ObservationIgnored var makeScrollCaptureController: (ScrollCaptureConfig) -> ScrollCaptureController = {
         ScrollCaptureController(config: $0)
     }
@@ -72,6 +82,8 @@ final class CaptureCoordinator {
     private var isAllInOneActionInFlight = false
     private var isInAtomicWindowSwap = false
     private var selfTimerHUD: SelfTimerHUD?
+    private var selfTimerReturnTask: Task<Void, Never>?
+    private var selfTimerReturnToken: UInt64 = 0
     private(set) var toastWindow: ToastWindow?
 
     var isCaptureSelectionActive: Bool {
@@ -79,6 +91,7 @@ final class CaptureCoordinator {
             || !overlayWindows.isEmpty
             || allInOneToolbarWindow != nil
             || selfTimerHUD != nil
+            || selfTimerReturnTask != nil
             || longCaptureOverlay != nil
             || isOpeningSubtitles
     }
@@ -90,6 +103,8 @@ final class CaptureCoordinator {
     }
 
     private(set) var lastCaptureMetadata: LastCaptureMetadata?
+    weak var overlaySessionArbiter: OverlaySessionArbiter?
+    private var arbiterHandle: OverlaySessionHandle?
     var ocrCoordinator: OCRCoordinator?
     var translationCoordinator: TranslationCoordinator?
     var recordingCoordinator: RecordingCoordinator?
@@ -645,10 +660,91 @@ final class CaptureCoordinator {
     }
 
     private func scheduleSelectionStart(_ action: @escaping () -> Void) {
+        guard acquireCaptureOverlayArbiterSlot() else {
+            isSelectionFlowStarting = false
+            pendingAction = .default
+            pendingSourceApplication = nil
+            return
+        }
         pendingSelectionWorkItem?.cancel()
         let workItem = DispatchWorkItem(block: action)
         pendingSelectionWorkItem = workItem
         DispatchQueue.main.async(execute: workItem)
+    }
+
+    @discardableResult
+    private func acquireCaptureOverlayArbiterSlot() -> Bool {
+        guard let overlaySessionArbiter else { return true }
+        guard let handle = overlaySessionArbiter.acquire(
+            keeping: arbiterHandle,
+            kind: .capture,
+            canYield: { [weak self] in self?.canYieldCaptureOverlaySession() ?? true },
+            onPreempt: { [weak self] in self?.preemptActiveCaptureSession() }
+        ) else {
+            return false
+        }
+        arbiterHandle = handle
+        return true
+    }
+
+    private func canYieldCaptureOverlaySession() -> Bool {
+        if isAllInOneActionInFlight || isOpeningSubtitles { return false }
+        if let annotationOverlay = allInOneToolbarWindow?.annotationOverlay {
+            if annotationOverlay.hasUnsavedChanges
+                || annotationOverlay.session?.isExporting == true
+                || annotationOverlay.session?.isUploading == true
+                || annotationOverlay.session?.isEditingText == true
+                || annotationOverlay.session?.isConfirmingDiscard == true {
+                return false
+            }
+        }
+        if let overlay = longCaptureOverlay {
+            if overlay.model.phase != .ready || overlay.model.isBusy { return false }
+            if let liveSubtitles = overlay.model.subtitles, liveSubtitles.activity != .idle {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func preemptActiveCaptureSession() {
+        arbiterHandle = nil
+        pendingSelectionWorkItem?.cancel()
+        pendingSelectionWorkItem = nil
+        pendingAction = .default
+        pendingSourceApplication = nil
+        ColorPanelLease.dismissIfOwnedByStage()
+        cancelSelfTimerReturnTask()
+        selfTimerHUD?.dismiss()
+        selfTimerHUD = nil
+        if let liveSubtitles = longCaptureOverlay?.model.subtitles {
+            liveSubtitles.onClose = nil
+            liveSubtitles.cancel()
+            if subtitleController === liveSubtitles {
+                subtitleController = nil
+            }
+        }
+        pendingScrollOutputAction = .done
+        scrollCaptureController?.cancel()
+        scrollCaptureController = nil
+        closeLongCaptureOverlay()
+        dismissAllInOneSession()
+        dismissOverlay()
+    }
+
+    private func releaseCaptureOverlayArbiter() {
+        guard let handle = arbiterHandle else { return }
+        arbiterHandle = nil
+        overlaySessionArbiter?.release(handle)
+    }
+
+    private func releaseCaptureOverlayArbiterIfInactive() {
+        guard !isCaptureSelectionActive else { return }
+        releaseCaptureOverlayArbiter()
+    }
+
+    func markOverlayDismissNeedsCommitWait() {
+        needsOverlayDismissCommitWait = true
     }
 
     func captureFullscreen() {
@@ -780,50 +876,101 @@ final class CaptureCoordinator {
         openSubtitles(.screen(rect, frozenImage, app), on: screen)
     }
 
-    private func openSubtitles(_ input: SubtitleInput, on screen: NSScreen) {
-        guard longCaptureOverlay == nil, !isOpeningSubtitles else { return }
+    @discardableResult
+    private func openSubtitles(
+        _ input: SubtitleInput,
+        on screen: NSScreen,
+        replacingLongCaptureOverlay: LongCaptureOverlay? = nil,
+        dismissOutgoing: (@MainActor () -> Void)? = nil
+    ) -> Bool {
+        if let replacingLongCaptureOverlay {
+            guard longCaptureOverlay === replacingLongCaptureOverlay,
+                  replacingLongCaptureOverlay.model.phase == .ready,
+                  !replacingLongCaptureOverlay.model.isBusy else { return false }
+        } else {
+            guard longCaptureOverlay == nil else { return false }
+        }
+        guard !isOpeningSubtitles else { return false }
         if let subtitleWindow {
             subtitleWindow.show(on: screen)
-            return
+            return false
         }
-        guard subtitleController == nil else { return }
+        guard subtitleController == nil else { return false }
         isOpeningSubtitles = true
-        Task {
-            defer { isOpeningSubtitles = false }
+        replacingLongCaptureOverlay?.model.setTransitioning(true)
+        let expectedToolbar = allInOneToolbarWindow
+        let transitionStage: CaptureStageController?
+        let transitionToken: UInt64?
+        if case .screen = input, let stage = captureStageController {
+            transitionStage = stage
+            transitionToken = stage.nextTransitionToken()
+        } else {
+            transitionStage = nil
+            transitionToken = nil
+        }
+
+        let task = Task { @MainActor [weak self, weak replacingLongCaptureOverlay, weak expectedToolbar] in
+            guard let self else { return }
+            var didCommit = false
+            defer {
+                self.isOpeningSubtitles = false
+                if !didCommit {
+                    replacingLongCaptureOverlay?.model.setTransitioning(false)
+                    if dismissOutgoing != nil, let expectedToolbar, self.allInOneToolbarWindow === expectedToolbar {
+                        self.isAllInOneActionInFlight = false
+                        expectedToolbar.setInteractionEnabled(true)
+                    }
+                    self.closeCaptureStageIfUnused()
+                }
+            }
+
+            @MainActor func isStillValid() -> Bool {
+                guard !Task.isCancelled, self.subtitleController == nil else { return false }
+                if let transitionStage, let transitionToken, !transitionStage.isCurrent(token: transitionToken) {
+                    return false
+                }
+                if let replacingLongCaptureOverlay {
+                    guard self.longCaptureOverlay === replacingLongCaptureOverlay,
+                          replacingLongCaptureOverlay.model.phase == .ready else { return false }
+                } else if dismissOutgoing != nil {
+                    guard self.allInOneToolbarWindow === expectedToolbar else { return false }
+                }
+                return true
+            }
+
             do {
                 let session: SubtitleSession
-                let captureRect: CGRect
+                var currentCaptureRect: CGRect
                 let sourceApp: SourceApplication?
                 let displayID = screen.displayID
                 switch input {
-                case .screen(let rect, let frozenImage, let app):
-                    let selection = try SubtitleScreenSelection(
-                        rect: rect, screenSize: screen.frame.size, frozenImage: frozenImage
-                    )
-                    captureRect = selection.captureRect
-                    let preparedFirstFrame: CGImage?
-                    if let firstFrame = selection.firstFrame, let frozenImage {
-                        let (parentArea, overflow) = frozenImage.width.multipliedReportingOverflow(
-                            by: frozenImage.height
-                        )
-                        let resolvedParentArea = overflow ? nil : parentArea
-                        preparedFirstFrame = await Task.detached(priority: .userInitiated) {
-                            CaptureImageProcessing.compactImageIfNeeded(
-                                firstFrame,
-                                parentPixelArea: resolvedParentArea
-                            )
-                        }.value
+                case .screen(let rect, let providedFrozenImage, let app):
+                    let resolvedDisplayImage: CGImage?
+                    if let providedFrozenImage {
+                        resolvedDisplayImage = providedFrozenImage
                     } else {
-                        preparedFirstFrame = selection.firstFrame
+                        resolvedDisplayImage = await self.withQuickAccessHidden {
+                            self.captureLiveDisplaySnapshot(screen)
+                        }
                     }
-                    session = try await SubtitleSession(
-                        source: .screen(displayID: displayID, selection: selection),
-                        firstFrame: preparedFirstFrame
+                    guard isStillValid() else { return }
+                    let prepared = try await CaptureStageController.prepareSubtitleSelection(
+                        rect: rect,
+                        screenSize: screen.frame.size,
+                        displayImage: resolvedDisplayImage
                     )
+                    guard isStillValid() else { return }
+                    currentCaptureRect = prepared.selection.captureRect
+                    session = try await SubtitleSession(
+                        source: .screen(displayID: displayID, selection: prepared.selection),
+                        firstFrame: prepared.compactFirstFrame
+                    )
+                    guard isStillValid() else { return }
                     sourceApp = app
                 case .video(let url):
                     session = try await SubtitleSession(source: .video(url: url))
-                    captureRect = .zero
+                    guard isStillValid() else { return }
+                    currentCaptureRect = .zero
                     sourceApp = nil
                 }
                 let controller = SubtitleCaptureController(session: session)
@@ -839,13 +986,22 @@ final class CaptureCoordinator {
                     guard let self else { return }
                     let id = session.stack.revisionID
                     let result = CaptureResult(
-                        image: image, mode: .subtitles, captureRect: captureRect,
+                        image: image, mode: .subtitles, captureRect: currentCaptureRect,
                         appName: sourceApp?.name, appBundleIdentifier: sourceApp?.bundleIdentifier,
                         displayID: displayID
                     )
                     switch output {
                     case .done:
-                        guard self.deliverCaptureResult(result, action: .default, captureID: id) else {
+                        let action = PostCaptureAction.resolved(
+                            .default,
+                            opensEditorAfterCapture: self.settings.openEditorAfterCapture,
+                            isAutomated: false
+                        )
+                        guard self.deliverCaptureResult(result, action: action, captureID: id) else {
+                            throw CocoaError(.fileWriteUnknown)
+                        }
+                    case .annotate:
+                        guard self.deliverCaptureResult(result, action: .annotate, captureID: id) else {
                             throw CocoaError(.fileWriteUnknown)
                         }
                     case .copy, .png:
@@ -857,39 +1013,138 @@ final class CaptureCoordinator {
                         self.recordLastCaptureMetadata(for: result)
                     }
                 }
-                subtitleController = controller
+                self.subtitleController = controller
                 switch input {
                 case .screen(_, _, let app):
                     let overlay = LongCaptureOverlay(subtitles: controller)
-                    let selection = CaptureDisplayGeometry.screenLocalRect(
-                        fromTopLeftCaptureRect: captureRect, screenHeight: screen.frame.height
+                    var currentSelection = CaptureDisplayGeometry.screenLocalRect(
+                        fromTopLeftCaptureRect: currentCaptureRect, screenHeight: screen.frame.height
                     )
                     let switchMetadata = CaptureMetadataSnapshot(
                         action: .default, sourceApplication: app, automatedCaptureDeadline: nil
                     )
-                    overlay.model.onSwitchMode = { [weak self, weak controller] targetMode in
-                        guard let self, let controller, self.subtitleController === controller else { return }
-                        controller.cancel()
+                    let stage = self.ensureCaptureStage(
+                        mode: .subtitles,
+                        selectionRect: currentSelection,
+                        screen: screen
+                    )
+                    overlay.model.onStart = { [weak stage] in
+                        stage?.beginCapturing()
+                    }
+                    overlay.model.onSelectionChanged = { [weak self, weak controller, weak stage, weak overlay] updatedRect, isFinal in
+                        guard let self,
+                              let controller,
+                              let stage,
+                              let overlay,
+                              self.subtitleController === controller,
+                              self.longCaptureOverlay === overlay,
+                              self.captureStageController === stage else { return }
+                        currentSelection = updatedRect
+                        stage.updateSelectionRect(updatedRect)
+                        guard isFinal,
+                              overlay.model.phase == .ready,
+                              controller.activity == .idle,
+                              controller.session.stack.strips.isEmpty else { return }
+                        self.settings.lastCaptureSelection = .area(rect: updatedRect, screenID: screen.displayID)
+                        overlay.model.setTransitioning(true)
+                        let refreshToken = stage.nextTransitionToken()
+                        let refreshTask = Task { @MainActor [weak self, weak controller, weak stage, weak overlay] in
+                            defer { overlay?.model.setTransitioning(false) }
+                            guard let self, let controller, let stage, let overlay else { return }
+                            let snapshot = await self.withQuickAccessHidden {
+                                self.captureLiveDisplaySnapshot(screen)
+                            }
+                            guard !Task.isCancelled,
+                                  stage.isCurrent(token: refreshToken),
+                                  overlay.model.phase == .ready,
+                                  controller.activity == .idle,
+                                  self.subtitleController === controller,
+                                  self.longCaptureOverlay === overlay,
+                                  controller.session.stack.strips.isEmpty else { return }
+                            do {
+                                let prepared = try await CaptureStageController.prepareSubtitleSelection(
+                                    rect: updatedRect,
+                                    screenSize: screen.frame.size,
+                                    displayImage: snapshot
+                                )
+                                let source = SubtitleSource.screen(displayID: displayID, selection: prepared.selection)
+                                try await controller.session.refreshScreenSelection(
+                                    source: source,
+                                    firstFrame: prepared.compactFirstFrame
+                                )
+                                guard !Task.isCancelled,
+                                      stage.isCurrent(token: refreshToken),
+                                      overlay.model.phase == .ready,
+                                      controller.activity == .idle,
+                                      self.subtitleController === controller,
+                                      self.longCaptureOverlay === overlay,
+                                      controller.session.stack.strips.isEmpty else { return }
+                                currentCaptureRect = prepared.selection.captureRect
+                            } catch {
+                                // Keep the existing selection if cropping or live frame refresh fails.
+                            }
+                        }
+                        stage.trackTransitionTask(refreshTask)
+                    }
+                    overlay.model.onSwitchMode = { [weak self, weak controller, weak overlay] targetMode in
+                        guard let self,
+                              let controller,
+                              let overlay,
+                              self.subtitleController === controller,
+                              self.longCaptureOverlay === overlay else { return }
                         switch targetMode {
                         case .scroll:
-                            self.startScrollingCapture(rect: selection, screen: screen, metadataSnapshot: switchMetadata)
+                            let clamped = ScrollCaptureGeometry.clampedScreenLocalSelection(
+                                selectionRect: currentSelection,
+                                screenFrame: screen.frame,
+                                visibleFrame: screen.visibleFrame
+                            )
+                            guard !clamped.isNull, clamped.width >= 2, clamped.height >= 2 else {
+                                NSSound.beep()
+                                return
+                            }
+                            self.withAtomicWindowSwap {
+                                self.teardownLongCaptureForStageSwitch(replacingSubtitleController: controller)
+                                _ = self.startScrollingCapture(
+                                    rect: currentSelection,
+                                    screen: screen,
+                                    metadataSnapshot: switchMetadata
+                                )
+                            }
                         case .still:
-                            self.performAreaCapture(rect: selection, screen: screen, metadataSnapshot: switchMetadata)
+                            self.returnToStillStage(
+                                screen: screen,
+                                metadata: switchMetadata,
+                                replacingOverlay: overlay,
+                                replacingSubtitleController: controller
+                            )
                         case .subtitles:
                             break
                         }
                     }
-                    longCaptureOverlay = overlay
-                    overlay.show(selectionRect: selection, screen: screen)
+                    didCommit = true
+                    self.withAtomicWindowSwap {
+                        if let replacingLongCaptureOverlay, self.longCaptureOverlay === replacingLongCaptureOverlay {
+                            self.teardownLongCaptureForStageSwitch(replacingSubtitleController: nil)
+                        }
+                        self.longCaptureOverlay = overlay
+                        overlay.show(selectionRect: currentSelection, screen: screen)
+                        dismissOutgoing?()
+                    }
                 case .video:
+                    didCommit = true
                     let window = SubtitleCaptureWindow(controller: controller)
-                    subtitleWindow = window
+                    self.subtitleWindow = window
                     window.show(on: screen)
                 }
+            } catch is CancellationError {
+                return
             } catch {
-                showToast(error.localizedDescription, icon: "exclamationmark.triangle", iconColor: .recoveryWarning, screen: screen)
+                self.showToast(error.localizedDescription, icon: "exclamationmark.triangle", iconColor: .recoveryWarning, screen: screen)
             }
         }
+        transitionStage?.trackTransitionTask(task)
+        return true
     }
 
     /// Self-timer area capture: pick area, show countdown HUD, then capture.
@@ -1061,6 +1316,7 @@ final class CaptureCoordinator {
                     let filtered = enumeratedWindows.filter { !preExcluded.contains($0.id) }
                     guard !filtered.isEmpty else {
                         self.isSelectionFlowStarting = false
+                        self.releaseCaptureOverlayArbiterIfInactive()
                         print("No windows found to capture")
                         return
                     }
@@ -1074,6 +1330,7 @@ final class CaptureCoordinator {
 
                 case .failed:
                     self.isSelectionFlowStarting = false
+                    self.releaseCaptureOverlayArbiterIfInactive()
                     print("Window enumeration failed")
 
                 case .timedOut:
@@ -1157,6 +1414,7 @@ final class CaptureCoordinator {
         selectionGeneration &+= 1
         pendingSelectionTask?.cancel()
         pendingSelectionTask = nil
+        cancelSelfTimerReturnTask()
         windowEnumerationTask?.cancel()
         windowEnumerationTask = nil
         dismissSelectionOverlays()
@@ -1447,6 +1705,7 @@ final class CaptureCoordinator {
             let metadata = takeAllInOneMetadata(for: .clipboard)
             if !handleFrozenAllInOneAction(rect: rect, screen: screen, frozenImage: frozenImage, metadata: metadata) {
                 dismissFreezeWindows()
+                closeCaptureStageIfUnused()
                 CATransaction.flush()
                 performAreaCapture(rect: rect, screen: screen, metadataSnapshot: metadata)
             }
@@ -1459,6 +1718,7 @@ final class CaptureCoordinator {
         guard let frozenImage else {
             dismissSelectionOverlays()
             dismissFreezeWindows()
+            closeCaptureStageIfUnused()
             CATransaction.flush()
             performAreaCapture(rect: rect, screen: screen, metadataSnapshot: takeAllInOneMetadata(for: .default))
             return
@@ -1479,14 +1739,17 @@ final class CaptureCoordinator {
         selectionRect: CGRect,
         screen: NSScreen,
         frozenImage: CGImage? = nil,
-        flush: Bool = true
+        flush: Bool = true,
+        metadataOverride: CaptureMetadataSnapshot? = nil
     ) {
         dismissAllInOneToolbar()
         isAllInOneActionInFlight = false
 
         // A discarded OCR render leaves this toolbar open. Its source belongs to the
         // selection, even if another screenshot finishes before the user chooses Save.
-        let metadata = takeAllInOneMetadata()
+        let metadata = metadataOverride ?? takeAllInOneMetadata()
+        _ = acquireCaptureOverlayArbiterSlot()
+        let stage = ensureCaptureStage(mode: .still, selectionRect: selectionRect, screen: screen)
         let visiblePresets = settings.capturePresetsEnabled ? settings.visiblePresetChoices : [.freeform]
         let activePreset = settings.capturePresetsEnabled ? settings.capturePresetChoice : .freeform
         let toolbar = CaptureAllInOneToolbarWindow(
@@ -1496,14 +1759,22 @@ final class CaptureCoordinator {
             activePreset: activePreset,
             frozenImage: frozenImage
         )
+        toolbar.onSelectionRectDidChange = { [weak self, weak stage] updatedRect in
+            guard let self, let stage, self.captureStageController === stage else { return }
+            stage.updateSelectionRect(updatedRect)
+        }
         toolbar.onPresetChanged = { [weak self] preset in
             guard let self, self.settings.capturePresetsEnabled else { return }
             self.settings.capturePresetChoice = preset
         }
         toolbar.onArea = { [weak self] _ in
             guard let self, !self.isAllInOneActionInFlight else { return }
-            self.dismissAllInOneSession()
-            self.captureAllInOne()
+            if let frozenImage {
+                self.reselectAreaOnCurrentFreeze(screen: screen, frozenImage: frozenImage, metadata: metadata)
+            } else {
+                self.dismissAllInOneSession()
+                self.captureAllInOne()
+            }
         }
         toolbar.canShareToCloud = shareCoordinator != nil
         toolbar.onImageAction = { [weak self] action, image, rect in
@@ -1536,18 +1807,37 @@ final class CaptureCoordinator {
         }
         toolbar.onScrolling = { [weak self] rect in
             guard let self, !self.isAllInOneActionInFlight else { return }
+            let clamped = ScrollCaptureGeometry.clampedScreenLocalSelection(
+                selectionRect: rect,
+                screenFrame: screen.frame,
+                visibleFrame: screen.visibleFrame
+            )
+            guard !clamped.isNull, clamped.width >= 2, clamped.height >= 2 else {
+                NSSound.beep()
+                return
+            }
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+            ColorPanelLease.dismissIfOwnedByStage()
             self.withAtomicWindowSwap {
-                self.startScrollingCapture(rect: rect, screen: screen, metadataSnapshot: metadata)
-                self.dismissAllInOneSession(flush: false)
+                if self.startScrollingCapture(rect: rect, screen: screen, metadataSnapshot: metadata) {
+                    self.dismissAllInOneSession(flush: false, clearStage: false)
+                }
             }
         }
-        if subtitleController == nil, !isOpeningSubtitles {
+        if subtitleController == nil, subtitleWindow == nil, !isOpeningSubtitles {
             toolbar.onSubtitles = { [weak self] rect in
                 guard let self, !self.isAllInOneActionInFlight else { return }
-                self.dismissAllInOneSession()
+                let dismissOutgoing = self.makeOutgoingAllInOneDismissHandler(flush: false, clearStage: false)
                 self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-                self.openSubtitles(.screen(rect, frozenImage, metadata.sourceApplication), on: screen)
+                ColorPanelLease.dismissIfOwnedByStage()
+                if self.openSubtitles(
+                    .screen(rect, frozenImage, metadata.sourceApplication),
+                    on: screen,
+                    dismissOutgoing: dismissOutgoing
+                ) {
+                    self.isAllInOneActionInFlight = true
+                    self.allInOneToolbarWindow?.setInteractionEnabled(false)
+                }
             }
         }
         toolbar.onTimer = { [weak self] rect in
@@ -1558,7 +1848,8 @@ final class CaptureCoordinator {
                     rect: rect,
                     screen: screen,
                     seconds: self.settings.selfTimerDurationSeconds,
-                    metadataSnapshot: metadata
+                    metadataSnapshot: metadata,
+                    returnToStillOnCancel: true
                 )
                 self.dismissAllInOneSession(flush: false)
             }
@@ -1592,10 +1883,23 @@ final class CaptureCoordinator {
         }
         if recordingCoordinator?.canStartRecordingFlow == true {
             toolbar.onRecording = { [weak self] rect in
-                guard let self, !self.isAllInOneActionInFlight, let recordingCoordinator, recordingCoordinator.canStartRecordingFlow else { return }
-                self.dismissAllInOneSession()
-                self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-                recordingCoordinator.startRecordingFlow(withSelectedArea: rect, screen: screen)
+                guard let self, !self.isAllInOneActionInFlight,
+                      let recordingCoordinator = self.recordingCoordinator,
+                      recordingCoordinator.canStartRecordingFlow,
+                      self.overlaySessionArbiter?.isModalBlocked() != true else { return }
+                self.withAtomicWindowSwap {
+                    self.releaseCaptureOverlayArbiter()
+                    let didStartRecording = recordingCoordinator.startRecordingFlow(
+                        withSelectedArea: rect,
+                        screen: screen
+                    )
+                    if didStartRecording {
+                        self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+                        self.dismissAllInOneSession(flush: false)
+                    } else {
+                        _ = self.acquireCaptureOverlayArbiterSlot()
+                    }
+                }
             }
         }
         toolbar.onAnnotate = areaAction(.annotate)
@@ -1712,15 +2016,31 @@ final class CaptureCoordinator {
     func dismissAllInOneForTesting() {
         dismissAllInOneSession()
     }
+
+    var selfTimerHUDForTesting: SelfTimerHUD? { selfTimerHUD }
+    var allInOneToolbarWindowForTesting: CaptureAllInOneToolbarWindow? { allInOneToolbarWindow }
+    var overlayWindowsForTesting: [CaptureOverlayWindow] { overlayWindows }
 #endif
+
+    private func cancelSelfTimerReturnTask() {
+        selfTimerReturnToken &+= 1
+        selfTimerReturnTask?.cancel()
+        selfTimerReturnTask = nil
+    }
 
     /// Show the Self-Timer HUD on the screen the user just selected an area
     /// on, then fire the capture once the countdown finishes. Esc / click on
-    /// the HUD cancels the capture entirely (no fallback capture).
+    /// the HUD cancels the capture (or returns to editable Still staging when
+    /// launched from the All-in-One Still stage).
     private func runSelfTimerThenCapture(
-        rect: CGRect, screen: NSScreen, seconds: Int, metadataSnapshot: CaptureMetadataSnapshot? = nil
+        rect: CGRect,
+        screen: NSScreen,
+        seconds: Int,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        returnToStillOnCancel: Bool = false
     ) {
-        // Tear down any stale HUD first (defensive — there shouldn't be one).
+        // Tear down any stale HUD or return task first (defensive — there shouldn't be one).
+        cancelSelfTimerReturnTask()
         selfTimerHUD?.dismiss()
 
         let hud = SelfTimerHUD()
@@ -1736,13 +2056,70 @@ final class CaptureCoordinator {
             },
             onComplete: { [weak self] in
                 self?.selfTimerHUD = nil
+                self?.releaseCaptureOverlayArbiterIfInactive()
                 self?.performAreaCapture(rect: rect, screen: screen, metadataSnapshot: metadataSnapshot)
             },
             onCancel: { [weak self] in
-                self?.selfTimerHUD = nil
-                if metadataSnapshot == nil { self?.pendingAction = .default }
+                guard let self else { return }
+                self.selfTimerHUD = nil
+                if returnToStillOnCancel {
+                    self.returnToStillAfterSelfTimerCancel(
+                        rect: rect,
+                        screen: screen,
+                        metadataSnapshot: metadataSnapshot
+                    )
+                    return
+                }
+                if metadataSnapshot == nil { self.pendingAction = .default }
+                self.releaseCaptureOverlayArbiterIfInactive()
             }
         )
+    }
+
+    /// Re-enters editable All-in-One Still staging with a fresh live snapshot after
+    /// the user cancels a Self-Timer that was started from Still staging.
+    private func returnToStillAfterSelfTimerCancel(
+        rect: CGRect,
+        screen: NSScreen,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) {
+        cancelSelfTimerReturnTask()
+        let returnToken = selfTimerReturnToken
+        let expectedGeneration = selectionGeneration
+        selfTimerReturnTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.selfTimerReturnToken == returnToken {
+                    self.selfTimerReturnTask = nil
+                    self.releaseCaptureOverlayArbiterIfInactive()
+                }
+            }
+            let capturedScreens = await self.withQuickAccessHidden {
+                self.captureAllDisplaySnapshots(primaryScreen: screen)
+            }
+            guard !Task.isCancelled,
+                  self.selfTimerReturnToken == returnToken,
+                  self.selectionGeneration == expectedGeneration,
+                  !self.isSelectionFlowStarting,
+                  !self.isOpeningSubtitles,
+                  self.allInOneToolbarWindow == nil,
+                  self.longCaptureOverlay == nil,
+                  self.overlayWindows.isEmpty,
+                  self.selfTimerHUD == nil else { return }
+            guard let freshSnapshot = capturedScreens.first(where: { $0.0.displayID == screen.displayID })?.1 else { return }
+            guard self.acquireCaptureOverlayArbiterSlot() else { return }
+            self.withAtomicWindowSwap {
+                self.showFreezeWindows(capturedScreens, flush: false)
+                self.showAllInOneToolbar(
+                    selectionRect: rect,
+                    screen: screen,
+                    frozenImage: freshSnapshot,
+                    flush: false,
+                    metadataOverride: metadataSnapshot
+                )
+                self.showSecondaryDimOverlays(excluding: screen)
+            }
+        }
     }
 
     /// Two-window freeze architecture for preserving popups/dropdowns:
@@ -1965,6 +2342,12 @@ final class CaptureCoordinator {
         }
     }
 
+    /// Exposed for `FrozenAreaSelector` (OCR / Translation) so external area
+    /// selectors share the exact same multi-display freeze capture implementation.
+    func captureDisplaysForExternalFreeze() async -> [(NSScreen, CGImage)] {
+        await captureDisplaysForFreeze()
+    }
+
     private func captureDisplaysForFreeze() async -> [(NSScreen, CGImage)] {
         let screens = NSScreen.screens
         guard !screens.isEmpty else { return [] }
@@ -2042,13 +2425,14 @@ final class CaptureCoordinator {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (screen, frozenImage) in frozenScreens {
+            activeFrozenImagesByDisplayID[screen.displayID] = frozenImage
             let freezeWin = NSWindow(
                 contentRect: screen.frame,
                 styleMask: [.borderless],
                 backing: .buffered,
                 defer: false
             )
-            freezeWin.level = .screenSaver - 1
+            freezeWin.level = OverlayWindowLevel.freezeBackdrop
             freezeWin.isOpaque = true
             freezeWin.backgroundColor = .clear
             freezeWin.hasShadow = false
@@ -2091,8 +2475,9 @@ final class CaptureCoordinator {
                 backing: .buffered,
                 defer: false
             )
-            panel.level = .screenSaver
+            panel.level = OverlayWindowLevel.selectionOverlay
             panel.isOpaque = false
+            panel.sharingType = .none
             panel.backgroundColor = dimColor
             panel.hasShadow = false
             panel.animationBehavior = .none
@@ -2288,6 +2673,7 @@ final class CaptureCoordinator {
         pendingSelectionWorkItem = nil
         pendingSelectionTask?.cancel()
         pendingSelectionTask = nil
+        cancelSelfTimerReturnTask()
         windowEnumerationTask?.cancel()
         windowEnumerationTask = nil
         isSelectionFlowStarting = false
@@ -2303,6 +2689,8 @@ final class CaptureCoordinator {
         if notifyingCaptureEnd {
             NotificationCenter.default.post(name: .capsoCaptureDidEnd, object: nil)
         }
+        closeCaptureStageIfUnused()
+        releaseCaptureOverlayArbiterIfInactive()
     }
 
     private func dismissSelectionOverlays() {
@@ -2324,6 +2712,7 @@ final class CaptureCoordinator {
         let hadVisible = freezeWindows.contains(where: \.isVisible)
         freezeWindows.forEach { $0.orderOut(nil) }
         freezeWindows.removeAll()
+        activeFrozenImagesByDisplayID.removeAll()
         if hadVisible {
             needsOverlayDismissCommitWait = true
         }
@@ -2337,6 +2726,7 @@ final class CaptureCoordinator {
         dismissSecondaryDimWindows()
         if hadToolbar {
             needsOverlayDismissCommitWait = true
+            closeCaptureStageIfUnused()
         }
     }
 
@@ -2374,6 +2764,9 @@ final class CaptureCoordinator {
             freezeWindows.removeAll { win in
                 outgoingFreezeWindows.contains { $0 === win }
             }
+            if freezeWindows.isEmpty {
+                activeFrozenImagesByDisplayID.removeAll()
+            }
             if hadVisible {
                 needsOverlayDismissCommitWait = true
             }
@@ -2384,51 +2777,289 @@ final class CaptureCoordinator {
         }
     }
 
-    private func dismissAllInOneSession(flush: Bool = true) {
+    private func dismissAllInOneSession(flush: Bool = true, clearStage: Bool = true) {
         dismissOutgoingAllInOne(
             toolbar: allInOneToolbarWindow,
             secondaryDimWindows: secondaryDimWindows,
             freezeWindows: freezeWindows,
             flush: flush
         )
+        if clearStage {
+            closeCaptureStageIfUnused()
+            releaseCaptureOverlayArbiterIfInactive()
+        }
     }
 
-    private func makeOutgoingAllInOneDismissHandler() -> @MainActor () -> Void {
+    // MARK: - Unified Screenshot Stage Helpers
+
+    @discardableResult
+    private func ensureCaptureStage(
+        mode: CaptureStageMode,
+        selectionRect: CGRect,
+        screen: NSScreen
+    ) -> CaptureStageController {
+        if let existing = captureStageController,
+           existing.screen.displayID == screen.displayID,
+           existing.state.phase == .staging {
+            existing.updateSelectionRect(selectionRect)
+            _ = existing.requestModeSwitch(to: mode)
+            return existing
+        }
+        captureStageController?.close()
+        let stage = CaptureStageController(mode: mode, selectionRect: selectionRect, screen: screen)
+        captureStageController = stage
+        return stage
+    }
+
+    private func closeCaptureStageIfUnused() {
+        guard allInOneToolbarWindow == nil,
+              longCaptureOverlay == nil,
+              overlayWindows.isEmpty,
+              !isOpeningSubtitles else { return }
+        captureStageController?.close()
+        captureStageController = nil
+        releaseCaptureOverlayArbiterIfInactive()
+    }
+
+    private func teardownLongCaptureForStageSwitch(
+        replacingSubtitleController: SubtitleCaptureController?
+    ) {
+        if let replacingSubtitleController {
+            replacingSubtitleController.onClose = nil
+            replacingSubtitleController.cancel()
+            if subtitleController === replacingSubtitleController {
+                subtitleController = nil
+            }
+        } else {
+            pendingScrollOutputAction = .done
+            scrollCaptureController?.cancel()
+            scrollCaptureController = nil
+        }
+        closeLongCaptureOverlay(clearStage: false)
+    }
+
+    /// Captures live snapshots for all connected displays (starting with `primaryScreen`)
+    /// so returning to Still staging keeps every display frozen for multi-monitor Change Area.
+    private func captureAllDisplaySnapshots(primaryScreen: NSScreen) -> [(NSScreen, CGImage)] {
+        var orderedScreens: [NSScreen] = [primaryScreen]
+        for candidate in NSScreen.screens where candidate.displayID != primaryScreen.displayID {
+            orderedScreens.append(candidate)
+        }
+        return orderedScreens.compactMap { candidate in
+            guard let snapshot = captureLiveDisplaySnapshot(candidate) else { return nil }
+            return (candidate, snapshot)
+        }
+    }
+
+    /// Re-enters area selection on top of the existing frozen desktop frame(s) so
+    /// transient menus and hover states stay intact when clicking Change Area.
+    /// Captures any unfrozen displays and restores window snap candidates so
+    /// multi-monitor reselection and click-to-snap window selection stay intact.
+    private func reselectAreaOnCurrentFreeze(
+        screen: NSScreen,
+        frozenImage: CGImage,
+        metadata: CaptureMetadataSnapshot
+    ) {
+        let outgoingToolbar = allInOneToolbarWindow
+        let outgoingSecondaryDims = secondaryDimWindows
+        var targetScreens = NSScreen.screens
+        if !targetScreens.contains(where: { $0.displayID == screen.displayID }) {
+            targetScreens.append(screen)
+        }
+        var frozenByDisplay = activeFrozenImagesByDisplayID
+        frozenByDisplay[screen.displayID] = frozenImage
+
+        var missingFrozenScreens: [(NSScreen, CGImage)] = []
+        for candidate in targetScreens where frozenByDisplay[candidate.displayID] == nil {
+            if let snapshot = captureLiveDisplaySnapshot(candidate) {
+                frozenByDisplay[candidate.displayID] = snapshot
+                missingFrozenScreens.append((candidate, snapshot))
+            }
+        }
+        let resolvedFrozenByDisplay = frozenByDisplay
+        pendingSourceApplication = metadata.sourceApplication
+
+        withAtomicWindowSwap {
+            dismissOutgoingAllInOne(
+                toolbar: outgoingToolbar,
+                secondaryDimWindows: outgoingSecondaryDims,
+                freezeWindows: [],
+                flush: false
+            )
+            if !missingFrozenScreens.isEmpty {
+                showFreezeWindows(missingFrozenScreens, flush: false)
+            }
+            var newOverlays: [CaptureOverlayWindow] = []
+            newOverlays.reserveCapacity(targetScreens.count)
+            for targetScreen in targetScreens {
+                let overlay = CaptureOverlayWindow(
+                    screen: targetScreen,
+                    settings: settings,
+                    handlesGlobalKeyEvents: newOverlays.isEmpty,
+                    dimAreaSelection: settings.dimScreenWhileSelecting,
+                    smartSelection: .screenshot
+                )
+                overlay.onAreaSelected = { [weak self] rect, selectedScreen in
+                    let targetImage = resolvedFrozenByDisplay[selectedScreen.displayID]
+                    self?.finishSmartSelection(
+                        rect: rect,
+                        screen: selectedScreen,
+                        frozenImage: targetImage,
+                        modifiers: NSEvent.modifierFlags
+                    )
+                }
+                overlay.onWindowSelected = { [weak self] window in
+                    self?.dismissOverlay()
+                    self?.performWindowCapture(windowID: window.id)
+                }
+                overlay.onWindowsSelected = { [weak self] windowIDs in
+                    self?.dismissOverlay()
+                    self?.performMultiWindowCapture(windowIDs: windowIDs)
+                }
+                overlay.onCancelled = { [weak self] in
+                    self?.pendingSourceApplication = nil
+                    self?.dismissOverlay()
+                }
+                if let screenImage = resolvedFrozenByDisplay[targetScreen.displayID] {
+                    enableMagnifier(on: overlay, screen: targetScreen, frozenImage: screenImage)
+                }
+                newOverlays.append(overlay)
+            }
+
+            let excludedIDs = Set(
+                (freezeWindows + newOverlays + quickAccessExclusionWindows)
+                    .map { CGWindowID($0.windowNumber) }
+            )
+            let snapCandidates = snapshotWindowSnapCandidates()
+                .filter { !excludedIDs.contains($0.id) }
+            for overlay in newOverlays {
+                overlay.setWindowSnapCandidates(snapCandidates, animated: false)
+                overlay.activate(mode: .area, makeKey: false, flush: false)
+                overlayWindows.append(overlay)
+            }
+            CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
+        }
+    }
+
+    /// Switches from live `Scroll` or `Subtitles` staging back to editable `Still`
+    /// staging by capturing fresh real-time desktop snapshots across connected displays
+    /// (all stage windows have `sharingType = .none` and Quick Access is hidden) and
+    /// atomically mounting the frozen backdrop and All-in-One editor at `selectionRect`.
+    private func returnToStillStage(
+        screen: NSScreen,
+        metadata: CaptureMetadataSnapshot,
+        replacingOverlay: LongCaptureOverlay,
+        replacingSubtitleController: SubtitleCaptureController?
+    ) {
+        guard replacingOverlay.model.phase == .ready, !replacingOverlay.model.isBusy else { return }
+        let targetRect = replacingOverlay.screenLocalSelectionRect
+        replacingOverlay.model.setTransitioning(true)
+        let stage = ensureCaptureStage(mode: replacingOverlay.model.captureMode, selectionRect: targetRect, screen: screen)
+        let token = stage.nextTransitionToken()
+        let task = Task { @MainActor [weak self, weak stage, weak replacingOverlay, weak replacingSubtitleController] in
+            var didCommit = false
+            defer {
+                if !didCommit {
+                    replacingOverlay?.model.setTransitioning(false)
+                }
+            }
+            guard let self, let stage, let replacingOverlay else { return }
+            let capturedScreens = await self.withQuickAccessHidden {
+                self.captureAllDisplaySnapshots(primaryScreen: screen)
+            }
+            guard !Task.isCancelled,
+                  stage.isCurrent(token: token),
+                  stage.state.phase == .staging,
+                  replacingOverlay.model.phase == .ready,
+                  self.longCaptureOverlay === replacingOverlay else { return }
+            if let replacingSubtitleController, self.subtitleController !== replacingSubtitleController {
+                return
+            }
+
+            didCommit = true
+            self.settings.lastCaptureSelection = .area(rect: targetRect, screenID: screen.displayID)
+
+            guard let freshSnapshot = capturedScreens.first(where: { $0.0.displayID == screen.displayID })?.1 else {
+                // Rare fallback if live display snapshot is unavailable.
+                self.teardownLongCaptureForStageSwitch(replacingSubtitleController: replacingSubtitleController)
+                self.closeCaptureStageIfUnused()
+                self.performAreaCapture(rect: targetRect, screen: screen, metadataSnapshot: metadata)
+                return
+            }
+
+            self.withAtomicWindowSwap {
+                self.teardownLongCaptureForStageSwitch(replacingSubtitleController: replacingSubtitleController)
+                self.showFreezeWindows(capturedScreens, flush: false)
+                self.showAllInOneToolbar(
+                    selectionRect: targetRect,
+                    screen: screen,
+                    frozenImage: freshSnapshot,
+                    flush: false,
+                    metadataOverride: metadata
+                )
+                self.showSecondaryDimOverlays(excluding: screen)
+            }
+        }
+        stage.trackTransitionTask(task)
+    }
+
+    private func makeOutgoingAllInOneDismissHandler(
+        flush: Bool = true,
+        clearStage: Bool = true
+    ) -> @MainActor () -> Void {
         let outgoingToolbar = allInOneToolbarWindow
         let outgoingFreezeWindows = freezeWindows
         let outgoingSecondaryDimWindows = secondaryDimWindows
         return { [weak self] in
-            self?.dismissOutgoingAllInOne(
+            guard let self else { return }
+            self.dismissOutgoingAllInOne(
                 toolbar: outgoingToolbar,
                 secondaryDimWindows: outgoingSecondaryDimWindows,
-                freezeWindows: outgoingFreezeWindows
+                freezeWindows: outgoingFreezeWindows,
+                flush: flush
             )
+            if clearStage {
+                self.closeCaptureStageIfUnused()
+            }
         }
     }
 
     // MARK: - Scrolling Capture
 
+    @discardableResult
     private func startScrollingCapture(
         rect: CGRect, screen: NSScreen, metadataSnapshot: CaptureMetadataSnapshot? = nil
-    ) {
-        guard longCaptureOverlay == nil else { return }
+    ) -> Bool {
+        guard longCaptureOverlay == nil else { return false }
         let metadata = metadataSnapshot ?? takeCaptureMetadataSnapshot()
-        let selection = ScrollCaptureGeometry.clampedScreenLocalSelection(
+        var currentSelection = ScrollCaptureGeometry.clampedScreenLocalSelection(
             selectionRect: rect, screenFrame: screen.frame, visibleFrame: screen.visibleFrame
         )
-        guard !selection.isNull, selection.width >= 2, selection.height >= 2 else { return }
+        guard !currentSelection.isNull, currentSelection.width >= 2, currentSelection.height >= 2 else { return false }
 
-        let config = ScrollCaptureConfig(
-            captureRect: ScrollCaptureGeometry.topLeftCaptureRect(
-                screenLocalSelection: selection, screenHeight: screen.frame.height
-            ),
-            displayID: screen.displayID
-        )
+        let stage = ensureCaptureStage(mode: .scroll, selectionRect: currentSelection, screen: screen)
         let overlay = LongCaptureOverlay()
+        overlay.model.canSwitchToSubtitles = (subtitleWindow == nil && subtitleController == nil)
         longCaptureOverlay = overlay
         pendingScrollOutputAction = .done
-        overlay.model.onStart = { [weak self] in
-            self?.beginScrollingCaptureLoop(config: config, metadata: metadata)
+        overlay.model.onSelectionChanged = { [weak self, weak stage] updatedRect, isFinal in
+            guard let self, let stage, self.captureStageController === stage else { return }
+            currentSelection = updatedRect
+            stage.updateSelectionRect(updatedRect)
+            if isFinal {
+                self.settings.lastCaptureSelection = .area(rect: updatedRect, screenID: screen.displayID)
+            }
+        }
+        overlay.model.onStart = { [weak self, weak stage] in
+            guard let self else { return }
+            stage?.beginCapturing()
+            let config = ScrollCaptureConfig(
+                captureRect: ScrollCaptureGeometry.topLeftCaptureRect(
+                    screenLocalSelection: currentSelection, screenHeight: screen.frame.height
+                ),
+                displayID: screen.displayID
+            )
+            self.beginScrollingCaptureLoop(config: config, metadata: metadata)
         }
         overlay.model.onPreviewVisibilityChanged = { [weak self, weak overlay] isVisible in
             guard isVisible, let self, let overlay,
@@ -2439,6 +3070,10 @@ final class CaptureCoordinator {
                 height: overlay.model.currentHeight,
                 frameCount: overlay.model.frameCount
             )
+        }
+        overlay.model.onAnnotate = { [weak self] in
+            self?.pendingScrollOutputAction = .annotate
+            self?.scrollCaptureController?.stop()
         }
         overlay.model.onCopy = { [weak self] in
             self?.pendingScrollOutputAction = .copy
@@ -2458,22 +3093,28 @@ final class CaptureCoordinator {
             self?.scrollCaptureController = nil
             self?.closeLongCaptureOverlay()
         }
-        overlay.model.onSwitchMode = { [weak self] targetMode in
-            guard let self else { return }
-            self.pendingScrollOutputAction = .done
-            self.scrollCaptureController?.cancel()
-            self.scrollCaptureController = nil
-            self.closeLongCaptureOverlay()
+        overlay.model.onSwitchMode = { [weak self, weak overlay] targetMode in
+            guard let self, let overlay, self.longCaptureOverlay === overlay else { return }
             switch targetMode {
             case .subtitles:
-                self.openSubtitles(.screen(selection, nil, metadata.sourceApplication), on: screen)
+                _ = self.openSubtitles(
+                    .screen(currentSelection, nil, metadata.sourceApplication),
+                    on: screen,
+                    replacingLongCaptureOverlay: overlay
+                )
             case .still:
-                self.performAreaCapture(rect: selection, screen: screen, metadataSnapshot: metadata)
+                self.returnToStillStage(
+                    screen: screen,
+                    metadata: metadata,
+                    replacingOverlay: overlay,
+                    replacingSubtitleController: nil
+                )
             case .scroll:
                 break
             }
         }
-        overlay.show(selectionRect: selection, screen: screen)
+        overlay.show(selectionRect: currentSelection, screen: screen)
+        return true
     }
 
     private func beginScrollingCaptureLoop(config: ScrollCaptureConfig, metadata: CaptureMetadataSnapshot) {
@@ -2520,6 +3161,8 @@ final class CaptureCoordinator {
                     switch outputAction {
                     case .done:
                         self.handleCaptureResult(result, metadataSnapshot: metadata)
+                    case .annotate:
+                        self.handleCaptureResult(result, metadataSnapshot: metadata.withAction(.annotate))
                     case .copy:
                         self.recordLastCaptureMetadata(for: result)
                         self.copyRenderedImageAsync(
@@ -2576,9 +3219,14 @@ final class CaptureCoordinator {
         )
     }
 
-    private func closeLongCaptureOverlay() {
+    private func closeLongCaptureOverlay(clearStage: Bool = true) {
         longCaptureOverlay?.close()
         longCaptureOverlay = nil
+        if clearStage {
+            captureStageController?.close()
+            captureStageController = nil
+            releaseCaptureOverlayArbiterIfInactive()
+        }
     }
 
     private func performAreaCapture(

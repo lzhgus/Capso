@@ -22,7 +22,7 @@ final class RecordingBorderWindow: NSPanel {
             defer: false
         )
 
-        self.level = .statusBar
+        self.level = OverlayWindowLevel.recordingBorder
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false

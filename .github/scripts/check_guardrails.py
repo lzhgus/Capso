@@ -48,13 +48,6 @@ FORMAT_SPEC_RE = re.compile(
     r"((?:hh|h|ll|l|q|z|t|j|L)?[@dDiuUxXoOfeEgGcCsSpPaAF])"
 )
 
-# Legacy NSPanel files predating the installContent/sizingOptions guardrail.
-# Migrate them when touching their layout; never add new files here.
-LEGACY_RAW_NSPANEL_ALLOWLIST = {
-    "App/Sources/Capture/SelfTimerHUD.swift",
-    "App/Sources/Recording/RecordingToolbarWindow.swift",
-}
-
 
 def extract_specifiers(text: str) -> tuple[dict[int, str], list[str]]:
     """Return ({1-based arg index: conversion}, errors) for printf-style specifiers."""
@@ -233,7 +226,7 @@ def check_nspanel_hosting() -> list[str]:
         has_hosting = "NSHostingView(" in text
         if has_panel and has_hosting:
             has_safe_sizing = "installContent(" in text or "sizingOptions" in text
-            if not has_safe_sizing and rel not in LEGACY_RAW_NSPANEL_ALLOWLIST:
+            if not has_safe_sizing:
                 errors.append(
                     f"{rel}: NSPanel subclass creates NSHostingView without installContent(_:) "
                     "or explicit sizingOptions (see App/Sources/Capture/CaptureChrome.swift)"

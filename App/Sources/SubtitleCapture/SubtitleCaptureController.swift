@@ -12,7 +12,7 @@ import SharedKit
 final class SubtitleCaptureController {
     enum Mode { case manual, automatic }
     enum Activity { case idle, reading, scanning, choosingFile, exporting }
-    enum Output { case done, copy, png(URL) }
+    enum Output { case done, annotate, copy, png(URL) }
 
     let session: SubtitleSession
     let player: AVPlayer?

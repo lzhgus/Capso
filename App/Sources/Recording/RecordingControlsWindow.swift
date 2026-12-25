@@ -129,7 +129,7 @@ final class RecordingControlsWindow: NSPanel {
             defer: false
         )
 
-        self.level = NSWindow.Level.statusBar + 1
+        self.level = OverlayWindowLevel.recordingControls
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false

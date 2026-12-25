@@ -161,7 +161,7 @@ final class CaptureAuxiliaryJitterTests: XCTestCase {
         // Border stroke rect must not overlap inside selectionRect.
         let borderFrame = try XCTUnwrap(overlay.borderFrameForTesting)
         let strokeRect = try XCTUnwrap(overlay.borderStrokeRectForTesting)
-        let halfStroke = LongCaptureBorderView.strokeLineWidth / 2
+        let halfStroke = StageSelectionFrameWindow.marchingAntsLineWidth / 2
         let innerEdgeInScreen = strokeRect
             .insetBy(dx: halfStroke, dy: halfStroke)
             .offsetBy(dx: borderFrame.minX, dy: borderFrame.minY)

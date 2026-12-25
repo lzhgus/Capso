@@ -52,7 +52,7 @@ final class RecordingCoordinator {
     private var cameraSelectionTask: Task<Void, Never>?
     private var selectionFlowToken: UInt64 = 0
     private var toolbarWindow: RecordingToolbarWindow?
-    private var selectionBorderWindow: SelectionBorderWindow?
+    private var selectionBorderWindow: StageSelectionFrameWindow?
     private var controlsWindow: RecordingControlsWindow?
     private var teleprompterWindow: TeleprompterWindow?
     private var borderWindow: RecordingBorderWindow?
@@ -85,6 +85,10 @@ final class RecordingCoordinator {
     private var keyPressMonitor: KeyPressMonitor?
     private var keyPressOverlayWindow: KeyPressOverlayWindow?
     private var countdownWindow: CountdownWindow?
+    private var pendingRecordingFlowWorkItem: DispatchWorkItem?
+    private var pendingRecordingFlowToken: UInt64 = 0
+    weak var overlaySessionArbiter: OverlaySessionArbiter?
+    private var arbiterHandle: OverlaySessionHandle?
     @ObservationIgnored private lazy var escapeMonitor = RecordingEscapeMonitor { [weak self] in
         self?.cancelPendingRecordingFlow()
     }
@@ -184,7 +188,9 @@ final class RecordingCoordinator {
     }
     var teleprompterWindowForTesting: TeleprompterWindow? { teleprompterWindow }
     var selectionModeWindowForTesting: RecordingSelectionModeWindow? { selectionModeWindow }
-    var selectionBorderWindowForTesting: SelectionBorderWindow? { selectionBorderWindow }
+    var selectionBorderWindowForTesting: StageSelectionFrameWindow? { selectionBorderWindow }
+    var borderWindowForTesting: RecordingBorderWindow? { borderWindow }
+    var overlayWindowsForTesting: [CaptureOverlayWindow] { overlayWindows }
     var toolbarWindowForTesting: RecordingToolbarWindow? { toolbarWindow }
     var controlsWindowForTesting: RecordingControlsWindow? { controlsWindow }
     @ObservationIgnored
@@ -331,8 +337,13 @@ final class RecordingCoordinator {
 
     /// Start the recording flow: show overlay for area selection.
     func startRecordingFlow() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, canStartRecordingFlow else { return }
+        guard canStartRecordingFlow, acquireRecordingPreFlightArbiterSlot() else { return }
+        schedulePendingRecordingFlow { [weak self] in
+            guard let self else { return }
+            guard self.canStartRecordingFlow else {
+                self.releaseRecordingPreFlightArbiterSlot()
+                return
+            }
             if self.showRememberedRecordingArea() {
                 return
             }
@@ -344,24 +355,83 @@ final class RecordingCoordinator {
     /// The recording toolbar still appears before capture begins so the user
     /// can confirm camera, microphone, system audio, format, and countdown.
     func startFullScreenRecordingFlow() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, canStartRecordingFlow else { return }
-            selectFullScreenForRecording()
+        guard canStartRecordingFlow, acquireRecordingPreFlightArbiterSlot() else { return }
+        schedulePendingRecordingFlow { [weak self] in
+            guard let self else { return }
+            guard self.canStartRecordingFlow else {
+                self.releaseRecordingPreFlightArbiterSlot()
+                return
+            }
+            self.selectFullScreenForRecording()
         }
     }
 
-    func startRecordingFlow(withSelectedArea rect: CGRect, screen: NSScreen) {
-        guard canStartRecordingFlow else { return }
+    @discardableResult
+    func startRecordingFlow(withSelectedArea rect: CGRect, screen: NSScreen) -> Bool {
+        guard canStartRecordingFlow, acquireRecordingPreFlightArbiterSlot() else { return false }
+        cancelPendingRecordingFlowWorkItem()
         handleAreaSelected(rect: rect, screen: screen)
+        return true
+    }
+
+    private func cancelPendingRecordingFlowWorkItem() {
+        pendingRecordingFlowToken &+= 1
+        pendingRecordingFlowWorkItem?.cancel()
+        pendingRecordingFlowWorkItem = nil
+    }
+
+    private func schedulePendingRecordingFlow(_ action: @escaping @MainActor () -> Void) {
+        cancelPendingRecordingFlowWorkItem()
+        let token = pendingRecordingFlowToken
+        let workItem = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.pendingRecordingFlowToken == token else { return }
+                self.pendingRecordingFlowWorkItem = nil
+                action()
+            }
+        }
+        pendingRecordingFlowWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: workItem)
+    }
+
+    @discardableResult
+    private func acquireRecordingPreFlightArbiterSlot() -> Bool {
+        guard let overlaySessionArbiter else { return true }
+        guard let handle = overlaySessionArbiter.acquire(
+            keeping: arbiterHandle,
+            kind: .recordingPreFlight,
+            canYield: { [weak self] in
+                guard let self else { return true }
+                return self.recorder.state == .idle && !self.isStartingRecording
+            },
+            onPreempt: { [weak self] in
+                self?.preemptPendingRecordingFlow()
+            }
+        ) else {
+            return false
+        }
+        arbiterHandle = handle
+        return true
+    }
+
+    private func releaseRecordingPreFlightArbiterSlot() {
+        guard let handle = arbiterHandle else { return }
+        arbiterHandle = nil
+        overlaySessionArbiter?.release(handle)
+    }
+
+    private func preemptPendingRecordingFlow() {
+        arbiterHandle = nil
+        cancelPendingRecordingFlowWorkItem()
+        dismissOverlay()
+        cancelPendingRecordingFlow(allowSoftExit: false)
     }
 
     // MARK: - Step 1: Area Selection
 
     private func showAreaSelectionOverlay() {
         cancelPendingSelectionTasks()
-        presentSelectionOverlay(mode: .area, selectedMode: .area) { [weak self] in
-            self?.requestWindowSelectionOverlay()
-        }
+        presentSelectionOverlay(mode: .area, selectedMode: .area)
     }
 
     private func cancelPendingSelectionTasks() {
@@ -372,16 +442,21 @@ final class RecordingCoordinator {
         cameraSelectionTask = nil
     }
 
+    private var floatingSelectionPanels: [NSWindow] {
+        [selectionModeWindow, cameraPiPWindow, teleprompterWindow].compactMap { $0 }
+    }
+
     private func requestWindowSelectionOverlay() {
         cancelPendingSelectionTasks()
         let flowToken = selectionFlowToken
         let fallbackMode = Self.windowEnumerationFallbackMode(activeMode: activeSelectionMode)
         windowSelectionTask = Task { [weak self] in
             guard let self else { return }
-            let overlayIDs = Set(overlayWindows.map { CGWindowID($0.windowNumber) })
+            let excludedWindows: [NSWindow] = self.overlayWindows + self.floatingSelectionPanels
+            let excludedIDs = Set(excludedWindows.map { CGWindowID($0.windowNumber) })
             do {
                 let windows = try await ContentEnumerator.windows()
-                    .filter { !overlayIDs.contains($0.id) }
+                    .filter { !excludedIDs.contains($0.id) }
                 guard !Task.isCancelled, self.selectionFlowToken == flowToken else { return }
                 guard !windows.isEmpty else {
                     fallBackFromWindowSelection(to: fallbackMode)
@@ -406,16 +481,35 @@ final class RecordingCoordinator {
     }
 
     private func showWindowSelectionOverlay(windows: [WindowInfo]) {
-        presentSelectionOverlay(mode: .windowSelection(windows), selectedMode: .window) { [weak self] in
-            self?.showAreaSelectionOverlay()
-        }
+        presentSelectionOverlay(mode: .windowSelection(windows), selectedMode: .window)
     }
 
     private func presentSelectionOverlay(
         mode: CaptureOverlayMode,
-        selectedMode: RecordingSelectionMode,
-        onSpaceToggle: @escaping () -> Void
+        selectedMode: RecordingSelectionMode
     ) {
+        let currentDisplayIDs = NSScreen.screens.map(\.displayID)
+        let existingDisplayIDs = overlayWindows.map(\.displayID)
+
+        if !overlayWindows.isEmpty && existingDisplayIDs == currentDisplayIDs {
+            activeSelectionMode = selectedMode
+            for overlay in overlayWindows {
+                overlay.switchSelectionMode(to: mode)
+            }
+            if let selectionModeWindow {
+                selectionModeWindow.setSelectedMode(selectedMode)
+            } else {
+                showSelectionModeWindow(selectedMode: selectedMode)
+            }
+            CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
+            if selectedMode == .area {
+                CaptureOverlayWindow.attachWindowSnapCandidates(
+                    to: overlayWindows, excluding: floatingSelectionPanels
+                )
+            }
+            return
+        }
+
         dismissOverlay()
         activeSelectionMode = selectedMode
 
@@ -426,7 +520,7 @@ final class RecordingCoordinator {
                 handlesGlobalKeyEvents: overlayWindows.isEmpty,
                 presetsDisabled: true,
                 allowsMultiWindowSelection: false,
-                smartSelection: selectedMode == .area ? .recording : nil
+                smartSelection: .recording
             )
             overlay.onAreaSelected = { [weak self] rect, screen in
                 self?.dismissOverlay()
@@ -438,9 +532,18 @@ final class RecordingCoordinator {
             }
             overlay.onCancelled = { [weak self] in
                 self?.dismissOverlay()
+                self?.dismissToolbarUI()
                 self?.selectedTarget = nil
+                self?.releaseRecordingPreFlightArbiterSlot()
             }
-            overlay.onSpaceToggle = onSpaceToggle
+            overlay.onSpaceToggle = { [weak self] in
+                guard let self else { return }
+                if self.activeSelectionMode == .window {
+                    self.showAreaSelectionOverlay()
+                } else {
+                    self.requestWindowSelectionOverlay()
+                }
+            }
             overlay.onShortcutAction = { [weak self] action in
                 self?.handleRecordingModeRequest(RecordingSelectionMode(action: action))
             }
@@ -452,7 +555,7 @@ final class RecordingCoordinator {
         showSelectionModeWindow(selectedMode: selectedMode)
         if selectedMode == .area {
             CaptureOverlayWindow.attachWindowSnapCandidates(
-                to: overlayWindows, excluding: [selectionModeWindow].compactMap { $0 }
+                to: overlayWindows, excluding: floatingSelectionPanels
             )
         }
     }
@@ -480,7 +583,7 @@ final class RecordingCoordinator {
             in: screenBounds
         )
         dismissOverlay()
-        dismissToolbarUI()
+        dismissToolbarUI(keepCamera: true, keepTeleprompter: true)
         handleAreaSelected(rect: rect, screen: screen)
         return true
     }
@@ -639,11 +742,14 @@ final class RecordingCoordinator {
 
     private func selectFullScreenForRecording() {
         guard let screen = CaptureOverlayWindow.screenUnderPointer else {
+            dismissToolbarUI()
+            selectedTarget = nil
+            releaseRecordingPreFlightArbiterSlot()
             return
         }
 
         dismissOverlay()
-        dismissToolbarUI()
+        dismissToolbarUI(keepCamera: true, keepTeleprompter: true)
         handleAreaSelected(
             rect: CGRect(origin: .zero, size: screen.frame.size),
             screen: screen,
@@ -665,7 +771,9 @@ final class RecordingCoordinator {
             },
             onCancel: { [weak self] in
                 self?.dismissOverlay()
+                self?.dismissToolbarUI()
                 self?.selectedTarget = nil
+                self?.releaseRecordingPreFlightArbiterSlot()
             },
             onHover: { [weak self] isOver in
                 self?.overlayWindows.forEach { $0.setPointerOverPanel(isOver) }
@@ -721,12 +829,22 @@ final class RecordingCoordinator {
     }
 
     private func handleWindowSelected(_ window: WindowInfo) {
-        guard let screen = screenWithLargestIntersection(forGlobalTopLeftRect: window.frame) else { return }
+        guard let screen = screenWithLargestIntersection(forGlobalTopLeftRect: window.frame) else {
+            dismissToolbarUI()
+            selectedTarget = nil
+            releaseRecordingPreFlightArbiterSlot()
+            return
+        }
         // Place the controls on the visible portion. ScreenCaptureKit records the entire window.
         let visible = CaptureDisplayGeometry.displayLocalRect(
             fromGlobalTopLeftRect: window.frame, displayBounds: CGDisplayBounds(screen.displayID)
         )
-        guard !visible.isNull, !visible.isEmpty else { return }
+        guard !visible.isNull, !visible.isEmpty else {
+            dismissToolbarUI()
+            selectedTarget = nil
+            releaseRecordingPreFlightArbiterSlot()
+            return
+        }
         selectedScreen = screen
         selectedDisplayID = screen.displayID
         selectedRect = visible
@@ -755,7 +873,7 @@ final class RecordingCoordinator {
         initialCameraDeviceID: String? = nil
     ) {
         // `selectionViewRect` is view-local (0-based, bottom-left origin on
-        // the given screen). Both `SelectionBorderWindow` and
+        // the given screen). Both `StageSelectionFrameWindow` and
         // `RecordingToolbarWindow` position themselves in GLOBAL AppKit
         // screen coordinates, so convert before handing off. Without this,
         // everything lines up by accident only on the primary display.
@@ -766,27 +884,33 @@ final class RecordingCoordinator {
             height: selectionViewRect.height
         )
 
+        closeSelectionBorderWindow()
         if !isCameraOnly {
-            let isInteractiveBorder: Bool
-            if case .displayArea = selectedTarget {
-                isInteractiveBorder = true
-            } else {
-                isInteractiveBorder = false
-            }
-            // Show selection border with interactive corner/edge handles (persists while toolbar is visible)
-            selectionBorderWindow = SelectionBorderWindow(
-                selectionRect: globalSelectionRect,
+            let border = StageSelectionFrameWindow(
                 screen: screen,
-                isInteractive: isInteractiveBorder,
-                onSelectionRectChanged: { [weak self] updatedGlobalRect in
+                dragBounds: screen.frame,
+                level: OverlayWindowLevel.selectionOverlay
+            )
+            if case .displayArea = selectedTarget {
+                border.onSelectionRectChanged = { [weak self] updatedGlobalRect in
                     self?.handleInteractiveSelectionBorderChanged(updatedGlobalRect, on: screen, persistLastArea: false)
-                },
-                onSelectionRectChangeEnded: { [weak self] finalGlobalRect in
+                }
+                border.onSelectionRectChangeEnded = { [weak self] finalGlobalRect in
                     self?.handleInteractiveSelectionBorderChanged(finalGlobalRect, on: screen, persistLastArea: true)
                 }
-            )
-            selectionBorderWindow?.show()
+                border.apply(.liveInteractive(selectionRect: globalSelectionRect), dragBounds: screen.frame)
+            } else {
+                border.apply(.livePassive(selectionRect: globalSelectionRect), dragBounds: screen.frame)
+            }
+            selectionBorderWindow = border
         }
+
+        let hasLiveCameraPiP = !isCameraOnly && cameraPiPWindow != nil
+        if hasLiveCameraPiP {
+            cameraPiPWindow?.updateRecordingFrame(globalSelectionRect, reposition: true)
+        }
+        let resolvedInitialCameraID = initialCameraDeviceID
+            ?? (hasLiveCameraPiP ? cameraManager.selectedDeviceID : nil)
 
         toolbarWindow = RecordingToolbarWindow(
             selectionRect: globalSelectionRect,
@@ -794,26 +918,11 @@ final class RecordingCoordinator {
             screen: screen,
             settings: settings,
             isCameraOnly: isCameraOnly,
-            initialCameraDeviceID: initialCameraDeviceID,
+            initialCameraEnabled: hasLiveCameraPiP,
+            initialCameraDeviceID: resolvedInitialCameraID,
             teleprompterEnabled: teleprompterWindow != nil,
             onRecord: { [weak self] request in
-                guard let self else { return }
-                if case .cameraOnly(let existingID) = self.selectedTarget {
-                    self.selectedTarget = .cameraOnly(deviceID: request.cameraDeviceID ?? existingID)
-                }
-                let keepCameraPiP = !isCameraOnly && request.cameraEnabled
-                // Pause recording Escape routing before running preflight confirmation alerts
-                // (low disk space, Input Monitoring permission). Routing is explicitly re-installed
-                // only when entering the countdown.
-                self.dismissToolbarUI(
-                    keepCamera: keepCameraPiP,
-                    keepTeleprompter: true,
-                    removeEscapeMonitors: true
-                )
-                if let cameraDeviceID = request.cameraDeviceID {
-                    self.cameraManager.selectedDeviceID = cameraDeviceID
-                }
-                self.startRecording(request)
+                self?.handleToolbarRecord(request, isCameraOnly: isCameraOnly)
             },
             onCameraToggled: { [weak self] enabled, deviceID in
                 guard let self else { return false }
@@ -850,9 +959,7 @@ final class RecordingCoordinator {
                 }
             },
             onChangeArea: { [weak self] in
-                guard let self else { return }
-                self.dismissToolbarUI(keepTeleprompter: true)
-                self.showAreaSelectionOverlay()
+                self?.enterAreaReselection()
             },
             onCancel: { [weak self] in
                 self?.cancelPendingRecordingFlow()
@@ -889,6 +996,7 @@ final class RecordingCoordinator {
         )
         selectedTarget = .displayArea(displayID: screen.displayID, rect: selectedRect)
         toolbarWindow?.updateSelectionRect(globalRect, screen: screen)
+        cameraPiPWindow?.updateRecordingFrame(globalRect, reposition: false)
         if persistLastArea && currentSelectionStoresAsLastArea {
             settings.lastRecordingArea = .area(rect: viewRect, screenID: screen.displayID)
         }
@@ -927,9 +1035,9 @@ final class RecordingCoordinator {
         escapeMonitor.stop()
     }
 
-    private func cancelPendingRecordingFlow() {
+    private func cancelPendingRecordingFlow(allowSoftExit: Bool = true) {
         // The countdown promises one Escape to cancel, even during a restart.
-        if countdownWindow == nil && recordingStartupTask == nil {
+        if allowSoftExit && countdownWindow == nil && recordingStartupTask == nil {
             if let teleprompterWindow, teleprompterWindow.isVisible, teleprompterWindow.state.isEditing {
                 teleprompterWindow.state.isEditing = false
                 return
@@ -942,6 +1050,7 @@ final class RecordingCoordinator {
 
         guard recorder.state == .idle else { return }
 
+        cancelPendingRecordingFlowWorkItem()
         cancelPendingSelectionTasks()
         recordingStartupTask?.cancel()
         countdownWindow?.cancel()
@@ -950,18 +1059,66 @@ final class RecordingCoordinator {
         desktopIconsCover?.setHiddenForRecording(false)
         dismissToolbarUI()
         selectedTarget = nil
+        releaseRecordingPreFlightArbiterSlot()
+    }
+
+    private func enterAreaReselection() {
+        dismissToolbarUI(keepCamera: true, keepTeleprompter: true)
+        showAreaSelectionOverlay()
+    }
+
+    private func handleToolbarRecord(_ request: RecordingRequest, isCameraOnly: Bool) {
+        if case .cameraOnly(let existingID) = selectedTarget {
+            selectedTarget = .cameraOnly(deviceID: request.cameraDeviceID ?? existingID)
+        }
+        let keepCameraPiP = !isCameraOnly && request.cameraEnabled
+        // Pause recording Escape routing before running preflight confirmation alerts
+        // (low disk space, Input Monitoring permission). Routing is explicitly re-installed
+        // only when entering the countdown.
+        dismissToolbarUI(
+            keepCamera: keepCameraPiP,
+            keepTeleprompter: true,
+            keepSelectionBorder: !isCameraOnly,
+            removeEscapeMonitors: true
+        )
+        if let cameraDeviceID = request.cameraDeviceID {
+            cameraManager.selectedDeviceID = cameraDeviceID
+        }
+        startRecording(request)
+    }
+
+    private func closeSelectionBorderWindow() {
+        selectionBorderWindow?.apply(.hidden)
+        selectionBorderWindow?.close()
+        selectionBorderWindow = nil
+    }
+
+    private func showCountdownSelectionBorderIfNeeded(on screen: NSScreen) {
+        guard let globalFrame = appKitRecordingFrame() else { return }
+        let border = selectionBorderWindow ?? StageSelectionFrameWindow(
+            screen: screen,
+            dragBounds: screen.frame,
+            level: OverlayWindowLevel.recordingBorder
+        )
+        border.level = OverlayWindowLevel.recordingBorder
+        border.onSelectionRectChanged = nil
+        border.onSelectionRectChangeEnded = nil
+        border.apply(.countdownPassive(selectionRect: globalFrame), dragBounds: screen.frame)
+        selectionBorderWindow = border
     }
 
     private func dismissToolbarUI(
         keepCamera: Bool = false,
         keepTeleprompter: Bool = false,
+        keepSelectionBorder: Bool = false,
         removeEscapeMonitors shouldRemoveEscapeMonitors: Bool = true
     ) {
         cancelPendingSelectionTasks()
         toolbarWindow?.close()
         toolbarWindow = nil
-        selectionBorderWindow?.close()
-        selectionBorderWindow = nil
+        if !keepSelectionBorder {
+            closeSelectionBorderWindow()
+        }
         if !keepCamera {
             standaloneCameraOverlayTask?.cancel()
             standaloneCameraOverlayTask = nil
@@ -984,6 +1141,7 @@ final class RecordingCoordinator {
         restoredCameraPiPState: CameraPiPRestorationState? = nil
     ) {
         guard !isStartingRecording, countdownWindow == nil, recorder.state == .idle else {
+            closeSelectionBorderWindow()
             restorePreviousRecording()
             return
         }
@@ -998,7 +1156,11 @@ final class RecordingCoordinator {
         defer {
             if !handedOffToStartupTask {
                 isStartingRecording = false
-                if countdownWindow == nil { restorePreviousRecording() }
+                if countdownWindow == nil {
+                    closeSelectionBorderWindow()
+                    restorePreviousRecording()
+                    releaseRecordingPreFlightArbiterSlot()
+                }
             }
         }
         // Resolve Input Monitoring before creating any recording UI. Opening
@@ -1068,6 +1230,12 @@ final class RecordingCoordinator {
             desktopIconsCover?.setHiddenForRecording(true)
         }
 
+        if !isCameraOnly, let screen = selectedScreen {
+            showCountdownSelectionBorderIfNeeded(on: screen)
+        } else {
+            closeSelectionBorderWindow()
+        }
+
         if settings.showCountdown, let screen = selectedScreen {
             installEscapeMonitors()
             let cd = CountdownWindow(selectionRect: selectedRect, screen: screen) { [weak self] in
@@ -1083,7 +1251,11 @@ final class RecordingCoordinator {
                     cameraEnabled: cameraEnabled,
                     keyPressOverlayReady: keyPressOverlayReady,
                     rendersOverlaysInEditor: rendersOverlaysInEditor
-                ) { self.restorePreviousRecording() }
+                ) {
+                    self.closeSelectionBorderWindow()
+                    self.restorePreviousRecording()
+                    self.releaseRecordingPreFlightArbiterSlot()
+                }
             }
         } else {
             handedOffToStartupTask = beginRecordingStartup(
@@ -1106,7 +1278,9 @@ final class RecordingCoordinator {
 
         // Mark startup pending synchronously before any await so repeated
         // shortcuts cannot open a second setup flow while awaiting wallpaper
-        // capture or stream setup.
+        // capture or stream setup. Release the pre-flight overlay arbiter slot
+        // now so active recording never blocks screenshots, OCR, or translation.
+        releaseRecordingPreFlightArbiterSlot()
         isStartingRecording = true
         recordingStartupTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1126,13 +1300,24 @@ final class RecordingCoordinator {
                     await self.desktopIconsCover?.setHiddenForRecordingAndWait(true)
                 }
                 try Task.checkCancellation()
-                guard self.recorder.state == .idle else { return }
+                guard self.recorder.state == .idle else {
+                    self.closeSelectionBorderWindow()
+                    return
+                }
                 // Show the red border before starting the stream so its
                 // window ID can be passed to SCContentFilter — otherwise
                 // it gets composited into the first captured frames.
+                // Atomically swap out the passive countdown frame in the same
+                // transaction so there is zero blank flash between countdown and recording.
                 if !isCameraOnly {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
                     self.showBorder()
                     self.borderWindow?.displayIfNeeded()
+                    self.closeSelectionBorderWindow()
+                    CATransaction.commit()
+                } else {
+                    self.closeSelectionBorderWindow()
                 }
                 let keystrokePolicy = Self.keystrokeCapturePolicy(
                     openEditorAfterRecording: rendersOverlaysInEditor
@@ -1190,6 +1375,7 @@ final class RecordingCoordinator {
                     self.discardCursorTelemetry()
                     self.cameraManager.discardRecording()
                     self.desktopIconsCover?.setHiddenForRecording(false)
+                    self.closeSelectionBorderWindow()
                     self.borderWindow?.hide()
                     self.borderWindow = nil
                     if cameraEnabled {
@@ -1251,8 +1437,13 @@ final class RecordingCoordinator {
     }
 
     func startRecordingForTesting(_ request: RecordingRequest) {
-        dismissToolbarUI(keepCamera: request.cameraEnabled, keepTeleprompter: true)
-        startRecording(request)
+        let isCameraOnly: Bool
+        if case .cameraOnly = selectedTarget {
+            isCameraOnly = true
+        } else {
+            isCameraOnly = false
+        }
+        handleToolbarRecord(request, isCameraOnly: isCameraOnly)
     }
 
     func cancelPendingRecordingFlowForTesting() {
@@ -1261,6 +1452,18 @@ final class RecordingCoordinator {
 
     func hideRecordingUIForTesting() {
         hideRecordingUI()
+    }
+
+    func triggerChangeAreaForTesting() {
+        enterAreaReselection()
+    }
+
+    func showWindowSelectionOverlayForTesting(windows: [WindowInfo]) {
+        showWindowSelectionOverlay(windows: windows)
+    }
+
+    func showAreaSelectionOverlayForTesting() {
+        showAreaSelectionOverlay()
     }
 
     // MARK: - Step 4: During Recording
@@ -1493,6 +1696,8 @@ final class RecordingCoordinator {
               let available = DiskSpace.availableBytesForRecording(exportingTo: settings.exportLocation),
               available < DiskSpace.recommendedToStartRecording else { return true }
 
+        // Ensure the pre-recording selection frame never occludes the modal disk-space alert.
+        selectionBorderWindow?.apply(.hidden)
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = String(localized: "Your disk is almost full")
@@ -2496,6 +2701,7 @@ final class RecordingCoordinator {
     private func showInputMonitoringNeededAlert(
         permissions: PermissionManager
     ) -> KeyPressOverlayPermissionDecision {
+        selectionBorderWindow?.apply(.hidden)
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = String(localized: "Input Monitoring Needed")
@@ -2633,7 +2839,8 @@ final class RecordingCoordinator {
     }
 
     func shouldAllowCameraPiPPresentationEscape() -> Bool {
-        !escapeMonitor.isRoutingActive
+        overlayWindows.isEmpty
+            && !escapeMonitor.isRoutingActive
             && !isConfirmingDiscard
             && teleprompterWindow?.state.isEditing != true
     }
@@ -2697,6 +2904,7 @@ final class RecordingCoordinator {
         controlsWindow = nil
         desktopIconsCover?.setHiddenForRecording(false)
         dismissAudioWarning()
+        closeSelectionBorderWindow()
         borderWindow?.hide()
         borderWindow = nil
         // Force PiP window off screen before closing

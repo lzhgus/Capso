@@ -50,7 +50,7 @@ struct LongCaptureControls: View {
                     action("Discard", icon: "trash", color: .red, perform: model.discard)
                 }
             } else {
-                if model.canSwitchMode {
+                if model.showsModeSwitcher {
                     captureModeSwitcher
                 }
                 if let error = subtitles?.message {
@@ -83,33 +83,12 @@ struct LongCaptureControls: View {
     }
 
     private var captureModeSwitcher: some View {
-        HStack(spacing: 2) {
-            modeChip(String(localized: "Still"), mode: .still)
-            modeChip(String(localized: "Scroll"), mode: .scroll)
-            modeChip(String(localized: "Subtitles"), mode: .subtitles)
-        }
-        .padding(2)
-        .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private func modeChip(_ title: String, mode: LongCaptureModel.CaptureMode) -> some View {
-        let isSelected = model.captureMode == mode
-        return Button {
-            model.switchMode(mode)
-        } label: {
-            Text(title)
-                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? .white : .white.opacity(0.74))
-                .padding(.horizontal, 10)
-                .frame(height: 24)
-                .background(
-                    isSelected ? Color.accentColor : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(LongCapturePlainButtonStyle())
-        .disabled(!model.canSwitchMode)
+        CaptureStageModeSwitcher(
+            activeMode: model.captureMode,
+            isEnabled: model.canSwitchMode,
+            canSelectSubtitles: model.canSwitchToSubtitles,
+            onSelect: { model.switchMode($0) }
+        )
     }
 
     @ViewBuilder private var controls: some View {
@@ -146,27 +125,40 @@ struct LongCaptureControls: View {
 
     private var isMoreExportInProgress: Bool {
         !model.previewVisible && (
-            model.isExecuting(.copy)
+            model.isExecuting(.annotate)
+                || model.isExecuting(.copy)
                 || model.isExecuting(.savePNG)
         )
     }
 
+    @ViewBuilder private var exportMenuItems: some View {
+        Button("Annotate", systemImage: "pencil.tip.crop.circle") {
+            model.perform(.annotate)
+        }
+        .disabled(!model.canExport)
+        Button("Copy", systemImage: "doc.on.doc") {
+            model.perform(.copy)
+        }
+        .disabled(!model.canExport)
+        Button("Save PNG…", systemImage: "square.and.arrow.down") {
+            model.perform(.savePNG)
+        }
+        .disabled(!model.canExport)
+    }
+
+    private var moreMenuLabel: some View {
+        Image(systemName: "ellipsis.circle")
+            .opacity(isMoreExportInProgress ? 0 : 1)
+            .overlay { if isMoreExportInProgress { ProgressView().controlSize(.small) } }
+            .frame(width: 26, height: 32)
+            .contentShape(Rectangle())
+    }
+
     private var scrollOutputMenu: some View {
         Menu {
-            Button("Copy", systemImage: "doc.on.doc") {
-                model.perform(.copy)
-            }
-            .disabled(!model.canExport)
-            Button("Save PNG…", systemImage: "square.and.arrow.down") {
-                model.perform(.savePNG)
-            }
-            .disabled(!model.canExport)
+            exportMenuItems
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .opacity(isMoreExportInProgress ? 0 : 1)
-                .overlay { if isMoreExportInProgress { ProgressView().controlSize(.small) } }
-                .frame(width: 26, height: 32)
-                .contentShape(Rectangle())
+            moreMenuLabel
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -208,7 +200,7 @@ struct LongCaptureControls: View {
         .fixedSize()
     }
 
-    /// Subtitle `More` menu hides `Copy` / `Save PNG…` while `LongCapturePreview`
+    /// Subtitle `More` menu hides `Annotate` / `Copy` / `Save PNG…` while `LongCapturePreview`
     /// is visible so export actions are not duplicated across both panels.
     static func showsSubtitleMoreExportActions(previewVisible: Bool) -> Bool {
         !previewVisible
@@ -227,21 +219,10 @@ struct LongCaptureControls: View {
                 .disabled(!model.canRetakeFirstFrame)
             if Self.showsSubtitleMoreExportActions(previewVisible: model.previewVisible) {
                 Divider()
-                Button("Copy", systemImage: "doc.on.doc") {
-                    model.perform(.copy)
-                }
-                .disabled(!model.canExport)
-                Button("Save PNG…", systemImage: "square.and.arrow.down") {
-                    model.perform(.savePNG)
-                }
-                .disabled(!model.canExport)
+                exportMenuItems
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .opacity(isMoreExportInProgress ? 0 : 1)
-                .overlay { if isMoreExportInProgress { ProgressView().controlSize(.small) } }
-                .frame(width: 26, height: 32)
-                .contentShape(Rectangle())
+            moreMenuLabel
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -336,6 +317,13 @@ struct LongCapturePreview: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     HStack(spacing: 5) {
+                        previewActionButton(
+                            String(localized: "Annotate"),
+                            icon: "pencil.tip.crop.circle",
+                            inProgress: model.isExecuting(.annotate),
+                            perform: { model.perform(.annotate) }
+                        )
+                        .disabled(!model.canExport)
                         previewActionButton(
                             String(localized: "Copy"),
                             icon: "doc.on.doc",

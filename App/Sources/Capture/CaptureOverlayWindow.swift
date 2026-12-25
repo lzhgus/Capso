@@ -148,7 +148,7 @@ final class CaptureOverlayWindow: NSPanel {
             defer: false
         )
 
-        self.level = .screenSaver
+        self.level = OverlayWindowLevel.selectionOverlay
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false
@@ -322,6 +322,10 @@ final class CaptureOverlayWindow: NSPanel {
     func setPointerOverPanel(_ isOver: Bool) {
         overlayView.setPointerOverPanel(isOver)
     }
+
+    var isPointerOverPanelForTesting: Bool { overlayView.isPointerOverPanelForTesting }
+    var isCursorHiddenForTesting: Bool { overlayView.isCursorHiddenForTesting }
+    var windowSnapCandidatesForTesting: [WindowInfo] { overlayView.windowSnapCandidatesForTesting }
 
     /// Freeze interaction on outgoing overlays while an async destination
     /// handoff runs so duplicate clicks or shortcuts cannot fire a second capture.

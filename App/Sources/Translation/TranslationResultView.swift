@@ -40,6 +40,14 @@ final class TranslationPanelState {
     }
     var height: CGFloat = 160
     var availableLanguageCodes: [String] = LanguagePreference.fallbackLanguageCodes
+    /// Retained screenshot source image for image-initiated translation flows so the
+    /// user can switch to the full editable `OCRWindow` at any time (`.recognizing` / `.translating`).
+    /// Cleared on non-image flows and on window close.
+    var sourceImage: CGImage?
+
+    var showsHeaderOpenInOCR: Bool {
+        sourceImage != nil && (mode == .recognizing || mode == .translating)
+    }
 
     private(set) var regions: [TextRegion] = []
     private(set) var composedSourceText: String = ""
@@ -584,15 +592,28 @@ struct TranslationResultView: View {
 
     private func header(detectedCode: String?) -> some View {
         HStack(spacing: 10) {
-            Button(action: togglePin) {
-                Image(systemName: state.isPinned ? "pin.fill" : "pin")
-                    .foregroundStyle(state.isPinned ? Color(nsColor: .systemBlue) : Color.primary)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
+            HStack(spacing: 4) {
+                Button(action: togglePin) {
+                    Image(systemName: state.isPinned ? "pin.fill" : "pin")
+                        .foregroundStyle(state.isPinned ? Color(nsColor: .systemBlue) : Color.primary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(state.isPinned ? "Unpin" : "Pin to screen")
+                .help(state.isPinned ? "Unpin" : "Pin to screen")
+
+                if state.showsHeaderOpenInOCR, let onOpenInOCR = state.onOpenInOCR {
+                    Button(action: onOpenInOCR) {
+                        Image(systemName: "text.viewfinder")
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open in OCR")
+                    .help("Open in OCR")
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(state.isPinned ? "Unpin" : "Pin to screen")
-            .help(state.isPinned ? "Unpin" : "Pin to screen")
 
             Spacer(minLength: 0)
 

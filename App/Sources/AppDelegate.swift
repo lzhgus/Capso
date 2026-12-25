@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarController: MenuBarController?
     let settings: AppSettings
     let permissionManager = PermissionManager()
+    let overlaySessionArbiter = OverlaySessionArbiter()
     private(set) var captureCoordinator: CaptureCoordinator?
     private(set) var recordingCoordinator: RecordingCoordinator?
     let desktopIconsCover = DesktopIconsCover()
@@ -111,7 +112,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             captureCoordinator = CaptureCoordinator(settings: settings, networkPolicy: networkPolicy)
             recordingCoordinator = RecordingCoordinator(settings: settings, previewStack: captureCoordinator?.previewStack)
             ocrCoordinator = OCRCoordinator(settings: settings, captureCoordinator: captureCoordinator)
-            translationCoordinator = TranslationCoordinator(settings: settings, networkPolicy: networkPolicy)
+            translationCoordinator = TranslationCoordinator(
+                settings: settings,
+                networkPolicy: networkPolicy,
+                captureCoordinator: captureCoordinator
+            )
+            captureCoordinator!.overlaySessionArbiter = overlaySessionArbiter
+            recordingCoordinator!.overlaySessionArbiter = overlaySessionArbiter
+            ocrCoordinator!.overlaySessionArbiter = overlaySessionArbiter
+            translationCoordinator!.overlaySessionArbiter = overlaySessionArbiter
             captureCoordinator!.ocrCoordinator = ocrCoordinator
             captureCoordinator!.translationCoordinator = translationCoordinator
             captureCoordinator!.recordingCoordinator = recordingCoordinator
@@ -360,7 +369,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func performPendingAutomationURLAction() {
-        let selectionIsActive = captureCoordinator?.isCaptureSelectionActive ?? false
+        let selectionIsActive = (captureCoordinator?.isCaptureSelectionActive ?? false)
+            || overlaySessionArbiter.hasActiveSession
         guard let action = automationURLRequestBuffer.takeIfReady(
             coordinatorIsReady: captureCoordinator != nil && recordingCoordinator != nil,
             captureSelectionIsActive: selectionIsActive

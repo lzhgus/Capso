@@ -1350,7 +1350,7 @@ final class W2RecordingUXTests: XCTestCase {
         for window in NSApp.windows where window is CaptureOverlayWindow
             || window is RecordingSelectionModeWindow
             || window is RecordingToolbarWindow
-            || window is SelectionBorderWindow
+            || window is StageSelectionFrameWindow
             || window is TeleprompterWindow
             || window is RecordingControlsWindow
             || window is RecordingPreviewWindow

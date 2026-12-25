@@ -7,7 +7,7 @@ import SharedKit
 @MainActor
 final class SelfTimerHUD {
     private var panel: SelfTimerPanel?
-    private var borderPanel: NSPanel?
+    private var borderWindow: StageSelectionFrameWindow?
     private let viewModel = SelfTimerViewModel()
     nonisolated(unsafe) private var localKeyMonitor: Any?
     nonisolated(unsafe) private var globalKeyMonitor: Any?
@@ -21,8 +21,12 @@ final class SelfTimerHUD {
     var hasLocalKeyMonitor: Bool { localKeyMonitor != nil }
     var hasGlobalKeyMonitor: Bool { globalKeyMonitor != nil }
     var panelCanBecomeKey: Bool? { panel?.canBecomeKey }
+    var panelSharingTypeForTesting: NSWindow.SharingType? { panel?.sharingType }
+    var panelLevelForTesting: NSWindow.Level? { panel?.level }
     var panelAnimationBehaviorForTesting: NSWindow.AnimationBehavior? { panel?.animationBehavior }
-    var borderPanelAnimationBehaviorForTesting: NSWindow.AnimationBehavior? { borderPanel?.animationBehavior }
+    var borderPanelAnimationBehaviorForTesting: NSWindow.AnimationBehavior? { borderWindow?.animationBehavior }
+    var borderPresentationForTesting: StageSelectionFrameWindow.Presentation? { borderWindow?.presentation }
+    var borderWindowForTesting: StageSelectionFrameWindow? { borderWindow }
 
     deinit {
         countdownTask?.cancel()
@@ -77,10 +81,11 @@ final class SelfTimerHUD {
             backing: .buffered,
             defer: false
         )
-        panel.level = .floating
+        panel.level = OverlayWindowLevel.countdownHUD
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false  // SwiftUI draws its own
+        panel.sharingType = .none
         panel.isMovableByWindowBackground = false
         panel.animationBehavior = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
@@ -94,8 +99,7 @@ final class SelfTimerHUD {
                 self?.positionPersist?(newOrigin)
             }
         ))
-        host.frame = NSRect(origin: .zero, size: size)
-        panel.contentView = host
+        panel.installContent(host)
         host.layoutSubtreeIfNeeded()
         self.panel = panel
 
@@ -136,42 +140,24 @@ final class SelfTimerHUD {
         }
     }
 
-    /// Draw a 2pt white border around `rect` on `screen`, with a soft black
-    /// outer shadow so the border stays visible on any wallpaper. Sits at
-    /// `.floating` level just below the HUD; ignores mouse events so the
-    /// user can keep interacting with whatever they're capturing.
+    /// Draw a clean 2pt white border strictly outside `rect` on `screen` using
+    /// the shared `StageSelectionFrameWindow(.countdownPassive)` container so
+    /// Self-Timer and Recording countdowns share identical border chrome and
+    /// `sharingType = .none` protection.
     private func showSelectionBorder(rect: CGRect, screen: NSScreen) {
-        let inset: CGFloat = 4  // padding around the rect for the stroke + shadow
-        let screenOrigin = screen.frame.origin
-        let panelRect = NSRect(
-            x: screenOrigin.x + rect.origin.x - inset,
-            y: screenOrigin.y + rect.origin.y - inset,
-            width: rect.width + inset * 2,
-            height: rect.height + inset * 2
+        let globalRect = CGRect(
+            x: screen.frame.origin.x + rect.origin.x,
+            y: screen.frame.origin.y + rect.origin.y,
+            width: rect.width,
+            height: rect.height
         )
-        let panel = NSPanel(
-            contentRect: panelRect,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
+        let border = StageSelectionFrameWindow(
+            screen: screen,
+            dragBounds: screen.frame,
+            level: OverlayWindowLevel.recordingBorder
         )
-        panel.level = .floating
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.ignoresMouseEvents = true
-        panel.animationBehavior = .none
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        panel.hidesOnDeactivate = false
-
-        let view = SelfTimerBorderView(
-            frame: NSRect(origin: .zero, size: panelRect.size),
-            inset: inset
-        )
-        panel.contentView = view
-        panel.displayIfNeeded()
-        self.borderPanel = panel
-        panel.orderFrontRegardless()
+        border.apply(.countdownPassive(selectionRect: globalRect), dragBounds: screen.frame)
+        self.borderWindow = border
     }
 
     /// User-driven cancel (Esc / click). Animates out then calls onCancel.
@@ -194,8 +180,9 @@ final class SelfTimerHUD {
         CATransaction.setDisableActions(true)
         panel?.orderOut(nil)
         panel = nil
-        borderPanel?.orderOut(nil)
-        borderPanel = nil
+        borderWindow?.apply(.hidden)
+        borderWindow?.close()
+        borderWindow = nil
         CATransaction.commit()
         CATransaction.flush()
     }
@@ -212,7 +199,7 @@ final class SelfTimerHUD {
             completion?()
             return
         }
-        let border = borderPanel
+        let border = borderWindow
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.14
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -221,9 +208,10 @@ final class SelfTimerHUD {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
             panel.orderOut(nil)
-            border?.orderOut(nil)
-            if let self, self.borderPanel === border {
-                self.borderPanel = nil
+            border?.apply(.hidden)
+            border?.close()
+            if let self, self.borderWindow === border {
+                self.borderWindow = nil
             }
             if let self, self.panel === panel {
                 self.panel = nil
@@ -308,77 +296,6 @@ final class SelfTimerHUD {
 private final class SelfTimerPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
-}
-
-// MARK: - Selection border view
-
-/// Draws a 2pt white border with a soft black outer shadow using GPU CALayers
-/// (zero backing-store allocation vs. a screen-sized CPU bitmap).
-private final class SelfTimerBorderView: NSView {
-    private static let disabledActions: [String: CAAction] = [
-        "position": NSNull(),
-        "bounds": NSNull(),
-        "frame": NSNull(),
-        "shadowPath": NSNull(),
-        "contentsScale": NSNull(),
-    ]
-    private let inset: CGFloat
-    private let borderLayer = CALayer()
-    private var lastLayoutSize: CGSize = .zero
-
-    init(frame: NSRect, inset: CGFloat) {
-        self.inset = inset
-        super.init(frame: frame)
-        wantsLayer = true
-        layerContentsRedrawPolicy = .never
-        setupBorderLayer()
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override var wantsUpdateLayer: Bool { true }
-
-    override func updateLayer() {
-        syncBorderLayer()
-    }
-
-    override func layout() {
-        super.layout()
-        syncBorderLayer()
-    }
-
-    private func setupBorderLayer() {
-        guard let rootLayer = layer else { return }
-        rootLayer.actions = Self.disabledActions
-        borderLayer.actions = Self.disabledActions
-        borderLayer.backgroundColor = nil
-        borderLayer.borderColor = NSColor.white.cgColor
-        borderLayer.borderWidth = 2
-        borderLayer.shadowColor = NSColor.black.cgColor
-        borderLayer.shadowOpacity = 0.5
-        borderLayer.shadowOffset = .zero
-        borderLayer.shadowRadius = 4
-        rootLayer.addSublayer(borderLayer)
-        syncBorderLayer()
-    }
-
-    private func syncBorderLayer() {
-        let scale = max(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0, 1.0)
-        guard bounds.size != lastLayoutSize || borderLayer.contentsScale != scale else { return }
-        lastLayoutSize = bounds.size
-        // Match previous stroke(bounds.insetBy(dx: inset, dy: inset)) with lineWidth 2:
-        // outer edge sits at inset - 1pt from view bounds.
-        let frameRect = bounds.insetBy(dx: max(0, inset - 1), dy: max(0, inset - 1))
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        borderLayer.contentsScale = scale
-        borderLayer.frame = frameRect
-        borderLayer.shadowPath = CaptureOverlayView.hollowFrameShadowPath(
-            for: CGRect(origin: .zero, size: frameRect.size),
-            borderWidth: 2
-        )
-        CATransaction.commit()
-    }
 }
 
 // MARK: - View model

@@ -37,7 +37,7 @@ final class CountdownWindow: NSPanel {
         )
 
         self.animationBehavior = .none
-        self.level = .floating
+        self.level = OverlayWindowLevel.countdownHUD
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false

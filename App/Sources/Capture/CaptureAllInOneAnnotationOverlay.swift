@@ -134,10 +134,22 @@ enum AllInOneToolSlot: String, CaseIterable, Identifiable, Hashable {
 final class CaptureAllInOneAnnotationOverlay {
     internal static let shadowPadding = CGSize(width: 16, height: 18)
     internal static let mainBarHeight: CGFloat = 44
+    /// Height of the staged Still bar when hosting the symmetric top mode switcher
+    /// (`Still | Scroll | Subtitles`) above the main tool & action row.
+    internal static let stagedMainBarHeight: CGFloat = 78
     internal static let stackSpacing: CGFloat = 4
     internal static let subbarHeight: CGFloat = 48
-    internal static let expandedContentHeight: CGFloat = mainBarHeight + stackSpacing + subbarHeight
     private static let dragEdgeHysteresis: CGFloat = 20
+
+    private var activeMainBarHeight: CGFloat {
+        (currentActions != nil && session?.isConfirmingDiscard != true)
+            ? Self.stagedMainBarHeight
+            : Self.mainBarHeight
+    }
+
+    private var activeExpandedContentHeight: CGFloat {
+        activeMainBarHeight + Self.stackSpacing + Self.subbarHeight
+    }
 
     private let screen: NSScreen
     private(set) var canvasWindow: NSPanel?
@@ -440,10 +452,11 @@ final class CaptureAllInOneAnnotationOverlay {
             defer: false,
             allowsKeyWindow: true
         )
-        panel.level = .screenSaver + 1
+        panel.level = OverlayWindowLevel.stageCanvas
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
+        panel.sharingType = .none
         panel.animationBehavior = .none
         panel.hidesOnDeactivate = false
         panel.acceptsMouseMovedEvents = true
@@ -479,10 +492,11 @@ final class CaptureAllInOneAnnotationOverlay {
             defer: false,
             allowsKeyWindow: false
         )
-        panel.level = .screenSaver + 3
+        panel.level = OverlayWindowLevel.stageControls
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
+        panel.sharingType = .none
         panel.animationBehavior = .none
         panel.hidesOnDeactivate = false
         panel.acceptsMouseMovedEvents = true
@@ -522,7 +536,10 @@ final class CaptureAllInOneAnnotationOverlay {
                 ?? max(40, panel.frame.size.width - Self.shadowPadding.width * 2)
             measuredMainBarWidth = resolvedWidth
             session.measuredMainBarWidth = resolvedWidth
-            cachedToolbarContentSize = CGSize(width: resolvedWidth, height: showsSubbar ? Self.expandedContentHeight : Self.mainBarHeight)
+            cachedToolbarContentSize = CGSize(
+                width: resolvedWidth,
+                height: showsSubbar ? activeExpandedContentHeight : activeMainBarHeight
+            )
         }
     }
 
@@ -693,7 +710,7 @@ final class CaptureAllInOneAnnotationOverlay {
             shadowPadding: Self.shadowPadding,
             selectionGap: 10,
             margin: 12,
-            expandedContentHeight: Self.expandedContentHeight,
+            expandedContentHeight: activeExpandedContentHeight,
             mainBarWidth: mainWidth,
             preferredEdge: currentToolbarEdge,
             edgeHysteresis: isLiveDrag ? Self.dragEdgeHysteresis : 0,
@@ -710,8 +727,8 @@ final class CaptureAllInOneAnnotationOverlay {
     }
 
     private func intrinsicContentSize(hostingView: NSView?, showsSubbar: Bool) -> CGSize {
-        let deterministicHeight = showsSubbar ? Self.expandedContentHeight : Self.mainBarHeight
-        let fallbackWidth: CGFloat = currentActions != nil ? 634 : 343
+        let deterministicHeight = showsSubbar ? activeExpandedContentHeight : activeMainBarHeight
+        let fallbackWidth: CGFloat = currentActions != nil ? 604 : 343
 
         if session?.isConfirmingDiscard == true {
             let width = measureInnerWidth(hostingView: hostingView) ?? 360
@@ -1958,91 +1975,109 @@ private struct AllInOneUnifiedToolbarView: View {
     }
 
     private var standardMainBar: some View {
-        HStack(spacing: 2) {
-            ForEach(AllInOneToolSlot.allCases) { slot in
-                slotButton(slot)
+        VStack(spacing: 6) {
+            if let actions = session.actions {
+                CaptureStageModeSwitcher(
+                    activeMode: .still,
+                    isEnabled: !session.isExporting,
+                    canSelectSubtitles: actions.canCaptureSubtitles,
+                    onSelect: { target in
+                        switch target {
+                        case .still:
+                            break
+                        case .scroll:
+                            actions.onLongCapture(.scrolling)
+                        case .subtitles:
+                            actions.onLongCapture(.subtitles)
+                        }
+                    }
+                )
             }
 
-            barDivider
-
-            compactIconButton(
-                systemName: "arrow.uturn.backward",
-                help: "Undo",
-                isEnabled: session.document.canUndo,
-                action: {
-                    session.document.undo()
-                    session.markChanged()
+            HStack(spacing: 2) {
+                ForEach(AllInOneToolSlot.allCases) { slot in
+                    slotButton(slot)
                 }
-            )
-            compactIconButton(
-                systemName: "arrow.uturn.forward",
-                help: "Redo",
-                isEnabled: session.document.canRedo,
-                action: {
-                    session.document.redo()
-                    session.markChanged()
-                }
-            )
 
-            if let actions = session.actions {
                 barDivider
-
-                longCaptureMenu(actions)
 
                 compactIconButton(
-                    systemName: "text.viewfinder",
-                    help: "Capture Text (OCR)",
-                    action: actions.onOCR
-                )
-
-                moreActionsMenu(actions)
-
-                if actions.onOpenStudio != nil {
-                    Button {
-                        session.openInStudio()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "macwindow.badge.plus")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text("Studio")
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .frame(height: 30)
-                        .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                .stroke(Color.white.opacity(0.22), lineWidth: 0.5)
-                        )
+                    systemName: "arrow.uturn.backward",
+                    help: "Undo",
+                    isEnabled: session.document.canUndo,
+                    action: {
+                        session.document.undo()
+                        session.markChanged()
                     }
-                    .buttonStyle(.plain)
-                    .focusEffectDisabled()
-                    .floatingHelp("Open in Studio")
-                }
-
-                barDivider
-
-                SelectionResultActions(
-                    hasCanvas: true,
-                    onPin: actions.onPin,
-                    onSave: actions.onSave,
-                    onCancel: {
-                        if session.document.hasUnsavedChanges {
-                            session.requestDiscardConfirmation()
-                        } else {
-                            actions.onCancel()
-                        }
-                    },
-                    onCopy: actions.onCopy,
-                    isUploading: session.isUploading,
-                    onUpload: actions.onUpload
                 )
+                compactIconButton(
+                    systemName: "arrow.uturn.forward",
+                    help: "Redo",
+                    isEnabled: session.document.canRedo,
+                    action: {
+                        session.document.redo()
+                        session.markChanged()
+                    }
+                )
+
+                if let actions = session.actions {
+                    barDivider
+
+                    compactIconButton(
+                        systemName: "text.viewfinder",
+                        help: "Capture Text (OCR)",
+                        action: actions.onOCR
+                    )
+
+                    moreActionsMenu(actions)
+
+                    if actions.onOpenStudio != nil {
+                        Button {
+                            session.openInStudio()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "macwindow.badge.plus")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("Studio")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .frame(height: 30)
+                            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                    .stroke(Color.white.opacity(0.22), lineWidth: 0.5)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .floatingHelp("Open in Studio")
+                    }
+
+                    barDivider
+
+                    SelectionResultActions(
+                        hasCanvas: true,
+                        onPin: actions.onPin,
+                        onSave: actions.onSave,
+                        onCancel: {
+                            if session.document.hasUnsavedChanges {
+                                session.requestDiscardConfirmation()
+                            } else {
+                                actions.onCancel()
+                            }
+                        },
+                        onCopy: actions.onCopy,
+                        isUploading: session.isUploading,
+                        onUpload: actions.onUpload
+                    )
+                }
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .frame(height: 44)
+        .frame(height: session.actions != nil ? CaptureAllInOneAnnotationOverlay.stagedMainBarHeight : CaptureAllInOneAnnotationOverlay.mainBarHeight)
         .fixedSize(horizontal: true, vertical: false)
         .captureSurface()
         .coordinateSpace(name: mainBarSpaceName)
@@ -2090,18 +2125,6 @@ private struct AllInOneUnifiedToolbarView: View {
             return displayed.localizedShortcutHelpTitle
         }
         return slot.members.map(\.localizedShortcutHelpTitle).joined(separator: " / ")
-    }
-
-    private func longCaptureMenu(_ actions: CaptureAllInOneToolbarActions) -> some View {
-        toolbarMenu(systemName: "arrow.up.and.down.square", help: "Long Capture") {
-            Button("Scrolling Capture", systemImage: "arrow.down.to.line.compact") {
-                actions.onLongCapture(.scrolling)
-            }
-            Button("Subtitle Capture", systemImage: "captions.bubble") {
-                actions.onLongCapture(.subtitles)
-            }
-            .disabled(!actions.canCaptureSubtitles)
-        }
     }
 
     private func moreActionsMenu(_ actions: CaptureAllInOneToolbarActions) -> some View {

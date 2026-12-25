@@ -11,6 +11,31 @@ public struct SubtitleBand: Equatable, Sendable {
         self.rows = (frameHeight * 4 / 5)..<frameHeight
     }
 
+    /// Normalized vertical bounds `[0, 1]` relative to `frameHeight`, used to preserve
+    /// the subtitle strip position proportionally when resizing a screen selection.
+    public var normalizedRange: ClosedRange<CGFloat> {
+        let height = CGFloat(frameHeight)
+        let lower = min(max(CGFloat(rows.lowerBound) / height, 0), 1)
+        let upper = min(max(CGFloat(rows.upperBound) / height, lower), 1)
+        return lower...upper
+    }
+
+    public init(frameHeight: Int, normalizedRange: ClosedRange<CGFloat>) {
+        precondition(frameHeight > 0)
+        self.frameHeight = frameHeight
+        let minimum = max(1, frameHeight / 50)
+        let clampedLower = min(max(normalizedRange.lowerBound, 0), 1)
+        let clampedUpper = min(max(normalizedRange.upperBound, clampedLower), 1)
+        var lower = Int((clampedLower * CGFloat(frameHeight)).rounded())
+        var upper = Int((clampedUpper * CGFloat(frameHeight)).rounded())
+        lower = min(max(0, lower), max(0, frameHeight - minimum))
+        upper = min(frameHeight, max(lower + minimum, upper))
+        if upper - lower < minimum {
+            lower = max(0, upper - minimum)
+        }
+        self.rows = lower..<upper
+    }
+
     /// Apply each drag to the band at mouse-down, so a handle can never switch mid-drag.
     public func dragged(from start: CGFloat, to end: CGFloat, previewHeight: CGFloat) -> Self {
         guard previewHeight > 0 else { return self }

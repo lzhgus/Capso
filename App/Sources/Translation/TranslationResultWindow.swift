@@ -19,10 +19,18 @@ final class TranslationResultWindow: NSPanel {
     /// Last user-dragged panel origin for `TranslationCardPosition.rememberLast`.
     static var lastRememberedOrigin: NSPoint?
 
+    struct CompanionPlacement: Equatable {
+        let companionFrame: NSRect
+        let panelFrame: NSRect
+    }
+
     let panelState: TranslationPanelState
     private let settings: AppSettings
     private let anchor: NSRect?
     private let anchorScreen: NSScreen?
+    /// Optional paired source window (e.g. `OCRWindow` when invoked via `⌘T`).
+    /// Exempt from `clickOutside` auto-dismiss and paired side-by-side when space allows.
+    weak var companionWindow: NSWindow?
     private var dismissTimer: Timer?
     private var localClickMonitor: Any?
     private var globalClickMonitor: Any?
@@ -62,11 +70,13 @@ final class TranslationResultWindow: NSPanel {
         settings: AppSettings,
         anchor: NSRect?,
         anchorScreen: NSScreen?,
-        options: TranslationRequestOptions? = nil
+        options: TranslationRequestOptions? = nil,
+        companionWindow: NSWindow? = nil
     ) {
         self.settings = settings
         self.anchor = anchor
         self.anchorScreen = anchorScreen
+        self.companionWindow = companionWindow
 
         let initialOptions = options ?? TranslationRequestOptions(settings: settings)
         let showNotice = initialOptions.connection.provider != .apple && !settings.translationOnboardingShown
@@ -79,12 +89,16 @@ final class TranslationResultWindow: NSPanel {
             showExternalProviderNotice: showNotice
         )
 
-        let frame = Self.positionedFrame(
-            size: NSSize(width: Self.cardWidth, height: Self.recognizingHeight),
+        let initialSize = NSSize(width: Self.cardWidth, height: Self.recognizingHeight)
+        let (frame, _) = Self.resolvePanelFrame(
+            size: initialSize,
             anchor: anchor,
             anchorScreen: anchorScreen,
             position: settings.translationCardPosition,
-            rememberedOrigin: Self.lastRememberedOrigin
+            rememberedOrigin: Self.lastRememberedOrigin,
+            companionWindow: companionWindow,
+            fallbackScreen: nil,
+            shiftCompanion: true
         )
 
         super.init(
@@ -130,6 +144,9 @@ final class TranslationResultWindow: NSPanel {
     func showCompose(initialText: String = "", options: TranslationRequestOptions) {
         translationCompleted = false
         disarmAutoDismiss()
+        panelState.sourceImage = nil
+        onOpenInOCR = nil
+        onRetryOCR = nil
         panelState.composeText = initialText
         panelState.target = options.target
         panelState.provider = options.connection.provider
@@ -177,6 +194,9 @@ final class TranslationResultWindow: NSPanel {
     func showPermissionRequired(message: String) {
         translationCompleted = false
         disarmAutoDismiss()
+        panelState.sourceImage = nil
+        onOpenInOCR = nil
+        onRetryOCR = nil
         panelState.mode = .permissionRequired(message)
         panelState.height = Self.recoveryHeight
         resize(height: Self.recoveryHeight)
@@ -301,26 +321,38 @@ final class TranslationResultWindow: NSPanel {
         }
     }
 
-    /// Returns `true` for the panel itself and any child/popover windows attached
-    /// to it so clicking inside the language picker popover never dismisses the card.
+    /// Returns `true` for the panel itself, its paired `companionWindow` (e.g. `OCRWindow`),
+    /// and any child/popover windows attached to either so clicking inside the language picker
+    /// or editing OCR text never dismisses the translation card.
     func ownsEventWindow(_ candidate: NSWindow?) -> Bool {
         guard let candidate else { return false }
-        if candidate === self {
+        if Self.isWindow(candidate, ownedBy: self) {
             return true
         }
-        if let children = childWindows, children.contains(where: { $0 === candidate }) {
+        if let companionWindow, companionWindow.isVisible,
+           Self.isWindow(candidate, ownedBy: companionWindow) {
             return true
-        }
-        var currentParent = candidate.parent
-        while let parent = currentParent {
-            if parent === self { return true }
-            currentParent = parent.parent
         }
         if panelState.isLanguagePickerPresented {
             let className = String(describing: type(of: candidate))
             if className.contains("Popover") {
                 return true
             }
+        }
+        return false
+    }
+
+    private static func isWindow(_ candidate: NSWindow, ownedBy owner: NSWindow) -> Bool {
+        if candidate === owner {
+            return true
+        }
+        if let children = owner.childWindows, children.contains(where: { $0 === candidate }) {
+            return true
+        }
+        var currentParent = candidate.parent
+        while let parent = currentParent {
+            if parent === owner { return true }
+            currentParent = parent.parent
         }
         return false
     }
@@ -406,6 +438,10 @@ final class TranslationResultWindow: NSPanel {
         translationCompleted = false
         disarmAutoDismiss()
         panelState.isLanguagePickerPresented = false
+        panelState.sourceImage = nil
+        onOpenInOCR = nil
+        onRetryOCR = nil
+        companionWindow = nil
         super.close()
     }
 
@@ -421,12 +457,17 @@ final class TranslationResultWindow: NSPanel {
             || abs(frame.minY - lastProgrammaticFrame.minY) > 0.5 {
             hasUserDragged = true
         }
-        let preferredFrame = Self.positionedFrame(
-            size: NSSize(width: Self.cardWidth, height: height),
+        let targetSize = NSSize(width: Self.cardWidth, height: height)
+        let activeCompanion = (!hasUserDragged && companionWindow?.isVisible == true) ? companionWindow : nil
+        let (preferredFrame, resolvedScreen) = Self.resolvePanelFrame(
+            size: targetSize,
             anchor: anchor,
             anchorScreen: anchorScreen,
             position: settings.translationCardPosition,
-            rememberedOrigin: Self.lastRememberedOrigin
+            rememberedOrigin: Self.lastRememberedOrigin,
+            companionWindow: activeCompanion,
+            fallbackScreen: screen,
+            shiftCompanion: true
         )
         let resizedFrame = Self.frameAfterResize(
             currentFrame: frame,
@@ -434,10 +475,48 @@ final class TranslationResultWindow: NSPanel {
             preferredFrame: preferredFrame,
             hasUserDragged: hasUserDragged
         )
-        let targetScreen = (hasUserDragged ? screen : nil) ?? anchorScreen ?? screen ?? NSScreen.main ?? NSScreen.screens.first!
+        let targetScreen = hasUserDragged ? (screen ?? resolvedScreen) : resolvedScreen
         let constrainedFrame = constrainFrameRect(resizedFrame, to: targetScreen)
         setFrame(constrainedFrame, display: true)
         lastProgrammaticFrame = constrainedFrame
+    }
+
+    private static func resolvePanelFrame(
+        size: NSSize,
+        anchor: NSRect?,
+        anchorScreen: NSScreen?,
+        position: TranslationCardPosition,
+        rememberedOrigin: NSPoint?,
+        companionWindow: NSWindow?,
+        fallbackScreen: NSScreen?,
+        shiftCompanion: Bool
+    ) -> (frame: NSRect, screen: NSScreen) {
+        if let companionWindow {
+            let companionScreen = companionWindow.screen
+                ?? anchorScreen
+                ?? fallbackScreen
+                ?? NSScreen.main
+                ?? NSScreen.screens.first!
+            let placement = Self.pairedSideBySidePlacement(
+                companionFrame: companionWindow.frame,
+                panelSize: size,
+                visibleFrame: companionScreen.visibleFrame
+            )
+            if shiftCompanion, placement.companionFrame.origin != companionWindow.frame.origin {
+                companionWindow.setFrameOrigin(placement.companionFrame.origin)
+            }
+            return (placement.panelFrame, companionScreen)
+        }
+
+        let targetScreen = anchorScreen ?? fallbackScreen ?? NSScreen.main ?? NSScreen.screens.first!
+        let frame = Self.positionedFrame(
+            size: size,
+            anchor: anchor,
+            anchorScreen: targetScreen,
+            position: position,
+            rememberedOrigin: rememberedOrigin
+        )
+        return (frame, targetScreen)
     }
 
     private func installClickOutsideMonitors() {
@@ -510,5 +589,63 @@ final class TranslationResultWindow: NSPanel {
             }
             return centered()
         }
+    }
+
+    /// Computes non-overlapping side-by-side placement for a paired `companionWindow`
+    /// (such as `OCRWindow`) and `TranslationResultWindow`. Fits cleanly side-by-side
+    /// on 13"/14" displays (`1440pt`/`1512pt` wide) by gently shifting the companion left
+    /// when both windows fit together inside `visibleFrame`.
+    static func pairedSideBySidePlacement(
+        companionFrame: NSRect,
+        panelSize: NSSize,
+        visibleFrame: NSRect,
+        gap: CGFloat = 12,
+        edgePadding: CGFloat = 12
+    ) -> CompanionPlacement {
+        let minY = visibleFrame.minY + edgePadding
+        let maxY = max(minY, visibleFrame.maxY - panelSize.height - edgePadding)
+        let alignedY = max(minY, min(companionFrame.maxY - panelSize.height, maxY))
+
+        let rightX = companionFrame.maxX + gap
+        if rightX + panelSize.width <= visibleFrame.maxX - edgePadding {
+            return CompanionPlacement(
+                companionFrame: companionFrame,
+                panelFrame: NSRect(x: rightX, y: alignedY, width: panelSize.width, height: panelSize.height)
+            )
+        }
+
+        let leftX = companionFrame.minX - gap - panelSize.width
+        if leftX >= visibleFrame.minX + edgePadding {
+            return CompanionPlacement(
+                companionFrame: companionFrame,
+                panelFrame: NSRect(x: leftX, y: alignedY, width: panelSize.width, height: panelSize.height)
+            )
+        }
+
+        let totalWidth = companionFrame.width + gap + panelSize.width
+        if visibleFrame.width >= totalWidth + edgePadding * 2 {
+            let centeredX = (visibleFrame.midX - totalWidth / 2).rounded()
+            let minCompanionX = visibleFrame.minX + edgePadding
+            let maxCompanionX = visibleFrame.maxX - edgePadding - totalWidth
+            let shiftedCompanionX = max(minCompanionX, min(centeredX, maxCompanionX))
+            let shiftedCompanionFrame = NSRect(
+                x: shiftedCompanionX,
+                y: companionFrame.origin.y,
+                width: companionFrame.width,
+                height: companionFrame.height
+            )
+            let panelX = shiftedCompanionFrame.maxX + gap
+            return CompanionPlacement(
+                companionFrame: shiftedCompanionFrame,
+                panelFrame: NSRect(x: panelX, y: alignedY, width: panelSize.width, height: panelSize.height)
+            )
+        }
+
+        // Narrow display fallback: leave companion untouched and align panel near the trailing edge.
+        let fallbackX = max(visibleFrame.minX + edgePadding, visibleFrame.maxX - panelSize.width - edgePadding)
+        return CompanionPlacement(
+            companionFrame: companionFrame,
+            panelFrame: NSRect(x: fallbackX, y: alignedY, width: panelSize.width, height: panelSize.height)
+        )
     }
 }

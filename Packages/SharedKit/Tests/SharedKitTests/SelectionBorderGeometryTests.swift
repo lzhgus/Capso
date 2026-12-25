@@ -1,8 +1,8 @@
-// Packages/RecordingKit/Tests/RecordingKitTests/SelectionBorderGeometryTests.swift
+// Packages/SharedKit/Tests/SharedKitTests/SelectionBorderGeometryTests.swift
 
 import CoreGraphics
 import Testing
-import RecordingKit
+import SharedKit
 
 @Suite("SelectionBorderGeometry")
 struct SelectionBorderGeometryTests {
@@ -103,5 +103,39 @@ struct SelectionBorderGeometryTests {
         let padded = SelectionBorderGeometry.windowFrame(for: rect)
         let p = SelectionBorderGeometry.padding
         #expect(padded == CGRect(x: 50 - p, y: 60 - p, width: 300 + 2 * p, height: 200 + 2 * p))
+    }
+
+    @Test("Zero inward hit slop leaves interior edges pass-through for subtitle band handles while keeping outer rim interactive")
+    func zeroInwardHitSlopLeavesInteriorUnoccluded() {
+        let rect = CGRect(x: 100, y: 100, width: 400, height: 300)
+
+        // Default bottom subtitle-band grab pill sits 2..5pt inside bottom edge at midX.
+        #expect(SelectionBorderGeometry.hitTarget(at: CGPoint(x: 300, y: 102), selectionRect: rect, inwardHitSlop: 0) == nil)
+        #expect(SelectionBorderGeometry.hitTarget(at: CGPoint(x: 300, y: 105), selectionRect: rect, inwardHitSlop: 0) == nil)
+        #expect(SelectionBorderGeometry.hitTarget(at: CGPoint(x: 102, y: 102), selectionRect: rect, inwardHitSlop: 0) == nil)
+
+        // Exact border line and outward slop remain grabbable for resize and move.
+        #expect(SelectionBorderGeometry.hitTarget(at: CGPoint(x: 300, y: 100), selectionRect: rect, inwardHitSlop: 0) == .resize(.bottom))
+        #expect(SelectionBorderGeometry.hitTarget(at: CGPoint(x: 300, y: 95), selectionRect: rect, inwardHitSlop: 0) == .resize(.bottom))
+        #expect(SelectionBorderGeometry.hitTarget(at: CGPoint(x: 100, y: 100), selectionRect: rect, inwardHitSlop: 0) == .resize(.bottomLeft))
+        #expect(SelectionBorderGeometry.hitTarget(at: CGPoint(x: 200, y: 96), selectionRect: rect, inwardHitSlop: 0) == .move)
+    }
+
+    @Test("Resizing a selection that starts outside clamping bounds never produces an inverted negative-size rect")
+    func resizeStartingOutsideBoundsNeverInverts() {
+        let visibleBounds = CGRect(x: 0, y: 80, width: 1440, height: 800)
+        let dockRect = CGRect(x: 100, y: 10, width: 200, height: 60)
+
+        let resized = SelectionBorderGeometry.applyDrag(
+            target: .resize(.bottom),
+            initialRect: dockRect,
+            startPoint: CGPoint(x: 200, y: 10),
+            currentPoint: CGPoint(x: 200, y: 20),
+            bounds: visibleBounds
+        )
+        #expect(resized.width >= SelectionBorderGeometry.minSelectionSize.width)
+        #expect(resized.height >= SelectionBorderGeometry.minSelectionSize.height)
+        #expect(resized.minY >= visibleBounds.minY)
+        #expect(resized.maxY <= visibleBounds.maxY)
     }
 }

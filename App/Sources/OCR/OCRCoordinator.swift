@@ -14,19 +14,25 @@ final class OCRCoordinator {
     }
 
     private let settings: AppSettings
-    private var overlayWindows: [CaptureOverlayWindow] = []
+    private weak var captureCoordinator: CaptureCoordinator?
+    let frozenAreaSelector = FrozenAreaSelector()
     private(set) var window: OCRWindow?
     private(set) var toastWindow: ToastWindow?
     private var task: Task<Void, Never>?
     private var generation: UInt64 = 0
+    private var hasCustomCaptureArea = false
 
+    weak var overlaySessionArbiter: OverlaySessionArbiter?
+    private var arbiterHandle: OverlaySessionHandle?
     weak var translationCoordinator: TranslationCoordinator?
     var onTranslateText: ((String, NSScreen?) -> Void)?
 
     var recognize: (CGImage, Bool) async throws -> [TextRegion] = {
         try await OCRContent.recognize(image: $0, detectURLs: $1)
     }
-    var captureArea: (CGRect, CGDirectDisplayID, Bool) async throws -> CGImage
+    var captureArea: (CGRect, CGDirectDisplayID, Bool) async throws -> CGImage {
+        didSet { hasCustomCaptureArea = true }
+    }
     var writeClipboard: (String) -> Bool = { text in
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
@@ -36,6 +42,7 @@ final class OCRCoordinator {
 
     init(settings: AppSettings, captureCoordinator: CaptureCoordinator? = nil) {
         self.settings = settings
+        self.captureCoordinator = captureCoordinator
         captureArea = { [weak captureCoordinator] rect, displayID, showsCursor in
             @MainActor func capture() async throws -> CGImage {
                 try Task.checkCancellation()
@@ -46,10 +53,12 @@ final class OCRCoordinator {
             guard let captureCoordinator else { return try await capture() }
             return try await captureCoordinator.withQuickAccessHidden(capture)
         }
+        hasCustomCaptureArea = false
     }
 
     func startAreaOCR() {
-        cancelSession()
+        guard acquireOCRSelectionArbiterSlot() else { return }
+        cancelSession(releaseArbiter: false)
         // Let the menu or global hotkey settle before making the selection overlay key.
         let request = generation
         DispatchQueue.main.async { [weak self] in
@@ -84,35 +93,79 @@ final class OCRCoordinator {
         Options(separator: settings.ocrKeepLineBreaks ? "\n" : " ", detectLinks: settings.ocrDetectLinks)
     }
 
-    private func cancelSession() {
+    private func cancelSession(releaseArbiter: Bool = true) {
         generation &+= 1
         task?.cancel()
         task = nil
-        for overlay in overlayWindows { overlay.deactivate() }
-        overlayWindows.removeAll()
+        frozenAreaSelector.dismiss()
+        if releaseArbiter {
+            releaseOCRSelectionArbiterSlot()
+        }
         window?.onClose = nil
         window?.close()
         window = nil
     }
 
-    private func showOverlay(for request: UInt64) {
-        for screen in NSScreen.screens {
-            let overlay = CaptureOverlayWindow(
-                screen: screen, settings: settings,
-                handlesGlobalKeyEvents: overlayWindows.isEmpty, presetsDisabled: true
-            )
-            overlay.onAreaSelected = { [weak self] rect, screen in
-                guard let self, generation == request else { return }
-                capture(rect: rect, screen: screen)
-            }
-            overlay.onCancelled = { [weak self] in
-                guard let self, generation == request else { return }
-                cancelSession()
-            }
-            overlay.activate(mode: .area, makeKey: false)
-            overlayWindows.append(overlay)
+    @discardableResult
+    private func acquireOCRSelectionArbiterSlot() -> Bool {
+        guard let overlaySessionArbiter else { return true }
+        guard let handle = overlaySessionArbiter.acquire(
+            keeping: arbiterHandle,
+            kind: .ocrSelection,
+            canYield: { true },
+            onPreempt: { [weak self] in self?.dismissSelectionForPreemption() }
+        ) else {
+            return false
         }
-        CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
+        arbiterHandle = handle
+        return true
+    }
+
+    private func releaseOCRSelectionArbiterSlot() {
+        guard let handle = arbiterHandle else { return }
+        arbiterHandle = nil
+        overlaySessionArbiter?.release(handle)
+    }
+
+    private func dismissSelectionForPreemption() {
+        arbiterHandle = nil
+        generation &+= 1
+        frozenAreaSelector.dismiss()
+    }
+
+    private func showOverlay(for request: UInt64) {
+        if let captureCoordinator, !hasCustomCaptureArea {
+            frozenAreaSelector.start(
+                settings: settings,
+                captureCoordinator: captureCoordinator,
+                onSelected: { [weak self] croppedImage, rect, screen in
+                    guard let self, self.generation == request else { return }
+                    self.releaseOCRSelectionArbiterSlot()
+                    if let croppedImage {
+                        self.present(croppedImage, on: screen, options: self.options)
+                    } else {
+                        self.capture(rect: rect, screen: screen)
+                    }
+                },
+                onCancelled: { [weak self] in
+                    guard let self, self.generation == request else { return }
+                    self.cancelSession()
+                }
+            )
+            return
+        }
+
+        frozenAreaSelector.startLive(
+            settings: settings,
+            onSelected: { [weak self] rect, screen in
+                guard let self, self.generation == request else { return }
+                self.capture(rect: rect, screen: screen)
+            },
+            onCancelled: { [weak self] in
+                guard let self, self.generation == request else { return }
+                self.cancelSession()
+            }
+        )
     }
 
     private func capture(rect: CGRect, screen: NSScreen, showsCursor: Bool = false) {
@@ -165,7 +218,7 @@ final class OCRCoordinator {
             if let onTranslateText = self.onTranslateText {
                 onTranslateText(text, screen)
             } else if let translator = self.translationCoordinator ?? AppDelegate.shared?.translationCoordinator {
-                translator.translate(text: text, anchorScreen: screen)
+                translator.translate(text: text, anchorScreen: screen, sourceWindow: window)
             }
         }
         window.onClose = { [weak self] in

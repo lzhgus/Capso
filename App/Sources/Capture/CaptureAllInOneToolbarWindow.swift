@@ -69,7 +69,7 @@ enum AllInOneArrowNudge {
 @MainActor
 final class CaptureAllInOneToolbarWindow {
     /// Keeps the system color panel above the All-in-One windows.
-    static let colorPanelLevel: NSWindow.Level = .screenSaver + 4
+    static let colorPanelLevel: NSWindow.Level = OverlayWindowLevel.stageColorPanel
 
     private static let minimumSelectionSize = CGSize(width: 24, height: 24)
 
@@ -215,10 +215,11 @@ final class CaptureAllInOneToolbarWindow {
             defer: false
         )
         panel.allowsKey = frozenImage == nil
-        panel.level = frozenImage == nil ? .screenSaver : .screenSaver + 2
+        panel.level = frozenImage == nil ? OverlayWindowLevel.selectionOverlay : OverlayWindowLevel.stageFrame
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
+        panel.sharingType = .none
         panel.animationBehavior = .none
         panel.ignoresMouseEvents = false
         panel.acceptsMouseMovedEvents = true
@@ -259,6 +260,8 @@ final class CaptureAllInOneToolbarWindow {
         case final
     }
 
+    var onSelectionRectDidChange: ((CGRect) -> Void)?
+
     private func updateSelection(_ selectionRect: CGRect, phase: SelectionUpdatePhase = .final) {
         let clamped = CaptureSelectionGeometry.move(
             selectionRect.standardized,
@@ -292,6 +295,7 @@ final class CaptureAllInOneToolbarWindow {
         }
         CATransaction.commit()
         updateSelectionMouseHandling()
+        onSelectionRectDidChange?(screenLocalSelectionRect)
     }
 
     private func nudgeSelection(by delta: CGPoint) {
@@ -341,6 +345,7 @@ final class CaptureAllInOneToolbarWindow {
         CATransaction.setDisableActions(true)
         _ = updateAnnotationOverlayIfPossible(isLiveDrag: false)
         CATransaction.commit()
+        onSelectionRectDidChange?(screenLocalSelectionRect)
         onPresetChanged?(preset)
     }
 
@@ -613,19 +618,11 @@ final class CaptureAllInOneToolbarWindow {
     /// Whether the system color panel was opened from the tool panel. One left
     /// open by an editor window sits below All-in-One and is not ours to close.
     private var isColorPanelVisible: Bool {
-        NSColorPanel.sharedColorPanelExists
-            && NSColorPanel.shared.isVisible
-            && NSColorPanel.shared.level == Self.colorPanelLevel
+        ColorPanelLease.isElevatedForStage
     }
 
     private func dismissColorPanel() {
-        guard NSColorPanel.sharedColorPanelExists else { return }
-        let panel = NSColorPanel.shared
-        guard panel.level == Self.colorPanelLevel else { return }
-        panel.setTarget(nil)
-        panel.setAction(nil)
-        panel.close()
-        panel.level = .floating
+        ColorPanelLease.dismissIfOwnedByStage()
     }
 
     private func installKeyboardMonitor() {

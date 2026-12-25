@@ -63,6 +63,7 @@ final class RecordingToolbarState {
         settings: AppSettings,
         sourceSize: CGSize = .zero,
         isCameraOnly: Bool = false,
+        initialCameraEnabled: Bool = false,
         initialCameraDeviceID: String? = nil,
         teleprompterEnabled: Bool = false,
         availableMicDeviceIDs: [String]? = nil,
@@ -82,7 +83,7 @@ final class RecordingToolbarState {
         codec = (storedCodec == .hevc && !isHEVCSupported) ? .h264 : storedCodec
         completion = settings.recordingCompletion
         systemAudioEnabled = isCameraOnly ? false : settings.recordingSystemAudioEnabled
-        if isCameraOnly, let initialCameraDeviceID {
+        if initialCameraEnabled || (isCameraOnly && initialCameraDeviceID != nil) {
             cameraEnabled = true
             selectedCameraID = initialCameraDeviceID
         }
@@ -195,6 +196,7 @@ final class RecordingToolbarWindow: NSPanel {
         screen: NSScreen,
         settings: AppSettings,
         isCameraOnly: Bool = false,
+        initialCameraEnabled: Bool = false,
         initialCameraDeviceID: String? = nil,
         teleprompterEnabled: Bool = false,
         onRecord: @escaping (RecordingRequest) -> Void,
@@ -208,6 +210,7 @@ final class RecordingToolbarWindow: NSPanel {
             settings: settings,
             sourceSize: windowSize ?? selectionRect.size,
             isCameraOnly: isCameraOnly,
+            initialCameraEnabled: initialCameraEnabled,
             initialCameraDeviceID: initialCameraDeviceID,
             teleprompterEnabled: teleprompterEnabled
         )
@@ -226,6 +229,7 @@ final class RecordingToolbarWindow: NSPanel {
             onToggleTeleprompter: onToggleTeleprompter ?? {}
         )
         let hosting = NSHostingView(rootView: view)
+        hosting.sizingOptions = []
         let size = hosting.fittingSize
         let origin = Self.preferredOrigin(
             forSelectionRect: selectionRect,
@@ -237,10 +241,11 @@ final class RecordingToolbarWindow: NSPanel {
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false
         )
-        level = .screenSaver + 1
+        level = OverlayWindowLevel.stageCanvas
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
+        sharingType = .none
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         isMovableByWindowBackground = true
         hidesOnDeactivate = false
