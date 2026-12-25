@@ -64,8 +64,12 @@ final class CropAreaNSView: NSView {
     /// with stale asynchronous SwiftUI binding updates.
     var isDragging: Bool { activeHandle != nil }
 
+    private var isDiscardConfirmationActive: Bool {
+        (window as? AnnotationEditorWindow)?.closePromptState.isShowingDiscardConfirmation == true
+    }
+
     override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { true }
+    override var acceptsFirstResponder: Bool { !isDiscardConfirmationActive }
 
     // MARK: - Drawing
 
@@ -259,7 +263,7 @@ final class CropAreaNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard !isInteractionDisabled else { return }
+        guard !isInteractionDisabled, !isDiscardConfirmationActive else { return }
         window?.makeFirstResponder(self)
         let viewPoint = convert(event.locationInWindow, from: nil)
         let hit = handle(at: viewPoint)
@@ -277,9 +281,15 @@ final class CropAreaNSView: NSView {
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
         case 36, 76: // Return, keypad Enter
-            guard !isInteractionDisabled else { return }
+            guard !event.isARepeat, !isInteractionDisabled, !isDiscardConfirmationActive else { return }
             onCommitRequested?()
         case 53: // Escape
+            guard !event.isARepeat else { return }
+            if let editorWindow = window as? AnnotationEditorWindow,
+               editorWindow.closePromptState.isShowingDiscardConfirmation {
+                editorWindow.closePromptState.isShowingDiscardConfirmation = false
+                return
+            }
             onCancelRequested?()
         default:
             super.keyDown(with: event)

@@ -327,6 +327,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             return true
         }
         closePromptState.isShowingDiscardConfirmation = true
+        makeFirstResponder(nil)
         return false
     }
 
@@ -366,7 +367,30 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// Handles Escape at window priority so held key repeats never bleed across
+    /// state transitions and an open discard confirmation banner always dismisses
+    /// before Crop or Annotation escape handlers run.
+    private func handleEscapeKeyEventIfNeeded(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown,
+              event.keyCode == 53,
+              event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+              attachedSheet == nil else {
+            return false
+        }
+        if event.isARepeat {
+            return true
+        }
+        if closePromptState.isShowingDiscardConfirmation {
+            closePromptState.isShowingDiscardConfirmation = false
+            return true
+        }
+        return false
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if handleEscapeKeyEventIfNeeded(event) {
+            return true
+        }
         if closePromptState.isShowingDiscardConfirmation {
             return super.performKeyEquivalent(with: event)
         }
@@ -374,6 +398,9 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if handleEscapeKeyEventIfNeeded(event) {
+            return
+        }
         if !closePromptState.isShowingDiscardConfirmation, handleAnnotationSendEvent(event) {
             return
         }

@@ -200,6 +200,67 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
         XCTAssertEqual(window.document.objects.count, 1)
     }
 
+    private func findButton(in element: AnyObject, matching key: String) -> AnyObject? {
+        let localized = String(localized: String.LocalizationValue(key), bundle: .main)
+        if element.accessibilityRole?() == .button {
+            let candidates = [
+                element.accessibilityLabel?() ?? "",
+                element.accessibilityTitle?() ?? "",
+                element.accessibilityHelp?() ?? "",
+            ]
+            if candidates.contains(where: {
+                $0.caseInsensitiveCompare(key) == .orderedSame
+                    || $0.caseInsensitiveCompare(localized) == .orderedSame
+            }) {
+                return element
+            }
+        }
+        for child in element.accessibilityChildren?() ?? [] {
+            if let match = findButton(in: child as AnyObject, matching: key) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    private func waitForButton(
+        in window: NSWindow,
+        matching key: String,
+        timeout: TimeInterval = 1.0
+    ) -> AnyObject? {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        while Date() < deadline {
+            window.contentView?.layoutSubtreeIfNeeded()
+            if let button = findButton(in: window, matching: key) {
+                return button
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        return findButton(in: window, matching: key)
+    }
+
+    private func makeKeyEvent(
+        character: String,
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags = [],
+        isARepeat: Bool = false,
+        windowNumber: Int
+    ) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: modifiers,
+            timestamp: 0,
+            windowNumber: windowNumber,
+            context: nil,
+            characters: character,
+            charactersIgnoringModifiers: character,
+            isARepeat: isARepeat,
+            keyCode: keyCode
+        ))
+    }
+
     func testDiscardConfirmationBannerRemainsVisibleAndInteractiveWhileCropEditorIsActive() throws {
         var closeCount = 0
         let window = try makeWindow(onClose: { closeCount += 1 })
@@ -211,25 +272,8 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
 
         // Enter Crop mode via the toolbar's Crop accessibility button.
         let rootView = try XCTUnwrap(window.contentView)
-        func findButton(in element: AnyObject, matching key: String) -> AnyObject? {
-            let localized = String(localized: String.LocalizationValue(key))
-            if element.accessibilityRole?() == .button {
-                let label = element.accessibilityLabel?() ?? ""
-                let title = element.accessibilityTitle?() ?? ""
-                if label == key || label == localized || title == key || title == localized {
-                    return element
-                }
-            }
-            for child in element.accessibilityChildren?() ?? [] {
-                if let match = findButton(in: child as AnyObject, matching: key) {
-                    return match
-                }
-            }
-            return nil
-        }
-
         let cropButton = try XCTUnwrap(
-            findButton(in: window, matching: "Crop"),
+            waitForButton(in: window, matching: "Crop"),
             "Expected Crop button in AnnotationEditorWindow toolbar"
         )
         XCTAssertTrue(cropButton.accessibilityPerformPress?() == true)
@@ -238,7 +282,7 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
 
         // Confirm CropEditorView is now active (its "Apply" button is rendered).
         XCTAssertNotNil(
-            findButton(in: window, matching: "Apply"),
+            waitForButton(in: window, matching: "Apply"),
             "Expected CropEditorView to be active after pressing Crop"
         )
 
@@ -249,11 +293,11 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
         rootView.layoutSubtreeIfNeeded()
 
         XCTAssertNotNil(
-            findButton(in: window, matching: "Keep Editing"),
+            waitForButton(in: window, matching: "Keep Editing"),
             "Expected Keep Editing button in discard confirmation banner while crop editor is active"
         )
         let discardButton = try XCTUnwrap(
-            findButton(in: window, matching: "Discard"),
+            waitForButton(in: window, matching: "Discard"),
             "Expected Discard button in discard confirmation banner while crop editor is active"
         )
         XCTAssertEqual(closeCount, 0)
@@ -261,5 +305,112 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
         XCTAssertTrue(discardButton.accessibilityPerformPress?() == true)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         XCTAssertEqual(closeCount, 1)
+    }
+
+    func testCropModeEscapeDuringDiscardConfirmationDismissesBannerWithoutExitingCrop() throws {
+        var closeCount = 0
+        let window = try makeWindow(onClose: { closeCount += 1 })
+        defer { window.close() }
+
+        window.document.addObject(ArrowObject(start: .zero, end: CGPoint(x: 10, y: 10)))
+        window.show()
+        let rootView = try XCTUnwrap(window.contentView)
+        rootView.layoutSubtreeIfNeeded()
+
+        // Enter Crop mode and make CropAreaNSView the active AppKit firstResponder.
+        let cropButton = try XCTUnwrap(
+            waitForButton(in: window, matching: "Crop"),
+            "Expected Crop button in AnnotationEditorWindow toolbar"
+        )
+        XCTAssertTrue(cropButton.accessibilityPerformPress?() == true)
+        XCTAssertNotNil(
+            waitForButton(in: window, matching: "Apply"),
+            "Expected CropEditorView to be active after pressing Crop"
+        )
+        rootView.layoutSubtreeIfNeeded()
+
+        let cropView = try XCTUnwrap(
+            rootView.firstSubview(of: CropAreaNSView.self),
+            "Expected CropAreaNSView while CropEditorView is active"
+        )
+        XCTAssertTrue(window.makeFirstResponder(cropView))
+        XCTAssertTrue(window.firstResponder === cropView)
+
+        // Show discard confirmation banner while CropAreaNSView holds firstResponder.
+        window.requestClose()
+        XCTAssertTrue(window.closePromptState.isShowingDiscardConfirmation)
+        XCTAssertFalse(
+            window.firstResponder === cropView,
+            "Showing discard confirmation must resign CropAreaNSView from firstResponder"
+        )
+        XCTAssertFalse(cropView.acceptsFirstResponder)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        rootView.layoutSubtreeIfNeeded()
+
+        // Repeated Esc and Return while confirmation is active must neither dismiss nor commit crop.
+        window.sendEvent(try makeKeyEvent(
+            character: "\u{1B}",
+            keyCode: 53,
+            isARepeat: true,
+            windowNumber: window.windowNumber
+        ))
+        window.sendEvent(try makeKeyEvent(
+            character: "\r",
+            keyCode: 36,
+            isARepeat: false,
+            windowNumber: window.windowNumber
+        ))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        XCTAssertTrue(window.closePromptState.isShowingDiscardConfirmation)
+        XCTAssertNotNil(findButton(in: window, matching: "Apply"))
+
+        // First non-repeat Esc dismisses the discard confirmation banner while keeping Crop active.
+        window.sendEvent(try makeKeyEvent(
+            character: "\u{1B}",
+            keyCode: 53,
+            isARepeat: false,
+            windowNumber: window.windowNumber
+        ))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        rootView.layoutSubtreeIfNeeded()
+
+        XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
+        XCTAssertEqual(closeCount, 0)
+        XCTAssertNotNil(
+            findButton(in: window, matching: "Apply"),
+            "Dismissing discard confirmation via Esc must not exit Crop mode"
+        )
+        XCTAssertNotNil(rootView.firstSubview(of: CropAreaNSView.self))
+
+        // Held repeat Esc immediately after dismissing banner must not bleed into exiting Crop.
+        window.sendEvent(try makeKeyEvent(
+            character: "\u{1B}",
+            keyCode: 53,
+            isARepeat: true,
+            windowNumber: window.windowNumber
+        ))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        rootView.layoutSubtreeIfNeeded()
+        XCTAssertNotNil(
+            findButton(in: window, matching: "Apply"),
+            "Repeat Esc after dismissing discard confirmation must not exit Crop mode"
+        )
+
+        // Subsequent deliberate Esc exits Crop mode cleanly without closing the editor window.
+        window.sendEvent(try makeKeyEvent(
+            character: "\u{1B}",
+            keyCode: 53,
+            isARepeat: false,
+            windowNumber: window.windowNumber
+        ))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        rootView.layoutSubtreeIfNeeded()
+
+        XCTAssertNil(
+            findButton(in: window, matching: "Apply"),
+            "Second deliberate Esc should exit Crop mode"
+        )
+        XCTAssertNil(rootView.firstSubview(of: CropAreaNSView.self))
+        XCTAssertEqual(closeCount, 0)
     }
 }

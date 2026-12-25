@@ -319,6 +319,7 @@ struct CropEditorView: View {
             Divider()
             bottomBar
         }
+        .background(Color(white: 0.12))
         .focusable()
         .focusEffectDisabled()
         .onKeyPress(keys: ["r"]) { press in
@@ -342,6 +343,8 @@ struct CropEditorView: View {
         .onDisappear {
             cancelPendingTransform()
         }
+        .environment(\.colorScheme, .dark)
+        .preferredColorScheme(.dark)
     }
 
     private func handleCancel() {

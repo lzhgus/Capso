@@ -318,9 +318,9 @@ struct AnnotationEditorView: View {
             }
         }
         .background {
-            if !closePromptState.isShowingDiscardConfirmation {
+            if !closePromptState.isShowingDiscardConfirmation && !isCropMode {
                 AnnotationEscapeKeyHandler {
-                    session.handleEscape(isCropMode: isCropMode) { isCropMode = false }
+                    session.handleEscape(isCropMode: false)
                 }
             }
         }
@@ -356,6 +356,11 @@ struct AnnotationEditorView: View {
         .onChange(of: session.isEditingText) { _, isEditing in
             if !isEditing {
                 invalidateDragCache()
+            }
+        }
+        .onChange(of: closePromptState.isShowingDiscardConfirmation) { _, isShowing in
+            if isShowing {
+                exportController.hostWindow?.makeFirstResponder(nil)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
@@ -662,6 +667,8 @@ struct AnnotationEditorView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
         .background(.bar)
+        .environment(\.colorScheme, .dark)
+        .preferredColorScheme(.dark)
     }
 
     private var canvasCornerRadius: CGFloat {
