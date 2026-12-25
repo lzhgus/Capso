@@ -44,6 +44,38 @@ final class CaptureStageTests: XCTestCase {
         XCTAssertTrue(predicate())
     }
 
+    func testLongCaptureDocksLockModeAtTheSameLeadingEdgeWhenCaptureStarts() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let image = makeImage(width: Int(initialRect.width), height: Int(initialRect.height))
+        let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in image }
+        let session = try await SubtitleSession(source: source, firstFrame: image)
+        let subtitles = SubtitleCaptureController(session: session)
+        let selection = initialRect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
+
+        for overlay in [LongCaptureOverlay(), LongCaptureOverlay(subtitles: subtitles)] {
+            defer { overlay.close() }
+            let model = overlay.model
+            model.onSwitchMode = { _ in XCTFail("Capture must lock mode switching") }
+            overlay.show(selectionRect: initialRect, screen: screen)
+            let ready = try XCTUnwrap(overlay.controlsFrameForTesting)
+            XCTAssertEqual(ready.minX, selection.minX)
+            XCTAssertEqual(ready.maxY, selection.minY - ScrollCaptureOverlayPlacement.defaultControlsGap)
+            XCTAssertTrue(model.showsLeadingModeSlot)
+            XCTAssertTrue(model.canSwitchMode)
+            XCTAssertNil(model.liveStatus)
+
+            model.start()
+            let capturing = try XCTUnwrap(overlay.controlsFrameForTesting)
+            XCTAssertEqual(capturing.minX, ready.minX)
+            XCTAssertEqual(capturing.maxY, ready.maxY)
+            XCTAssertEqual(capturing.height, 44)
+            XCTAssertTrue(model.showsLeadingModeSlot)
+            XCTAssertFalse(model.canSwitchMode)
+            XCTAssertNotNil(model.liveStatus)
+            model.switchMode(.still)
+        }
+    }
+
     func testScrollToStillReturnsToEditableAllInOneWithFreshLiveSnapshot() async throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let coordinator = try makeCoordinator()

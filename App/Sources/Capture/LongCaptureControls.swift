@@ -50,9 +50,6 @@ struct LongCaptureControls: View {
                     action("Discard", icon: "trash", color: .red, perform: model.discard)
                 }
             } else {
-                if model.showsModeSwitcher {
-                    captureModeSwitcher
-                }
                 if let error = subtitles?.message {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(Color(nsColor: .recoveryWarning))
@@ -69,13 +66,17 @@ struct LongCaptureControls: View {
                 if narrow, let subtitles, model.phase == .ready || model.phase == .capturing {
                     modePicker(subtitles)
                 }
-                controls
+                LongCaptureRowLayout(availableWidth: availableWidth - 16) {
+                    controls
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .multilineTextAlignment(.center)
-        .padding(8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
         .fixedSize()
-        .captureSurface()
+        .captureSurface(radius: 13)
         .onGeometryChange(for: CGSize.self, of: { $0.size }) { onSizeChange($0) }
         .onChange(of: subtitles?.activity) { _, _ in
             model.clearActiveActionIfIdle()
@@ -87,13 +88,35 @@ struct LongCaptureControls: View {
             activeMode: model.captureMode,
             isEnabled: model.canSwitchMode,
             canSelectSubtitles: model.canSwitchToSubtitles,
+            liveStatus: model.liveStatus,
             onSelect: { model.switchMode($0) }
         )
     }
 
-    @ViewBuilder private var controls: some View {
+    private var controls: some View {
         HStack(spacing: compact ? 6 : 9) {
-            action("Cancel", icon: "xmark", iconOnly: narrow || (compact && subtitles != nil), perform: model.cancel)
+            if model.showsLeadingModeSlot {
+                captureModeSwitcher.fixedSize()
+                Color.white.opacity(0.16).frame(width: 1, height: 18)
+            }
+            ViewThatFits(in: .horizontal) {
+                if !narrow || subtitles == nil {
+                    actions(iconsOnly: false)
+                }
+                actions(iconsOnly: true)
+                ScrollView(.horizontal) { actions(iconsOnly: true) }
+                    .scrollIndicators(.hidden)
+                    .frame(height: 32)
+            }
+        }
+    }
+
+    private func actions(iconsOnly: Bool) -> some View {
+        HStack(spacing: iconsOnly || narrow ? 2 : (compact ? 6 : 9)) {
+            action(
+                "Cancel", icon: "xmark", iconOnly: iconsOnly || narrow || (compact && subtitles != nil),
+                perform: model.cancel
+            )
                 .disabled(subtitles?.activity == .exporting || subtitles?.activity == .choosingFile)
             previewButton
             if case .adjusting = model.phase {
@@ -101,19 +124,19 @@ struct LongCaptureControls: View {
                 action("Apply", icon: "checkmark", color: .accentColor, perform: model.applyBand)
             } else {
                 if let subtitles {
-                    subtitleControls(subtitles)
+                    subtitleControls(subtitles, iconsOnly: iconsOnly || compact)
                 } else if model.phase == .capturing && !model.previewVisible {
                     scrollOutputMenu
                 }
                 if model.phase == .ready {
                     action(
                         "Start Capture", icon: "play.fill", color: .green, foreground: .black.opacity(0.88),
-                        iconOnly: narrow && subtitles != nil, perform: model.start
+                        iconOnly: iconsOnly, perform: model.start
                     )
                     .disabled(model.isBusy)
                 } else {
                     action(
-                        "Done", icon: "checkmark", color: .accentColor, iconOnly: narrow && subtitles != nil,
+                        "Done", icon: "checkmark", color: .accentColor, iconOnly: iconsOnly,
                         inProgress: model.isExecuting(.done),
                         perform: { model.perform(.done) }
                     )
@@ -121,6 +144,7 @@ struct LongCaptureControls: View {
                 }
             }
         }
+        .fixedSize()
     }
 
     private var isMoreExportInProgress: Bool {
@@ -206,7 +230,7 @@ struct LongCaptureControls: View {
         !previewVisible
     }
 
-    @ViewBuilder private func subtitleControls(_ controller: SubtitleCaptureController) -> some View {
+    @ViewBuilder private func subtitleControls(_ controller: SubtitleCaptureController, iconsOnly: Bool) -> some View {
         if !narrow { modePicker(controller) }
         if model.phase == .ready {
             resetButton
@@ -233,15 +257,15 @@ struct LongCaptureControls: View {
         if model.phase == .capturing {
             if controller.mode == .manual {
                 action(
-                    "Append Subtitle", icon: "plus", iconOnly: compact,
+                    "Append Subtitle", icon: "plus", iconOnly: iconsOnly,
                     shortcut: KeyboardShortcuts.getShortcut(for: .appendSubtitle)?.description,
                     perform: model.captureSubtitle
                 )
                 .disabled(!controller.canCapture)
             } else if controller.activity == .scanning {
-                action("Pause", icon: "pause.fill", iconOnly: compact, perform: model.captureSubtitle)
+                action("Pause", icon: "pause.fill", iconOnly: iconsOnly, perform: model.captureSubtitle)
             } else {
-                action("Resume", icon: "play.fill", iconOnly: compact, perform: model.captureSubtitle)
+                action("Resume", icon: "play.fill", iconOnly: iconsOnly, perform: model.captureSubtitle)
                     .disabled(!controller.canCapture)
             }
         }
@@ -275,6 +299,19 @@ struct LongCaptureControls: View {
         .buttonStyle(LongCapturePlainButtonStyle())
         .accessibilityLabel(label)
         .help(label)
+    }
+}
+
+/// Supply a finite proposal to ViewThatFits even when AppKit asks for the panel's intrinsic size.
+private struct LongCaptureRowLayout: Layout {
+    let availableWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews[0].sizeThatFits(ProposedViewSize(width: availableWidth, height: nil))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 

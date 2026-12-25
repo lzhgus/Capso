@@ -112,7 +112,7 @@ final class LongCaptureOverlay {
             interactive: true
         )
         let host = CaptureHostingView(rootView: LongCaptureControls(
-            model: model, availableWidth: visibleFrame.width - 2 * ScrollCaptureOverlayPlacement.defaultMargin
+            model: model, availableWidth: visibleFrame.width - 2 * ScrollCaptureOverlayPlacement.unifiedDockMargin
         ) { [weak self] size in
             self?.positionControls(size)
             self?.updatePreviewPanel()
@@ -205,7 +205,9 @@ final class LongCaptureOverlay {
         let frame = ScrollCaptureOverlayPlacement.controlsFrame(
             selectionRect: selection, visibleFrame: visibleFrame,
             controlsSize: CGSize(width: ceil(size.width), height: ceil(size.height)),
-            preferTopInside: model.subtitles != nil
+            preferTopInside: model.subtitles != nil,
+            margin: ScrollCaptureOverlayPlacement.unifiedDockMargin,
+            horizontalAlignment: .leading
         )
         guard controlsWindow.frame != frame else { return }
         CATransaction.begin()

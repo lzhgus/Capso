@@ -135,7 +135,7 @@ final class CaptureAuxiliaryJitterTests: XCTestCase {
 
     // MARK: - C6: LongCaptureOverlay
 
-    func testScrollCaptureControlsResizesAndStaysCenteredOnStateChange() throws {
+    func testScrollCaptureControlsResizeAndStayLeadingAnchoredOnStateChange() throws {
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
         let overlay = LongCaptureOverlay()
         defer { overlay.close() }
@@ -144,19 +144,20 @@ final class CaptureAuxiliaryJitterTests: XCTestCase {
         overlay.show(selectionRect: selection, screen: screen)
 
         let startFrame = try XCTUnwrap(overlay.controlsFrameForTesting)
-        let screenSelectionMidX = screen.frame.origin.x + selection.midX
+        let screenSelectionMinX = screen.frame.minX + selection.minX
 
-        // Initial frame should fit Start Capture tightly (not hardcoded 300pt) and stay centered.
+        // The panel fits Start Capture, then shrinks toward the same leading edge for Done.
         XCTAssertNotEqual(startFrame.width, 300)
-        XCTAssertEqual(startFrame.midX, screenSelectionMidX, accuracy: 1.5)
+        XCTAssertEqual(startFrame.minX, screenSelectionMinX)
+        XCTAssertEqual(startFrame.height, 44)
 
         overlay.model.start()
 
         let doneFrame = try XCTUnwrap(overlay.controlsFrameForTesting)
-        // Switching "Start Capture" -> "Done" shrinks the controls window and keeps it centered.
         XCTAssertLessThan(doneFrame.width, startFrame.width)
-        XCTAssertEqual(doneFrame.midX, screenSelectionMidX, accuracy: 1.5)
-        XCTAssertEqual(doneFrame.origin.y, startFrame.origin.y, accuracy: 1.0)
+        XCTAssertEqual(doneFrame.minX, screenSelectionMinX)
+        XCTAssertEqual(doneFrame.minY, startFrame.minY)
+        XCTAssertEqual(doneFrame.height, 44)
 
         // Border stroke rect must not overlap inside selectionRect.
         let borderFrame = try XCTUnwrap(overlay.borderFrameForTesting)

@@ -57,12 +57,26 @@ final class LongCaptureModel {
         subtitles != nil ? .subtitles : .scroll
     }
 
-    var showsModeSwitcher: Bool {
-        onSwitchMode != nil && phase == .ready
+    var showsLeadingModeSlot: Bool {
+        onSwitchMode != nil && (phase == .ready || phase == .capturing || phase == .finishing)
+    }
+
+    var liveStatus: CaptureStageLiveStatus? {
+        guard phase == .capturing || phase == .finishing else { return nil }
+        if let subtitles {
+            if subtitles.mode == .automatic && subtitles.activity != .scanning {
+                return CaptureStageLiveStatus(text: String(localized: "Paused"), isPaused: true)
+            }
+            return CaptureStageLiveStatus(
+                text: "\(String(localized: "Subtitles")) · \(subtitles.session.stack.strips.count)"
+            )
+        }
+        let scrolling = String(localized: "Scrolling")
+        return CaptureStageLiveStatus(text: frameCount > 0 ? "\(scrolling) · \(frameCount)" : scrolling)
     }
 
     var canSwitchMode: Bool {
-        showsModeSwitcher && !isBusy
+        onSwitchMode != nil && phase == .ready && !isBusy
     }
 
     var canResizeSelection: Bool {

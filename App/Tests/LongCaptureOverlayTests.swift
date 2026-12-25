@@ -62,9 +62,10 @@ final class LongCaptureOverlayTests: XCTestCase {
     func testWrappedSubtitleHintReservesSpaceAboveTheButtons() async throws {
         let locale = Locale(identifier: "fr")
         let twoLines = NSHostingView(rootView: Text(verbatim: "A\nB").font(.callout)).fittingSize.height
-        for width: CGFloat in [420, 840] {
+        for width: CGFloat in [420, 560, 840, 1200] {
             let model = LongCaptureModel(subtitles: try await liveWindow())
             defer { model.close() }
+            model.onSwitchMode = { _ in }
             func measuredSize() -> CGSize {
                 NSHostingView(rootView:
                     LongCaptureControls(model: model, availableWidth: width, onSizeChange: { _ in })
@@ -76,8 +77,52 @@ final class LongCaptureOverlayTests: XCTestCase {
             XCTAssertEqual(model.phase, .capturing)
             let capturing = measuredSize()
             XCTAssertLessThanOrEqual(ready.width, width)
+            XCTAssertLessThanOrEqual(capturing.width, width)
             XCTAssertGreaterThanOrEqual(ready.height - capturing.height, twoLines)
         }
+    }
+
+    func testScrollLiveStatusKeepsFrameCountThroughFinishing() {
+        let model = LongCaptureModel()
+        model.onSwitchMode = { _ in }
+        model.start()
+        let scrolling = String(localized: "Scrolling")
+        XCTAssertEqual(model.liveStatus, CaptureStageLiveStatus(text: scrolling))
+        model.updatePreview(image: nil, height: 420, frameCount: 3)
+        XCTAssertEqual(model.liveStatus, CaptureStageLiveStatus(text: "\(scrolling) · 3"))
+        model.cancel()
+        XCTAssertFalse(model.showsLeadingModeSlot)
+        XCTAssertNil(model.liveStatus)
+        model.cancel()
+        model.finish()
+        XCTAssertTrue(model.showsLeadingModeSlot)
+        XCTAssertFalse(model.canSwitchMode)
+        XCTAssertEqual(model.liveStatus, CaptureStageLiveStatus(text: "\(scrolling) · 3"))
+        model.close()
+        XCTAssertFalse(model.showsLeadingModeSlot)
+        XCTAssertNil(model.liveStatus)
+    }
+
+    func testSubtitleLiveStatusTracksStripsAndAutomaticPause() async throws {
+        let controller = try await liveWindow()
+        let model = LongCaptureModel(subtitles: controller)
+        defer { model.close() }
+        model.onSwitchMode = { _ in }
+        model.start()
+        let title = String(localized: "Subtitles")
+        XCTAssertEqual(model.liveStatus, CaptureStageLiveStatus(text: "\(title) · 0"))
+        try await controller.session.append()
+        let active = CaptureStageLiveStatus(text: "\(title) · 1")
+        XCTAssertEqual(model.liveStatus, active)
+        model.setMode(.automatic)
+        XCTAssertEqual(model.liveStatus, active)
+        model.captureSubtitle()
+        XCTAssertEqual(model.liveStatus, CaptureStageLiveStatus(text: String(localized: "Paused"), isPaused: true))
+        model.setMode(.manual)
+        XCTAssertEqual(model.liveStatus, active)
+        model.adjustBand()
+        XCTAssertFalse(model.showsLeadingModeSlot)
+        XCTAssertNil(model.liveStatus)
     }
 
     func testOnlyTheReturnPressConsumedByTheOverlayIsSwallowed() async throws {
@@ -430,17 +475,23 @@ final class LongCaptureOverlayTests: XCTestCase {
         let subtitles = try await liveWindow()
         for overlay in [LongCaptureOverlay(), LongCaptureOverlay(subtitles: subtitles)] {
             defer { overlay.close() }
+            overlay.model.onSwitchMode = { _ in }
             overlay.show(selectionRect: CGRect(origin: .zero, size: screen.frame.size), screen: screen)
             XCTAssertNil(overlay.previewFrameForTesting)
             overlay.model.togglePreview()
             let preview = try XCTUnwrap(overlay.previewFrameForTesting)
             let controls = try XCTUnwrap(overlay.controlsFrameForTesting)
+            let margin = ScrollCaptureOverlayPlacement.unifiedDockMargin
+            XCTAssertEqual(controls.minX, screen.visibleFrame.minX + margin)
             XCTAssertTrue(screen.visibleFrame.contains(preview))
             XCTAssertFalse(preview.intersects(controls))
             if overlay.model.subtitles != nil {
+                XCTAssertEqual(controls.maxY, screen.visibleFrame.maxY - margin)
                 let levels = try XCTUnwrap(overlay.panelLevelsForTesting)
                 XCTAssertGreaterThan(levels.controls, levels.band)
                 XCTAssertGreaterThan(levels.preview, levels.band)
+            } else {
+                XCTAssertEqual(controls.minY, screen.visibleFrame.minY + margin)
             }
             overlay.model.togglePreview()
             XCTAssertNil(overlay.previewFrameForTesting)
@@ -726,9 +777,13 @@ final class LongCaptureOverlayTests: XCTestCase {
             .appendingPathComponent("capso-nonexistent-\(UUID().uuidString)")
             .appendingPathComponent("nested")
             .appendingPathComponent("scroll.png")
+        var choseDestination = false
         failCoordinator.previewSavePresentation = SavePanelPresentation(
             schedule: { $0() },
-            chooseURL: { _ in unwritableDestination }
+            chooseURL: { _ in
+                choseDestination = true
+                return unwritableDestination
+            }
         )
 
         let failScroll = try openScroll(on: failCoordinator)
@@ -736,6 +791,8 @@ final class LongCaptureOverlayTests: XCTestCase {
         try await waitUntil { failScroll.model.frameCount == 1 }
         failScroll.model.savePNG()
 
+        // AppKit can block the main actor while creating the panel. The async write starts afterwards.
+        try await waitUntil { choseDestination }
         try await waitUntil {
             failCoordinator.longCaptureOverlay == nil
                 && failCoordinator.previewStack.panels.contains(where: { $0 is QuickAccessWindow })
