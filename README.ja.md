@@ -22,7 +22,7 @@ Swift 6.0、SwiftUI、Metal で構築されたネイティブな CleanShot X 代
 </p>
 
 <p align="center">
-  <a href="https://github.com/lzhgus/Capso/releases/latest"><strong>ダウンロード &rarr;</strong></a> &nbsp;&bull;&nbsp;
+  <a href="https://dl.lzhgus.com/capso/latest?src=readme"><strong>ダウンロード &rarr;</strong></a> &nbsp;&bull;&nbsp;
   <a href="https://x.com/lzhgus">@lzhgus をフォロー</a> &nbsp;&bull;&nbsp;
   <a href="https://www.awesomemacapp.com/app/capso">公式サイト</a> &nbsp;&bull;&nbsp;
   <a href="#機能">機能</a> &nbsp;&bull;&nbsp;
@@ -33,7 +33,7 @@ Swift 6.0、SwiftUI、Metal で構築されたネイティブな CleanShot X 代
 
 ## ダウンロード
 
-[**GitHub Releases →**](https://github.com/lzhgus/Capso/releases/latest) から、署名・公証済みの最新 DMG を入手できます。
+[**GitHub Releases →**](https://dl.lzhgus.com/capso/latest?src=readme) から、署名・公証済みの最新 DMG を入手できます。
 
 Homebrew でもインストールできます。
 

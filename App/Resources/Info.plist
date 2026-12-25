@@ -110,7 +110,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>SUFeedURL</key>
-    <string>https://lzhgus.github.io/Capso/appcast.xml</string>
+    <string>https://dl.lzhgus.com/appcast/capso.xml</string>
     <key>SUPublicEDKey</key>
     <string>c3xaKUJIOJ3qF9+51iLr1/CxskdbxDaHDjeU5Wqx9aE=</string>
     <key>SUEnableAutomaticChecks</key>
