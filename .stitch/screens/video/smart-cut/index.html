@@ -1,174 +1,1306 @@
 <!DOCTYPE html>
-<html lang="en"><head>
+<html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>/video/smart-cut</title>
 <style>
-:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --red: #ff3b30; --ink: #1f1f1f; --muted: #727272; --rule: #d8d8d8; --glass: rgba(27,31,39,.83); --frost: rgba(248,249,252,.89); --edge: inset 0 0 0 .5px #ffffff40; --shadow: 0 4px 18px #0004; --font: -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; font: 400 13px/1.24 var(--font); color: var(--ink); }
+:root {
+  color-scheme: dark;
+  --blue: #007aff;
+  --blue-d: #0a84ff;
+  --green: #30d158;
+  --red: #ff3b30;
+  --amber: #ff9400;
+  --yellow: #ffd60a;
+  --cyan: #53dbff;
+  --trim: #ff9f0a;
+  --preview-bg: #242528;
+  --timeline-bg: #303136;
+  --sub: #b3b4bb;
+  --muted: #8b8e99;
+  --outline: rgba(255, 255, 255, 0.11);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+}
 * { box-sizing: border-box; }
-body, h1, h2, h3, p, figure, ol, ul, li { margin: 0px; padding: 0px; }
-body { background: rgb(228, 231, 237); }
-.stage { isolation: isolate; width: 1560px; height: 975px; overflow: hidden; position: relative; margin: 0px auto; background: rgb(214, 225, 232); }
+body, h1, h2, h3, p, ul, li { margin: 0; padding: 0; }
+body {
+  background: #e4e7ed;
+  font: 400 13px/1.25 var(--font);
+  color: #f5f5f6;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, kbd {
+  appearance: none;
+  border: 0;
+  background: none;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+}
+button {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  line-height: 1;
+}
+button:focus-visible { outline: 2px solid var(--blue-d); outline-offset: 2px; }
+button:disabled { opacity: 0.38; }
+svg { display: block; flex: 0 0 auto; }
+svg.g { fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
+svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.s9 { width: 9px; height: 9px; }
+.s10 { width: 10px; height: 10px; }
+.s11 { width: 11px; height: 11px; }
+.s12 { width: 12px; height: 12px; }
+.s13 { width: 13px; height: 13px; }
+.s14 { width: 14px; height: 14px; }
+.s15 { width: 15px; height: 15px; }
+.row, .center, .lights, .win-bar, .stack { display: flex; align-items: center; }
+.stack { flex-direction: column; }
+.center { justify-content: center; }
+.flex { flex: 1 1 0%; min-width: 0; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+/* 1560x975 Desktop Showcase Stage */
+.stage {
+  isolation: isolate;
+  width: 1560px;
+  height: 975px;
+  overflow: hidden;
+  position: relative;
+  margin: 0 auto;
+  background: #1e2736;
+}
 @media (min-width: 1560px) and (min-height: 976px) {
   .stage { height: min(100vh, 1024px); }
 }
 @media (max-width: 1559px) {
   .stage { zoom: calc(100vw / 1560px); }
 }
-button, input, select, kbd { appearance: none; border: 0px; background: none; margin: 0px; padding: 0px; font: inherit; color: inherit; white-space: nowrap; }
-button { display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
-button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
-button:disabled { opacity: 0.36; }
-svg { display: block; flex: 0 0 auto; }
-.row, .center, .lights, .window-title, .palette, .stack { display: flex; align-items: center; }
-.center { justify-content: center; }
-.flex { flex: 1 1 0%; }
-.lights { gap: 8px; }
-.lights i { width: 13px; height: 13px; border-radius: 50%; background: rgb(255, 92, 96); box-shadow: rgba(0, 0, 0, 0.133) 0px 0px 0px 0.5px inset; }
-.lights i + i { background: rgb(250, 200, 0); }
-.lights i:last-child { background: rgb(53, 199, 89); }
-.window-title { height: 34px; background: white; border-bottom: 1px solid rgba(0, 0, 0, 0.067); gap: 15px; padding: 0px 12px; }
-.tool { position: relative; width: 30px; height: 30px; border-radius: 7.5px; }
-.divider { height: 20px; width: 1px; background: rgba(255, 255, 255, 0.196); margin: 0px 5px; flex: 0 0 auto; }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
-.wallpaper { position: absolute; inset: 0px; background: radial-gradient(at 95% 22%, rgb(157, 189, 201) 0px, transparent 57%), radial-gradient(at 36% 105%, rgb(142, 159, 192) 0px, transparent 56%), linear-gradient(127deg, rgb(48, 68, 101), rgb(97, 124, 147) 52%, rgb(71, 88, 105)); }
-.desktop-menu { position: absolute; left: 0px; right: 0px; top: 0px; background: rgba(244, 248, 253, 0.686); color: rgb(23, 27, 34); height: 28px; display: flex; align-items: center; gap: 22px; padding: 0px 21px; font-size: 13px; backdrop-filter: blur(25px); }
-.desktop-menu svg { margin: 0px -4px; }
-.float-center { position: absolute; left: 50%; top: 51.6%; width: max-content; height: max-content; }
-.native-win { overflow: hidden; border-radius: 14px; background: rgb(245, 245, 246); box-shadow: rgba(16, 21, 26, 0.333) 0px 0px 0px 0.5px, rgba(255, 255, 255, 0.867) 0px 0.5px 0px inset, rgba(10, 20, 41, 0.29) 0px 16px 48px, rgba(16, 22, 35, 0.25) 0px 1px 6px; }
-.native-win > .window-title { justify-content: center; position: relative; gap: 0px; height: 32px; background: rgba(243, 244, 246, 0.7); }
-.native-win .window-title .lights { position: absolute; left: 13px; }
-.native-btn, .field { background: rgb(255, 255, 255); color: rgb(38, 38, 39); border-radius: 5px; border: 0.5px solid rgba(0, 0, 0, 0.133); box-shadow: rgba(0, 0, 0, 0.067) 0px 0.5px 1px; min-height: 22px; padding: 2px 9px; font-size: 12px; font-weight: 450; gap: 5px; }
-.native-btn.blue { background: rgb(0, 122, 255); color: white; border-color: rgba(0, 0, 0, 0.067); }
-.native-btn.plain, .native-btn.link { border: 0px; box-shadow: none; background: none; color: inherit; padding: 0px 2px; }
-.native-btn.large { font-size: 13px; min-height: 27px; padding: 4px 14px; font-weight: 500; border-radius: 6px; }
-.field { box-shadow: rgba(0, 0, 0, 0.03) 0px 1px 1px inset; padding: 3px 6px; font-weight: 400; overflow: hidden; white-space: nowrap; }
-.popselect { padding: 0px 2px 0px 7px; }
-.popselect span.center { width: 16px; height: 16px; border-radius: 4px; background: var(--blue); color: white; }
-.switch { width: 29px; height: 17px; background: rgba(133, 136, 147, 0.34); box-shadow: rgba(0, 0, 0, 0.067) 0px 0px 0px 0.5px inset; border-radius: 30px; justify-content: flex-start; padding: 2px; flex: 0 0 auto; }
-.switch::before { content: ""; border-radius: 100%; width: 13px; height: 13px; background: white; box-shadow: rgba(0, 0, 0, 0.267) 0px 0.5px 2px; }
-.switch[aria-checked="true"] { background: var(--blue); justify-content: flex-end; }
-.ck { font-size: 12px; gap: 5px; }
-.ck i { display: flex; align-items: center; justify-content: center; width: 14px; height: 14px; background: rgb(255, 255, 255); border-radius: 4px; box-shadow: rgba(0, 0, 0, 0.2) 0px 0px 0px 0.5px inset; }
-.ck[aria-checked="true"] i { background: var(--blue); color: white; }
-.native-seg { padding: 2px; background: rgba(115, 120, 129, 0.15); box-shadow: rgba(0, 0, 0, 0.067) 0px 0px 0px 0.5px inset; border-radius: 6px; gap: 2px; flex: 0 0 auto; }
-.native-seg button { flex: 1 1 0%; height: 20px; font-size: 12px; padding: 0px 9px; min-width: fit-content; border-radius: 4px; }
-.native-seg [aria-pressed="true"] { background: white; color: var(--ink); box-shadow: rgba(0, 0, 0, 0.067) 0px 0px 0.5px 1px, rgba(0, 0, 0, 0.133) 0px 1px 2px; }
-.slider { position: relative; height: 4px; display: inline-block; flex: 0 0 auto; background: linear-gradient(to right,var(--blue) var(--progress),#88889245 var(--progress)); border-radius: 5px; }
-.slider::after { position: absolute; content: ""; left: var(--progress); top: 50%; transform: translate(-50%, -50%); height: 14px; width: 14px; background: white; box-shadow: rgba(24, 24, 38, 0.133) 0px 0px 0px 0.5px, rgba(0, 0, 0, 0.2) 0px 1px 3px; border-radius: 50%; }
-.scroll-inner { overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(106, 113, 124, 0.33) transparent; }
-.scroll-inner::-webkit-scrollbar { width: 6px; }
-.scroll-inner::-webkit-scrollbar-thumb { border-radius: 8px; background: rgba(40, 47, 62, 0.2); }
-.video-win { position: relative; width: 1200px; background: rgb(41, 42, 46); color: rgb(245, 245, 246); box-shadow: rgba(255, 255, 255, 0.333) 0px 0.5px inset, rgba(0, 0, 0, 0.6) 0px 0px 0px 0.5px, rgba(10, 20, 41, 0.45) 0px 20px 65px; --sub: #b3b4bb; --outline: #ffffff1e; }
-.video-win > .window-title { background: rgb(53, 54, 59); color: rgb(221, 221, 225); border-color: rgb(17, 17, 17); }
-.title-doc { font-size: 12px; color: rgb(156, 158, 167); font-weight: 450; margin-left: 8px; }
+.wallpaper {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(at 95% 22%, #9dbdc9 0, transparent 57%),
+    radial-gradient(at 36% 105%, #8e9fc0 0, transparent 56%),
+    linear-gradient(127deg, #304465, #617c93 52%, #475869);
+}
+.desktop-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 28px;
+  padding: 0 21px;
+  gap: 22px;
+  background: rgba(244, 248, 253, 0.72);
+  color: #171b22;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  backdrop-filter: blur(25px);
+}
+.desktop-menu b { font-weight: 600; }
+.desktop-menu svg { margin: 0 -4px; }
+
+/* Pixel-Consistent Dark Video Editor Window (1340x856 on 1560x975 stage) */
+.video-win {
+  position: absolute;
+  left: 110px;
+  top: 72px;
+  width: 1340px;
+  height: 856px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #292a2e;
+  color: #f5f5f6;
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.34),
+    0 0 0 0.5px rgba(0, 0, 0, 0.65),
+    0 24px 68px rgba(10, 20, 41, 0.50),
+    0 2px 8px rgba(0, 0, 0, 0.32);
+  display: flex;
+  flex-direction: column;
+}
+.win-bar {
+  height: 34px;
+  flex: 0 0 34px;
+  position: relative;
+  justify-content: center;
+  padding: 0 12px;
+  background: #35363b;
+  color: #dddde1;
+  border-bottom: 1px solid #141518;
+}
+.lights { position: absolute; left: 13px; gap: 8px; }
+.lights i {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ff5c60;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.22);
+  display: block;
+}
+.lights i + i { background: #fac800; }
+.lights i:last-child { background: #35c759; }
+.title-mid { gap: 8px; font-size: 13px; }
+.title-mid b { font-weight: 650; color: #f2f2f5; }
+.title-doc { font-size: 12px; color: #9c9ea7; font-weight: 450; }
 .title-actions { position: absolute; right: 12px; gap: 8px; }
-.title-save { height: 22px; padding: 0 9px; border-radius: 5px; font-size: 11.5px; font-weight: 500; background: rgba(255, 255, 255, 0.11); color: rgb(242, 242, 245); box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.15); gap: 5px; }
-.title-save kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.5px; color: rgb(167, 169, 178); margin-left: 2px; }
-.sc-pill { height: 18px; padding: 0 8px; border-radius: 99px; font-size: 10px; font-weight: 600; gap: 4px; background: var(--blue-dark); color: #fff; box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.35); }
-.workbench { display: flex; height: 764px; }
-.video-main { flex: 1 1 0%; display: flex; flex-direction: column; min-width: 0px; }
-.video-preview { padding: 16px; position: relative; background: rgb(36, 37, 40); flex: 1 1 0%; display: flex; align-items: center; justify-content: center; }
-.video-frame { width: 768px; height: 432px; position: relative; overflow: hidden; border-radius: 4px; box-shadow: rgba(0, 0, 0, 0.133) 0px 3px 16px; background: linear-gradient(135deg, rgb(54, 72, 98), rgb(22, 38, 58)); }
-.video-frame .movie { width: 100%; height: auto; }
-.video-content { position: absolute; inset: 0px; overflow: hidden; background: rgb(12, 19, 27); }
-.video-cue { position: absolute; left: 50%; bottom: 35px; transform: translateX(-50%); border-radius: 7px; color: white; background: rgba(8, 21, 33, 0.75); line-height: 1.4; text-align: center; padding: 7px 14px; font-size: 19px; font-weight: 600; white-space: nowrap; }
-.video-cue small { display: block; font-size: 13px; font-weight: 450; }
-.video-inspector { width: 310px; display: flex; flex-direction: column; border-left: 1px solid rgb(17, 17, 17); background: linear-gradient(150deg, rgb(56, 58, 64), rgb(42, 43, 47)); flex: 0 0 auto; }
-.vtabs { padding: 6px 8px; gap: 2px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
-.vtabs button { gap: 3px; flex: 1 1 0%; display: flex; flex-direction: column; font-size: 9.5px; font-weight: 500; height: 42px; color: var(--sub); border-radius: 6px; }
-.vtabs button.active { background: rgba(10, 132, 255, 0.157); color: rgb(89, 172, 255); }
-.v-inside { padding: 14px; display: flex; flex-direction: column; gap: 18px; flex: 1 1 0%; mask-image: linear-gradient(rgb(0, 0, 0) calc(100% - 12px), transparent); scrollbar-width: none; }
-.v-inside::-webkit-scrollbar, .scenes::-webkit-scrollbar { display: none; }
-.v-inside > section { flex: 0 0 auto; min-width: 0px; }
-.video-win h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; font-weight: 600; margin: 0px 0px 8px 2px; color: var(--sub); }
-.vbox { background: rgba(255, 255, 255, 0.04); border-radius: 8px; box-shadow: rgba(255, 255, 255, 0.09) 0px 0px 0px 0.5px inset; overflow: hidden; }
-.vr { padding: 9px 10px; font-size: 12.5px; min-height: 36px; gap: 5px; }
-.vr + .vr { border-top: 0.5px solid rgba(255, 255, 255, 0.075); }
-.vr small, .vhelp { display: block; margin-top: 3px; font-size: 10.5px; line-height: 1.3; color: var(--sub); }
-.vr .mono, .vsmall { font-size: 10.5px; color: var(--sub); }
-.vr .mono { min-width: 32px; text-align: right; }
-.vr.vblock { display: block; }
-.vblock > div + div { margin-top: 8px; }
-.video-win .native-btn:not(.blue):not(.danger) { background: rgba(255, 255, 255, 0.11); color: white; box-shadow: rgba(255, 255, 255, 0.067) 0px 0px 0px 0.5px inset; border-color: rgba(0, 0, 0, 0.067); }
-.video-win .native-btn.plain { background: none; box-shadow: none; color: rgb(238, 238, 238); border-width: medium; border-style: none; border-color: currentcolor; border-image: none; }
-.video-win .native-btn { min-height: 21px; font-size: 11.5px; }
-.video-win .popselect span.center { height: 15px; width: 15px; background: rgba(255, 255, 255, 0.125); }
-.video-win .native-seg { background: rgba(255, 255, 255, 0.047); border: 1px solid rgba(255, 255, 255, 0.024); }
-.video-win .native-seg button { font-size: 11px; padding: 0px 6px; height: 18px; }
-.video-win .native-seg [aria-pressed="true"] { background: rgba(255, 255, 255, 0.19); color: rgb(255, 255, 255); }
-.video-win .field { background: rgba(0, 0, 0, 0.133); border: 1px solid var(--outline); color: rgb(225, 227, 231); }
-.video-win .slider { background: linear-gradient(to right,#0a84ff var(--progress),#ffffff32 var(--progress)); }
-.video-win .slider::after { height: 12px; width: 12px; }
-.video-timeline { height: 294px; padding: 10px 16px; background: rgb(48, 49, 54); border-top: 1px solid rgb(19, 20, 22); flex: 0 0 auto; }
-.transport { height: 32px; font-size: 11px; }
-.transport .tool { width: 22px; height: 24px; }
-.transport .mono, .time-labels, .time-header { white-space: nowrap; color: rgb(194, 196, 204); }
-.transport .mono b { color: white; }
-.transport .divider { margin: 0px 2px; height: 16px; }
-.transport .native-btn { height: 23px; }
-.time-header { height: 14px; font-size: 10px; margin: 8px 0px 5px; }
-.timeline-body { position: relative; }
-.video-marker { height: 16px; background: rgba(255, 255, 255, 0.03); position: relative; border-radius: 3px; margin-bottom: 2px; }
-.video-marker b { width: 9px; height: 9px; background: rgb(255, 214, 10); box-shadow: rgba(0, 0, 0, 0.467) 0px 0px 0px 1px; position: absolute; top: 3px; transform: translateX(-50%) rotate(45deg); }
-.filmstrip { height: 44px; position: relative; border-radius: 5px; overflow: hidden; margin-bottom: 5px; background: rgb(39, 70, 96); }
-.frame-thumb { flex: 1 1 0%; min-width: 0px; overflow: hidden; border-right: 0.5px solid rgba(30, 49, 66, 0.267); position: relative; }
+.title-save {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  background: rgba(255, 255, 255, 0.11);
+  color: #f2f2f5;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.16);
+  gap: 5px;
+}
+.title-save kbd {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: #a9acb6;
+  margin-left: 2px;
+}
+
+/* Workbench Split */
+.workbench {
+  flex: 1 1 0%;
+  display: flex;
+  min-height: 0;
+}
+.video-main {
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.video-preview {
+  flex: 1 1 0%;
+  min-height: 0;
+  background: var(--preview-bg);
+  padding: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  overflow: hidden;
+}
+.video-frame {
+  width: 848px;
+  height: 477px;
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
+  background: linear-gradient(135deg, #485269 0%, #2a3950 55%, #162234 100%);
+}
+.video-content {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #0c131b;
+}
+.video-frame.framed .video-content {
+  inset: 28px 50px;
+  border-radius: 14px;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.52), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+}
+.video-frame .movie {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.video-camera {
+  position: absolute;
+  bottom: 20px;
+  right: 22px;
+  z-index: 2;
+}
+.video-camera .pip {
+  width: 90px;
+  height: 90px;
+  border-radius: 50%;
+  overflow: hidden;
+  box-shadow: 0 5px 18px rgba(0, 0, 0, 0.48), 0 0 0 1.5px rgba(255, 255, 255, 0.88);
+}
+.video-camera .host { width: 100%; height: 100%; }
+
+/* Native-style Dark Controls */
+.tool {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: #e6e7ec;
+}
+.divider {
+  width: 1px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.18);
+  margin: 0 2px;
+  flex: 0 0 auto;
+}
+.btn {
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  background: rgba(255, 255, 255, 0.11);
+  color: #fff;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 0.5px 1px rgba(0, 0, 0, 0.25);
+}
+.btn.blue {
+  background: var(--blue);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.26), 0 0.5px 1px rgba(0, 0, 0, 0.35);
+}
+.btn.danger {
+  background: rgba(255, 59, 48, 0.18);
+  color: #ff6961;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 59, 48, 0.42);
+}
+.btn.plain {
+  background: none;
+  box-shadow: none;
+  color: #cfd1da;
+  padding: 0 4px;
+}
+.pop { padding: 0 3px 0 7px; gap: 5px; }
+.pop .ch {
+  width: 14px;
+  height: 14px;
+  border-radius: 3.5px;
+  background: rgba(255, 255, 255, 0.13);
+  color: #e8e9ee;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.sw {
+  width: 29px;
+  height: 17px;
+  border-radius: 99px;
+  padding: 2px;
+  background: rgba(133, 136, 147, 0.38);
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.18);
+  justify-content: flex-start;
+}
+.sw::before {
+  content: "";
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0.5px 2px rgba(0, 0, 0, 0.34);
+}
+.sw[aria-checked="true"] {
+  background: var(--blue);
+  justify-content: flex-end;
+}
+.nseg {
+  padding: 2px;
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  gap: 2px;
+}
+.nseg button {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 10.5px;
+  border-radius: 4px;
+  color: #c4c6ce;
+}
+.nseg button[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.21);
+  color: #fff;
+  font-weight: 550;
+  box-shadow: 0 0.5px 1.5px rgba(0, 0, 0, 0.28);
+}
+.sl {
+  position: relative;
+  height: 4px;
+  border-radius: 4px;
+  display: inline-block;
+  flex: 0 0 auto;
+  background: linear-gradient(to right, var(--blue-d) var(--p), rgba(255, 255, 255, 0.20) var(--p));
+}
+.sl.mid::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  width: 1px;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.44);
+  border-radius: 1px;
+}
+.sl::after {
+  content: "";
+  position: absolute;
+  left: var(--p);
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.28), 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+.field {
+  background: rgba(0, 0, 0, 0.22);
+  border: 0.5px solid rgba(255, 255, 255, 0.14);
+  color: #e6e8ee;
+  border-radius: 5px;
+  min-height: 22px;
+  padding: 3px 7px;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Shared 294px Exact-Height Timeline (Zero Vertical Overflow) */
+.video-timeline {
+  height: 294px;
+  flex: 0 0 294px;
+  padding: 7px 16px 6px;
+  background: var(--timeline-bg);
+  border-top: 1px solid #131416;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Shared Transport Bar (P0 #1 Fix: Compact & Stable at 1080x720) */
+.transport {
+  height: 30px;
+  flex: 0 0 30px;
+  margin-bottom: 5px;
+  gap: 6px;
+  font-size: 11px;
+}
+.transport-left { gap: 4px; flex: 0 0 auto; }
+.transport .tool { width: 21px; height: 22px; }
+.transport-clock { color: #b5b7c2; font-size: 10.5px; white-space: nowrap; }
+.transport-clock b { color: #fff; font-weight: 600; }
+
+/* Transport-Exclusive Export Capsule (Never Collapses / Always Keeps Est. Size) */
+.export-capsule {
+  gap: 4px;
+  padding: 2.5px 3.5px 2.5px 4.5px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+  flex: 0 0 auto;
+}
+.export-capsule[aria-disabled="true"] {
+  background: rgba(255, 255, 255, 0.03);
+}
+.est-pill {
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 4.5px;
+  background: rgba(255, 255, 255, 0.075);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.11);
+  font-size: 10px;
+  color: #d3d5df;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+.export-capsule[aria-disabled="true"] .est-pill { opacity: 0.42; }
+.fmt-seg {
+  padding: 1.5px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.24);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  gap: 1px;
+}
+.fmt-seg button {
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 3.5px;
+  font-size: 10px;
+  font-weight: 550;
+  color: #a9acb8;
+}
+.fmt-seg button[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.20);
+  color: #fff;
+  box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.30);
+}
+.export-capsule .pop { height: 22px; font-size: 10px; padding: 0 2.5px 0 5px; gap: 3px; }
+.export-capsule .sep { width: 1px; height: 15px; background: rgba(255, 255, 255, 0.15); margin: 0 1px; }
+.export-capsule .act-btn { height: 22px; padding: 0 6px; font-size: 10.5px; gap: 4px; }
+
+/* Timeline Header Row */
+.tl-header {
+  height: 20px;
+  flex: 0 0 20px;
+  margin-bottom: 4px;
+  font-size: 10.5px;
+  color: #c2c4cc;
+  gap: 10px;
+}
+.tl-header[aria-disabled="true"] { opacity: 0.48; }
+.tl-stat { gap: 4px; white-space: nowrap; }
+.hbtn {
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 500;
+  gap: 4px;
+  color: #c8cad2;
+}
+.hbtn.mark-btn { color: var(--yellow); background: rgba(255, 214, 10, 0.11); box-shadow: inset 0 0 0 0.5px rgba(255, 214, 10, 0.25); }
+.hbtn.wave-on { color: var(--cyan); background: rgba(83, 219, 255, 0.13); box-shadow: inset 0 0 0 0.5px rgba(83, 219, 255, 0.30); }
+.sc-pill {
+  height: 19px;
+  padding: 0 8px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 600;
+  gap: 4px;
+  background: rgba(10, 132, 255, 0.18);
+  color: #82c4ff;
+  box-shadow: inset 0 0 0 1px rgba(89, 172, 255, 0.45);
+}
+.sc-pill.active {
+  background: var(--blue-d);
+  color: #fff;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.35), 0 0 10px rgba(10, 132, 255, 0.45);
+}
+.tl-zoom { gap: 5px; color: #a7a9b4; }
+.tl-zoom .sl { width: 52px; height: 3px; }
+.tl-zoom .sl::after { width: 10px; height: 10px; }
+.tl-zoom .mono { font-size: 9.5px; color: #b8bac4; min-width: 24px; }
+
+/* Timeline Body (Ruler + Filmstrip + 5 Synchronized Lanes + Spanning Playhead) */
+.tl-body {
+  position: relative;
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tl-ruler {
+  height: 18px;
+  flex: 0 0 18px;
+  margin-bottom: 3px;
+  border-radius: 3px;
+  background:
+    repeating-linear-gradient(to right, rgba(255, 255, 255, 0.18) 0 1px, transparent 1px 20px) left bottom / 100% 5px no-repeat,
+    rgba(255, 255, 255, 0.03);
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 1px 4px 0;
+  font-size: 9px;
+  color: #a6a9b4;
+}
+.tl-ruler b.mk {
+  position: absolute;
+  bottom: 2px;
+  width: 8px;
+  height: 8px;
+  background: var(--yellow);
+  transform: translateX(-50%) rotate(45deg);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.65);
+  z-index: 2;
+}
+.filmstrip {
+  height: 44px;
+  flex: 0 0 44px;
+  border-radius: 5px;
+  overflow: hidden;
+  position: relative;
+  margin-bottom: 5px;
+  background: #274660;
+}
+.filmstrip::before, .filmstrip::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  height: 100%;
+  width: 8px;
+  background: var(--trim);
+  z-index: 3;
+}
+.filmstrip::before { left: 0; box-shadow: inset -2px 0 0 rgba(0, 0, 0, 0.22); }
+.filmstrip::after { right: 0; box-shadow: inset 2px 0 0 rgba(0, 0, 0, 0.22); }
+.trim-grip {
+  position: absolute;
+  top: 14px;
+  width: 2px;
+  height: 16px;
+  border-radius: 1px;
+  background: rgba(0, 0, 0, 0.42);
+  z-index: 4;
+  pointer-events: none;
+}
+.trim-grip.l { left: 3px; }
+.trim-grip.r { right: 3px; }
+.frame-thumb {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  border-right: 0.5px solid rgba(25, 42, 58, 0.34);
+}
 .frame-thumb svg { width: 100%; height: 44px; }
-.track-waves { position: absolute; left: 0px; bottom: 0px; width: 100%; height: 27px; }
-.filmstrip::before, .filmstrip::after { content: ""; height: 100%; width: 8px; position: absolute; top: 0px; background: rgb(255, 159, 10); z-index: 2; }
-.filmstrip::before { left: 0px; }
-.filmstrip::after { right: 0px; }
-.movie-lanes { display: flex; flex-direction: column; gap: 4px; padding: 0px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.035); }
-.lane { height: 24px; border-radius: 5px; background: rgba(0, 0, 0, 0.133); position: relative; display: flex; align-items: center; font-size: 8.5px; color: rgba(255, 255, 255, 0.498); padding: 0px 7px; white-space: nowrap; }
-.seg-bar { height: 20px; top: 2px; position: absolute; display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 10px; font-weight: 600; color: rgb(255, 255, 255); box-shadow: rgba(255, 255, 255, 0.25) 0px 0px 0px 0.5px inset; border-radius: 4px; overflow: hidden; }
-.seg-bar.chosen { box-shadow: rgba(255, 255, 255, 0.867) 0px 0px 0px 1.5px inset; }
-.seg-bar.chosen::before, .seg-bar.chosen::after { content: ""; position: absolute; top: 2px; bottom: 2px; width: 6px; background: rgba(255, 255, 255, 0.733); border-radius: 2px; }
+.track-waves {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 26px;
+  z-index: 1;
+}
+.cut-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.movie-lanes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.035);
+  flex: 0 0 auto;
+}
+.lane {
+  height: 24px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.16);
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 0 7px;
+  font-size: 9px;
+  font-weight: 550;
+  color: rgba(255, 255, 255, 0.52);
+  white-space: nowrap;
+}
+.seg-bar {
+  position: absolute;
+  top: 2px;
+  height: 20px;
+  border-radius: 4px;
+  padding: 0 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #fff;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.28);
+  overflow: hidden;
+}
+.seg-bar em { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seg-bar.chosen {
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.92), 0 0 0 1px rgba(10, 132, 255, 0.55);
+}
+.seg-bar.chosen::before, .seg-bar.chosen::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  width: 4px;
+  background: rgba(255, 255, 255, 0.80);
+  border-radius: 1.5px;
+}
 .seg-bar.chosen::before { left: 2px; }
 .seg-bar.chosen::after { right: 2px; }
-.seg-bar em { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.playhead { position: absolute; top: 1px; width: 2px; background: rgb(255, 214, 10); bottom: 0px; z-index: 3; box-shadow: rgba(0, 0, 0, 0.4) 0px 0px 1px; }
-.playhead::before { content: ""; background: rgb(255, 214, 10); position: absolute; top: -1px; left: -5px; width: 12px; height: 12px; clip-path: polygon(0px 0px, 100% 0px, 100% 50%, 50% 100%, 0px 50%); }
-.time-labels { display: flex; align-items: center; justify-content: space-between; font-size: 10px; margin-top: 6px; }
-.preview-block { position: absolute; z-index: 6; inset: 0px; background: rgba(0, 0, 0, 0.267); display: flex; align-items: center; justify-content: center; }
-.smart-cut { width: 560px; height: 480px; background: rgb(48, 49, 53); box-shadow: rgba(0, 0, 0, 0.533) 0px 20px 66px, rgba(255, 255, 255, 0.267) 0px 0.5px inset; border-radius: 12px; display: flex; flex-direction: column; }
-.smart-cut header { padding: 15px 16px; border-bottom: 1px solid var(--outline); }
-.smart-cut h1 { font-size: 15px; line-height: 1.3; }
-.smart-cut .options { padding: 12px 16px; background: rgba(255, 255, 255, 0.027); border-bottom: 1px solid var(--outline); display: grid; gap: 12px; font-size: 11px; }
-.smart-cut .ck { font-size: 11.5px; }
-.smart-cut .choices { padding: 9px 15px; font-size: 11px; }
-.smart-cut .candidate { padding: 7px 16px; border-top: 1px solid rgba(255, 255, 255, 0.063); font-size: 11.5px; }
-.smart-cut .candidate.active { background: rgba(10, 132, 255, 0.075); }
-.candidate .mono { font-size: 11px; color: rgb(198, 203, 209); }
-.candidate .tool { height: 21px; width: 22px; }
-.smart-cut footer { padding: 15px 16px; border-top: 1px solid rgba(255, 255, 255, 0.1); font-size: 12px; }
-.panel-close { position:relative; padding:0; border:none; color:#fff; border-radius:50%; }
-.panel-close::before { content:""; position:absolute; inset:50% auto auto 50%; width:24px; height:24px; transform:translate(-50%,-50%); border-radius:50%; background:rgb(255 255 255 / 12%); box-shadow:inset 0 0 0 .5px rgb(255 255 255 / 16%); }
-.panel-close:hover::before { background:rgb(255 255 255 / 21%); }
-.panel-close svg { position:relative; }
-.tool.panel-close { border-radius:50%; }
+.seg-bar.pending-cut {
+  background: repeating-linear-gradient(-45deg, rgba(255, 148, 0, 0.62) 0 4px, rgba(255, 69, 58, 0.52) 4px 8px);
+  box-shadow: inset 0 0 0 1px rgba(255, 180, 70, 0.90);
+}
+.playhead {
+  position: absolute;
+  top: 1px;
+  bottom: 2px;
+  width: 2px;
+  background: var(--yellow);
+  z-index: 5;
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+.playhead::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: -5px;
+  width: 12px;
+  height: 11px;
+  background: var(--yellow);
+  clip-path: polygon(0 0, 100% 0, 100% 52%, 50% 100%, 0 52%);
+}
+
+/* Shared 310px Right-Hand Inspector */
+.video-inspector {
+  width: 310px;
+  flex: 0 0 310px;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid #141518;
+  background: linear-gradient(160deg, #383a40, #2a2b2f);
+}
+.vtabs {
+  padding: 6px 8px;
+  gap: 2px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex: 0 0 auto;
+}
+.vtabs button {
+  flex: 1 1 0%;
+  min-width: 0;
+  height: 42px;
+  border-radius: 6px;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--sub);
+}
+.vtabs button.active {
+  background: rgba(10, 132, 255, 0.18);
+  color: #5eb0ff;
+}
+.v-inside {
+  flex: 1 1 0%;
+  min-height: 0;
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+.v-inside > section { flex: 0 0 auto; min-width: 0; }
+.sh {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 2px 6px;
+}
+.video-win h2 {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  font-weight: 600;
+  color: var(--sub);
+}
+.stag {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: #9da0ac;
+  background: rgba(255, 255, 255, 0.07);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.vbox {
+  background: rgba(255, 255, 255, 0.045);
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+.vr {
+  padding: 7px 10px;
+  font-size: 12px;
+  min-height: 32px;
+  gap: 6px;
+}
+.vr + .vr { border-top: 0.5px solid rgba(255, 255, 255, 0.075); }
+.vr small {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--sub);
+}
+.vr .mono {
+  font-size: 10.5px;
+  color: #c8cad2;
+  min-width: 34px;
+  text-align: right;
+}
+.vr.vb { display: block; }
+.vb > .row + .row { margin-top: 7px; }
+
+.shints {
+  width: 234px;
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 9px;
+  color: #848794;
+  margin-top: 5px;
+}
+.audio-meter {
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  margin-top: 6px;
+}
+.audio-meter i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(to right, #30d158 0%, #53dbff 68%, #ffd60a 92%);
+}
+.lufs-pill {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(83, 219, 255, 0.14);
+  color: var(--cyan);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.sc-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.24);
+  z-index: 4;
+}
+.sc-popover {
+  position: absolute;
+  right: 118px;
+  bottom: 14px;
+  width: 560px;
+  background: rgba(44, 46, 52, 0.96);
+  backdrop-filter: blur(28px) saturate(145%);
+  border-radius: 13px;
+  box-shadow:
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.24),
+    0 22px 60px rgba(0, 0, 0, 0.62);
+  display: flex;
+  flex-direction: column;
+  z-index: 6;
+}
+.sc-popover::after {
+  content: "";
+  position: absolute;
+  bottom: -8px;
+  right: 78px;
+  width: 16px;
+  height: 16px;
+  background: #2c2e34;
+  transform: rotate(45deg);
+  box-shadow: 1px 1px 0 rgba(255, 255, 255, 0.16);
+  z-index: -1;
+}
+.sc-head {
+  padding: 12px 15px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  gap: 10px;
+}
+.sc-head h1 { font-size: 14px; font-weight: 650; color: #f6f7fa; }
+.sc-head p { font-size: 10.5px; color: var(--sub); margin-top: 2px; }
+.sc-save-pill {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 99px;
+  background: rgba(48, 209, 88, 0.16);
+  box-shadow: inset 0 0 0 0.5px rgba(48, 209, 88, 0.45);
+  color: #5ee380;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.panel-close {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.18);
+  color: #fff;
+}
+.sc-controls {
+  padding: 10px 15px;
+  background: rgba(255, 255, 255, 0.025);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-size: 11px;
+}
+.sc-ctrl-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.sc-ctrl-row { gap: 7px; }
+.sc-ctrl-row .mono { color: #d8dae3; font-weight: 600; min-width: 44px; text-align: right; }
+.ck { font-size: 11px; gap: 6px; color: #e2e4ec; }
+.ck i {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.22);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ck[aria-checked="true"] i { background: var(--blue); color: #fff; box-shadow: none; }
+.sc-list {
+  display: flex;
+  flex-direction: column;
+}
+.sc-row {
+  padding: 6px 15px;
+  gap: 9px;
+  font-size: 11px;
+  border-top: 0.5px solid rgba(255, 255, 255, 0.06);
+}
+.sc-row:first-child { border-top: 0; }
+.sc-row.active {
+  background: rgba(255, 148, 0, 0.11);
+  box-shadow: inset 2.5px 0 0 var(--amber);
+}
+.sc-row .sc-kind { width: 98px; font-weight: 600; color: #f2f3f7; }
+.sc-row .sc-range { color: #c4c7d2; font-size: 10.5px; }
+.sc-row .sc-dur { color: #ffb340; font-weight: 600; font-size: 10.5px; min-width: 44px; text-align: right; }
+.sc-row .aud-btn {
+  width: 21px;
+  height: 21px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #e6e8f0;
+}
+.sc-foot {
+  padding: 11px 15px;
+  border-top: 1px solid rgba(255, 255, 255, 0.10);
+  background: rgba(0, 0, 0, 0.12);
+  border-radius: 0 0 13px 13px;
+  gap: 10px;
+}
+.sc-foot-meta { font-size: 11.5px; color: #e2e4ec; font-weight: 550; }
+.sc-foot-meta small { display: block; font-size: 10px; color: #5ee380; font-weight: 500; margin-top: 1px; }
+.btn-lg { height: 27px; padding: 0 13px; border-radius: 6px; font-size: 12px; font-weight: 550; }
 </style>
 </head>
-<body><svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true"><defs><path id="icon-3" d="M6 3 21 12 6 21Z"></path><path id="icon-7" d="M12 4v16M4 12h16"></path><path id="icon-9" d="m7 9 5-5 5 5M7 15l5 5 5-5"></path><path id="icon-11" d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"></path><path id="icon-12" d="M5 21a3 3 0 1 1 0-6 3 3 0 1 1 0 6ZM5 9a3 3 0 1 1 0-6 3 3 0 1 1 0 6Zm2-1 14 12m-14-4L21 4"></path><path id="icon-13" d="M5 22V4q3-2 7 0t7 0v10q-3 2-7 0t-7 0"></path><path id="icon-14" d="M20 14a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM10 2h4m-2 0v4m6 2 2-2m-8 8 3-5"></path><path id="icon-15" d="M2 10v5M6 6v12M10 3v18m4-13v8m4-11v13m4-8v4"></path><path id="icon-21" d="M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Z"></path><path id="icon-23" d="M2 5h20v13H9l-4 3v-3H2ZM5 10h4m3 0h6M5 14h8m3 0h3"></path><path id="icon-27" d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7"></path><path id="icon-30" d="m3 12 6 6L21 5"></path></defs></svg>
-<main class="stage" aria-label="Capso video smart-cut">
-<div class="wallpaper"></div><div class="desktop-menu"><b>Capso</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span><span class="flex"></span><span class="center "><img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC"></span><svg class="glyph" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"></path></svg><svg class="glyph" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"></path></svg><span>Sat Jul 18 &nbsp; 9:00 AM</span></div><div class="float-center " style="transform:translate(-50%,-50%) scale(1.106)"><section class="native-win video-win"><div class="window-title"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><b>Recording Editor</b><span class="title-doc">Harbor Walk.capso</span><div class="row title-actions"><button class="title-save" type="button"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"></path><path d="M17 21v-8H7v8M7 3v5h8"></path></svg>Save Project<kbd>⌘S</kbd></button></div></div><div class="workbench"><div class="video-main"><div class="video-preview"><div class="video-frame "><div class="video-content"><svg id="landscape" class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
- <defs><linearGradient id="sky-frame" x2="0" y2="1"><stop stop-color="#215374"></stop><stop offset=".32" stop-color="#89a8b3"></stop><stop offset=".68" stop-color="#efbc99"></stop><stop offset="1" stop-color="#ffdb92"></stop></linearGradient>
- <linearGradient id="water-frame" x2=".02" y2="1"><stop stop-color="#f1bc88"></stop><stop offset=".34" stop-color="#638b9d"></stop><stop offset="1" stop-color="#123e5a"></stop></linearGradient></defs>
- <path fill="url(#sky-frame)" d="M0 0h1280v432H0z"></path>
- <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
- <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path></g>
- <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
- <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
- <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
- <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
- <path fill="url(#water-frame)" d="M0 423h1280v297H0z"></path>
- <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56M21 640h63M58 433h70M95 446h77M132 459h84M169 472h91M206 485h98M243 498h14M280 511h21M317 524h28M354 537h35M391 550h42M428 563h49M465 576h56M502 589h63M539 602h70M576 615h77M613 628h84M650 641h91M687 434h98M724 447h14M761 460h21M798 473h28M835 486h35M872 499h42M909 512h49M946 525h56M983 538h63"></path>
- <path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46M734 456h50M764 493h54M794 530h14M723 567h18M753 604h22M783 641h26M813 439h30M742 476h34M772 513h38M802 550h42M731 587h46M761 624h50M791 661h54M720 459h14M750 496h18M780 533h22M709 570h26M739 607h30M769 644h34M799 442h38M728 479h42M758 516h46"></path>
- <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
- </svg><div class="video-cue">Lights appear on the horizon.<small>Des lumières apparaissent à l’horizon.</small></div></div></div></div><div class="video-timeline check-fit"><div class="row transport check-fit" style="gap:8px"><div class="row " style="gap:2px"><button type="button" aria-label="Previous Frame" title="Previous Frame" class="tool "><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4v16m14-16L7 12l12 8Z"></path></svg></button><button type="button" aria-label="Play" title="Play" class="tool "><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-3"></use></svg></button><button type="button" aria-label="Next Frame" title="Next Frame" class="tool "><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 4v16M5 4l12 8-12 8Z"></path></svg></button></div><span class="mono"><b>00:32.0</b> / 00:40.0</span><span class="divider" aria-hidden="true"></span><button type="button" aria-label="Undo" title="Undo" class="tool "><svg class="glyph" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 4-6 6 6 6m-5-6h11a5 5 0 0 1 0 10h-1"></path></svg></button><button type="button" aria-label="Redo" title="Redo" class="tool disabled" disabled=""><svg class="glyph" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 4 6 6-6 6m5-6H9a5 5 0 0 0 0 10h1"></path></svg></button><button class="native-btn " type="button"><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-7"></use></svg>Add <svg class="glyph" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 9 7 7 7-7"></path></svg></button><span class="flex"></span><div class="row " style="gap:6px"><span class="mono">≈ 8.6 MB</span><button class="native-btn popselect" style="min-width:68px" type="button">MP4<span class="flex"></span><span class="center"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-9"></use></svg></span></button><button class="native-btn popselect" style="min-width:72px" type="button">H.264<span class="flex"></span><span class="center"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-9"></use></svg></span></button><button class="native-btn popselect" style="min-width:86px" type="button">Maximum<span class="flex"></span><span class="center"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-9"></use></svg></span></button><button class="native-btn " type="button"><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"></path></svg>Copy</button><button class="native-btn blue" type="button"><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-11"></use></svg>Save</button></div></div><div class="row time-header" style="gap:10px"><div class="row " style="gap:4px"><svg class="glyph" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-12"></use></svg>2 cuts</div><div class="row " style="color:#ffd60a;gap:4px"><svg class="glyph" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-13"></use></svg>2 markers</div><div class="row " style="color:#62caea;gap:4px"><svg class="glyph" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-14"></use></svg>1 speed · 1 freeze</div><span class="flex"></span><button class="sc-pill" type="button"><svg class="glyph" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-12"></use></svg>Smart Cut…</button><div class="row " style="gap:4px"><svg class="glyph" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-13"></use></svg>Marker</div><div class="row " style="color:#54adff;gap:4px"><svg class="glyph" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-15"></use></svg>Waveform</div><span class="mono">Out: 00:36.0</span></div><div class="timeline-body"><div class="video-marker"><b style="left:22%"></b><b style="left:69%"></b></div><div class="filmstrip row"><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true" style="filter:brightness(0.93) hue-rotate(0deg)"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"></use></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true" style="filter:brightness(0.9380000000000001) hue-rotate(1.3deg)"><use href="#landscape" width="1280" height="720" transform="translate(-130 0) scale(1.23)"></use></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true" style="filter:brightness(0.9460000000000001) hue-rotate(2.6deg)"><use href="#landscape" width="1280" height="720" transform="translate(-130 0) scale(1.23)"></use></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true" style="filter:brightness(0.9540000000000001) hue-rotate(3.9000000000000004deg)"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"></use></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true" style="filter:brightness(0.9620000000000001) hue-rotate(5.2deg)"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"></use></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true" style="filter:brightness(0.9700000000000001) hue-rotate(6.5deg)"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"></use></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true" style="filter:brightness(0.9780000000000001) hue-rotate(7.800000000000001deg)"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"></use></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true" style="filter:brightness(0.9860000000000001) hue-rotate(9.1deg)"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"></use></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true" style="filter:brightness(0.994) hue-rotate(10.4deg)"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"></use></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true" style="filter:brightness(1.002) hue-rotate(11.700000000000001deg)"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"></use></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true" style="filter:brightness(1.01) hue-rotate(13deg)"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"></use></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true" style="filter:brightness(1.018) hue-rotate(14.3deg)"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"></use></svg></span><svg viewBox="0 0 828 26" preserveAspectRatio="none" class="track-waves" stroke="#53dbffd6" stroke-width="1.8" fill="none"><path d="M1 21v3M4 18v6M7 22v2M10 15v9M13 21v3M16 16v8M19 16v8M22 20v4M25 10v14M28 21v3M31 11v13M34 16v8M37 17v7M40 8v16M43 21v3M46 7v17M49 17v7M52 14v10M55 9v15M58 20v4M61 7v17M64 19v5M67 12v12M70 13v11M73 20v4M76 10v14M79 21v3M82 13v11M85 17v7M88 19v5M91 15v9M94 22v2M97 17v7M100 21v3M103 21v3M106 18v6M109 22v2M112 15v9M115 21v3M118 16v8M121 15v9M124 20v4M127 23v1M130 23v1M133 23v1M136 23v1M139 23v1M142 23v1M145 23v1M148 23v1M151 23v1M154 23v1M157 23v1M160 23v1M163 7v17M166 19v5M169 13v11M172 12v12M175 20v4M178 10v14M181 21v3M184 14v10M187 17v7M190 20v4M193 15v9M196 22v2M199 17v7M202 21v3M205 21v3M208 18v6M211 22v2M214 15v9M217 20v4M220 16v8M223 14v10M226 21v3M229 10v14M232 21v3M235 12v12M238 14v10M241 18v6M244 7v17M247 21v3M250 8v16M253 16v8M256 15v9M259 8v16M262 21v3M265 7v17M268 18v6M271 14v10M274 12v12M277 20v4M280 10v14M283 21v3M286 14v10M289 17v7M292 20v4M295 15v9M298 22v2M301 18v6M304 21v3M307 21v3M310 17v7M313 22v2M316 15v9M319 20v4M322 17v7M325 14v10M328 21v3M331 10v14M334 20v4M337 12v12M340 13v11M343 19v5M346 7v17M349 21v3M352 9v15M355 15v9M358 16v8M361 8v16M364 21v3M367 8v16M370 18v6M373 15v9M376 11v13M379 21v3M382 10v14M385 20v4M388 15v9M391 16v8M394 21v3M397 15v9M400 22v2M403 18v6M406 21v3M409 21v3M412 17v7M415 22v2M418 15v9M421 20v4M424 17v7M427 13v11M430 21v3M433 9v15M436 20v4M439 13v11M442 12v12M445 19v5M448 7v17M451 20v4M454 9v15M457 14v10M460 17v7M463 7v17M466 21v3M469 8v16M472 17v7M475 15v9M478 11v13M481 21v3M484 10v14M487 20v4M490 16v8M493 16v8M496 21v3M499 15v9M502 22v2M505 18v6M508 20v4M511 21v3M514 16v8M517 22v2M520 15v9M523 19v5M526 18v6M529 13v11M532 21v3M535 23v1M538 23v1M541 23v1M544 23v1M547 23v1M550 23v1M553 23v1M556 23v1M559 13v11M562 18v6M565 7v17M568 21v3M571 9v15M574 16v8M577 16v8M580 11v13M583 21v3M586 11v13M589 20v4M592 16v8M595 16v8M598 21v3M601 15v9M604 22v2M607 19v5M610 20v4M613 21v3M616 16v8M619 22v2M622 15v9M625 18v6M628 18v6M631 12v12M634 21v3M637 9v15M640 19v5M643 14v10M646 11v13M649 20v4M652 6v18M655 20v4M658 10v14M661 13v11M664 18v6M667 7v17M670 21v3M673 9v15M676 16v8M679 17v7M682 10v14M685 21v3M688 11v13M691 19v5M694 17v7M697 15v9M700 22v2M703 16v8M706 22v2M709 19v5M712 20v4M715 22v2M718 16v8M721 22v2M724 15v9M727 18v6M730 18v6M733 11v13M736 21v3M739 10v14M742 18v6M745 15v9M748 10v14M751 20v4M754 6v18M757 19v5M760 11v13M763 12v12M766 19v5M769 7v17M772 21v3M775 10v14M778 15v9M781 18v6M784 10v14M787 21v3M790 11v13M793 19v5M796 18v6M799 15v9M802 22v2M805 16v8M808 22v2M811 20v4M814 19v5M817 22v2M820 15v9M823 22v2M826 15v9"></path></svg><div style="position:absolute;inset:0;background:linear-gradient(to right,transparent 15%,#ff3b3050 15% 20%,transparent 20% 65%,#ff3b3050 65% 67.5%,transparent 67.5%)"></div></div><div class="movie-lanes"><div class="lane">Cut / Speed / Freeze<div class="seg-bar " style="left:15%;width:5%;background:#d17620"><svg class="glyph" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-12"></use></svg><em>2.0s</em></div><div class="seg-bar " style="left:30%;width:10%;background:#1899b9"><svg class="glyph" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-14"></use></svg><em>2×</em></div><div class="seg-bar " style="left:57.5%;width:2.5%;background:#37b5a8"><svg class="glyph" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14m8-14v14"></path></svg><em></em></div><div class="seg-bar " style="left:65%;width:2.5%;background:#d17620"><svg class="glyph" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-12"></use></svg><em></em></div></div><div class="lane">Zoom &amp; 3D<div class="seg-bar " style="left:20.75%;width:10%;background:#4e83d7"><svg class="glyph" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6.5 6.5"></path></svg><em>1.5×</em></div><div class="seg-bar " style="left:68.75%;width:15%;background:#8258b6"><svg class="glyph" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10V4h6m4 16h6v-6M4 4l16 16"></path></svg><em>3D</em></div></div><div class="lane">Blur &amp; Spotlight<div class="seg-bar " style="left:37.5%;width:20%;background:#8660be"><svg class="glyph" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3l20 18M7 6Q4 8 2 12q6 9 14 6m4-2 2-4Q16 3 10 5m-1 5a4 4 0 0 0 5 5"></path></svg><em>Blur</em></div><div class="seg-bar " style="left:85%;width:10%;background:#bd831e"><svg class="glyph" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 8h10l-2 4v9H9v-9zm2 4h6M12 1v3M6 3l2 2m10-2-2 2"></path></svg><em>Spotlight</em></div></div><div class="lane">Subtitles<div class="seg-bar " style="left:20%;width:12.5%;background:#2f924d"><em>Today we’re…</em></div><div class="seg-bar " style="left:37.5%;width:17.5%;background:#2f924d"><em>The wind is…</em></div><div class="seg-bar chosen" style="left:72.5%;width:17.5%;background:#2f924d"><em>Lights appear…</em></div></div><div class="lane">Motion &amp; Stickers<div class="seg-bar " style="left:20%;width:10%;background:#35829e"><svg class="glyph" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-21"></use></svg><em>Lower Third</em></div><div class="seg-bar " style="left:92.5%;width:6.25%;background:#b05380"><em>★</em></div></div></div><span class="playhead" style="left:80%"></span></div><div class="time-labels mono"><span>00:00.0</span><span>00:10.0</span><span>00:20.0</span><span>00:30.0</span><span>00:40.0</span></div></div></div><aside class="video-inspector"><div class="row vtabs" role="tablist"><button class="" role="tab" aria-selected="false" type="button"><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-21"></use></svg>Frame</button><button class="" role="tab" aria-selected="false" type="button"><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3Q10 12 2 12q8 0 8 9 0-9 8-9-8 0-8-9Zm8-1v6m-3-3h6m-2 11v5m-2-2h5"></path></svg>Effects</button><button class="" role="tab" aria-selected="false" type="button"><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-15"></use></svg>Audio</button><button class="active" role="tab" aria-selected="true" type="button"><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-23"></use></svg>Subtitles</button><button class="" role="tab" aria-selected="false" type="button"><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 19 15 7l3 3L6 22zM12 10l3 3M6 3v6M3 6h6m10 7v6m-3-3h6M19 1v4m-2-2h4"></path></svg>Motion</button></div><div class="v-inside scroll-inner"><section><h2>On-Device Transcription</h2><div class="vbox"><div class="vr row"><div>Language</div><span class="flex"></span><button class="native-btn popselect" style="min-width:141px" type="button">English (US)<span class="flex"></span><span class="center"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-9"></use></svg></span></button></div><div class="vr row"><div>Audio Source</div><span class="flex"></span><button class="native-btn popselect" style="min-width:141px" type="button">Microphone<span class="flex"></span><span class="center"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-9"></use></svg></span></button></div><div class="row vr" style="gap:8px"><button class="native-btn blue" type="button"><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-15"></use></svg>Transcribe Speech</button></div></div></section><section><h2>Bilingual Subtitles</h2><div class="vbox"><div class="vr row"><div>Show Bilingual<small>Zero-config macOS offline translation.</small></div><span class="flex"></span><button class="switch" role="switch" aria-label="Show Bilingual" aria-checked="true" type="button"></button></div><div class="vr row"><div>Target Language</div><span class="flex"></span><button class="native-btn popselect" style="min-width:140px" type="button">French<span class="flex"></span><span class="center"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-9"></use></svg></span></button></div><div class="row vr" style="gap:8px"><button class="native-btn " type="button"><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h12M8 3v3m4 0q-1 7-9 11M5 9q2 4 6 6m0 6 5-12h1l5 12m-9-4h7"></path></svg>Translate Cues</button></div></div></section><section><h2>SRT Subtitles</h2><div class="vbox"><div class="row vr" style="gap:8px"><button class="native-btn " type="button"><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2ZM2 10h20"></path></svg>Import .srt</button><span class="flex"></span><button class="native-btn " type="button"><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-11"></use></svg>Export .srt</button></div></div></section><section><h2>Caption Style</h2><div class="vbox"><div class="vr row"><div>Burn / Preview Captions</div><span class="flex"></span><button class="switch" role="switch" aria-label="Burn / Preview Captions" aria-checked="true" type="button"></button></div><div class="vr row"><div>Position</div><span class="flex"></span><div class="native-seg row " role="group"><button aria-pressed="false" type="button">Top</button><button aria-pressed="false" type="button">Center</button><button aria-pressed="true" type="button">Bottom</button></div></div><div class="vr row"><div>Font Size</div><span class="flex"></span><span class="slider" role="slider" aria-label="Font Size" aria-valuenow="41" style="width:89px;--progress:41%"></span><span class="mono">32 pt</span></div><div class="vr row"><div>Backdrop Pill</div><span class="flex"></span><button class="switch" role="switch" aria-label="Backdrop Pill" aria-checked="true" type="button"></button></div><div class="vr row"><div>Drop Shadow</div><span class="flex"></span><button class="switch" role="switch" aria-label="Drop Shadow" aria-checked="true" type="button"></button></div></div></section><section><h2>Cues (3)</h2><div class="vbox"><div class="row vr" style="gap:8px"><button class="native-btn " type="button"><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-7"></use></svg>Add Cue</button></div><div class="vr vblock"><div class="row " style="gap:8px"><span class="mono">00:08.0 – 00:13.0</span><span class="flex"></span><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-27"></use></svg></div><div class="row " style="gap:8px"><div class="field row " style="width:100%">Today we’re going to the sea.</div></div><div class="row " style="gap:8px"><div class="field row " style="width:100%">Aujourd’hui nous allons à la mer.</div></div></div><div class="vr vblock"><div class="row " style="gap:8px"><span class="mono">00:15.0 – 00:22.0</span><span class="flex"></span><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-27"></use></svg></div><div class="row " style="gap:8px"><div class="field row " style="width:100%">The wind is coming from far away.</div></div><div class="row " style="gap:8px"><div class="field row " style="width:100%">Le vent vient de loin.</div></div></div><div class="vr vblock"><div class="row " style="gap:8px"><span class="mono">00:29.0 – 00:36.0</span><span class="flex"></span><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-27"></use></svg></div><div class="row " style="gap:8px"><div class="field row " style="width:100%">Lights appear on the horizon.</div></div><div class="row " style="gap:8px"><div class="field row " style="width:100%">Des lumières apparaissent à l’horizon.</div></div></div></div></section></div></aside></div><div class="preview-block"><div class="float-center " style="transform:translate(-50%,-50%) scale(1)"><div class="smart-cut check-fit"><header class="row"><div><h1>Smart Cut — Acoustic Pauses &amp; Fillers</h1><span class="vhelp">Review detected silences and filler words before applying cuts.</span></div><span class="flex"></span><button type="button" aria-label="Close" title="Close" class="tool panel-close"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"></path></svg></button></header>
-<div class="options"><div class="row " style="gap:8px">Min Pause<span class="slider" role="slider" aria-label="Value" aria-valuenow="37" style="width:69px;--progress:37%"></span><span class="mono">0.80s</span><span class="flex"></span>Breath Buffer<span class="slider" role="slider" aria-label="Value" aria-valuenow="32" style="width:69px;--progress:32%"></span><span class="mono">120ms</span><span class="flex"></span><button class="native-btn " type="button"><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11v-8m0 8h8m-8 0a9 9 0 1 1 1 6"></path></svg>Re-analyze</button></div><div class="row " style="gap:18px"><button class="ck" role="checkbox" aria-checked="true" type="button"><i><svg class="glyph" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-30"></use></svg></i>Silence Pauses</button><button class="ck" role="checkbox" aria-checked="true" type="button"><i><svg class="glyph" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-30"></use></svg></i>Filler Words</button><button class="ck" role="checkbox" aria-checked="true" type="button"><i><svg class="glyph" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-30"></use></svg></i>Repeated Takes</button></div></div>
-<div class="row choices" style="gap:12px"><button class="native-btn plain" type="button">Select All</button><button class="native-btn plain" type="button">Pauses Only</button><button class="native-btn plain" type="button">None</button></div>
-<div class="row candidate active" style="gap:10px"><button aria-label="Cut at 00:02.1" class="ck" role="checkbox" aria-checked="true" type="button"><i><svg class="glyph" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-30"></use></svg></i></button><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-15"></use></svg><b style="width:116px;font-size:11px">Silence Pause</b><span class="mono">00:02.1 → 00:03.5</span><span class="flex"></span><span class="mono">−1.40s</span><button type="button" aria-label="Audition segment in preview" title="Audition segment in preview" class="tool "><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-3"></use></svg></button></div><div class="row candidate active" style="gap:10px"><button aria-label="Cut at 00:05.2" class="ck" role="checkbox" aria-checked="true" type="button"><i><svg class="glyph" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-30"></use></svg></i></button><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-23"></use></svg><b style="width:116px;font-size:11px">Filler Word</b><span class="mono">00:05.2 → 00:05.7</span><span class="flex"></span><span class="mono">−0.50s</span><button type="button" aria-label="Audition segment in preview" title="Audition segment in preview" class="tool "><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-3"></use></svg></button></div><div class="row candidate " style="gap:10px"><button aria-label="Cut at 00:09.4" class="ck" role="checkbox" aria-checked="false" type="button"><i></i></button><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v6h6M4 10a9 9 0 1 1 1 7"></path></svg><b style="width:116px;font-size:11px">Repeated Take</b><span class="mono">00:09.4 → 00:11.1</span><span class="flex"></span><span class="mono">−1.70s</span><button type="button" aria-label="Audition segment in preview" title="Audition segment in preview" class="tool "><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-3"></use></svg></button></div><div class="row candidate active" style="gap:10px"><button aria-label="Cut at 00:21.2" class="ck" role="checkbox" aria-checked="true" type="button"><i><svg class="glyph" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-30"></use></svg></i></button><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-15"></use></svg><b style="width:116px;font-size:11px">Silence Pause</b><span class="mono">00:21.2 → 00:22.3</span><span class="flex"></span><span class="mono">−1.10s</span><button type="button" aria-label="Audition segment in preview" title="Audition segment in preview" class="tool "><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-3"></use></svg></button></div><div class="row candidate " style="gap:10px"><button aria-label="Cut at 00:29.8" class="ck" role="checkbox" aria-checked="false" type="button"><i></i></button><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-23"></use></svg><b style="width:116px;font-size:11px">Filler Word</b><span class="mono">00:29.8 → 00:30.2</span><span class="flex"></span><span class="mono">−0.40s</span><button type="button" aria-label="Audition segment in preview" title="Audition segment in preview" class="tool "><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-3"></use></svg></button></div><div class="row candidate active" style="gap:10px"><button aria-label="Cut at 00:35.2" class="ck" role="checkbox" aria-checked="true" type="button"><i><svg class="glyph" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-30"></use></svg></i></button><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-15"></use></svg><b style="width:116px;font-size:11px">Silence Pause</b><span class="mono">00:35.2 → 00:36.6</span><span class="flex"></span><span class="mono">−1.40s</span><button type="button" aria-label="Audition segment in preview" title="Audition segment in preview" class="tool "><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-3"></use></svg></button></div>
-<span class="flex"></span><footer class="row"><div>4 of 6 selected<br><span class="mono" style="color:#58d980;font-size:11px">Estimated time saved: 4.40s</span></div><span class="flex"></span><div class="row " style="gap:8px"><button class="native-btn large" type="button">Cancel</button><button class="native-btn large blue" type="button">Apply 4 Cuts</button></div></footer></div></div></div></section></div>
-</main>
+<body>
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true"><defs>
+<path id="ic-prev" d="M5 4v16m14-16L7 12l12 8Z"/>
+<path id="ic-play" d="M6 3 21 12 6 21Z"/>
+<path id="ic-pause" d="M7 4v16m10-16v16"/>
+<path id="ic-next" d="M19 4v16M5 4l12 8-12 8Z"/>
+<path id="ic-undo" d="m9 4-6 6 6 6m-5-6h11a5 5 0 0 1 0 10h-1"/>
+<path id="ic-redo" d="m15 4 6 6-6 6m5-6H9a5 5 0 0 0 0 10h1"/>
+<path id="ic-plus" d="M12 4v16M4 12h16"/>
+<path id="ic-minus" d="M5 12h14"/>
+<path id="ic-down" d="m6 9 6 6 6-6"/>
+<path id="ic-chev" d="m7 9 5-5 5 5M7 15l5 5 5-5"/>
+<path id="ic-copy" d="M9 8V4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/>
+<path id="ic-save" d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"/>
+<path id="ic-proj" d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2ZM17 21v-8H7v8M7 3v5h8"/>
+<path id="ic-cut" d="M5 21a3 3 0 1 1 0-6 3 3 0 1 1 0 6ZM5 9a3 3 0 1 1 0-6 3 3 0 1 1 0 6Zm2-1 14 12m-14-4L21 4"/>
+<path id="ic-flag" d="M5 22V4q3-2 7 0t7 0v10q-3 2-7 0t-7 0"/>
+<path id="ic-speed" d="M20 14a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM10 2h4m-2 0v4m6 2 2-2m-8 8 3-5"/>
+<path id="ic-wave" d="M2 10v5M6 6v12M10 3v18m4-13v8m4-11v13m4-8v4"/>
+<path id="ic-frame" d="M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Z"/>
+<path id="ic-fx" d="M10 3Q10 12 2 12q8 0 8 9 0-9 8-9-8 0-8-9Zm8-1v6m-3-3h6m-2 11v5m-2-2h5"/>
+<path id="ic-sub" d="M2 5h20v13H9l-4 3v-3H2ZM5 10h4m3 0h6M5 14h8m3 0h3"/>
+<path id="ic-mot" d="M3 19 15 7l3 3L6 22zM12 10l3 3M6 3v6M3 6h6m10 7v6m-3-3h6"/>
+<path id="ic-zoom" d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6.5 6.5"/>
+<path id="ic-3d" d="M4 10V4h6m4 16h6v-6M4 4l16 16"/>
+<path id="ic-blur" d="M2 3l20 18M7 6Q4 8 2 12q6 9 14 6m4-2 2-4Q16 3 10 5m-1 5a4 4 0 0 0 5 5"/>
+<path id="ic-spot" d="M7 8h10l-2 4v9H9v-9zm2 4h6M12 1v3M6 3l2 2m10-2-2 2"/>
+<path id="ic-spark" d="M12 2l1.8 5.2L19 9l-5.2 1.8L12 16l-1.8-5.2L5 9l5.2-1.8zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/>
+<path id="ic-spk" d="M2 9h4l6-5v16l-6-5H2zM16 8q4 4 0 8m3-11q6 7 0 14"/>
+<path id="ic-mic" d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11a7 7 0 1 0 14 0m-7 7v4m-4 0h8"/>
+<path id="ic-crop" d="M6 2v16h16M2 6h16v16M11 13l10-10"/>
+<path id="ic-trash" d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7"/>
+<path id="ic-folder" d="M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2ZM2 10h20"/>
+<path id="ic-check" d="m4 12 5 5L20 6"/>
+<path id="ic-chkcirc" d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7.5 12.2l3 3 6.5-6.5"/>
+<path id="ic-x" d="M5 5l14 14M19 5 5 19"/>
+<path id="ic-trans" d="M2 6h12M8 3v3m4 0q-1 7-9 11M5 9q2 4 6 6m0 6 5-12h1l5 12m-9-4h7"/>
+<path id="ic-palette" d="M12 3a9 9 0 1 0 0 18c5 0-1-6 5-6 8 0 5-12-5-12M7 10h.1M11 7h.1M16 9h.1M6 14h.1"/>
+<path id="ic-kbd" d="M2 5h20v14H2ZM5 9h.5m3 0h.5m3 0h.5m3 0h.5M5 12h.5m3 0h.5m3 0h.5m3 0h.5m-8 3h8"/>
+<path id="ic-step" d="M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0M10 7 8 17m8-10-2 10M7 10h11M6 14h11"/>
+<path id="ic-title" d="M2 19 7 5h1l5 14M4 14h7m4-3q1-2 3-2 4 0 4 4v6m0-6q-8 0-7 4 1 4 7 0"/>
+<path id="ic-arrow-ur" d="M5 19 19 5M8 5h11v11"/>
+<path id="ic-refresh" d="M4 11v-7m0 7h7m-7 0a8.5 8.5 0 1 1 1.5 5.5"/>
+<path id="ic-clip" d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V5Z"/>
+</defs></svg>
+<main class="stage" aria-label="Capso video editor smart cut popover">
+  <div class="wallpaper"></div>
+  <div class="desktop-menu">
+  <b>Capso</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span>
+  <span class="flex"></span>
+  <span class="center">
+    <svg width="17" height="17" viewBox="0 0 36 36" role="img" aria-label="Capso" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
+      <path d="M23 3H10Q3 3 3 10v16q0 7 7 7h16q7 0 7-7V14q-4 1-4 6v4q0 4.5-5 4.5h-5q-3 0-4.5-3L9 21q-2-1.5-2-4v-5q0-5 5-5h5q5 0 6-4Zm3 0q7 0 7 7l-3 1q0-4-3-4h-2Z"/>
+      <circle cx="9" cy="27" r="2.1" fill="currentColor" stroke="none"/>
+    </svg>
+  </span>
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
+  <span>Sat Jul 18 &nbsp; 9:00 AM</span>
+</div>
+  <section class="video-win" aria-label="Capso Recording Editor">
+    <div class="win-bar">
+  <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+  <div class="row title-mid"><b>Recording Editor</b><span class="title-doc">Harbor Walk.capso</span></div>
+  <div class="row title-actions">
+    <button class="title-save" type="button"><svg class="g s12" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-proj"/></svg>Save Project<kbd>⌘S</kbd></button>
+  </div>
+</div>
+    <div class="workbench">
+      <div class="video-main">
+        <div class="video-preview">
+          <div class="video-frame framed">
+            <div class="video-content">
+              <svg id="landscape" class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
+<defs>
+  <linearGradient id="sky-frame" x2="0" y2="1"><stop stop-color="#215374"/><stop offset=".32" stop-color="#89a8b3"/><stop offset=".68" stop-color="#efbc99"/><stop offset="1" stop-color="#ffdb92"/></linearGradient>
+  <linearGradient id="water-frame" x2=".02" y2="1"><stop stop-color="#f1bc88"/><stop offset=".34" stop-color="#638b9d"/><stop offset="1" stop-color="#123e5a"/></linearGradient>
+</defs>
+<path fill="url(#sky-frame)" d="M0 0h1280v432H0z"/>
+<circle cx="834" cy="342" r="56" fill="#fff2c7"/>
+<g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"/></g>
+<path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"/>
+<path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"/>
+<path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"/>
+<path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"/>
+<path fill="url(#water-frame)" d="M0 423h1280v297H0z"/>
+<path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M20 434h36M110 462h48M220 495h62M340 532h74M470 572h56M620 440h46M760 472h64M910 510h82M1060 555h68M150 580h70M410 622h80M820 618h76M1000 465h60M530 490h58"/>
+<path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 434h24M770 462h38M792 492h54M748 524h46M778 556h62M756 590h48M788 626h56M734 448h44M764 478h58M782 510h42M744 542h52M772 574h44M752 608h54M796 644h48"/>
+<path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"/>
+</svg>
 
-</body></html>
+              <div class="video-camera"><div class="pip"><svg viewBox="0 0 240 240" class="host" role="img" aria-label="Workshop presenter camera PiP">
+<defs>
+  <linearGradient id="st-bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#dfd5c0"/><stop offset="1" stop-color="#a49a8b"/></linearGradient>
+  <linearGradient id="sk-fg" x1="0" x2="1" y1=".25" y2=".8"><stop stop-color="#ffcfaa"/><stop offset="1" stop-color="#cd8461"/></linearGradient>
+</defs>
+<rect width="240" height="240" fill="url(#st-bg)"/>
+<rect x="6" y="7" width="55" height="130" fill="#5a7275"/>
+<path d="M10 11h47v122H10z" fill="#d8f0f2"/>
+<path d="M33 13v120M10 71h47" stroke="#fff" stroke-width="4"/>
+<path d="M173 58h67v85h-67z" fill="#f3ece1"/>
+<path fill="#ae7f58" d="M166 89h74v6h-74zm0 41h74v6h-74z"/>
+<path fill="#385967" d="M202 66h6v23h-6zm12 3h5v20h-5zm3 33 6-2 7 28-6 2z"/>
+<path fill="#bb5f44" d="M208 62h6v27h-6zm-5 43h7v25h-7z"/>
+<path fill="#19293c" d="M45 198q-2-36 8-67 3-10 2-39 4-58 62-62 46-3 60 36 7 18 6 39l14 75z"/>
+<path fill="#c67b57" d="M99 137v33l-23 10q21 46 69 21l19-20-25-13v-32z"/>
+<path fill="url(#sk-fg)" d="M75 86q6-35 47-34 39 1 42 41l-1 16q10-9 9 5-2 15-12 14-9 26-33 33-10 3-18-2-24-12-29-31-13 0-14-15 1-11 11-4Z"/>
+<path fill="#243041" d="M68 111q-7-65 49-73 58-2 54 66-23-7-38-42-19 31-59 33z"/>
+<g stroke-linecap="round" fill="none"><path d="M89 98q9-6 18-1m25 0q10-5 18 2" stroke="#4b322b" stroke-width="3"/><path d="M119 110l-3 14 7 1" stroke="#ac694d" stroke-width="2"/><path d="M78 107q13-5 35 1 0 17-13 17t-17-16m78-2q-13-5-35 1 0 17 13 17t17-16m-43 1q5-4 13 0" stroke="#27313c" stroke-width="2.5"/></g>
+<g fill="#342c2b"><ellipse cx="100" cy="111" rx="3.2" ry="4"/><ellipse cx="139" cy="111" rx="3.2" ry="4"/></g>
+<path fill="#9f493f" d="M106 134q15 4 28 0-13 17-28 0"/>
+<path fill="#fff7df" d="M109 135q11 2 22 0-11 7-22 0"/>
+<path fill="#e6a25b" d="M24 240q3-49 30-56l42-18q21 51 47 0l45 17q26 12 30 57z"/>
+<path fill="#f4c485" d="M96 164q4 17 24 26l-21 16-17-34zm47 0q-5 17-23 26l21 16 16-34z"/>
+</svg></div></div>
+            </div>
+          </div>
+
+<div class="sc-backdrop" aria-hidden="true"></div>
+<div class="sc-popover" role="dialog" aria-label="Smart Cut silence detection popover">
+  <header class="row sc-head">
+    <div>
+      <h1>Smart Cut — Silence Detection</h1>
+      <p>Highlighted on the waveform and Cut track below.</p>
+    </div>
+    <span class="flex"></span>
+    <span class="sc-save-pill mono">7 pauses · saves 14.2 s</span>
+    <button class="panel-close" type="button" aria-label="Close"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-x"/></svg></button>
+  </header>
+
+  <div class="sc-controls">
+    <div class="sc-ctrl-grid">
+      <div class="row sc-ctrl-row">
+        <span>Silence Threshold</span>
+        <span class="flex"></span>
+        <span class="sl" role="slider" aria-label="Silence Threshold" aria-valuenow="44" style="width:86px;--p:44%"></span>
+        <span class="mono">−38 dB</span>
+      </div>
+      <div class="row sc-ctrl-row">
+        <span>Minimum Pause</span>
+        <span class="flex"></span>
+        <span class="sl" role="slider" aria-label="Minimum Pause" aria-valuenow="30" style="width:86px;--p:30%"></span>
+        <span class="mono">0.6 s</span>
+      </div>
+    </div>
+    <div class="row" style="gap:14px">
+      <button class="ck" role="checkbox" aria-checked="true" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i>Silence Pauses (7)</button>
+      <button class="ck" role="checkbox" aria-checked="false" type="button"><i></i>Filler Words</button>
+      <span class="flex"></span>
+      <span style="color:var(--sub)">Breath Padding: <b class="mono" style="color:#e6e8f0">120 ms</b></span>
+      <button class="btn" style="height:21px;font-size:10.5px" type="button"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"/></svg>Re-scan</button>
+    </div>
+  </div>
+
+  <div class="sc-list">
+    <div class="row sc-row">
+      <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 1" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
+      <svg class="g s12" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
+      <span class="sc-kind">Silence Pause 1</span>
+      <span class="mono sc-range">00:08.0 → 00:10.4</span>
+      <span class="flex"></span>
+      <span class="mono sc-dur">−2.4 s</span>
+      <button class="aud-btn" type="button" aria-label="Preview pause 1"><svg class="gf s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
+    </div>
+    <div class="row sc-row">
+      <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 2" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
+      <svg class="g s12" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
+      <span class="sc-kind">Silence Pause 2</span>
+      <span class="mono sc-range">00:14.0 → 00:15.9</span>
+      <span class="flex"></span>
+      <span class="mono sc-dur">−1.9 s</span>
+      <button class="aud-btn" type="button" aria-label="Preview pause 2"><svg class="gf s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
+    </div>
+    <div class="row sc-row active">
+      <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 3" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
+      <svg class="g s12" style="color:var(--amber)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
+      <span class="sc-kind">Silence Pause 3</span>
+      <span class="mono sc-range">00:24.1 → 00:26.9</span>
+      <span class="flex"></span>
+      <span class="mono sc-dur">−2.8 s</span>
+      <button class="aud-btn" type="button" aria-label="Preview pause 3"><svg class="gf s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
+    </div>
+    <div class="row sc-row">
+      <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 4" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
+      <svg class="g s12" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
+      <span class="sc-kind">Silence Pause 4</span>
+      <span class="mono sc-range">00:35.0 → 00:36.8</span>
+      <span class="flex"></span>
+      <span class="mono sc-dur">−1.8 s</span>
+      <button class="aud-btn" type="button" aria-label="Preview pause 4"><svg class="gf s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
+    </div>
+    <div class="row sc-row">
+      <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 5" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
+      <svg class="g s12" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
+      <span class="sc-kind">Silence Pause 5</span>
+      <span class="mono sc-range">00:46.5 → 00:48.9</span>
+      <span class="flex"></span>
+      <span class="mono sc-dur">−2.4 s</span>
+      <button class="aud-btn" type="button" aria-label="Preview pause 5"><svg class="gf s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
+    </div>
+    <div class="row sc-row">
+      <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 6" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
+      <svg class="g s12" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
+      <span class="sc-kind">Silence Pause 6</span>
+      <span class="mono sc-range">00:56.2 → 00:57.9</span>
+      <span class="flex"></span>
+      <span class="mono sc-dur">−1.7 s</span>
+      <button class="aud-btn" type="button" aria-label="Preview pause 6"><svg class="gf s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
+    </div>
+    <div class="row sc-row">
+      <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 7" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
+      <svg class="g s12" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
+      <span class="sc-kind">Silence Pause 7</span>
+      <span class="mono sc-range">01:05.4 → 01:06.6</span>
+      <span class="flex"></span>
+      <span class="mono sc-dur">−1.2 s</span>
+      <button class="aud-btn" type="button" aria-label="Preview pause 7"><svg class="gf s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
+    </div>
+  </div>
+
+  <footer class="row sc-foot">
+    <div class="sc-foot-meta">
+      7 pauses selected
+      <small class="mono">Saves 14.2 s · Output 00:57.8</small>
+    </div>
+    <span class="flex"></span>
+    <button class="btn btn-lg" type="button"><svg class="gf s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg>Preview</button>
+    <button class="btn blue btn-lg" type="button"><svg class="g s12" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-cut"/></svg>Apply Cuts</button>
+  </footer>
+</div>
+
+        </div>
+        <div class="video-timeline">
+  <div class="row transport">
+    <div class="row transport-left">
+      <div class="row" style="gap:1px">
+        <button class="tool" type="button" aria-label="Previous Frame"><svg class="gf s12" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-prev"/></svg></button>
+        <button class="tool" type="button" aria-label="Play"><svg class="gf s13" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
+        <button class="tool" type="button" aria-label="Next Frame"><svg class="gf s12" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-next"/></svg></button>
+      </div>
+      <span class="mono transport-clock"><b>00:25.2</b> / 01:12.0</span>
+      <span class="divider" aria-hidden="true"></span>
+      <button class="tool" type="button" aria-label="Undo"><svg class="g s13" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-undo"/></svg></button>
+      <button class="tool" type="button" aria-label="Redo" disabled><svg class="g s13" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-redo"/></svg></button>
+      <button class="btn" type="button"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"/></svg>Add<svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-down"/></svg></button>
+    </div>
+    <span class="flex"></span>
+    <div class="row export-capsule">
+      <span class="mono est-pill" title="Estimated Output Size">~14.2 MB</span>
+      <div class="row fmt-seg" role="group" aria-label="Export Format">
+        <button type="button" aria-pressed="true">MP4</button>
+        <button type="button" aria-pressed="false">GIF</button>
+        <button type="button" aria-pressed="false">M4A</button>
+      </div>
+      <button class="btn pop" type="button">H.264<span class="ch"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chev"/></svg></span></button>
+      <button class="btn pop" type="button">High<span class="ch"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chev"/></svg></span></button>
+      <span class="sep" aria-hidden="true"></span>
+      <button class="btn act-btn" type="button"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"/></svg>Copy</button>
+      <button class="btn blue act-btn" type="button"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-save"/></svg>Save</button>
+    </div>
+  </div>
+
+  <div class="row tl-header">
+    <div class="row tl-stat"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-cut"/></svg>7 pauses (−14.2s)</div>
+    <div class="row tl-stat" style="color:var(--yellow)"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-flag"/></svg>2 markers</div>
+    <div class="row tl-stat" style="color:#62caea"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-speed"/></svg>1 speed · 1 freeze</div>
+    <span class="mono" style="color:#d2d4dc">Out: 00:57.8</span>
+    <span class="flex"></span>
+    <button class="hbtn mark-btn" type="button"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-flag"/></svg>Marker</button>
+    <button class="hbtn wave-on" type="button"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>Waveform</button>
+    <button class="sc-pill active" type="button"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-cut"/></svg><svg class="s10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#ic-spark"/></svg>Smart Cut…</button>
+    <span class="divider" style="height:13px" aria-hidden="true"></span>
+    <div class="row tl-zoom" aria-label="Timeline Zoom">
+      <svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-minus"/></svg>
+      <span class="sl" role="slider" aria-label="Zoom" aria-valuenow="35" style="--p:35%"></span>
+      <svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"/></svg>
+      <span class="mono">1.0×</span>
+    </div>
+  </div>
+
+  <div class="tl-body">
+    <div class="tl-ruler mono">
+      <span>00:00</span><span>00:12</span><span>00:24</span><span>00:36</span><span>00:48</span><span>01:00</span><span>01:12</span>
+      <b class="mk" style="left:22%" title="Marker 1"></b>
+      <b class="mk" style="left:69%" title="Marker 2"></b>
+    </div>
+
+    <div class="filmstrip row">
+      <span class="trim-grip l" aria-hidden="true"></span>
+      <span class="trim-grip r" aria-hidden="true"></span>
+      <span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:brightness(0.930) hue-rotate(0.0deg)" aria-hidden="true"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"/></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:brightness(0.938) hue-rotate(1.2deg)" aria-hidden="true"><use href="#landscape" width="1280" height="720" transform="translate(-120 0) scale(1.2)"/></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:brightness(0.946) hue-rotate(2.4deg)" aria-hidden="true"><use href="#landscape" width="1280" height="720" transform="translate(-120 0) scale(1.2)"/></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:brightness(0.954) hue-rotate(3.6deg)" aria-hidden="true"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"/></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:brightness(0.962) hue-rotate(4.8deg)" aria-hidden="true"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"/></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:brightness(0.970) hue-rotate(6.0deg)" aria-hidden="true"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"/></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:brightness(0.978) hue-rotate(7.2deg)" aria-hidden="true"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"/></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:brightness(0.986) hue-rotate(8.4deg)" aria-hidden="true"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"/></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:brightness(0.994) hue-rotate(9.6deg)" aria-hidden="true"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"/></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:brightness(1.002) hue-rotate(10.8deg)" aria-hidden="true"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"/></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:brightness(1.010) hue-rotate(12.0deg)" aria-hidden="true"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"/></svg></span><span class="frame-thumb"><svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" style="filter:brightness(1.018) hue-rotate(13.2deg)" aria-hidden="true"><use href="#landscape" width="1280" height="720" transform="translate(0 0) scale(1)"/></svg></span>
+      <svg viewBox="0 0 960 26" preserveAspectRatio="none" class="track-waves" stroke="#53dbff" stroke-opacity=".90" stroke-width="2.1" fill="none" aria-hidden="true"><path d="M4 19v6M9 12v13M14 7v18M19 14v11M24 5v20M29 11v14M34 3v22M39 18v7M44 8v17M49 16v9M54 10v15M59 6v19M64 15v10M69 9v16M74 9v16M79 12v13M84 7v18M89 17v8M94 10v15M99 5v20M104 14v11M109 24v1M114 24v1M119 24v1M124 24v1M129 24v1M134 24v1M139 24v1M144 8v17M149 13v12M154 8v17M159 16v9M164 10v15M169 6v19M174 15v10M179 14v11M184 4v21M189 24v1M194 24v1M199 24v1M204 24v1M209 24v1M214 19v6M219 8v17M224 18v7M229 12v13M234 7v18M239 14v11M244 5v20M249 16v9M254 3v22M259 13v12M264 8v17M269 16v9M274 10v15M279 6v19M284 19v6M289 9v16M294 4v21M299 12v13M304 7v18M309 17v8M314 10v15M319 10v15M324 24v1M329 24v1M334 24v1M339 24v1M344 24v1M349 24v1M354 24v1M359 24v1M364 3v22M369 13v12M374 8v17M379 16v9M384 10v15M389 11v14M394 15v10M399 9v16M404 4v21M409 12v13M414 7v18M419 17v8M424 15v10M429 5v20M434 14v11M439 8v17M444 18v7M449 12v13M454 7v18M459 19v6M464 5v20M469 24v1M474 24v1M479 24v1M484 24v1M489 24v1M494 15v10M499 6v19M504 15v10M509 9v16M514 4v21M519 12v13M524 7v18M529 19v6M534 10v15M539 5v20M544 14v11M549 8v17M554 18v7M559 12v13M564 12v13M569 14v11M574 5v20M579 11v14M584 3v22M589 13v12M594 8v17M599 19v6M604 10v15M609 6v19M614 15v10M619 9v16M624 24v1M629 24v1M634 24v1M639 24v1M644 24v1M649 24v1M654 14v11M659 8v17M664 18v7M669 17v8M674 7v18M679 14v11M684 5v20M689 11v14M694 3v22M699 13v12M704 13v12M709 16v9M714 10v15M719 6v19M724 15v10M729 9v16M734 4v21M739 17v8M744 7v18M749 17v8M754 24v1M759 24v1M764 24v1M769 24v1M774 19v6M779 12v13M784 7v18M789 14v11M794 5v20M799 11v14M804 3v22M809 18v7M814 8v17M819 16v9M824 10v15M829 6v19M834 15v10M839 9v16M844 9v16M849 12v13M854 7v18M859 17v8M864 10v15M869 5v20M874 24v1M879 24v1M884 24v1M889 12v13M894 7v18M899 14v11M904 5v20M909 11v14M914 8v17M919 13v12M924 8v17M929 16v9M934 10v15M939 6v19M944 15v10M949 14v11M954 4v21"/></svg>
+      <div class="cut-shade" style="background:linear-gradient(to right,transparent 11.1%, rgba(255,148,0,.46) 11.1% 14.5%, transparent 14.5% 19.4%,rgba(255,148,0,.46) 19.4% 22.0%, transparent 22.0% 33.5%,rgba(255,148,0,.60) 33.5% 37.4%, transparent 37.4% 48.6%,rgba(255,148,0,.46) 48.6% 51.1%, transparent 51.1% 64.6%,rgba(255,148,0,.46) 64.6% 67.9%, transparent 67.9% 78.1%,rgba(255,148,0,.46) 78.1% 80.4%, transparent 80.4% 90.8%,rgba(255,148,0,.46) 90.8% 92.5%, transparent 92.5%)"></div>
+    </div>
+
+    <div class="movie-lanes">
+      <div class="lane">Cut / Speed / Freeze
+          <div class="seg-bar pending-cut" style="left:11.1%;width:3.4%"><em>2.4s</em></div>
+          <div class="seg-bar pending-cut" style="left:19.4%;width:2.6%"></div>
+          <div class="seg-bar pending-cut chosen" style="left:33.5%;width:3.9%"><em>2.8s</em></div>
+          <div class="seg-bar pending-cut" style="left:48.6%;width:2.5%"></div>
+          <div class="seg-bar pending-cut" style="left:64.6%;width:3.3%"><em>2.4s</em></div>
+          <div class="seg-bar pending-cut" style="left:78.1%;width:2.3%"></div>
+          <div class="seg-bar pending-cut" style="left:90.8%;width:1.7%"></div>
+        </div>
+      <div class="lane">Zoom &amp; 3D
+        <div class="seg-bar" style="left:21%;width:10%;background:#4e83d7"><svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-zoom"/></svg><em>1.5×</em></div>
+        <div class="seg-bar" style="left:69%;width:14%;background:#8258b6"><svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-3d"/></svg><em>3D</em></div>
+      </div>
+      <div class="lane">Blur &amp; Spotlight
+        <div class="seg-bar" style="left:37.5%;width:20%;background:#8660be"><svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-blur"/></svg><em>Blur</em></div>
+        <div class="seg-bar" style="left:84%;width:11%;background:#bd831e"><svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-spot"/></svg><em>Spotlight</em></div>
+      </div>
+      <div class="lane">Subtitles
+        <div class="seg-bar" style="left:20%;width:12.5%;background:#2f924d"><em>Today we’re…</em></div>
+        <div class="seg-bar" style="left:37.5%;width:17.5%;background:#2f924d"><em>The wind is…</em></div>
+        <div class="seg-bar" style="left:72.5%;width:17.5%;background:#2f924d"><em>Lights appear…</em></div>
+      </div>
+      <div class="lane">Motion &amp; Stickers
+        <div class="seg-bar" style="left:20%;width:12%;background:#35829e"><svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-frame"/></svg><em>Lower Third</em></div>
+        <div class="seg-bar" style="left:92.5%;width:5.5%;background:#b05380"><em>★</em></div>
+      </div>
+    </div>
+
+    <span class="playhead" style="left:35.0%"></span>
+  </div>
+</div>
+      </div>
+      <aside class="video-inspector" aria-label="Inspector">
+        <div class="row vtabs" role="tablist">
+<button role="tab" aria-selected="false" type="button"><svg class="g s14" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-frame"/></svg>Frame</button>
+<button role="tab" aria-selected="false" type="button"><svg class="g s14" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-fx"/></svg>Effects</button>
+<button class="active" role="tab" aria-selected="true" type="button"><svg class="g s14" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>Audio</button>
+<button role="tab" aria-selected="false" type="button"><svg class="g s14" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-sub"/></svg>Subtitles</button>
+<button role="tab" aria-selected="false" type="button"><svg class="g s14" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-mot"/></svg>Motion</button>
+</div>
+        <div class="v-inside">
+
+<section>
+  <div class="sh"><h2>Track Mix</h2><span class="stag">0–200%</span></div>
+  <div class="vbox">
+    <div class="vr row"><div>Detected Audio Tracks</div><span class="flex"></span><span class="mono">2</span></div>
+    <div class="vr vb">
+      <div class="row" style="gap:7px">
+        <svg class="g s14" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-spk"/></svg>
+        <span>System Audio</span>
+        <span class="flex"></span>
+        <span class="mono">100%</span>
+      </div>
+      <div class="row" style="gap:8px">
+        <span class="sl mid" role="slider" aria-label="System Audio Level" aria-valuenow="100" style="width:234px;--p:50%"></span>
+        <span class="flex"></span>
+        <svg class="g s12" viewBox="0 0 24 24" style="color:#9d9fa8" aria-hidden="true"><use href="#ic-spk"/></svg>
+      </div>
+      <div class="shints"><span>0%</span><span>100%</span><span>200%</span></div>
+      <div class="audio-meter"><i style="width:52%"></i></div>
+    </div>
+    <div class="vr vb">
+      <div class="row" style="gap:7px">
+        <svg class="g s14" viewBox="0 0 24 24" style="color:var(--cyan)" aria-hidden="true"><use href="#ic-mic"/></svg>
+        <span>Microphone</span>
+        <span class="flex"></span>
+        <span class="mono" style="color:#69b8ff;font-weight:600">140%</span>
+      </div>
+      <div class="row" style="gap:8px">
+        <span class="sl mid" role="slider" aria-label="Microphone Level" aria-valuenow="140" style="width:234px;--p:70%"></span>
+        <span class="flex"></span>
+        <svg class="g s12" viewBox="0 0 24 24" style="color:#9d9fa8" aria-hidden="true"><use href="#ic-mic"/></svg>
+      </div>
+      <div class="shints"><span>0%</span><span>100%</span><span>200%</span></div>
+      <div class="audio-meter"><i style="width:74%"></i></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="sh"><h2>Voice Ducking</h2></div>
+  <div class="vbox">
+    <div class="vr row">
+      <div>Auto-Duck System Audio<small>Lower system sound while speaking on mic.</small></div>
+      <span class="flex"></span>
+      <button class="sw" role="switch" aria-checked="true" aria-label="Auto-Duck System Audio" type="button"></button>
+    </div>
+    <div class="vr row"><div>Attenuation</div><span class="flex"></span><span class="sl" role="slider" aria-label="Attenuation" aria-valuenow="56" style="width:92px;--p:56%"></span><span class="mono">−12 dB</span></div>
+    <div class="vr row"><div>Attack / Release</div><span class="flex"></span><span class="mono">80ms / 300ms</span></div>
+  </div>
+</section>
+
+<section>
+  <div class="sh"><h2>Loudness Normalization</h2><span class="lufs-pill">−16 LUFS</span></div>
+  <div class="vbox">
+    <div class="vr row">
+      <div>Normalize Loudness<small>Balance integrated output level for playback.</small></div>
+      <span class="flex"></span>
+      <button class="sw" role="switch" aria-checked="true" aria-label="Normalize Loudness" type="button"></button>
+    </div>
+    <div class="vr row"><div>Target Loudness</div><span class="flex"></span><span class="sl" role="slider" aria-label="Target Loudness" aria-valuenow="58" style="width:86px;--p:58%"></span><span class="mono">−16 LUFS</span></div>
+    <div class="vr row"><div>True Peak Ceiling</div><span class="flex"></span><span class="mono">−1.0 dBTP</span></div>
+  </div>
+</section>
+
+        </div>
+      </aside>
+    </div>
+  </section>
+</main>
+</body>
+</html>
