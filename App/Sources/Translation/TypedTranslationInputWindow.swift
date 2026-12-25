@@ -31,6 +31,8 @@ final class TypedTranslationInputWindow: NSPanel {
             backing: .buffered,
             defer: false
         )
+        // AppKit creates titled windows on the main screen, whatever the rect says.
+        setFrameOrigin(frame.origin)
 
         title = String(localized: "Translate Text")
         titleVisibility = .hidden
