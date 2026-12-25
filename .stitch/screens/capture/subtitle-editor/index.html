@@ -6,30 +6,33 @@
 <title>/capture/subtitle-editor</title>
 <style>
 :root {
+  color-scheme: dark;
   --blue: #007aff;
   --blue-dark: #0a84ff;
   --cyan: #00d6ff;
   --green: #30d158;
+  --amber: #ff9400;
   --red: #ff3b30;
-  --surface: rgba(27, 31, 39, 0.94);
-  --preview-bg: #242528;
-  --timeline-bg: #303136;
-  --inspector-bg: rgba(20, 23, 29, 0.88);
-  --edge: inset 0 0 0 0.5px rgba(255, 255, 255, 0.2);
-  --shadow: 0 24px 68px rgba(0, 0, 0, 0.44);
-  --muted: #b3b4bb;
+  --canvas-bg: #1f1f1f;
+  --chrome-bg: #25262b;
+  --card-bg: rgba(255, 255, 255, .045);
+  --divider: rgba(255, 255, 255, .08);
+  --divider-strong: rgba(255, 255, 255, .14);
+  --text-primary: #f5f5f7;
+  --text-secondary: #b3b4bb;
+  --text-muted: rgba(255, 255, 255, .48);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
-  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
 }
 * { box-sizing: border-box; }
 body, h1, h2, h3, p, figure { margin: 0; padding: 0; }
 body {
+  font: 400 13px/1.24 var(--font);
+  color: var(--text-primary);
   background: rgb(228, 231, 237);
-  font: 400 13px/1.25 var(--font);
-  color: #ffffff;
   -webkit-font-smoothing: antialiased;
 }
-button {
+button, input {
   appearance: none;
   border: 0;
   background: none;
@@ -37,28 +40,28 @@ button {
   padding: 0;
   font: inherit;
   color: inherit;
+  white-space: nowrap;
+}
+button {
   display: inline-flex;
+  gap: 5px;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  white-space: nowrap;
   flex: 0 0 auto;
   line-height: 1;
 }
-button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
-button:disabled { opacity: 0.34; }
+button:focus-visible { outline: 2px solid var(--blue-dark); outline-offset: 2px; }
+button:disabled { opacity: .34; }
 svg { display: block; flex: 0 0 auto; }
-.row { display: flex; align-items: center; }
-.flex { flex: 1 1 0%; min-width: 0; }
 
 .stage {
-  position: relative;
+  isolation: isolate;
   width: 1440px;
   height: 900px;
   overflow: hidden;
-  isolation: isolate;
+  position: relative;
   margin: 0 auto;
-  background: #1b1f27;
+  background: #d6e1e8;
 }
 @media (min-width: 1440px) and (min-height: 901px) {
   .stage { height: min(100vh, 1024px); }
@@ -66,6 +69,11 @@ svg { display: block; flex: 0 0 auto; }
 @media (max-width: 1439px) {
   .stage { zoom: calc(100vw / 1440px); }
 }
+.row, .center, .lights { display: flex; align-items: center; }
+.center { justify-content: center; }
+.flex { flex: 1 1 0%; min-width: 0; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
 .wallpaper {
   position: absolute;
   inset: 0;
@@ -80,12 +88,12 @@ svg { display: block; flex: 0 0 auto; }
   right: 0;
   top: 0;
   height: 28px;
-  padding: 0 21px;
-  gap: 22px;
+  background: rgba(244, 248, 253, .72);
+  color: #171b22;
   display: flex;
   align-items: center;
-  background: rgba(244, 248, 253, 0.72);
-  color: #171b22;
+  gap: 22px;
+  padding: 0 21px;
   font-size: 13px;
   backdrop-filter: blur(25px);
 }
@@ -93,132 +101,139 @@ svg { display: block; flex: 0 0 auto; }
 
 .studio-window {
   position: absolute;
-  left: 200px;
-  top: 132px;
-  width: 1040px;
-  height: 636px;
+  left: 130px;
+  top: 94px;
+  width: 1180px;
+  height: 740px;
   border-radius: 14px;
-  background: var(--surface);
-  backdrop-filter: blur(28px) saturate(155%);
-  box-shadow: var(--edge), var(--shadow);
-  overflow: hidden;
+  background: var(--canvas-bg);
+  color: var(--text-primary);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  box-shadow:
+    0 28px 80px rgba(8, 12, 22, .58),
+    0 2px 6px rgba(0, 0, 0, .36),
+    0 0 0 1px rgba(255, 255, 255, .11);
 }
 
-.titlebar {
+.topbar {
   position: relative;
-  height: 46px;
-  padding: 0 16px;
+  height: 48px;
+  padding: 0 14px;
+  background: var(--chrome-bg);
+  border-bottom: 1px solid var(--divider);
   display: flex;
   align-items: center;
-  gap: 14px;
-  background: rgba(255, 255, 255, 0.03);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  gap: 10px;
+  flex: 0 0 auto;
 }
-.lights {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
+.lights { gap: 8px; margin-right: 4px; }
 .lights i {
   width: 12px;
   height: 12px;
   border-radius: 50%;
   background: #ff5c60;
-  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.25);
+  box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .24);
 }
 .lights i + i { background: #fac800; }
 .lights i:last-child { background: #35c759; }
-.win-title {
-  font-size: 13px;
-  font-weight: 700;
-  color: rgba(255, 255, 255, 0.92);
-  letter-spacing: -0.01em;
-}
-.center-seg {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.sep {
-  width: 1px;
-  height: 18px;
-  background: rgba(255, 255, 255, 0.14);
-}
-.seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.09);
-}
-.seg button {
-  height: 26px;
-  padding: 0 11px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  color: rgba(255, 255, 255, 0.72);
-}
-.seg button[aria-pressed="true"] {
-  background: rgba(255, 255, 255, 0.19);
-  color: #ffffff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
-}
-.seg.mode button[aria-pressed="true"] {
-  background: var(--blue-dark);
-  color: #ffffff;
-  font-weight: 600;
-  box-shadow: 0 2px 8px rgba(10, 132, 255, 0.35);
-}
+.tb-sep { width: 1px; height: 18px; background: var(--divider-strong); flex: 0 0 auto; }
+
 .file-chip {
   height: 26px;
   padding: 0 9px;
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, .06);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .10);
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font: 500 11.5px/1 var(--mono);
-  color: rgba(255, 255, 255, 0.85);
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, .90);
 }
-.file-chip .change {
-  font-family: var(--font);
-  font-size: 11px;
+.file-chip .res { color: var(--text-secondary); }
+
+.mode-pill {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 9px;
+  background: rgba(0, 0, 0, .28);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .10);
+}
+.mode-pill button {
+  height: 26px;
+  padding: 0 13px;
+  border-radius: 6.5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, .74);
+  gap: 6px;
+}
+.mode-pill button[aria-pressed="true"] {
+  background: var(--blue-dark);
+  color: #ffffff;
   font-weight: 600;
-  color: var(--cyan);
-  padding-left: 6px;
-  border-left: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 1px 4px rgba(10, 132, 255, .40), inset 0 0 0 .5px rgba(255, 255, 255, .24);
 }
 
-.studio-body {
+.out-group { display: flex; align-items: center; gap: 6px; }
+.out-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, .09);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .10);
+}
+.out-btn.upload { gap: 5px; padding: 0 8px; }
+.out-btn.upload kbd {
+  font: 700 9.5px/14px var(--mono);
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, .38);
+  color: rgba(255, 255, 255, .86);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .16);
+}
+.out-btn.primary {
+  background: var(--blue);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .24);
+}
+
+.workspace {
   flex: 1 1 0%;
-  display: grid;
-  grid-template-columns: 744px 296px;
   min-height: 0;
+  display: flex;
 }
-
-.source-pane {
-  padding: 18px 20px;
+.canvas {
+  flex: 1 1 0%;
+  min-width: 0;
+  background: var(--canvas-bg);
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  background: var(--preview-bg);
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 22px 28px 66px;
 }
+
 .player-frame {
   position: relative;
-  width: 704px;
-  height: 396px;
+  width: 780px;
+  height: 439px;
   border-radius: 10px;
   overflow: hidden;
   background: #0d1015;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .54), 0 0 0 1px rgba(255, 255, 255, .09);
   container-type: inline-size;
 }
 .player-frame svg.movie {
@@ -231,24 +246,24 @@ svg { display: block; flex: 0 0 auto; }
   left: 0;
   right: 0;
   bottom: 0;
-  height: 18.3333%;
+  height: 15.5%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 3.53cqw;
+  font-size: 3.15cqw;
   font-weight: 600;
   line-height: 1.1;
   color: #ffffff;
-  background: rgba(12, 53, 81, 0.64);
-  text-shadow: 0 2px 7px rgba(0, 0, 0, 0.42);
+  background: rgba(12, 53, 81, .64);
+  text-shadow: 0 2px 7px rgba(0, 0, 0, .44);
 }
 .band-dim {
   position: absolute;
   left: 0;
   right: 0;
   top: 0;
-  bottom: 18.3333%;
-  background: rgba(0, 0, 0, 0.22);
+  bottom: 15.5%;
+  background: rgba(0, 0, 0, .24);
   pointer-events: none;
 }
 .band {
@@ -256,24 +271,24 @@ svg { display: block; flex: 0 0 auto; }
   left: 0;
   right: 0;
   bottom: 0;
-  height: 18.3333%;
+  height: 15.5%;
   border: 2px solid var(--cyan);
   border-radius: 0 0 10px 10px;
-  box-shadow: inset 0 0 0 1px rgba(0, 214, 255, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(0, 214, 255, .24);
   pointer-events: none;
 }
 .band::before, .band::after {
   content: "";
   position: absolute;
-  left: calc(50% - 19px);
-  width: 38px;
+  left: calc(50% - 20px);
+  width: 40px;
   height: 5px;
   border-radius: 5px;
   background: #ffffff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .5);
 }
 .band::before { top: -3px; }
-.band::after { bottom: 0; }
+.band::after { bottom: -1px; }
 .band-tag {
   position: absolute;
   right: 10px;
@@ -281,203 +296,226 @@ svg { display: block; flex: 0 0 auto; }
   height: 22px;
   padding: 0 8px;
   border-radius: 6px;
-  background: rgba(18, 22, 29, 0.88);
-  border: 1px solid rgba(0, 214, 255, 0.55);
+  background: rgba(24, 26, 32, .92);
+  border: 1px solid rgba(0, 214, 255, .56);
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   font-size: 11px;
   color: #d6f7ff;
 }
-.band-tag code {
-  font: 500 10.5px/1 var(--mono);
-  color: var(--cyan);
-}
-.band-tag span.reset {
-  color: #ffffff;
-  font-weight: 600;
-  padding-left: 6px;
-  border-left: 1px solid rgba(255, 255, 255, 0.18);
-}
+.band-tag code { font: 600 10.5px/1 var(--mono); color: var(--cyan); }
 
-.transport {
-  height: 36px;
+.scrubber-bar {
+  width: 780px;
+  height: 46px;
   padding: 0 10px;
-  border-radius: 9px;
-  background: var(--timeline-bg);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 10px;
+  background: var(--chrome-bg);
+  border: 1px solid var(--divider);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .32);
   display: flex;
   align-items: center;
   gap: 8px;
 }
 .t-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
-  color: rgba(255, 255, 255, 0.9);
-  background: rgba(255, 255, 255, 0.08);
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .08);
+  color: rgba(255, 255, 255, .92);
 }
 .track-wrap {
   position: relative;
   flex: 1 1 0%;
-  height: 24px;
+  height: 26px;
   display: flex;
   align-items: center;
-  margin: 0 6px;
+  margin: 0 4px;
 }
 .track {
   position: relative;
   width: 100%;
-  height: 6px;
+  height: 5px;
   border-radius: 99px;
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, .16);
 }
 .track-fill {
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
-  width: 84%;
+  width: 72%;
   border-radius: 99px;
-  background: linear-gradient(90deg, rgba(10, 132, 255, 0.85), var(--cyan));
+  background: linear-gradient(90deg, rgba(10, 132, 255, .9), var(--cyan));
 }
 .tick {
   position: absolute;
   top: -4px;
   width: 3px;
-  height: 14px;
+  height: 13px;
   border-radius: 2px;
   background: var(--cyan);
-  box-shadow: 0 0 6px rgba(0, 214, 255, 0.65);
+  box-shadow: 0 0 6px rgba(0, 214, 255, .65);
 }
 .thumb {
   position: absolute;
-  left: 84%;
+  left: 72%;
   top: 50%;
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   border-radius: 50%;
   transform: translate(-50%, -50%);
   background: #ffffff;
-  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, .55);
 }
 .timecode {
-  font: 500 11px/1 var(--mono);
-  color: rgba(255, 255, 255, 0.8);
-  font-variant-numeric: tabular-nums;
+  font: 600 11.5px/1 var(--mono);
+  color: var(--text-primary);
+  padding: 0 4px;
+}
+.append-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  background: var(--blue-dark);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22);
 }
 
 .helper-row {
+  width: 780px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
-  color: var(--muted);
+  font-size: 11px;
+  color: var(--text-secondary);
   padding: 0 2px;
-}
-.helper-row .legend {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 .tick-dot {
   width: 7px;
   height: 7px;
   border-radius: 2px;
   background: var(--cyan);
+  display: inline-block;
+  margin-right: 6px;
 }
 
-.capture-row {
-  margin-top: auto;
-  padding-top: 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.09);
+.zoom-capsule {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(37, 38, 43, .95);
+  border: 1px solid rgba(255, 255, 255, .12);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .44);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
+  color: var(--text-primary);
+  font-size: 11.5px;
 }
-.btn {
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 8px;
-  font-size: 12.5px;
+.zoom-capsule button {
+  height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: rgba(255, 255, 255, .88);
   font-weight: 500;
-  background: rgba(255, 255, 255, 0.13);
+}
+.zoom-capsule .zoom-val {
+  width: 42px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
   color: #ffffff;
 }
-.btn-start {
-  background: var(--green);
-  color: #071b0d;
-  font-weight: 600;
-  padding: 0 14px;
-}
-.scan-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 10px;
-  height: 26px;
-  border-radius: 7px;
-  background: rgba(0, 214, 255, 0.11);
-  border: 1px solid rgba(0, 214, 255, 0.24);
-  font-size: 11.5px;
-  color: #c2f4ff;
-}
+.zoom-capsule .z-div { width: 1px; height: 14px; background: rgba(255, 255, 255, .14); margin: 0 2px; }
 
 .inspector {
-  background: var(--inspector-bg);
-  border-left: 1px solid rgba(255, 255, 255, 0.1);
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-.insp-head {
-  height: 46px;
-  padding: 0 14px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-.insp-head b {
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}
-.count-badge {
-  height: 19px;
-  min-width: 22px;
-  padding: 0 6px;
-  border-radius: 99px;
-  background: rgba(0, 214, 255, 0.16);
-  color: var(--cyan);
-  font: 600 11px/19px var(--mono);
-  text-align: center;
-}
-.mini-action {
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.1);
-  color: rgba(255, 255, 255, 0.88);
-  font-size: 11px;
-  font-weight: 500;
-  gap: 4px;
-}
-
-.insp-body {
-  flex: 1 1 0%;
-  padding: 12px 14px;
+  width: 286px;
+  flex: 0 0 auto;
+  background: var(--chrome-bg);
+  border-left: 1px solid var(--divider);
+  padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  min-height: 0;
+  overflow: hidden;
 }
-.preview-well {
-  flex: 1 1 0%;
-  background: rgba(10, 12, 16, 0.68);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+.insp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+  height: 24px;
+}
+.insp-title { font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
+.count-badge {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 99px;
+  background: rgba(0, 214, 255, .16);
+  color: var(--cyan);
+  font: 600 10.5px/20px var(--mono);
+}
+
+.card {
+  background: var(--card-bg);
   border-radius: 10px;
-  padding: 7px;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .09);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.card.grow { flex: 1 1 0%; min-height: 0; }
+.card-head { display: flex; align-items: center; justify-content: space-between; }
+.kicker {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.auto-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  background: rgba(0, 214, 255, .14);
+  box-shadow: inset 0 0 0 .5px rgba(0, 214, 255, .36);
+  color: #8eeeff;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.band-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.metric-box {
+  height: 28px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, .28);
+  box-shadow: inset 0 0 0 .75px rgba(255, 255, 255, .14);
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+}
+.metric-box span { color: var(--text-muted); font-size: 10.5px; }
+.metric-box b { color: #ffffff; font-weight: 600; }
+
+.strip-well {
+  flex: 1 1 0%;
+  min-height: 0;
+  background: rgba(10, 12, 16, .66);
+  border: 1px solid rgba(255, 255, 255, .08);
+  border-radius: 8px;
+  padding: 6px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -487,7 +525,7 @@ svg { display: block; flex: 0 0 auto; }
   border-radius: 5px;
   overflow: hidden;
   container-type: inline-size;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .38);
 }
 .seq-first {
   position: relative;
@@ -496,19 +534,38 @@ svg { display: block; flex: 0 0 auto; }
   background: #103a54;
 }
 .seq-first svg { width: 100%; height: 100%; }
+.first-tag {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(15, 19, 25, .76);
+  font: 600 8.5px/1.2 var(--mono);
+  color: rgba(255, 255, 255, .86);
+  letter-spacing: .03em;
+}
+.seq-first .subtitles {
+  height: 20%;
+  font-size: 4.1cqw;
+}
 .strip-item {
   position: relative;
   width: 100%;
-  aspect-ratio: 1280 / 136;
+  height: 27px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 3.7cqw;
+  padding: 0 8px 0 28px;
+  font-size: 10px;
   font-weight: 600;
   color: #ffffff;
   background: linear-gradient(173deg, #20526e, #103854);
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  border-top: 1px solid rgba(255, 255, 255, .09);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, .44);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .strip-item.chosen {
   box-shadow: inset 0 0 0 2px var(--blue-dark);
@@ -520,260 +577,245 @@ svg { display: block; flex: 0 0 auto; }
   transform: translateY(-50%);
   padding: 1px 4px;
   border-radius: 3px;
-  background: rgba(0, 0, 0, 0.48);
+  background: rgba(0, 0, 0, .52);
   font: 600 8.5px/1.2 var(--mono);
-  color: rgba(255, 255, 255, 0.78);
+  color: rgba(255, 255, 255, .82);
 }
 .strip-item.chosen .strip-idx {
   background: var(--blue-dark);
   color: #ffffff;
 }
-.first-tag {
-  position: absolute;
-  left: 6px;
-  top: 6px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: rgba(15, 19, 25, 0.74);
-  font: 600 9px/1.2 var(--mono);
-  color: rgba(255, 255, 255, 0.84);
-  letter-spacing: 0.03em;
-}
-.well-hint {
-  margin-top: auto;
-  padding-top: 10px;
-  text-align: center;
-  font-size: 11px;
-  color: rgba(179, 180, 187, 0.7);
-}
 
 .order-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  padding-top: 2px;
 }
 .order-btn {
-  height: 28px;
-  min-width: 30px;
-  padding: 0 8px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.1);
+  height: 26px;
+  min-width: 28px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .09);
   color: #ffffff;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
 }
 .order-btn.danger {
-  color: #ff7b74;
-  background: rgba(255, 59, 48, 0.14);
+  color: #ff8a82;
+  background: rgba(255, 59, 48, .16);
 }
-.sel-meta {
-  font: 500 11px/1 var(--mono);
-  color: var(--muted);
-  margin-left: 2px;
-}
+.sel-meta { font: 500 10.5px/1 var(--mono); color: var(--text-secondary); margin-left: 2px; }
 
-.insp-foot {
-  padding: 11px 14px 13px;
-  border-top: 1px solid rgba(255, 255, 255, 0.09);
-  background: rgba(14, 17, 22, 0.56);
+.insp-footer {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--divider);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 .dims-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font: 500 11px/1 var(--mono);
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
+  font: 600 11.5px/1 var(--mono);
+  color: var(--text-primary);
 }
-.dims-row span.pill {
+.dims-row .pill {
   padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, .08);
+  color: var(--text-secondary);
   font-size: 10px;
+  font-weight: 500;
 }
-.export-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.export-row .btn {
+.stitch-save-btn {
+  width: 100%;
   height: 32px;
-  padding: 0 10px;
-  font-size: 12px;
-  flex: 1 1 auto;
-}
-.export-row .btn-primary {
+  border-radius: 8px;
   background: var(--blue);
   color: #ffffff;
+  font-size: 12.5px;
   font-weight: 600;
-  flex: 0 0 auto;
-  padding: 0 13px;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .24);
 }
 </style>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
   <defs>
-    <linearGradient id="sky" x2="0" y2="1">
-      <stop stop-color="#215374"></stop>
-      <stop offset=".32" stop-color="#89a8b3"></stop>
-      <stop offset=".68" stop-color="#efbc99"></stop>
-      <stop offset="1" stop-color="#ffdb92"></stop>
+    <linearGradient id="sub-sky" x2="0" y2="1">
+      <stop stop-color="#215374"/>
+      <stop offset=".32" stop-color="#89a8b3"/>
+      <stop offset=".68" stop-color="#efbc99"/>
+      <stop offset="1" stop-color="#ffdb92"/>
     </linearGradient>
-    <linearGradient id="water" x2=".02" y2="1">
-      <stop stop-color="#f1bc88"></stop>
-      <stop offset=".34" stop-color="#638b9d"></stop>
-      <stop offset="1" stop-color="#123e5a"></stop>
+    <linearGradient id="sub-water" x2=".02" y2="1">
+      <stop stop-color="#f1bc88"/>
+      <stop offset=".34" stop-color="#638b9d"/>
+      <stop offset="1" stop-color="#123e5a"/>
     </linearGradient>
     <g id="lake-scene">
-      <path fill="url(#sky)" d="M0 0h1280v432H0z"></path>
-      <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
+      <path fill="url(#sub-sky)" d="M0 0h1280v432H0z"/>
+      <circle cx="834" cy="342" r="56" fill="#fff2c7"/>
       <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24">
-        <path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path>
+        <path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"/>
       </g>
-      <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
-      <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
-      <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
-      <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
-      <path fill="url(#water)" d="M0 423h1280v297H0z"></path>
-      <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56"></path>
-      <path stroke="#ffdfa5" stroke-width="3.1" opacity=".5" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46"></path>
-      <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
+      <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"/>
+      <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"/>
+      <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"/>
+      <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"/>
+      <path fill="url(#sub-water)" d="M0 423h1280v297H0z"/>
+      <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56"/>
+      <path stroke="#ffdfa5" stroke-width="3.1" opacity=".5" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46"/>
+      <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"/>
     </g>
   </defs>
 </svg>
 
-<main class="stage" aria-label="Capso video subtitle studio">
+<main class="stage" aria-label="Capso Video Subtitle Studio">
   <div class="wallpaper"></div>
-
   <div class="desktop-menu">
-    <b>Capso</b><span>File</span><span>Edit</span><span>View</span><span>Capture</span><span>Window</span><span>Help</span>
+    <b>Capso</b><span>File</span><span>Edit</span><span>Canvas</span><span>Window</span><span>Help</span>
     <span class="flex"></span>
-    <span class="row">
-      <img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC">
+    <span class="center">
+      <svg width="18" height="18" viewBox="0 0 36 36" role="img" aria-label="Capso" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+        <path d="M23 3H10Q3 3 3 10v16q0 7 7 7h16q7 0 7-7V14q-4 1-4 6v4q0 4.5-5 4.5h-5q-3 0-4.5-3L9 21q-2-1.5-2-4v-5q0-5 5-5h5q5 0 6-4Zm3 0q7 0 7 7l-3 1q0-4-3-4h-2Z"/>
+        <circle cx="9" cy="27" r="2.1" fill="currentColor" stroke="none"/>
+      </svg>
     </span>
-    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"></path></svg>
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"></path></svg>
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
     <span>Sat Jul 18 &nbsp; 9:00 AM</span>
   </div>
 
-  <section class="studio-window" aria-label="Subtitle Studio Workspace">
-    <header class="titlebar">
+  <section class="studio-window" aria-label="Capso Dark Subtitle Studio">
+    <header class="topbar" role="toolbar" aria-label="Subtitle Studio toolbar">
       <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
-      <span class="win-title">Subtitle Studio</span>
+      <span class="tb-sep" aria-hidden="true"></span>
+      <div class="file-chip mono">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#00d6ff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h9q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Zm11 5 7-4v12l-7-4Z"/></svg>
+        <span>episode-04-clip.mp4</span>
+        <span class="res">· 1080p</span>
+      </div>
 
-      <div class="center-seg">
-        <div class="seg mode" role="group" aria-label="Long capture mode">
-          <button type="button" aria-pressed="false">Scroll</button>
-          <button type="button" aria-pressed="true">Subtitles</button>
-        </div>
-        <span class="sep"></span>
-        <div class="seg" role="group" aria-label="Subtitle source">
-          <button type="button" aria-pressed="false">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"></rect><path d="M8 21h8M12 18v3"></path></svg>
-            Live Screen
-          </button>
-          <button type="button" aria-pressed="true">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h9q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Zm11 5 7-4v12l-7-4Z"></path></svg>
-            Local Video
-          </button>
-        </div>
+      <div class="mode-pill" role="tablist" aria-label="Subtitle workspace views">
+        <button type="button" role="tab" aria-pressed="true" aria-selected="true">Frame Picker</button>
+        <button type="button" role="tab" aria-pressed="false" aria-selected="false">Stitched Preview</button>
       </div>
 
       <span class="flex"></span>
-      <div class="file-chip">
-        <span>sunset_lake.mp4</span>
-        <span class="change">Open…</span>
+      <div class="out-group" role="group" aria-label="Output actions">
+        <button type="button" class="out-btn" title="Open in Annotate">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 20 20 4M8 4h12v12"/></svg>
+          Annotate
+        </button>
+        <button type="button" class="out-btn" title="Copy Stitched Image (⌘C)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/></svg>
+          Copy
+        </button>
+        <button type="button" class="out-btn upload" title="Upload to Cloud (⌘U)" aria-keyshortcuts="Meta+U">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17H6a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8h-1m-5 4V10m-4 4 4-4 4 4"/></svg>
+          Upload
+          <kbd>⌘U</kbd>
+        </button>
+        <button type="button" class="out-btn primary" title="Save PNG (⌘S)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"/></svg>
+          Save PNG
+        </button>
       </div>
     </header>
 
-    <div class="studio-body">
-      <div class="source-pane">
+    <div class="workspace">
+      <div class="canvas">
         <figure class="player-frame">
-          <svg class="movie" viewBox="0 0 1280 720" role="img" aria-label="Sunset over a mountain lake">
-            <use href="#lake-scene"></use>
+          <svg class="movie" viewBox="0 0 1280 720" role="img" aria-label="Sunset over a mountain lake video frame">
+            <use href="#lake-scene"/>
           </svg>
           <figcaption class="subtitles">Wait for the tide to turn.</figcaption>
-          <div class="band-dim"></div>
+          <div class="band-dim" aria-hidden="true"></div>
           <div class="band">
             <div class="band-tag">
               <span>Subtitle Band</span>
-              <code>132 px</code>
-              <span class="reset">Reset</span>
+              <code>140 px</code>
             </div>
           </div>
         </figure>
 
-        <div class="transport">
-          <button type="button" class="t-btn" aria-label="Play">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4 20 12 6 20Z"></path></svg>
+        <div class="scrubber-bar" role="region" aria-label="Video playback scrubber">
+          <button type="button" class="t-btn" aria-label="Play or Pause" title="Play / Pause (Space)">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4 20 12 6 20Z"/></svg>
           </button>
-          <button type="button" class="t-btn" aria-label="Previous Frame">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M5 5v14m14-14L8 12l11 7Z"></path></svg>
+          <button type="button" class="t-btn" aria-label="Previous Frame" title="Previous Frame (←)">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="5" width="2.5" height="14" rx="1"/><path d="M19 5 9 12l10 7Z"/></svg>
           </button>
-          <button type="button" class="t-btn" aria-label="Next Frame">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M19 5v14M5 5l11 7-11 7Z"></path></svg>
+          <button type="button" class="t-btn" aria-label="Next Frame" title="Next Frame (→)">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="17.5" y="5" width="2.5" height="14" rx="1"/><path d="M5 5l10 7-10 7Z"/></svg>
           </button>
           <div class="track-wrap">
             <div class="track">
               <div class="track-fill"></div>
-              <span class="tick" style="left: 16%;" title="Strip #1"></span>
-              <span class="tick" style="left: 48%;" title="Strip #2"></span>
-              <span class="tick" style="left: 76%;" title="Strip #3"></span>
+              <span class="tick" style="left:16%" title="Strip 1"></span>
+              <span class="tick" style="left:36%" title="Strip 2"></span>
+              <span class="tick" style="left:55%" title="Strip 3"></span>
+              <span class="tick" style="left:72%" title="Strip 4"></span>
               <span class="thumb"></span>
             </div>
           </div>
-          <span class="timecode">00:04.20 / 00:05.00</span>
+          <span class="timecode mono">00:14.28</span>
+          <button type="button" class="append-btn">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            Append Subtitle
+          </button>
         </div>
 
         <div class="helper-row">
-          <span>Drag cyan handles to resize subtitle band. Press Space to play, ←/→ to step frames.</span>
-          <span class="legend"><i class="tick-dot"></i>3 captured frames</span>
+          <span>Drag cyan handles to adjust subtitle band · Space to play · ← / → to step frames</span>
+          <span><i class="tick-dot" aria-hidden="true"></i>4 strips captured</span>
         </div>
 
-        <div class="capture-row">
-          <button type="button" class="btn">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 5l14 14M19 5 5 19"></path></svg>
-            Cancel
+        <div class="zoom-capsule" role="group" aria-label="Canvas zoom controls">
+          <button type="button" title="Zoom out" aria-label="Zoom out">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg>
           </button>
-          <div class="seg" role="group" aria-label="Capture mode">
-            <button type="button" aria-pressed="false">Manual</button>
-            <button type="button" aria-pressed="true">Automatic</button>
-          </div>
-          <span class="scan-status">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#00d6ff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m4 12 5 5L20 6"></path></svg>
-            3 subtitles detected · ready to review
-          </span>
-          <span class="flex"></span>
-          <button type="button" class="btn btn-start">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4 20 12 6 20Z"></path></svg>
-            Start Scan
+          <span class="zoom-val mono">100%</span>
+          <button type="button" title="Zoom in" aria-label="Zoom in">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
           </button>
+          <span class="z-div" aria-hidden="true"></span>
+          <button type="button">Fit</button>
         </div>
       </div>
 
-      <aside class="inspector" aria-label="Stitched subtitle inspector">
-        <header class="insp-head">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#00d6ff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8h17v14H2ZM5 5h17v14M3 19l5-5 3 3 3-2 4 4M8 2h11"></path></svg>
-          <b>Stitched Preview</b>
-          <span class="count-badge">3</span>
-          <span class="flex"></span>
-          <button type="button" class="mini-action" title="Set First Frame">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18v14H3zM4 16l5-5 4 4 3-3 4 4"></path></svg>
-            Set 1st
-          </button>
-        </header>
+      <aside class="inspector" aria-label="Stitched Strips Inspector">
+        <div class="insp-head">
+          <span class="insp-title">Stitched Strips</span>
+          <span class="count-badge">4 Strips</span>
+        </div>
 
-        <div class="insp-body">
-          <div class="preview-well">
+        <div class="card">
+          <div class="card-head">
+            <span class="kicker">Subtitle Band</span>
+            <button type="button" class="auto-btn">Auto Detect</button>
+          </div>
+          <div class="band-metrics mono">
+            <div class="metric-box"><span>Top</span><b>940 px</b></div>
+            <div class="metric-box"><span>Height</span><b>140 px</b></div>
+          </div>
+        </div>
+
+        <div class="card grow">
+          <div class="card-head">
+            <span class="kicker">Strip Order</span>
+            <span class="mono" style="font-size:10.5px;color:var(--text-secondary)">1 + 4</span>
+          </div>
+          <div class="strip-well">
             <div class="sequence">
               <div class="seq-first">
                 <svg viewBox="0 0 1280 720" role="img" aria-label="First frame">
-                  <use href="#lake-scene"></use>
+                  <use href="#lake-scene"/>
                 </svg>
                 <span class="first-tag">FIRST FRAME</span>
                 <div class="subtitles">Today we’re going to the sea.</div>
@@ -786,49 +828,42 @@ svg { display: block; flex: 0 0 auto; }
                 <span class="strip-idx">#2</span>
                 Lights appear on the horizon.
               </div>
-              <div class="strip-item chosen">
+              <div class="strip-item">
                 <span class="strip-idx">#3</span>
+                Every wave carries the last sun.
+              </div>
+              <div class="strip-item chosen">
+                <span class="strip-idx">#4</span>
                 Wait for the tide to turn.
               </div>
             </div>
-            <div class="well-hint">Click any strip to reorder or remove</div>
+            <div style="margin-top:auto;padding-top:8px;text-align:center;font-size:10.5px;color:rgba(179,180,187,.62)">Select any strip to reorder or remove</div>
           </div>
-
           <div class="order-bar">
             <button type="button" class="order-btn" aria-label="Move Up" title="Move Up">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"></path></svg>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>
             </button>
             <button type="button" class="order-btn" aria-label="Move Down" title="Move Down" disabled>
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></svg>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
             </button>
-            <span class="sel-meta">Strip 3 of 3</span>
+            <span class="sel-meta">Strip 4 / 4</span>
             <span class="flex"></span>
             <button type="button" class="order-btn danger" aria-label="Delete Strip">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7"></path></svg>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7"/></svg>
               Delete
             </button>
           </div>
         </div>
 
-        <footer class="insp-foot">
+        <footer class="insp-footer">
           <div class="dims-row">
-            <span>1280 × 1116 px</span>
-            <span class="pill">1 Frame + 3 Strips</span>
+            <span>1920 × 1640 px</span>
+            <span class="pill">1 Frame + 4 Strips</span>
           </div>
-          <div class="export-row">
-            <button type="button" class="btn">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 8V4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"></path></svg>
-              Copy
-            </button>
-            <button type="button" class="btn">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m-4-4 4 4 4-4M5 15v4q0 2 2 2h10q2 0 2-2v-4"></path></svg>
-              Save PNG
-            </button>
-            <button type="button" class="btn btn-primary">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 12 5 5L20 6"></path></svg>
-              Done
-            </button>
-          </div>
+          <button type="button" class="stitch-save-btn">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"/></svg>
+            Stitch &amp; Save PNG
+          </button>
         </footer>
       </aside>
     </div>

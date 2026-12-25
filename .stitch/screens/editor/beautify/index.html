@@ -6,21 +6,31 @@
 <title>/editor/beautify</title>
 <style>
 :root {
-  color-scheme: light;
+  color-scheme: dark;
   --blue: #007aff;
   --blue-dark: #0a84ff;
   --green: #30d158;
+  --amber: #ff9400;
   --red: #ff3b30;
-  --ink: #1f1f1f;
-  --surface-dark: #1f1f1f;
-  --chrome-dark: #27282c;
-  --bar-dark: rgba(52, 53, 58, .92);
-  --muted-light: #b3b4bb;
+  --canvas-bg: #1f1f1f;
+  --chrome-bg: #25262b;
+  --card-bg: rgba(255, 255, 255, .045);
+  --divider: rgba(255, 255, 255, .08);
+  --divider-strong: rgba(255, 255, 255, .14);
+  --text-primary: #f5f5f7;
+  --text-secondary: #b3b4bb;
+  --text-muted: rgba(255, 255, 255, .48);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
 }
 * { box-sizing: border-box; }
 body, h1, h2, h3, p { margin: 0; padding: 0; }
-body { font: 400 13px/1.24 var(--font); color: var(--ink); background: rgb(228, 231, 237); }
+body {
+  font: 400 13px/1.24 var(--font);
+  color: var(--text-primary);
+  background: rgb(228, 231, 237);
+  -webkit-font-smoothing: antialiased;
+}
 button, input {
   appearance: none;
   border: 0;
@@ -33,13 +43,13 @@ button, input {
 }
 button {
   display: inline-flex;
-  gap: 6px;
+  gap: 5px;
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
   line-height: 1;
 }
-button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--blue-dark); outline-offset: 2px; }
 button:disabled { opacity: .34; }
 svg { display: block; flex: 0 0 auto; }
 
@@ -60,8 +70,8 @@ svg { display: block; flex: 0 0 auto; }
 }
 .row, .center, .lights { display: flex; align-items: center; }
 .center { justify-content: center; }
-.flex { flex: 1 1 0%; }
-.mono { font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+.flex { flex: 1 1 0%; min-width: 0; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
 .wallpaper {
   position: absolute;
@@ -88,129 +98,155 @@ svg { display: block; flex: 0 0 auto; }
 }
 .desktop-menu svg { margin: 0 -4px; }
 
-.edit-window {
+.studio-window {
   position: absolute;
-  top: 44px;
-  left: 26px;
-  right: 26px;
-  bottom: 20px;
+  left: 130px;
+  top: 94px;
+  width: 1180px;
+  height: 740px;
+  border-radius: 14px;
+  background: var(--canvas-bg);
+  color: var(--text-primary);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-radius: 14px;
-  background: var(--surface-dark);
-  color: #fff;
-  box-shadow: 0 16px 64px rgba(18, 24, 42, .56), 0 0 0 1px rgba(17, 17, 17, .28);
+  box-shadow:
+    0 28px 80px rgba(8, 12, 22, .58),
+    0 2px 6px rgba(0, 0, 0, .36),
+    0 0 0 1px rgba(255, 255, 255, .11);
 }
-.window-title {
-  height: 34px;
-  background: #fff;
-  color: #1f1f1f;
-  border-bottom: 1px solid rgba(0, 0, 0, .08);
+
+.topbar {
+  position: relative;
+  height: 48px;
+  padding: 0 14px;
+  background: var(--chrome-bg);
+  border-bottom: 1px solid var(--divider);
   display: flex;
   align-items: center;
-  padding: 0 14px;
-  gap: 14px;
+  gap: 10px;
   flex: 0 0 auto;
 }
-.lights { gap: 8px; }
+.lights { gap: 8px; margin-right: 4px; }
 .lights i {
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   background: #ff5c60;
-  box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .14);
+  box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .24);
 }
 .lights i + i { background: #fac800; }
 .lights i:last-child { background: #35c759; }
-.win-sub { color: #727272; font-size: 12px; font-weight: 400; }
 
-.studio-bar {
-  margin: 8px 10px;
-  height: 50px;
-  padding: 0 10px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: var(--bar-dark);
-  border-radius: 14px;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .16);
-  flex: 0 0 auto;
+.tb-sep { width: 1px; height: 18px; background: var(--divider-strong); flex: 0 0 auto; }
+.icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: rgba(255, 255, 255, .88);
+  background: rgba(255, 255, 255, .06);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .08);
 }
-.tool { position: relative; width: 32px; height: 32px; border-radius: 8px; color: rgba(255, 255, 255, .92); }
-.tool.grouped::after {
-  content: "";
+.file-meta {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  max-width: 165px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mode-pill {
   position: absolute;
-  bottom: 3.5px;
-  right: 3.5px;
-  border: 2.5px solid transparent;
-  border-right-color: rgba(255, 255, 255, .48);
-  border-bottom-color: rgba(255, 255, 255, .48);
-}
-.tool.subtle { background: rgba(255, 255, 255, .08); }
-.divider { height: 22px; width: 1px; background: rgba(255, 255, 255, .16); margin: 0 4px; flex: 0 0 auto; }
-
-.mode-switch {
-  display: flex;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
   align-items: center;
   padding: 3px;
   gap: 2px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, .08);
+  border-radius: 9px;
+  background: rgba(0, 0, 0, .28);
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .10);
 }
-.mode-switch button {
-  height: 28px;
-  padding: 0 12px;
-  border-radius: 7px;
+.mode-pill button {
+  height: 26px;
+  padding: 0 13px;
+  border-radius: 6.5px;
   font-size: 12px;
   font-weight: 500;
-  color: rgba(255, 255, 255, .78);
+  color: rgba(255, 255, 255, .74);
   gap: 6px;
 }
-.mode-switch button[aria-pressed="true"] {
-  background: rgba(10, 132, 255, .52);
-  color: #fff;
+.mode-pill button[aria-pressed="true"] {
+  background: var(--blue-dark);
+  color: #ffffff;
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, .25), inset 0 0 0 .7px rgba(10, 132, 255, .85);
+  box-shadow: 0 1px 4px rgba(10, 132, 255, .40), inset 0 0 0 .5px rgba(255, 255, 255, .24);
 }
-.dot-on { width: 6px; height: 6px; border-radius: 50%; background: #ffffff; }
+
+.out-group { display: flex; align-items: center; gap: 6px; }
 .out-btn {
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 8px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
   font-size: 12px;
   font-weight: 600;
-  background: rgba(255, 255, 255, .11);
-  color: #fff;
+  background: rgba(255, 255, 255, .09);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .10);
 }
-.out-btn.primary { background: var(--blue-dark); box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .2); }
+.out-btn.upload { gap: 5px; padding: 0 8px; }
+.out-btn.upload kbd {
+  font: 700 9.5px/14px var(--mono);
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, .38);
+  color: rgba(255, 255, 255, .86);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .16);
+}
+.out-btn.primary {
+  background: var(--blue);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .24);
+}
 
-.workspace { flex: 1 1 0%; min-height: 0; display: flex; border-top: 1px solid rgba(255, 255, 255, .07); }
+.workspace {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+}
 .canvas {
   flex: 1 1 0%;
   min-width: 0;
-  background: var(--surface-dark);
+  background: var(--canvas-bg);
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  position: relative;
-  padding: 20px;
+  padding: 28px 32px 68px;
 }
+
 .beautified {
   padding: 40px;
-  border-radius: 14px;
-  background: linear-gradient(135deg, #5a5c86, #b5a9bc);
-  box-shadow: 0 20px 56px rgba(0, 0, 0, .48);
+  border-radius: 16px;
+  background: linear-gradient(135deg, #5a5c86 0%, #867ea1 52%, #b5a9bc 100%);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, .54),
+    0 4px 14px rgba(0, 0, 0, .32),
+    inset 0 0 0 .5px rgba(255, 255, 255, .22);
 }
 .photo {
   position: relative;
-  width: 920px;
+  width: 700px;
   background: #fbfaf4;
   overflow: hidden;
   color: #193736;
   border-radius: 12px;
-  box-shadow: 0 14px 32px rgba(23, 20, 33, .44);
+  box-shadow:
+    0 24px 52px rgba(18, 15, 32, .48),
+    0 8px 18px rgba(18, 15, 32, .30),
+    0 1px 3px rgba(0, 0, 0, .24);
   container-type: inline-size;
 }
 .photo svg.art { display: block; width: 100%; height: auto; }
@@ -219,7 +255,7 @@ svg { display: block; flex: 0 0 auto; }
   display: flex;
   align-items: center;
   gap: 1cqw;
-  font: 600 1.17cqw/1.3 ui-monospace, Menlo, monospace;
+  font: 600 1.17cqw/1.3 var(--mono);
   letter-spacing: .08em;
   color: #1a6963;
 }
@@ -236,38 +272,85 @@ svg { display: block; flex: 0 0 auto; }
   align-items: center;
   gap: .6cqw;
 }
-.detail svg { width: 1.5cqw; height: 1.5cqw; }
+.poster-copy .detail svg { width: 1.5cqw; height: 1.5cqw; }
+
+.zoom-capsule {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(37, 38, 43, .95);
+  border: 1px solid rgba(255, 255, 255, .12);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .44);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-primary);
+  font-size: 11.5px;
+}
+.zoom-capsule button {
+  height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: rgba(255, 255, 255, .88);
+  font-weight: 500;
+}
+.zoom-capsule .zoom-val {
+  width: 42px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #ffffff;
+}
+.zoom-capsule .z-div { width: 1px; height: 14px; background: rgba(255, 255, 255, .14); margin: 0 2px; }
 
 .inspector {
   width: 286px;
   flex: 0 0 auto;
-  background: var(--chrome-dark);
-  border-left: 1px solid rgba(255, 255, 255, .09);
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  overflow: hidden;
-  color: #f2f2f5;
-}
-.card {
-  background: rgba(255, 255, 255, .045);
-  border-radius: 11px;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .09);
+  background: var(--chrome-bg);
+  border-left: 1px solid var(--divider);
   padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 10px;
+  overflow: hidden;
+}
+.insp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+  height: 24px;
+}
+.insp-title { font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
+
+.card {
+  background: var(--card-bg);
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .09);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 .card-head { display: flex; align-items: center; justify-content: space-between; }
-.kicker { font-size: 10.5px; font-weight: 650; letter-spacing: .07em; text-transform: uppercase; color: var(--muted-light); }
-.field-label { width: 64px; flex: 0 0 auto; font-size: 12px; color: var(--muted-light); }
+.kicker {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
 
 .switch {
   width: 32px;
   height: 18px;
   border-radius: 999px;
-  background: var(--blue-dark);
+  background: rgba(255, 255, 255, .18);
   position: relative;
   display: inline-block;
   flex: 0 0 auto;
@@ -276,64 +359,96 @@ svg { display: block; flex: 0 0 auto; }
   content: "";
   position: absolute;
   top: 2px;
-  right: 2px;
+  left: 2px;
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .3);
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .35);
 }
+.switch.on { background: var(--blue-dark); }
+.switch.on::after { left: auto; right: 2px; }
 
-.seg { display: flex; align-items: center; padding: 2px; gap: 2px; border-radius: 7px; background: rgba(255, 255, 255, .08); }
-.seg button { height: 24px; padding: 0 6px; border-radius: 5px; font-size: 11px; font-weight: 550; color: rgba(255, 255, 255, .82); }
-.seg.equal { width: 100%; }
-.seg.equal button { flex: 1 1 0%; }
-.seg.neutral button[aria-pressed="true"] { background: rgba(255, 255, 255, .20); color: #fff; }
-
-.ratio-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 5px;
+.seg {
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, .24);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .08);
 }
-.ratio-grid button {
-  height: 26px;
-  border-radius: 6px;
-  font-size: 11.5px;
+.seg button {
+  flex: 1 1 0%;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 5px;
+  font-size: 10.5px;
   font-weight: 500;
-  background: rgba(255, 255, 255, .08);
-  color: rgba(255, 255, 255, .86);
+  color: rgba(255, 255, 255, .78);
 }
-.ratio-grid button[aria-pressed="true"] {
-  background: rgba(255, 255, 255, .22);
-  color: #fff;
+.seg button[aria-pressed="true"] {
+  background: var(--blue-dark);
+  color: #ffffff;
   font-weight: 600;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
 }
 
 .gradients {
   display: grid;
   grid-template-columns: repeat(6, 1fr);
-  gap: 8px;
+  gap: 7px;
 }
 .gradients button {
-  height: 28px;
   width: 28px;
+  height: 28px;
   border-radius: 50%;
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .28);
   margin: 0 auto;
 }
-.gradients button[aria-pressed="true"] { outline: 2px solid var(--blue-dark); outline-offset: 2px; }
+.gradients button[aria-pressed="true"] {
+  outline: 2px solid var(--blue-dark);
+  outline-offset: 2px;
+}
 .swatch-caption {
   display: flex;
   align-items: center;
   justify-content: space-between;
   font-size: 11px;
-  color: rgba(255, 255, 255, .64);
+  color: var(--text-secondary);
 }
 .swatch-caption b { color: #ffffff; font-weight: 600; }
 
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, .90);
+}
+.toggle-sub { font-size: 10.5px; color: var(--text-muted); margin-top: 2px; }
+
+.slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.slider-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.slider-meta b {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
 .slider-track {
   position: relative;
-  flex: 1 1 0%;
+  width: 100%;
   height: 4px;
   border-radius: 999px;
   background: linear-gradient(90deg, var(--blue-dark) var(--p), rgba(255, 255, 255, .20) var(--p));
@@ -347,165 +462,152 @@ svg { display: block; flex: 0 0 auto; }
   width: 13px;
   height: 13px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, .4);
-}
-.val-mono { width: 32px; text-align: right; font-size: 11px; color: rgba(255, 255, 255, .82); flex: 0 0 auto; }
-
-.check-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: rgba(255, 255, 255, .9); }
-.chk {
-  width: 14px;
-  height: 14px;
-  border-radius: 3.5px;
-  background: rgba(255, 255, 255, .14);
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .28);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-}
-.chk.on { background: var(--blue-dark); box-shadow: none; }
-.chk.on::after {
-  content: "";
-  width: 6px;
-  height: 3.5px;
-  border-left: 1.7px solid #fff;
-  border-bottom: 1.7px solid #fff;
-  transform: translateY(-1px) rotate(-45deg);
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .45);
 }
 
 .insp-footer {
   margin-top: auto;
   padding-top: 10px;
-  border-top: 1px solid rgba(255, 255, 255, .09);
+  border-top: 1px solid var(--divider);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.out-dim {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 .reset-btn {
   width: 100%;
-  height: 30px;
+  height: 31px;
   border-radius: 8px;
   background: rgba(255, 255, 255, .09);
-  color: rgba(255, 255, 255, .88);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .10);
+  color: rgba(255, 255, 255, .90);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
 }
-
-.zoom-bar {
-  height: 28px;
-  background: var(--chrome-dark);
-  border-top: 1px solid rgba(255, 255, 255, .08);
-  padding: 0 14px;
-  gap: 8px;
-  color: #ddd;
-  font-size: 11.5px;
-  flex: 0 0 auto;
-}
-.zoom-bar button { color: #eee; font-size: 11.5px; height: 20px; padding: 0 5px; border-radius: 4px; }
-.zoom-bar .meta { color: var(--muted-light); font-size: 11px; }
-.zoom-bar .insp-toggle { background: rgba(10, 132, 255, .28); color: #fff; padding: 0 8px; gap: 5px; border-radius: 5px; }
 </style>
 </head>
 <body>
-<main class="stage" aria-label="Capso editor beautify">
+<main class="stage" aria-label="Capso Image Studio Beautify">
   <div class="wallpaper"></div>
   <div class="desktop-menu">
     <b>Capso</b><span>File</span><span>Edit</span><span>Canvas</span><span>Window</span><span>Help</span>
     <span class="flex"></span>
     <span class="center">
-      <img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC">
+      <svg width="18" height="18" viewBox="0 0 36 36" role="img" aria-label="Capso" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+        <path d="M23 3H10Q3 3 3 10v16q0 7 7 7h16q7 0 7-7V14q-4 1-4 6v4q0 4.5-5 4.5h-5q-3 0-4.5-3L9 21q-2-1.5-2-4v-5q0-5 5-5h5q5 0 6-4Zm3 0q7 0 7 7l-3 1q0-4-3-4h-2Z"/>
+        <circle cx="9" cy="27" r="2.1" fill="currentColor" stroke="none"/>
+      </svg>
     </span>
     <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
     <span>Sat Jul 18 &nbsp; 9:00 AM</span>
   </div>
 
-  <section class="edit-window">
-    <div class="window-title">
+  <section class="studio-window" aria-label="Capso Dark Studio Beautify">
+    <header class="topbar" role="toolbar" aria-label="Studio toolbar">
       <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
-      <b>Annotate</b>
-      <span class="win-sub">City Photo Walk.png</span>
-      <span class="flex"></span>
-      <span class="win-sub mono">1160 × 586 px</span>
-    </div>
-
-    <div class="studio-bar" role="toolbar" aria-label="Studio tools">
-      <div class="row" style="gap:2px">
-        <button type="button" title="Select (V)" class="tool"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"><path d="M5 3 20 13l-7 1 4 6-3 1-4-6-5 5z"/></svg></button>
-        <button type="button" title="Rectangle / Ellipse (R)" class="tool grouped"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Z"/></svg></button>
-        <button type="button" title="Arrow / Line (A)" class="tool grouped"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20 20 4M7 4h13v13"/></svg></button>
-        <button type="button" title="Freehand / Highlighter (P)" class="tool grouped"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m4 21 4-9 3-8q1-3 2 0l3 8 4 9M8 12h8m-6-5h4M8 21l2-5h4l2 5"/></svg></button>
-        <button type="button" title="Redact: Pixelate / Blur / Spotlight (B)" class="tool grouped"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3l20 18M7 6Q4 8 2 12q6 9 14 6m4-2 2-4Q16 3 10 5m-1 5a4 4 0 0 0 5 5"/></svg></button>
-        <button type="button" title="Loupe (Z)" class="tool"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6.5 6.5M7 10h6m-3-3v6"/></svg></button>
-        <button type="button" title="Counter (N)" class="tool"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0M10 7 8 17m8-10-2 10M7 10h11M6 14h11"/></svg></button>
-        <button type="button" title="Text (T)" class="tool"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M2 19 7 5h1l5 14M4 14h7m4-3q1-2 3-2 4 0 4 4v6m0-6q-8 0-7 4 1 4 7 0"/></svg></button>
-      </div>
-      <span class="divider" aria-hidden="true"></span>
+      <span class="tb-sep" aria-hidden="true"></span>
       <div class="row" style="gap:4px">
-        <button type="button" title="Undo (⌘Z)" class="tool subtle" disabled><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m9 4-6 6 6 6m-5-6h11a5 5 0 0 1 0 10h-1"/></svg></button>
-        <button type="button" title="Redo (⇧⌘Z)" class="tool subtle" disabled><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m15 4 6 6-6 6m5-6H9a5 5 0 0 0 0 10h1"/></svg></button>
+        <button type="button" class="icon-btn" title="Undo (⌘Z)" aria-label="Undo">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m9 4-6 6 6 6m-5-6h11a5 5 0 0 1 0 10h-1"/></svg>
+        </button>
+        <button type="button" class="icon-btn" title="Redo (⇧⌘Z)" aria-label="Redo" disabled>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 4 6 6-6 6m5-6H9a5 5 0 0 0 0 10h1"/></svg>
+        </button>
       </div>
+      <span class="tb-sep" aria-hidden="true"></span>
+      <span class="file-meta">City Photo Walk.png</span>
+
+      <div class="mode-pill" role="tablist" aria-label="Studio mode">
+        <button type="button" role="tab" aria-pressed="false" aria-selected="false">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20 20 4M8 4h12v12"/></svg>
+          Annotate
+        </button>
+        <button type="button" role="tab" aria-pressed="false" aria-selected="false">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 2v16h16M2 6h16v16"/></svg>
+          Crop
+        </button>
+        <button type="button" role="tab" aria-pressed="true" aria-selected="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4q0 10 8 10-8 0-8 9 0-9-8-9 8 0 8-10Z"/></svg>
+          Beautify
+        </button>
+      </div>
+
       <span class="flex"></span>
-      <div class="mode-switch" role="tablist" aria-label="Studio workspace modes">
-        <button type="button" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 20 20 4M7 4h13v13"/></svg>Annotate</button>
-        <button type="button" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 2v16h16M2 6h16v16"/></svg>Crop</button>
-        <button type="button" aria-pressed="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M14 4q0 10 8 10-8 0-8 9 0-9-8-9 8 0 8-10Z"/></svg>Beautify<i class="dot-on" aria-hidden="true"></i></button>
+      <div class="out-group" role="group" aria-label="Output actions">
+        <button type="button" class="out-btn" title="Copy Image (⌘C)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/></svg>
+          Copy
+        </button>
+        <button type="button" class="out-btn" title="Pin to Screen (⌘P)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m9 4 1-1 11 11-1 1-3-1-5 4-1 3-8-8 3-1 4-5zm-2 13-5 5"/></svg>
+          Pin
+        </button>
+        <button type="button" class="out-btn upload" title="Upload to Cloud (⌘U)" aria-keyshortcuts="Meta+U">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17H6a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8h-1m-5 4V10m-4 4 4-4 4 4"/></svg>
+          Upload
+          <kbd>⌘U</kbd>
+        </button>
+        <button type="button" class="out-btn primary" title="Save (⌘S)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"/></svg>
+          Save
+        </button>
       </div>
-      <span class="flex"></span>
-      <div class="row" style="gap:4px" role="group" aria-label="Output actions">
-        <button type="button" title="Drag Edited Image" class="tool subtle"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M7 13V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 1 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7q0 7-7 7-4 0-6-4l-3-5q-1-4 4 0Z"/></svg></button>
-        <button type="button" title="Extract Text (OCR)" class="tool subtle"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V6q0-3 3-3h2m8 0h2q3 0 3 3v2M3 16v2q0 3 3 3h2m8 0h2q3 0 3-3v-2M7 9h10M7 12h10M7 15h7"/></svg></button>
-        <button type="button" title="Pin (⌘P)" class="tool subtle"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m9 4 1-1 11 11-1 1-3-1-5 4-1 3-8-8 3-1 4-5zm-2 13-5 5"/></svg></button>
-        <button type="button" title="Upload to Cloud (⌘U)" aria-keyshortcuts="Meta+U" class="tool subtle"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17H6a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8h-1m-5 4V10m-4 4 4-4 4 4"/></svg></button>
-        <button type="button" class="out-btn" title="Copy Image (⌘C)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/></svg>Copy</button>
-        <button type="button" class="out-btn primary" title="Save (⌘S)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"/></svg>Save</button>
-      </div>
-    </div>
+    </header>
 
     <div class="workspace">
       <div class="canvas">
         <div class="beautified">
           <div class="photo">
-            <svg class="art" viewBox="0 0 1080 506" role="img" aria-label="A coastal hillside, evening sun and old buildings beside the water">
+            <svg class="art" viewBox="0 0 1080 506" role="img" aria-label="City Photo Walk poster on Dusk backdrop">
               <defs>
-                <linearGradient id="walk-beauty-sky" x2="0" y2="1"><stop stop-color="#7ac2c0"></stop><stop offset="1" stop-color="#ffdfac"></stop></linearGradient>
-                <linearGradient id="walk-beauty-sea" x2=".2" y2="1"><stop stop-color="#62b7ae"></stop><stop offset="1" stop-color="#247575"></stop></linearGradient>
-                <clipPath id="walk-beauty-arch"><path d="M420 506V300a311 311 0 0 1 622 0v206Z"></path></clipPath>
+                <linearGradient id="bty-sky" x2="0" y2="1"><stop stop-color="#7ac2c0"/><stop offset="1" stop-color="#ffdfac"/></linearGradient>
+                <linearGradient id="bty-sea" x2=".2" y2="1"><stop stop-color="#62b7ae"/><stop offset="1" stop-color="#247575"/></linearGradient>
+                <clipPath id="bty-arch"><path d="M420 506V300a311 311 0 0 1 622 0v206Z"/></clipPath>
               </defs>
-              <path fill="#f8f4e9" d="M0 0h1080v506H0z"></path>
-              <g clip-path="url(#walk-beauty-arch)">
-                <path fill="url(#walk-beauty-sky)" d="M397 0h675v506H397z"></path>
-                <circle cx="785" cy="155" r="80" fill="#ffda85"></circle>
-                <path d="M500 152h140q-54-7-73-15t-67 15M832 103h210q-87-8-117-12t-93 12" fill="#fff2ca" opacity=".78"></path>
-                <path fill="#83b4a9" d="M390 244Q493 141 611 201T843 206L1044 133v276H390Z"></path>
-                <path fill="#387e79" d="M412 321Q500 302 596 267Q702 245 800 274L980 201l90-39v250H412Z"></path>
-                <path fill="#226360" d="M400 282q140 22 248 91l239-48 161-133v233H400Z"></path>
-                <path fill="url(#walk-beauty-sea)" d="M390 373h690v134H390Z"></path>
-                <path fill="none" stroke="#f5d493" opacity=".5" stroke-width="2.1" d="M396 423h11M457 430h58M518 437h49M579 444h40M640 451h31M701 458h22M762 465h13M823 472h60M884 479h51M945 486h42M401 493h33M462 500h24M523 423h15M584 430h62M645 437h53M706 444h44M767 451h35M828 458h26M889 465h17M950 472h64M406 479h55M467 486h46M528 493h37M589 500h28M650 423h19M711 430h66M772 437h57M833 444h48M894 451h39M955 458h30"></path>
-                <path fill="#205b59" d="M1042 247 959 273l-88 57-178 41-74 18-9 21 432 23Z"></path>
-                <path fill="#ef9e66" d="M659 277h244v116H659Z"></path>
-                <path fill="#ffc98d" d="M659 277h122v116H659Z"></path>
-                <path fill="#a54835" d="M650 278l34-28h202l26 28Z"></path>
-                <path fill="#492d2d" d="M781 278h124v8H781z"></path>
+              <path fill="#f8f4e9" d="M0 0h1080v506H0z"/>
+              <g clip-path="url(#bty-arch)">
+                <path fill="url(#bty-sky)" d="M397 0h675v506H397z"/>
+                <circle cx="785" cy="155" r="80" fill="#ffda85"/>
+                <path d="M500 152h140q-54-7-73-15t-67 15M832 103h210q-87-8-117-12t-93 12" fill="#fff2ca" opacity=".78"/>
+                <path fill="#83b4a9" d="M390 244Q493 141 611 201T843 206L1044 133v276H390Z"/>
+                <path fill="#387e79" d="M412 321Q500 302 596 267Q702 245 800 274L980 201l90-39v250H412Z"/>
+                <path fill="#226360" d="M400 282q140 22 248 91l239-48 161-133v233H400Z"/>
+                <path fill="url(#bty-sea)" d="M390 373h690v134H390Z"/>
+                <path fill="none" stroke="#f5d493" opacity=".5" stroke-width="2.1" d="M396 423h11M457 430h58M518 437h49M579 444h40M640 451h31M701 458h22M762 465h13M823 472h60M884 479h51M945 486h42M523 423h15M584 430h62M645 437h53M706 444h44M767 451h35M828 458h26M889 465h17M950 472h64M650 423h19M711 430h66M772 437h57M833 444h48M894 451h39"/>
+                <path fill="#205b59" d="M1042 247 959 273l-88 57-178 41-74 18-9 21 432 23Z"/>
+                <path fill="#ef9e66" d="M659 277h244v116H659Z"/>
+                <path fill="#ffc98d" d="M659 277h122v116H659Z"/>
+                <path fill="#a54835" d="M650 278l34-28h202l26 28Z"/>
+                <path fill="#492d2d" d="M781 278h124v8H781z"/>
                 <g fill="#ffd9a1">
-                  <path d="M674 293h15v31h-15zM674 340h15v30h-15zM713 293h15v31h-15zM713 340h15v30h-15zM752 293h15v31h-15zM752 340h15v30h-15zM791 293h15v31h-15zM791 340h15v30h-15zM830 293h15v31h-15zM830 340h15v30h-15zM869 293h15v31h-15zM869 340h15v30h-15z"></path>
+                  <path d="M674 293h15v31h-15zM674 340h15v30h-15zM713 293h15v31h-15zM713 340h15v30h-15zM752 293h15v31h-15zM752 340h15v30h-15zM791 293h15v31h-15zM791 340h15v30h-15zM830 293h15v31h-15zM830 340h15v30h-15zM869 293h15v31h-15zM869 340h15v30h-15z"/>
                 </g>
-                <path fill="#954535" d="M720 393v-37a15 15 0 0 1 30 0v37z"></path>
-                <path fill="#f5c07c" d="M853 213h61v177h-61z"></path>
-                <path fill="#db774c" d="M891 213h23v177h-23z"></path>
-                <path fill="#993e2b" d="M845 214h77l-39-63Z"></path>
-                <path fill="#6b473b" d="M863 253v-16a10 10 0 0 1 20 0v16z"></path>
-                <circle fill="#ffeacc" cx="874" cy="281" r="9"></circle>
-                <path stroke="#735343" stroke-width="2" fill="none" d="M874 275v7h4"></path>
-                <path fill="#ffd399" d="M604 324h64v68h-64z"></path>
-                <path fill="#b4543c" d="M598 325h77l-38-25Z"></path>
-                <path fill="#71423b" d="M620 344h9v17h-9zm21 0h9v17h-9z"></path>
-                <path fill="#163e3e" d="M580 395q180-17 460 7v31l-478-29Z"></path>
+                <path fill="#954535" d="M720 393v-37a15 15 0 0 1 30 0v37z"/>
+                <path fill="#f5c07c" d="M853 213h61v177h-61z"/>
+                <path fill="#db774c" d="M891 213h23v177h-23z"/>
+                <path fill="#993e2b" d="M845 214h77l-39-63Z"/>
+                <path fill="#6b473b" d="M863 253v-16a10 10 0 0 1 20 0v16z"/>
+                <circle fill="#ffeacc" cx="874" cy="281" r="9"/>
+                <path stroke="#735343" stroke-width="2" fill="none" d="M874 275v7h4"/>
+                <path fill="#ffd399" d="M604 324h64v68h-64z"/>
+                <path fill="#b4543c" d="M598 325h77l-38-25Z"/>
+                <path fill="#71423b" d="M620 344h9v17h-9zm21 0h9v17h-9z"/>
+                <path fill="#163e3e" d="M580 395q180-17 460 7v31l-478-29Z"/>
                 <g fill="#163d39">
-                  <path d="M955 416q-55-41 4-244 39 123 15 186 0-154 42-231 42 159 6 304Z"></path>
-                  <path d="M613 394q-36-84 4-171 35 106 5 170zm26-5q-17-67 7-134 24 90 1 135Z"></path>
+                  <path d="M955 416q-55-41 4-244 39 123 15 186 0-154 42-231 42 159 6 304Z"/>
+                  <path d="M613 394q-36-84 4-171 35 106 5 170zm26-5q-17-67 7-134 24 90 1 135Z"/>
                 </g>
-                <path fill="#fff3d3" d="M525 369v50h-33zM530 385v34h21z"></path>
-                <path fill="#9e4933" d="M490 422h67l-12 10h-45z"></path>
-                <path d="M662 120q8-2 14 5 4-10 15-11m-67 40q8-2 12 4 5-8 13-9m27-66q6-1 9 3 4-5 10-6" stroke="#235451" stroke-width="2.4" fill="none" stroke-linecap="round"></path>
+                <path fill="#fff3d3" d="M525 369v50h-33zM530 385v34h21z"/>
+                <path fill="#9e4933" d="M490 422h67l-12 10h-45z"/>
+                <path d="M662 120q8-2 14 5 4-10 15-11m-67 40q8-2 12 4 5-8 13-9m27-66q6-1 9 3 4-5 10-6" stroke="#235451" stroke-width="2.4" fill="none" stroke-linecap="round"/>
               </g>
             </svg>
             <div class="poster-copy">
@@ -513,27 +615,43 @@ svg { display: block; flex: 0 0 auto; }
               <h2>City Photo<br>Walk</h2>
               <p>Saturday, July 18<br>9:30 AM – 11:00 AM</p>
               <div class="detail">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13m3-13a3 3 0 1 1-6 0 3 3 0 1 1 6 0"></path></svg>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13m3-13a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></svg>
                 Meet at the north entrance.
               </div>
             </div>
           </div>
         </div>
+
+        <div class="zoom-capsule" role="group" aria-label="Canvas zoom controls">
+          <button type="button" title="Zoom out" aria-label="Zoom out">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg>
+          </button>
+          <span class="zoom-val mono">92%</span>
+          <button type="button" title="Zoom in" aria-label="Zoom in">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <span class="z-div" aria-hidden="true"></span>
+          <button type="button">Fit</button>
+        </div>
       </div>
 
       <aside class="inspector" aria-label="Beautify inspector">
+        <div class="insp-head">
+          <span class="insp-title">Beautify Backdrop</span>
+          <span class="switch on" role="switch" aria-checked="true" aria-label="Enable Beautify"></span>
+        </div>
+
         <div class="card">
           <div class="card-head">
-            <span class="kicker">Background</span>
-            <span class="switch" role="switch" aria-checked="true" aria-label="Enable background"></span>
+            <span class="kicker">Background Style</span>
           </div>
-          <div class="seg equal neutral" role="group" aria-label="Background style">
-            <button type="button" aria-pressed="false">Solid</button>
+          <div class="seg" role="group" aria-label="Background style">
             <button type="button" aria-pressed="true">Gradient</button>
-            <button type="button" aria-pressed="false">Glass</button>
-            <button type="button" aria-pressed="false">None</button>
+            <button type="button" aria-pressed="false">Wallpaper</button>
+            <button type="button" aria-pressed="false">Solid</button>
+            <button type="button" aria-pressed="false">Transparent</button>
           </div>
-          <div class="gradients" role="group" aria-label="Gradient presets">
+          <div class="gradients" role="group" aria-label="Curated gradient presets">
             <button type="button" aria-label="Linen" title="Linen" aria-pressed="false" style="background:linear-gradient(135deg,#f6f0e6,#dfcfb6)"></button>
             <button type="button" aria-label="Sunset" title="Sunset" aria-pressed="false" style="background:linear-gradient(135deg,#c98468,#f0cfa6)"></button>
             <button type="button" aria-label="Ocean" title="Ocean" aria-pressed="false" style="background:linear-gradient(135deg,#5f7f96,#b9ccd6)"></button>
@@ -542,27 +660,27 @@ svg { display: block; flex: 0 0 auto; }
             <button type="button" aria-label="Obsidian" title="Obsidian" aria-pressed="false" style="background:linear-gradient(135deg,#4a4542,#161413)"></button>
           </div>
           <div class="swatch-caption">
-            <span>Selected preset</span>
+            <span>Selected Gradient</span>
             <b>Dusk · 135°</b>
           </div>
         </div>
 
         <div class="card">
           <div class="card-head">
-            <span class="kicker">Ratio &amp; Balance</span>
+            <span class="kicker">Aspect Ratio</span>
           </div>
-          <div class="ratio-grid" role="group" aria-label="Canvas ratio">
+          <div class="seg" role="group" aria-label="Output aspect ratio">
             <button type="button" aria-pressed="true">Auto</button>
-            <button type="button" aria-pressed="false">1:1</button>
-            <button type="button" aria-pressed="false">4:3</button>
             <button type="button" aria-pressed="false">16:9</button>
-            <button type="button" aria-pressed="false">4:5</button>
-            <button type="button" aria-pressed="false">9:16</button>
+            <button type="button" aria-pressed="false">4:3</button>
+            <button type="button" aria-pressed="false">1:1</button>
           </div>
-          <div class="check-row">
-            <span class="chk" aria-hidden="true"></span>
-            <span>Auto Balance</span>
-            <span style="color:rgba(255,255,255,.45);font-size:11px;margin-left:auto">Trim borders</span>
+          <div class="toggle-row">
+            <div>
+              <div>Auto Balance</div>
+              <div class="toggle-sub">Equalize uneven screenshot borders</div>
+            </div>
+            <span class="switch on" role="switch" aria-checked="true" aria-label="Auto Balance"></span>
           </div>
         </div>
 
@@ -570,44 +688,29 @@ svg { display: block; flex: 0 0 auto; }
           <div class="card-head">
             <span class="kicker">Frame &amp; Depth</span>
           </div>
-          <div class="row" style="gap:8px">
-            <span class="field-label">Padding</span>
+          <div class="slider-row">
+            <div class="slider-meta"><span>Padding</span><b class="mono">40 px</b></div>
             <span class="slider-track" style="--p:50%"></span>
-            <span class="val-mono mono">40</span>
           </div>
-          <div class="row" style="gap:8px">
-            <span class="field-label">Corners</span>
-            <span class="slider-track" style="--p:50%"></span>
-            <span class="val-mono mono">12</span>
+          <div class="slider-row">
+            <div class="slider-meta"><span>Corner Radius</span><b class="mono">12 px</b></div>
+            <span class="slider-track" style="--p:46%"></span>
           </div>
-          <div class="row" style="gap:8px">
-            <span class="field-label">
-              <span class="check-row" style="gap:6px">
-                <span class="chk on" aria-hidden="true"></span>
-                <span>Shadow</span>
-              </span>
-            </span>
-            <span class="slider-track" style="--p:50%"></span>
-            <span class="val-mono mono">20</span>
+          <div class="slider-row">
+            <div class="slider-meta"><span>Shadow</span><b class="mono">64%</b></div>
+            <span class="slider-track" style="--p:64%"></span>
           </div>
         </div>
 
-        <div class="insp-footer">
-          <button type="button" class="reset-btn">Reset Beautify Defaults</button>
-        </div>
+        <footer class="insp-footer">
+          <div class="out-dim mono">
+            <span>Output Frame</span>
+            <span>1160 × 586 px</span>
+          </div>
+          <button type="button" class="reset-btn">Reset</button>
+        </footer>
       </aside>
     </div>
-
-    <footer class="row zoom-bar">
-      <button type="button" title="Zoom out"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6.5 6.5M7 10h6"/></svg></button>
-      <span class="mono" style="width:38px;text-align:center">92%</span>
-      <button type="button" title="Zoom in"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6.5 6.5M7 10h6m-3-3v6"/></svg></button>
-      <button type="button">Fit</button>
-      <span class="flex"></span>
-      <span class="meta">Beautify · Dusk · Padding 40 · Corners 12</span>
-      <span class="flex"></span>
-      <button type="button" class="insp-toggle" aria-pressed="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>Inspector</button>
-    </footer>
   </section>
 </main>
 </body>
