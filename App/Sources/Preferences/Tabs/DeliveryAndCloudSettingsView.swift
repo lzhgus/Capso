@@ -20,6 +20,7 @@ struct DeliveryAndCloudSettingsView: View {
         case failure(title: String, detail: String)
     }
 
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var viewModel: PreferencesViewModel
     @State private var showWizard = false
     @State private var testing = false
@@ -251,7 +252,7 @@ struct DeliveryAndCloudSettingsView: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "wifi.slash")
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(Color(nsColor: .recoveryWarning))
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Cloud Share is disabled in Offline Mode.")
@@ -264,10 +265,10 @@ struct DeliveryAndCloudSettingsView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+        .background(Color(nsColor: .recoveryWarning).opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.5)
+                .strokeBorder(Color(nsColor: .recoveryWarning).opacity(0.28), lineWidth: 0.5)
         )
     }
 
@@ -407,7 +408,7 @@ struct DeliveryAndCloudSettingsView: View {
         VStack(spacing: 0) {
             if showTopDivider {
                 Divider()
-                    .background(Color.white.opacity(0.06))
+                    .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
             }
             HStack(alignment: .top, spacing: 8) {
                 switch status {
@@ -428,19 +429,20 @@ struct DeliveryAndCloudSettingsView: View {
                 case .failure(let title, let detail):
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 13))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Color(nsColor: .recoveryWarning))
                         .padding(.top, 1)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.primary)
-                        Text(detail)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        PreferencesBoundedErrorText(
+                            text: detail,
+                            maxHeight: CloudShareWizardLayout.errorDetailMaxHeight
+                        )
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Spacer()
+                Spacer(minLength: 0)
                 Button {
                     inlineTestStatus = nil
                 } label: {

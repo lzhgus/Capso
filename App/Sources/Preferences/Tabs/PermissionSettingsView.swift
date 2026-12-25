@@ -101,7 +101,7 @@ struct PermissionSettingsView: View {
     private func statusBadge(_ isGranted: Bool) -> some View {
         HStack(spacing: 5) {
             Circle()
-                .fill(isGranted ? Color.green : Color.orange)
+                .fill(isGranted ? Color.green : Color(nsColor: .recoveryWarning))
                 .frame(width: 7, height: 7)
             Text(isGranted ? "Allowed" : "Needs Access")
                 .font(.system(size: 11, weight: .medium))

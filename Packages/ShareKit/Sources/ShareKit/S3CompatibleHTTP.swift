@@ -249,6 +249,16 @@ enum S3CompatibleHTTP {
         )
     }
 
+    /// Maximum number of characters preserved from raw provider HTTP/XML error bodies.
+    /// Short responses remain 100% verbatim; oversized responses keep their verbatim prefix
+    /// with a trailing ellipsis so error cards stay readable while preserving real status codes.
+    static let maxErrorDetailLength = 600
+
+    static func boundedErrorDetail(_ raw: String) -> String {
+        guard raw.count > maxErrorDetailLength else { return raw }
+        return "\(raw.prefix(maxErrorDetailLength))…"
+    }
+
     static func mapS3ErrorCode(
         _ code: String,
         message: String?,
@@ -264,12 +274,12 @@ enum S3CompatibleHTTP {
             return .unknown("Bucket not found — verify the bucket name in Cloud Share settings")
         default:
             if hasExtraDetails, !rawText.isEmpty {
-                return .unknown("\(code): \(rawText)")
+                return .unknown("\(code): \(boundedErrorDetail(rawText))")
             }
             if let message, !message.isEmpty {
-                return .unknown("\(code): \(message)")
+                return .unknown("\(code): \(boundedErrorDetail(message))")
             }
-            return .unknown("\(code): \(rawText)")
+            return .unknown("\(code): \(boundedErrorDetail(rawText))")
         }
     }
 
@@ -296,7 +306,7 @@ enum S3CompatibleHTTP {
         case 413, 507:
             return .quotaExceeded
         default:
-            return .unknown(text.isEmpty ? "HTTP \(statusCode)" : "HTTP \(statusCode): \(text)")
+            return .unknown(text.isEmpty ? "HTTP \(statusCode)" : "HTTP \(statusCode): \(boundedErrorDetail(text))")
         }
     }
 

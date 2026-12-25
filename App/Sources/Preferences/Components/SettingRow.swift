@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SettingRow<Control: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
     let label: LocalizedStringKey
     var sublabel: LocalizedStringKey? = nil
     var showDivider: Bool = false
@@ -10,7 +11,7 @@ struct SettingRow<Control: View>: View {
         VStack(spacing: 0) {
             if showDivider {
                 Divider()
-                    .background(Color.white.opacity(0.06))
+                    .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
             }
             HStack {
                 VStack(alignment: .leading, spacing: 2) {

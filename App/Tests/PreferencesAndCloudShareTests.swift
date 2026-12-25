@@ -5,6 +5,7 @@ import Foundation
 import KeyboardShortcuts
 import ShareKit
 import SharedKit
+import SwiftUI
 import Synchronization
 import TranslationKit
 import XCTest
@@ -694,5 +695,90 @@ final class PreferencesAndCloudShareTests: XCTestCase {
         )
 
         XCTAssertEqual(capturedKey.withLock { $0 }, "sk-unsaved-draft-key")
+    }
+
+    // MARK: - P0 #8 + #9a/9b: Light-mode Settings glass tokens, adaptive warning color, and bounded Cloud Share sheet/errors
+
+    func testPreferencesGlassPaletteAdaptsLightAndDarkModesWithVisibleLightContrast() {
+        let light = PreferencesGlassPalette.forScheme(.light)
+        let dark = PreferencesGlassPalette.forScheme(.dark)
+
+        XCTAssertNotEqual(light.cardFill, dark.cardFill)
+        XCTAssertNotEqual(light.cardStroke, dark.cardStroke)
+        XCTAssertNotEqual(light.sidebarSelectedFill, dark.sidebarSelectedFill)
+        XCTAssertNotEqual(light.sidebarBackground, dark.sidebarBackground)
+        XCTAssertNotEqual(light.divider, dark.divider)
+
+        // Light mode uses visible translucent white card surface + dark slate hairline rgba(41, 45, 58, 0.10).
+        XCTAssertEqual(light.cardFill, .white(0.56))
+        XCTAssertEqual(light.cardStroke, .slate(0.10))
+        XCTAssertEqual(light.cardGlassTint, .white(0.56))
+        XCTAssertEqual(light.cardGlassStroke, .slate(0.10))
+        XCTAssertEqual(light.divider, .slate(0.10))
+        XCTAssertEqual(light.sidebarFill(isSelected: true, isHovered: false), .slate(0.10))
+        XCTAssertEqual(light.sidebarFill(isSelected: false, isHovered: true), .slate(0.055))
+        XCTAssertEqual(light.sidebarFill(isSelected: false, isHovered: false), .clear)
+
+        // Dark mode preserves subtle white-tinted glass aesthetics.
+        XCTAssertEqual(dark.cardFill, .white(0.04))
+        XCTAssertEqual(dark.cardStroke, .white(0.08))
+        XCTAssertEqual(dark.cardGlassStroke, .white(0.10))
+        XCTAssertEqual(dark.sidebarFill(isSelected: true, isHovered: false), .white(0.12))
+        XCTAssertEqual(dark.sidebarFill(isSelected: false, isHovered: true), .white(0.08))
+    }
+
+    func testRecoveryWarningColorMatchesLightAndDarkContrastTokens() throws {
+        let lightAppearance = try XCTUnwrap(NSAppearance(named: .aqua))
+        let darkAppearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
+
+        var lightRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0, 0, 0)
+        lightAppearance.performAsCurrentDrawingAppearance {
+            let resolved = NSColor.recoveryWarning.usingColorSpace(.sRGB)!
+            lightRGB = (resolved.redComponent, resolved.greenComponent, resolved.blueComponent)
+        }
+        var darkRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0, 0, 0)
+        darkAppearance.performAsCurrentDrawingAppearance {
+            let resolved = NSColor.recoveryWarning.usingColorSpace(.sRGB)!
+            darkRGB = (resolved.redComponent, resolved.greenComponent, resolved.blueComponent)
+        }
+
+        // #C76600 on light, #FF9400 on dark
+        XCTAssertEqual(lightRGB.r, 199.0 / 255.0, accuracy: 0.01)
+        XCTAssertEqual(lightRGB.g, 102.0 / 255.0, accuracy: 0.01)
+        XCTAssertEqual(lightRGB.b, 0.0, accuracy: 0.01)
+        XCTAssertEqual(darkRGB.r, 1.0, accuracy: 0.01)
+        XCTAssertEqual(darkRGB.g, 148.0 / 255.0, accuracy: 0.01)
+        XCTAssertEqual(darkRGB.b, 0.0, accuracy: 0.01)
+    }
+
+    func testCloudShareWizardSheetDimensionsFitWithinParentSettingsWindow() {
+        XCTAssertEqual(CloudShareWizardLayout.sheetWidth, 600)
+        XCTAssertEqual(CloudShareWizardLayout.idealSheetHeight, 520)
+        XCTAssertEqual(CloudShareWizardLayout.maxSheetHeight, 520)
+        XCTAssertLessThan(CloudShareWizardLayout.idealSheetHeight, 560)
+        XCTAssertLessThan(CloudShareWizardLayout.minSheetHeight, 480)
+        XCTAssertGreaterThanOrEqual(CloudShareWizardLayout.errorDetailMaxHeight, 72)
+        XCTAssertLessThanOrEqual(CloudShareWizardLayout.errorDetailMaxHeight, 96)
+    }
+
+    func testPreferencesBoundedErrorTextCapsLongDiagnosticsEvenInsideOuterScrollView() {
+        let shortHost = NSHostingView(
+            rootView: PreferencesBoundedErrorText(text: "HTTP 502: Bad Gateway", maxHeight: 88)
+                .frame(width: 360)
+        )
+        shortHost.layoutSubtreeIfNeeded()
+        let shortHeight = shortHost.fittingSize.height
+        XCTAssertGreaterThan(shortHeight, 0)
+        XCTAssertLessThan(shortHeight, 40)
+
+        let hugeBody = "HTTP 504: " + String(repeating: "<html><body>gateway timeout detail line</body></html>\n", count: 30)
+        let longHost = NSHostingView(
+            rootView: PreferencesBoundedErrorText(text: hugeBody, maxHeight: 88)
+                .frame(width: 360)
+        )
+        longHost.layoutSubtreeIfNeeded()
+        let longHeight = longHost.fittingSize.height
+        XCTAssertLessThanOrEqual(longHeight, 89)
+        XCTAssertGreaterThanOrEqual(longHeight, 72)
     }
 }

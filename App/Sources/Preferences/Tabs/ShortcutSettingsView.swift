@@ -527,7 +527,7 @@ private struct SystemScreenshotShortcutsCard: View {
             if systemShortcutsOn {
                 banner(
                     icon: "exclamationmark.triangle",
-                    tint: .orange,
+                    tint: Color(nsColor: .recoveryWarning),
                     text: "macOS still uses ⇧⌘3, ⇧⌘4 and ⇧⌘5 for its own screenshots. To use them for Capso, turn off the shortcuts under Keyboard Shortcuts → Screenshots."
                 ) {
                     Button("Open Keyboard Settings") { NSWorkspace.shared.open(SystemScreenshotShortcuts.settingsURL) }

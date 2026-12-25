@@ -498,6 +498,40 @@ struct S3CompatibleHTTPTests {
         )
     }
 
+    @Test("preserves exact status code and verbatim body at limit, and safely truncates huge raw HTTP bodies")
+    func capsHugeRawHTTPErrorBodyWhilePreservingVerbatimPrefixAndStatus() {
+        let limit = S3CompatibleHTTP.maxErrorDetailLength
+        #expect(limit == 600)
+
+        // Exact boundary (600 chars) with format tokens and newlines stays 100% verbatim without ellipsis.
+        let boundaryPrefix = "<html>50% %@\n"
+        let exactBody = boundaryPrefix + String(repeating: "x", count: limit - boundaryPrefix.count)
+        #expect(exactBody.count == limit)
+        #expect(
+            S3CompatibleHTTP.mapResponseError(statusCode: 502, body: Data(exactBody.utf8))
+                == .unknown("HTTP 502: \(exactBody)")
+        )
+
+        // Huge HTML error page (> 600 chars) keeps real status code + verbatim 600-char prefix + ellipsis.
+        let hugeHTML = "<html><body><h1>504 Gateway Time-out 100% %@</h1>"
+            + String(repeating: "<p>upstream proxy detail</p>\n", count: 80)
+            + "</body></html>"
+        #expect(hugeHTML.count > limit)
+        let expectedPrefix = String(hugeHTML.prefix(limit))
+        #expect(
+            S3CompatibleHTTP.mapResponseError(statusCode: 504, body: Data(hugeHTML.utf8))
+                == .unknown("HTTP 504: \(expectedPrefix)…")
+        )
+
+        // Huge XML error message also caps safely while preserving the provider error code verbatim.
+        let hugeXMLMessage = "Rate limit 99% %@ " + String(repeating: "detail-", count: 150)
+        let hugeXML = "<Error><Code>SlowDown</Code><Message>\(hugeXMLMessage)</Message></Error>"
+        #expect(
+            S3CompatibleHTTP.mapResponseError(statusCode: 503, body: Data(hugeXML.utf8))
+                == .unknown("SlowDown: \(hugeXMLMessage.prefix(limit))…")
+        )
+    }
+
     // MARK: - Destinations / public URL
 
     @Test("S3 and R2 destinations still construct through the factory")

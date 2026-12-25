@@ -5,6 +5,16 @@ import SwiftUI
 import SharedKit
 import ShareKit
 
+// MARK: - Wizard layout constants
+
+enum CloudShareWizardLayout {
+    static let sheetWidth: CGFloat = 600
+    static let minSheetHeight: CGFloat = 440
+    static let idealSheetHeight: CGFloat = 520
+    static let maxSheetHeight: CGFloat = 520
+    static let errorDetailMaxHeight: CGFloat = 88
+}
+
 // MARK: - Wizard root
 
 struct CloudShareWizardView: View {
@@ -35,7 +45,14 @@ struct CloudShareWizardView: View {
             Divider()
             footer
         }
-        .frame(width: 620, height: 580)
+        .frame(
+            minWidth: CloudShareWizardLayout.sheetWidth,
+            idealWidth: CloudShareWizardLayout.sheetWidth,
+            maxWidth: CloudShareWizardLayout.sheetWidth,
+            minHeight: CloudShareWizardLayout.minSheetHeight,
+            idealHeight: CloudShareWizardLayout.idealSheetHeight,
+            maxHeight: CloudShareWizardLayout.maxSheetHeight
+        )
         .background(Color(nsColor: .windowBackgroundColor))
         .animation(.easeInOut(duration: 0.18), value: model.step)
         .interactiveDismissDisabled(model.shouldConfirmDiscardOnClose)
@@ -1052,12 +1069,12 @@ private struct CredentialsAndTestStep: View {
                         Text(String(localized: "Couldn't save credentials"))
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.primary)
-                        Text(saveError)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        PreferencesBoundedErrorText(
+                            text: saveError,
+                            maxHeight: CloudShareWizardLayout.errorDetailMaxHeight
+                        )
                     }
-                    Spacer()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
@@ -1177,17 +1194,17 @@ private struct CredentialsAndTestStep: View {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 16))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Color(nsColor: .recoveryWarning))
                     VStack(alignment: .leading, spacing: 3) {
                         Text(feedback.headline)
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.primary)
-                        Text(feedback.detail)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        PreferencesBoundedErrorText(
+                            text: feedback.detail,
+                            maxHeight: CloudShareWizardLayout.errorDetailMaxHeight
+                        )
                     }
-                    Spacer()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 HStack {
                     Spacer()
@@ -1203,10 +1220,10 @@ private struct CredentialsAndTestStep: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(Color(nsColor: .recoveryWarning).opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.5)
+                    .strokeBorder(Color(nsColor: .recoveryWarning).opacity(0.32), lineWidth: 0.5)
             )
         }
     }

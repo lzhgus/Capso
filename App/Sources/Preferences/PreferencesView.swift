@@ -75,6 +75,7 @@ enum PreferencesTab: CaseIterable, Hashable, Sendable, RawRepresentable {
 }
 
 struct PreferencesView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedTab: PreferencesTab
     let viewModel: PreferencesViewModel
     let updateManager: UpdateManager?
@@ -89,7 +90,7 @@ struct PreferencesView: View {
         HStack(spacing: 0) {
             sidebar
             Divider()
-                .background(Color.white.opacity(0.06))
+                .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
             content
         }
         .frame(minWidth: 680, maxWidth: 780, minHeight: 480, maxHeight: 860)
@@ -144,7 +145,7 @@ struct PreferencesView: View {
         .padding(.vertical, 12)
         .padding(.horizontal, 8)
         .frame(width: 180)
-        .background(Color.white.opacity(0.04))
+        .background(PreferencesGlassPalette.forScheme(colorScheme).sidebarBackground.color)
     }
 
     @ViewBuilder
@@ -186,6 +187,7 @@ struct PreferencesView: View {
             .padding(.vertical, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .id(selectedTab)
     }
 }
 
