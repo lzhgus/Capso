@@ -609,6 +609,77 @@ final class TranslationResultUXTests: XCTestCase {
         XCTAssertEqual(closeCount, 1)
     }
 
+    func testWindowDragHandlePersistsTranslationPanelOriginWhenPerformDragSwallowsMouseUp() throws {
+        let savedRemembered = TranslationResultWindow.lastRememberedOrigin
+        TranslationResultWindow.lastRememberedOrigin = nil
+        defer { TranslationResultWindow.lastRememberedOrigin = savedRemembered }
+
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let visible = screen.visibleFrame
+        let suiteName = "TranslationResultUXTests.HandleDrag.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.translationAutoDismiss = .manual
+        let options = TranslationRequestOptions(settings: settings)
+
+        let window = TranslationResultWindow(settings: settings, anchor: nil, anchorScreen: screen, options: options)
+        defer { window.close() }
+        window.showCompose(initialText: "", options: options)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        let handle = try XCTUnwrap(findDragHandle(in: window.contentView))
+        let targetOrigin = NSPoint(x: visible.minX + 80, y: visible.maxY - window.frame.height - 50)
+        handle.performWindowDrag = { draggedWindow, _ in
+            draggedWindow.setFrameOrigin(targetOrigin)
+        }
+
+        let down = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: NSPoint(x: 24, y: 24),
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let dragged = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: NSPoint(x: 34, y: 24),
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+
+        handle.mouseDown(with: down)
+        handle.mouseDragged(with: dragged)
+
+        let remembered = try XCTUnwrap(
+            TranslationResultWindow.lastRememberedOrigin,
+            "TranslationPanel must remember its dragged origin when performDrag consumes mouseUp"
+        )
+        XCTAssertEqual(remembered.x, targetOrigin.x, accuracy: 0.5)
+        XCTAssertEqual(remembered.y, targetOrigin.y, accuracy: 0.5)
+    }
+
+    private func findDragHandle(in root: NSView?) -> WindowDragHandle.HandleView? {
+        guard let root else { return nil }
+        var stack: [NSView] = [root]
+        while let current = stack.popLast() {
+            if let handle = current as? WindowDragHandle.HandleView {
+                return handle
+            }
+            stack.append(contentsOf: current.subviews)
+        }
+        return nil
+    }
+
     private func makeWindow(autoDismissDelay: TimeInterval) -> TranslationResultWindow {
         let suiteName = "TranslationResultUXTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

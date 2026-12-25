@@ -1337,6 +1337,24 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         window.show()
         defer { window.close() }
         try await waitUntil { window.frame.height > QuickAccessCardSize.small.panelSize.height }
+
+        // While DeliveryFailureBar is active on a Compact card, the compact hover action
+        // overlay is suppressed so hovering never overlaps the failure bar.
+        XCTAssertNil(window.contentView?.firstSubview(of: NSPopUpButton.self))
+
+        // Dismiss the upload error via the trailing close button in `[Retry] [×]`.
+        let dismiss = NSPoint(x: window.frame.width - 10 - 8 - 12, y: 8 + 6 + 12)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: dismiss, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )))
+        }
+        try await waitUntil { window.frame.size == QuickAccessCardSize.small.panelSize }
+        XCTAssertTrue(window.isVisible)
+        XCTAssertFalse(actions.contains("close"))
+
+        // Once the upload error is dismissed, compact actions and shortcuts are restored.
         window.makeKey()
         func command(_ key: String, code: UInt16) throws {
             let event = try XCTUnwrap(NSEvent.keyEvent(
@@ -1353,16 +1371,6 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(actions, ["copy", "save", "edit", "pin"])
         let more = try XCTUnwrap(window.contentView?.firstSubview(of: NSPopUpButton.self))
         XCTAssertTrue(more.isEnabled)
-        let dismiss = NSPoint(x: 10 + 8 + 12, y: 8 + 6 + 12)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
-                with: type, location: dismiss, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-            )))
-        }
-        try await waitUntil { window.frame.size == QuickAccessCardSize.small.panelSize }
-        XCTAssertTrue(window.isVisible)
-        XCTAssertFalse(actions.contains("close"))
     }
 
     func testQuickAccessUploadInProgressGuardsCloseAnnotateAndSwipe() throws {
@@ -2075,6 +2083,257 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         )
     }
 
+    func testDeliveryFailureBarWrapsCleanlyAcrossCompactAndVerboseLocales() throws {
+        let localeFixtures: [(locale: String, title: String, saveAs: String, retry: String, back: String)] = [
+            ("en", "Save failed", "Save As…", "Retry", "Back"),
+            ("de", "Sichern fehlgeschlagen", "Sichern unter …", "Erneut versuchen", "Zurück"),
+            ("fr", "Échec de l’enregistrement", "Enregistrer sous…", "Réessayer", "Retour"),
+            ("pt-BR", "Falha ao salvar", "Salvar como…", "Tentar Novamente", "Voltar"),
+            ("ru", "Ошибка сохранения", "Сохранить как…", "Повторить", "Назад"),
+        ]
+
+        // Baseline single-row height at a generous width where all 3 English buttons fit on 1 row.
+        let wideEnglish = makeDeliveryFailureBarHosting(
+            width: 320,
+            title: "Save failed",
+            saveAs: "Save As…",
+            retry: "Retry",
+            back: "Back"
+        )
+        let singleRowHeight = wideEnglish.fittingSize.height
+
+        for fixture in localeFixtures {
+            for cardSize in [QuickAccessCardSize.default, .small] {
+                let targetWidth = cardSize.thumbnailSize.width
+                let hosting = makeDeliveryFailureBarHosting(
+                    width: targetWidth,
+                    title: fixture.title,
+                    saveAs: fixture.saveAs,
+                    retry: fixture.retry,
+                    back: fixture.back
+                )
+                let size = hosting.fittingSize
+                XCTAssertLessThanOrEqual(
+                    size.width,
+                    targetWidth + 0.5,
+                    "DeliveryFailureBar overflowed width for \(fixture.locale) in \(cardSize)"
+                )
+                if cardSize == .small {
+                    XCTAssertGreaterThan(
+                        size.height,
+                        singleRowHeight + 10,
+                        "Compact DeliveryFailureBar must wrap onto multiple rows for \(fixture.locale)"
+                    )
+                }
+
+                // Verify button order is [Save As…] [Retry] [Back] in reading order
+                // and every button stays within bounds without overlapping siblings.
+                hosting.frame = NSRect(origin: .zero, size: CGSize(width: targetWidth, height: size.height))
+                hosting.layoutSubtreeIfNeeded()
+                let buttons = collectButtons(in: hosting)
+                if buttons.count == 3 {
+                    let ordered = buttons.sorted { lhs, rhs in
+                        let lf = lhs.convert(lhs.bounds, to: hosting)
+                        let rf = rhs.convert(rhs.bounds, to: hosting)
+                        if abs(lf.maxY - rf.maxY) > 4 {
+                            return lf.maxY > rf.maxY // AppKit unflipped: higher Y is top row
+                        }
+                        return lf.minX < rf.minX
+                    }
+                    let titles = ordered.map(\.title)
+                    XCTAssertEqual(
+                        titles,
+                        [fixture.saveAs, fixture.retry, fixture.back],
+                        "Button order must be [Save As…] [Retry] [Back] for \(fixture.locale) in \(cardSize)"
+                    )
+                    let frames = ordered.map { $0.convert($0.bounds, to: hosting) }
+                    for frame in frames {
+                        XCTAssertGreaterThanOrEqual(frame.minX, -0.5)
+                        XCTAssertLessThanOrEqual(frame.maxX, targetWidth + 0.5)
+                    }
+                    for i in 0..<frames.count {
+                        for j in (i + 1)..<frames.count {
+                            XCTAssertFalse(
+                                frames[i].insetBy(dx: 1, dy: 1).intersects(frames[j].insetBy(dx: 1, dy: 1)),
+                                "Buttons must not overlap for \(fixture.locale) in \(cardSize)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Verify a Compact QuickAccessWindow expands vertically when DeliveryFailureBar appears.
+        let (compactWindow, suiteName) = try makeWindow(autoClose: false, cardSize: .small, reduceMotion: true)
+        defer {
+            compactWindow.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+        }
+        compactWindow.show()
+        settleRunLoop(for: 0.2)
+        let baseHeight = compactWindow.frame.height
+        XCTAssertEqual(baseHeight, QuickAccessCardSize.small.panelSize.height, accuracy: 1)
+
+        compactWindow.delivery.begin(.save)
+        compactWindow.delivery.fail("Disk full")
+        settleRunLoop(for: 0.3)
+        XCTAssertGreaterThan(
+            compactWindow.frame.height,
+            baseHeight + 40,
+            "Compact QuickAccessWindow must grow naturally to accommodate wrapped DeliveryFailureBar"
+        )
+    }
+
+    func testCompactCaptureResultCardSuppressesHoverActionsWhenAnyFailureIsActive() {
+        func hasActionsProbe(
+            delivery: CaptureDelivery,
+            uploadFailure: UploadFailureToast?
+        ) -> Bool {
+            let card = CaptureResultCard(
+                cardSize: .small,
+                delivery: delivery,
+                uploadFailure: uploadFailure,
+                onSaveAs: {},
+                onCopy: {},
+                onSave: {},
+                onClose: {},
+                media: { Color.black },
+                caption: { EmptyView() },
+                actions: { CompactActionsProbeView() }
+            )
+            let hosting = NSHostingView(rootView: card)
+            hosting.frame = NSRect(origin: .zero, size: CGSize(width: 180, height: 220))
+            hosting.layoutSubtreeIfNeeded()
+            return containsView(ofType: CompactActionsProbeNSView.self, in: hosting)
+        }
+
+        // 1. Idle compact card mounts the hover actions overlay.
+        XCTAssertTrue(
+            hasActionsProbe(delivery: CaptureDelivery(), uploadFailure: nil),
+            "Idle compact card must render its hover actions overlay"
+        )
+
+        // 2. Active upload failure must hide the compact hover actions overlay so it never overlaps DeliveryFailureBar.
+        let uploadFailure = UploadFailureToast(message: "Upload failed", onRetry: {}, onDismiss: {})
+        XCTAssertFalse(
+            hasActionsProbe(delivery: CaptureDelivery(), uploadFailure: uploadFailure),
+            "Compact hover actions must be suppressed while uploadFailure is active"
+        )
+
+        // 3. Active save/copy delivery failure must also suppress compact hover actions.
+        let failedDelivery = CaptureDelivery()
+        failedDelivery.begin(.save)
+        failedDelivery.fail("Permission denied")
+        XCTAssertFalse(
+            hasActionsProbe(delivery: failedDelivery, uploadFailure: nil),
+            "Compact hover actions must be suppressed while delivery.failed is active"
+        )
+    }
+
+    func testQuickAccessEvictionProtectsUploadingAndUploadFailedCards() throws {
+        let suiteName = "QuickAccessEvictionUploadProtection.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+        let coordinator = CaptureCoordinator(settings: settings, shouldReduceMotion: { true })
+        let result = CaptureResult(
+            image: try makeImage(),
+            mode: .area,
+            captureRect: CGRect(x: 100, y: 100, width: 640, height: 480)
+        )
+        var windows: [QuickAccessWindow] = []
+        defer {
+            coordinator.closeAllQuickAccess()
+            windows.forEach { $0.orderOut(nil) }
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        for _ in 0..<5 {
+            windows.append(coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false))
+        }
+        settleRunLoop(for: 0.2)
+
+        // Protect oldest card (#0) as actively uploading, and #1 as displaying an unresolved upload failure.
+        windows[0].setUploading(true)
+        windows[0].setUploadAutoDismissHeld(true)
+        windows[1].setUploadAutoDismissHeld(true)
+
+        XCTAssertTrue(windows[0].isProtectedFromEviction)
+        XCTAssertTrue(windows[1].isProtectedFromEviction)
+        XCTAssertFalse(windows[2].isProtectedFromEviction)
+
+        // 6th capture must skip #0 and #1 and evict #2 instead.
+        let sixth = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+        windows.append(sixth)
+        settleRunLoop(for: 0.2)
+
+        XCTAssertTrue(windows[0].isVisible, "Actively uploading card must be protected from queue eviction")
+        XCTAssertTrue(windows[1].isVisible, "Card with unresolved upload failure must be protected from queue eviction")
+        XCTAssertFalse(windows[2].isVisible, "Oldest unprotected card (#2) should be evicted instead")
+        XCTAssertTrue(sixth.isVisible)
+
+        // Once upload failure on #1 is dismissed, #1 becomes eligible for eviction on the next capture while #0 stays protected.
+        windows[1].setUploadAutoDismissHeld(false)
+        XCTAssertFalse(windows[1].isProtectedFromEviction)
+
+        let seventh = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+        windows.append(seventh)
+        settleRunLoop(for: 0.2)
+
+        XCTAssertTrue(windows[0].isVisible, "Actively uploading card (#0) must remain protected")
+        XCTAssertFalse(windows[1].isVisible, "Cleared upload-failure card (#1) should now be evicted")
+        XCTAssertTrue(seventh.isVisible)
+    }
+
+    private func makeDeliveryFailureBarHosting(
+        width: CGFloat,
+        title: String,
+        saveAs: String,
+        retry: String,
+        back: String
+    ) -> NSHostingView<AnyView> {
+        let model = DeliveryFailureBar.Model(
+            title: title,
+            reason: nil,
+            secondaryTitle: saveAs,
+            onSecondary: {},
+            onRetry: {},
+            dismissLabel: back,
+            usesCloseIconForDismiss: false,
+            onDismiss: {},
+            retryLabel: retry
+        )
+        let view = AnyView(
+            DeliveryFailureBar(model: model)
+                .frame(width: width)
+                .fixedSize(horizontal: false, vertical: true)
+        )
+        let hosting = NSHostingView(rootView: view)
+        hosting.layoutSubtreeIfNeeded()
+        return hosting
+    }
+
+    private func collectButtons(in root: NSView) -> [NSButton] {
+        var result: [NSButton] = []
+        var stack: [NSView] = [root]
+        while let current = stack.popLast() {
+            if let button = current as? NSButton {
+                result.append(button)
+            }
+            stack.append(contentsOf: current.subviews)
+        }
+        return result
+    }
+
+    private func containsView<T: NSView>(ofType type: T.Type, in root: NSView) -> Bool {
+        var stack: [NSView] = [root]
+        while let current = stack.popLast() {
+            if current is T { return true }
+            stack.append(contentsOf: current.subviews)
+        }
+        return false
+    }
+
     private func waitUntil(
         timeout: Duration = .seconds(2),
         condition: @MainActor () -> Bool
@@ -2180,6 +2439,13 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
     private func settleRunLoop(for interval: TimeInterval) {
         RunLoop.current.run(until: Date().addingTimeInterval(interval))
     }
+}
+
+private final class CompactActionsProbeNSView: NSView {}
+
+private struct CompactActionsProbeView: NSViewRepresentable {
+    func makeNSView(context: Context) -> CompactActionsProbeNSView { CompactActionsProbeNSView() }
+    func updateNSView(_ nsView: CompactActionsProbeNSView, context: Context) {}
 }
 
 private final class FailingPasteboardDataProvider: NSObject, NSPasteboardItemDataProvider {

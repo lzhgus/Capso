@@ -495,17 +495,22 @@ final class CaptureCoordinator {
     /// Test seam — injected by tests so no real NSAlert appears.
     var saveChoicePrompt: ((URL) -> OpenedImageSaveChoice)?
 
-    private func promptSaveChoice(for url: URL) -> OpenedImageSaveChoice {
+    /// Test seam for verifying window-attached sheet presentation without showing a live modal sheet.
+    var presentSaveChoiceSheet: ((NSAlert, NSWindow, @escaping @MainActor (NSApplication.ModalResponse) -> Void) -> Void)?
+
+    private static func makeSaveChoiceAlert(for url: URL) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = String(localized: "Save changes to \"\(url.lastPathComponent)\"?")
         alert.informativeText = String(localized: "You can overwrite the original file or save your annotations as a new file.")
         alert.addButton(withTitle: String(localized: "Save as New Copy"))
         alert.addButton(withTitle: String(localized: "Overwrite Original"))
-        alert.addButton(withTitle: String(localized: "Cancel"))
+        alert.addButton(withTitle: String(localized: "Cancel")).keyEquivalent = "\u{1b}"
+        return alert
+    }
 
-        NSApp.activate(ignoringOtherApps: true)
-        switch alert.runModal() {
+    private static func saveChoice(for response: NSApplication.ModalResponse) -> OpenedImageSaveChoice {
+        switch response {
         case .alertFirstButtonReturn:
             return .saveAsCopy
         case .alertSecondButtonReturn:
@@ -515,9 +520,48 @@ final class CaptureCoordinator {
         }
     }
 
+    private func resolveSaveChoiceHostWindow(for overwriteState: OverwriteOperationState) -> NSWindow? {
+        if let editorWindow = overwriteState.editorWindow,
+           editorWindow.isVisible || presentSaveChoiceSheet != nil {
+            return editorWindow
+        }
+        if let annotationWindow,
+           annotationWindow.isVisible || presentSaveChoiceSheet != nil {
+            return annotationWindow
+        }
+        return nil
+    }
+
+    private func promptSaveChoice(
+        for url: URL,
+        hostWindow: NSWindow,
+        completion: @escaping @MainActor (OpenedImageSaveChoice) -> Void
+    ) {
+        let alert = Self.makeSaveChoiceAlert(for: url)
+        NSApp.activate(ignoringOtherApps: true)
+        if let presentSaveChoiceSheet {
+            presentSaveChoiceSheet(alert, hostWindow) { response in
+                completion(Self.saveChoice(for: response))
+            }
+        } else {
+            alert.beginSheetModal(for: hostWindow) { response in
+                MainActor.assumeIsolated {
+                    completion(Self.saveChoice(for: response))
+                }
+            }
+        }
+    }
+
+    private func promptSaveChoiceModalFallback(for url: URL) -> OpenedImageSaveChoice {
+        let alert = Self.makeSaveChoiceAlert(for: url)
+        NSApp.activate(ignoringOtherApps: true)
+        return Self.saveChoice(for: alert.runModal())
+    }
+
     @MainActor
     final class OverwriteOperationState {
         var isOverwriting = false
+        var isPromptingSaveChoice = false
         weak var editorWindow: AnnotationEditorWindow?
     }
 
@@ -525,10 +569,11 @@ final class CaptureCoordinator {
     /// image encoding and atomic writes never block the main thread.
     ///
     /// Returns `true` only when the editor can close immediately (`.copy` /
-    /// `.saveAsCopy`). For `.overwrite`, returns `false` so the editor stays
-    /// open while the background write runs, and invokes `onOverwriteCompleted`
-    /// on `@MainActor` with `true` only if the overwrite succeeded (leaving the
-    /// editor open for Save As on failure).
+    /// synchronous `.saveAsCopy`). When presenting a window-attached confirmation
+    /// sheet or running `.overwrite`, returns `false` so the editor stays open
+    /// until the choice or background write finishes, and invokes
+    /// `onOverwriteCompleted` on `@MainActor` with `true` when the editor can
+    /// close (or `false` on overwrite failure, leaving the editor open).
     @discardableResult
     func handleOpenedFileSaveAsync(
         _ rendered: CGImage,
@@ -539,18 +584,101 @@ final class CaptureCoordinator {
         overwriteState: OverwriteOperationState = OverwriteOperationState(),
         onOverwriteCompleted: (@MainActor (Bool) -> Void)? = nil
     ) -> Bool {
-        guard !overwriteState.isOverwriting else { return false }
+        guard !overwriteState.isOverwriting, !overwriteState.isPromptingSaveChoice else { return false }
 
-        let choice: OpenedImageSaveChoice
         switch settings.openedImageSaveBehavior {
         case .overwrite:
-            choice = .overwrite
+            return applyOpenedFileSaveChoice(
+                .overwrite,
+                rendered: rendered,
+                originalURL: originalURL,
+                sourceAppName: sourceAppName,
+                sourceWindowTitle: sourceWindowTitle,
+                date: date,
+                overwriteState: overwriteState,
+                isAsyncPromptCompletion: false,
+                onOverwriteCompleted: onOverwriteCompleted
+            )
         case .copy:
-            choice = .saveAsCopy
+            return applyOpenedFileSaveChoice(
+                .saveAsCopy,
+                rendered: rendered,
+                originalURL: originalURL,
+                sourceAppName: sourceAppName,
+                sourceWindowTitle: sourceWindowTitle,
+                date: date,
+                overwriteState: overwriteState,
+                isAsyncPromptCompletion: false,
+                onOverwriteCompleted: onOverwriteCompleted
+            )
         case .ask:
-            choice = saveChoicePrompt?(originalURL) ?? promptSaveChoice(for: originalURL)
-        }
+            if let saveChoicePrompt {
+                return applyOpenedFileSaveChoice(
+                    saveChoicePrompt(originalURL),
+                    rendered: rendered,
+                    originalURL: originalURL,
+                    sourceAppName: sourceAppName,
+                    sourceWindowTitle: sourceWindowTitle,
+                    date: date,
+                    overwriteState: overwriteState,
+                    isAsyncPromptCompletion: false,
+                    onOverwriteCompleted: onOverwriteCompleted
+                )
+            }
 
+            if let hostWindow = resolveSaveChoiceHostWindow(for: overwriteState) {
+                guard hostWindow.attachedSheet == nil else { return false }
+                overwriteState.isPromptingSaveChoice = true
+                overwriteState.editorWindow?.beginExternalSave()
+                promptSaveChoice(for: originalURL, hostWindow: hostWindow) { [weak self] choice in
+                    overwriteState.isPromptingSaveChoice = false
+                    guard let self else {
+                        overwriteState.editorWindow?.endExternalSave()
+                        return
+                    }
+                    if choice != .overwrite {
+                        overwriteState.editorWindow?.endExternalSave()
+                    }
+                    _ = self.applyOpenedFileSaveChoice(
+                        choice,
+                        rendered: rendered,
+                        originalURL: originalURL,
+                        sourceAppName: sourceAppName,
+                        sourceWindowTitle: sourceWindowTitle,
+                        date: date,
+                        overwriteState: overwriteState,
+                        isAsyncPromptCompletion: true,
+                        onOverwriteCompleted: onOverwriteCompleted
+                    )
+                }
+                return false
+            }
+
+            return applyOpenedFileSaveChoice(
+                promptSaveChoiceModalFallback(for: originalURL),
+                rendered: rendered,
+                originalURL: originalURL,
+                sourceAppName: sourceAppName,
+                sourceWindowTitle: sourceWindowTitle,
+                date: date,
+                overwriteState: overwriteState,
+                isAsyncPromptCompletion: false,
+                onOverwriteCompleted: onOverwriteCompleted
+            )
+        }
+    }
+
+    private func applyOpenedFileSaveChoice(
+        _ choice: OpenedImageSaveChoice,
+        rendered: CGImage,
+        originalURL: URL,
+        sourceAppName: String?,
+        sourceWindowTitle: String?,
+        date: Date,
+        overwriteState: OverwriteOperationState,
+        isAsyncPromptCompletion: Bool,
+        onOverwriteCompleted: (@MainActor (Bool) -> Void)?
+    ) -> Bool {
         switch choice {
         case .overwrite:
             overwriteState.isOverwriting = true
@@ -569,6 +697,10 @@ final class CaptureCoordinator {
                 date: date,
                 pixelScale: ImagePixelScale.ofImageFile(at: originalURL)
             )
+            if isAsyncPromptCompletion {
+                onOverwriteCompleted?(true)
+                return false
+            }
             return true
         case .cancel:
             return false
@@ -3911,7 +4043,7 @@ final class CaptureCoordinator {
         dragFileStore: QuickAccessDragFileStore = .shared
     ) -> QuickAccessWindow {
         while quickAccessWindows.count >= maxQuickAccessStackSize,
-              let oldest = quickAccessWindows.first(where: { !$0.delivery.isBusy && $0.delivery.failed == nil }) {
+              let oldest = quickAccessWindows.first(where: { !$0.isProtectedFromEviction }) {
             previewStack.remove(oldest)
             oldest.onDismissedUnused?()
             oldest.slideOffLeftAndClose()

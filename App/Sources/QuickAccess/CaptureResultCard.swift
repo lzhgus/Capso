@@ -95,6 +95,98 @@ final class CaptureDelivery {
     }
 }
 
+/// Wrapping action row for `DeliveryFailureBar` so localized buttons never clip
+/// on narrow widths (such as Compact `180×101`) or verbose locales (`de`, `fr`, `ru`, `pt-BR`).
+struct DeliveryFailureActionFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 5
+    var verticalSpacing: CGFloat = 5
+    var trailingAlignLastOnSingleRow = true
+
+    struct Row {
+        var indices: [Int] = []
+        var sizes: [CGSize] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        let rows = computeRows(maxWidth: maxWidth, subviews: subviews)
+        guard !rows.isEmpty else { return .zero }
+        let totalHeight = rows.reduce(CGFloat(0)) { $0 + $1.height }
+            + CGFloat(max(0, rows.count - 1)) * verticalSpacing
+        let measuredWidth = rows.map(\.width).max() ?? 0
+        let width = maxWidth.isFinite ? maxWidth : measuredWidth
+        return CGSize(width: width, height: totalHeight)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        let rows = computeRows(maxWidth: bounds.width, subviews: subviews)
+        var y = bounds.minY
+        let splitSingleRow = trailingAlignLastOnSingleRow && rows.count == 1
+        for row in rows {
+            var x = bounds.minX
+            for (offset, index) in row.indices.enumerated() {
+                let size = row.sizes[offset]
+                let isTrailingPinned = splitSingleRow
+                    && row.indices.count >= 2
+                    && offset == row.indices.count - 1
+                let itemX = isTrailingPinned ? max(x, bounds.maxX - size.width) : x
+                let itemY = y + (row.height - size.height) / 2
+                subviews[index].place(
+                    at: CGPoint(x: itemX, y: itemY),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: size.width, height: size.height)
+                )
+                x += size.width + horizontalSpacing
+            }
+            y += row.height + verticalSpacing
+        }
+    }
+
+    func computeRows(maxWidth: CGFloat, subviews: Subviews) -> [Row] {
+        guard !subviews.isEmpty else { return [] }
+        var rows: [Row] = []
+        var current = Row()
+
+        for (index, subview) in subviews.enumerated() {
+            var size = subview.sizeThatFits(.unspecified)
+            if maxWidth.isFinite && size.width > maxWidth {
+                size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+                size.width = min(size.width, maxWidth)
+            }
+
+            let candidateWidth = current.indices.isEmpty
+                ? size.width
+                : current.width + horizontalSpacing + size.width
+
+            if !current.indices.isEmpty && candidateWidth > maxWidth {
+                rows.append(current)
+                current = Row(indices: [index], sizes: [size], width: size.width, height: size.height)
+            } else {
+                current.indices.append(index)
+                current.sizes.append(size)
+                current.width = candidateWidth
+                current.height = max(current.height, size.height)
+            }
+        }
+
+        if !current.indices.isEmpty {
+            rows.append(current)
+        }
+        return rows
+    }
+}
+
 /// Unified inline delivery failure bar shared across Copy, Save, and Cloud Upload errors.
 struct DeliveryFailureBar: View {
     struct Model {
@@ -106,6 +198,7 @@ struct DeliveryFailureBar: View {
         let dismissLabel: String
         let usesCloseIconForDismiss: Bool
         let onDismiss: () -> Void
+        var retryLabel: String = String(localized: "Retry")
     }
 
     let model: Model
@@ -122,7 +215,8 @@ struct DeliveryFailureBar: View {
                     Text(model.title)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     if let reason = model.reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         FailureReason(message: reason)
@@ -135,27 +229,27 @@ struct DeliveryFailureBar: View {
                 }
             }
 
-            HStack(spacing: 5) {
+            DeliveryFailureActionFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
+                if let secondaryTitle = model.secondaryTitle, let onSecondary = model.onSecondary {
+                    Button(secondaryTitle, action: onSecondary)
+                        .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                }
+                Button(model.retryLabel, action: model.onRetry)
+                    .buttonStyle(RecoveryButtonStyle(compact: true))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
                 if model.usesCloseIconForDismiss {
                     FloatingCloseButton(label: model.dismissLabel, action: model.onDismiss)
                 } else {
                     Button(model.dismissLabel, action: model.onDismiss)
                         .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
                 }
-                Spacer(minLength: 0)
-                if let secondaryTitle = model.secondaryTitle, let onSecondary = model.onSecondary {
-                    Button(secondaryTitle, action: onSecondary)
-                        .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-                Button("Retry", action: model.onRetry)
-                    .buttonStyle(RecoveryButtonStyle(compact: true))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -239,7 +333,7 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
                 .overlay(mediaShape.stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
                 .disabled(delivery.isBusy || confirmingDiscard)
                 .overlay(alignment: .bottom) {
-                    if cardSize == .small && !confirmingDiscard && !delivery.isBusy && delivery.failed == nil {
+                    if cardSize == .small && !confirmingDiscard && !delivery.isBusy && activeFailure == nil {
                         actions()
                             .padding(.bottom, 3)
                             .opacity((revealed || isUploading) ? 1 : 0)

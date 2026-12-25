@@ -127,4 +127,83 @@ final class AppSupportHelpersTests: XCTestCase {
         XCTAssertTrue(ShareError.invalidURLPrefix(reason: "missing https").localizedSummary.contains("missing https"))
         XCTAssertTrue(ShareError.unknown("disk full").localizedSummary.contains("disk full"))
     }
+
+    // MARK: - WindowDragHandle
+
+    @MainActor
+    func testWindowDragHandleInvokesOnDragEndedAfterPerformDragSwallowsMouseUp() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 120, y: 180, width: 240, height: 120),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let handle = WindowDragHandle.HandleView(frame: NSRect(x: 0, y: 0, width: 240, height: 120))
+        window.contentView = handle
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+
+        var draggedOrigins: [NSPoint] = []
+        var tapCount = 0
+        var performDragCount = 0
+        var simulatedTargetOrigin = NSPoint(x: 360, y: 420)
+
+        handle.onDragEnded = { draggedOrigins.append($0) }
+        handle.onTap = { tapCount += 1 }
+        handle.performWindowDrag = { targetWindow, _ in
+            performDragCount += 1
+            // Simulate AppKit moving the window and swallowing the terminating mouseUp.
+            targetWindow.setFrameOrigin(simulatedTargetOrigin)
+        }
+
+        func mouseEvent(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type,
+                location: point,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            ))
+        }
+
+        // 1. Drag >= 4pt invokes performWindowDrag and fires onDragEnded immediately without mouseUp.
+        handle.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 40, y: 40)))
+        handle.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: NSPoint(x: 52, y: 40)))
+
+        XCTAssertEqual(performDragCount, 1)
+        XCTAssertEqual(draggedOrigins.count, 1)
+        XCTAssertEqual(draggedOrigins[0].x, 360, accuracy: 0.5)
+        XCTAssertEqual(draggedOrigins[0].y, 420, accuracy: 0.5)
+        XCTAssertEqual(tapCount, 0)
+
+        // 2. A stray mouseUp after performDrag must not double-fire onDragEnded or spuriously trigger onTap.
+        handle.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 52, y: 40)))
+        XCTAssertEqual(draggedOrigins.count, 1)
+        XCTAssertEqual(tapCount, 0)
+
+        // 3. Subsequent drag works cleanly (isDragging / mouseDownEvent were reset).
+        simulatedTargetOrigin = NSPoint(x: 410, y: 500)
+        handle.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 20, y: 20)))
+        handle.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: NSPoint(x: 20, y: 30)))
+
+        XCTAssertEqual(performDragCount, 2)
+        XCTAssertEqual(draggedOrigins.count, 2)
+        XCTAssertEqual(draggedOrigins[1].x, 410, accuracy: 0.5)
+        XCTAssertEqual(draggedOrigins[1].y, 500, accuracy: 0.5)
+        XCTAssertEqual(tapCount, 0)
+
+        // 4. Pure click (with jitter < 4pt) triggers onTap and never starts a drag.
+        handle.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 30, y: 30)))
+        handle.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: NSPoint(x: 32, y: 31)))
+        handle.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 32, y: 31)))
+
+        XCTAssertEqual(performDragCount, 2)
+        XCTAssertEqual(draggedOrigins.count, 2)
+        XCTAssertEqual(tapCount, 1)
+    }
 }

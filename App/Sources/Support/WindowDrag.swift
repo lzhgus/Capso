@@ -11,6 +11,11 @@ struct WindowDragHandle: NSViewRepresentable {
     final class HandleView: NSView {
         var onTap: (() -> Void)?
         var onDragEnded: ((NSPoint) -> Void)?
+        /// Seam for unit tests to exercise drag completion without entering
+        /// AppKit's live modal window-drag tracking loop.
+        var performWindowDrag: (NSWindow, NSEvent) -> Void = { window, event in
+            window.performDrag(with: event)
+        }
         private var mouseDownEvent: NSEvent?
         private var isDragging = false
 
@@ -22,12 +27,20 @@ struct WindowDragHandle: NSViewRepresentable {
         }
 
         override func mouseDragged(with event: NSEvent) {
-            guard !isDragging, let mouseDownEvent else { return }
+            guard !isDragging, let mouseDownEvent, let window else { return }
             let start = mouseDownEvent.locationInWindow
             let current = event.locationInWindow
             guard hypot(current.x - start.x, current.y - start.y) >= 4 else { return }
             isDragging = true
-            window?.performDrag(with: mouseDownEvent)
+            // `NSWindow.performDrag(with:)` runs a synchronous modal tracking loop
+            // that consumes the terminating `mouseUp`, so `mouseUp(with:)` will
+            // not fire after a drag completes.
+            performWindowDrag(window, mouseDownEvent)
+            isDragging = false
+            self.mouseDownEvent = nil
+            if window.isVisible {
+                onDragEnded?(window.frame.origin)
+            }
         }
 
         override func mouseUp(with event: NSEvent) {
@@ -35,12 +48,8 @@ struct WindowDragHandle: NSViewRepresentable {
                 mouseDownEvent = nil
                 isDragging = false
             }
-            guard mouseDownEvent != nil, let window, window.isVisible else { return }
-            if isDragging {
-                onDragEnded?(window.frame.origin)
-            } else {
-                onTap?()
-            }
+            guard mouseDownEvent != nil, !isDragging, let window, window.isVisible else { return }
+            onTap?()
         }
     }
 

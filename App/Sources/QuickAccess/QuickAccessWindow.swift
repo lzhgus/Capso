@@ -44,12 +44,22 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
             rebuildContextMenu()
         }
     }
+    private(set) var isUploadHoldActive = false
     private let preferredFileState: QuickAccessPreferredFileState
     private let sharingAvailable: Bool
     private let targetLanguageDisplay: String?
 
     override var canDismissBySwipe: Bool {
         !delivery.isBusy && !isUploading
+    }
+
+    var isProtectedFromEviction: Bool {
+        delivery.isBusy || delivery.failed != nil || isUploading || isUploadHoldActive
+    }
+
+    override func setUploadAutoDismissHeld(_ held: Bool) {
+        isUploadHoldActive = held
+        super.setUploadAutoDismissHeld(held)
     }
 
     func setUploading(_ uploading: Bool) {
