@@ -42,8 +42,16 @@ final class OCRKitTests: XCTestCase {
         XCTAssertEqual(found[0], found[1])
     }
 
+    func testFindsCardNumbersWhereverTilesMeet() async throws {
+        let image = try makeTextImage(
+            size: CGSize(width: 3456, height: 2234), column: 1000, columnStep: 17, rows: 50
+        ) { _ in "4111 1111 1111 1111" }
+        let regions = try await SensitiveDataDetector.detectRegions(in: image, languages: ["en-US"])
+        XCTAssertEqual(regions.map(\.matchedText), Array(repeating: "4111 1111 1111 1111", count: 50))
+    }
+
     private func makeTextImage(
-        size: CGSize, column: Int, rows: Int, text: (Int) -> String = { "Please confirm order \($0) today" }
+        size: CGSize, column: Int, columnStep: Int = 0, rows: Int, text: (Int) -> String = { "Please confirm order \($0) today" }
     ) throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
             data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
@@ -53,7 +61,7 @@ final class OCRKitTests: XCTestCase {
         context.fill(CGRect(origin: .zero, size: size))
         let font = CTFontCreateWithName("Helvetica" as CFString, 24, nil)
         for row in 0..<rows {
-            context.textPosition = CGPoint(x: CGFloat(column), y: size.height - CGFloat(60 + row * 41))
+            context.textPosition = CGPoint(x: CGFloat(column + row * columnStep), y: size.height - CGFloat(60 + row * 41))
             CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(
                 string: text(1000 + row), attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]
             )), context)

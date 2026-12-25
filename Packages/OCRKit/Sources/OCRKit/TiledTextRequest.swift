@@ -48,7 +48,8 @@ enum TiledTextRequest {
                 if let unread = painting(over: lines.map(\.box), in: image, tile: tile) {
                     for line in try read(unread, tile: tile, configure: configure) {
                         let box = line.box
-                        let isCutAtRight = tile.maxX < bounds.maxX && box.maxX > tile.maxX - 3
+                        // A line cut between two words ends a space before the edge.
+                        let isCutAtRight = tile.maxX < bounds.maxX && box.maxX > tile.maxX - box.height
                         let isCutAtBottom = tile.maxY < bounds.maxY && box.maxY > tile.maxY - 3
                         // Start the next tile at a line this one cuts, unless that hardly moves it.
                         if isCutAtRight, box.minX > tile.minX + tile.width / 3 {
