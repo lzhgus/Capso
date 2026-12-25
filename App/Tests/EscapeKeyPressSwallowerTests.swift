@@ -62,6 +62,18 @@ final class EscapeKeyPressSwallowerTests: XCTestCase {
         XCTAssertTrue(swallower.handle(nextPress) === nextPress)
     }
 
+    func testSwallowPhaseTransitionRemainderHandlesReturnAndKeypadEnter() throws {
+        let swallower = EscapeKeyPressSwallower(isEscapeKeyDown: { true })
+        for keyCode: UInt16 in [36, 76, EscapeKeyPressFilter.escapeKeyCode] {
+            let chars = keyCode == EscapeKeyPressFilter.escapeKeyCode ? "\u{1B}" : "\r"
+            swallower.swallowPhaseTransitionRemainder(of: try keyEvent(.keyDown, keyCode: keyCode, characters: chars))
+            XCTAssertTrue(swallower.isSwallowing)
+            XCTAssertNil(swallower.handle(try keyEvent(.keyDown, keyCode: keyCode, characters: chars, isARepeat: true)))
+            XCTAssertNil(swallower.handle(try keyEvent(.keyUp, keyCode: keyCode, characters: chars)))
+            XCTAssertFalse(swallower.isSwallowing)
+        }
+    }
+
     func testIgnoresEventsOtherThanEscapeKeyDown() throws {
         let swallower = EscapeKeyPressSwallower(isEscapeKeyDown: { true })
         swallower.swallowRemainder(of: nil)

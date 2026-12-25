@@ -1344,6 +1344,249 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(settings.keyPressOverlayOffsetY), 0.25, accuracy: 0.001)
     }
 
+    // MARK: - 9. P0 #3 & #4 Regression Coverage (Active Discard Escape, IME Pass-Through, Change Area Draft, Camera Only Teleprompter)
+
+    func testEscapeDismissesActiveRecordingDiscardConfirmationAndResumesRecording() async throws {
+        let suite = "W2RecordingUXTests.DiscardEsc.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            closeAllRecordingWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let settings = AppSettings(defaults: defaults)
+        settings.showCountdown = false
+
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.startRecorderForTesting = { [weak coordinator] _, _ in
+            coordinator?.recorder.state = .recording
+        }
+
+        coordinator.startRecordingFlow(withSelectedArea: CGRect(x: 100, y: 100, width: 400, height: 300), screen: screen)
+        let request = try XCTUnwrap(coordinator.toolbarWindowForTesting).toolbarState.request()
+        coordinator.startRecordingForTesting(request)
+        await coordinator.recordingStartupTaskForTesting?.value
+
+        let controls = try XCTUnwrap(coordinator.controlsWindowForTesting)
+        let discardMonitor = coordinator.discardConfirmationEscapeMonitorForTesting
+        discardMonitor.isModalOrSheetActive = { false }
+        discardMonitor.isIMEComposing = { false }
+        XCTAssertFalse(discardMonitor.isRoutingActive)
+        XCTAssertEqual(coordinator.recorder.state, .recording)
+
+        // Opening discard confirmation pauses recording and activates the scoped Escape monitor.
+        coordinator.confirmDiscardForTesting(.restart)
+        XCTAssertEqual(coordinator.recorder.state, .paused)
+        XCTAssertNotNil(controls.state.pendingDiscard)
+        XCTAssertTrue(discardMonitor.isRoutingActive)
+        XCTAssertFalse(coordinator.shouldAllowCameraPiPPresentationEscape())
+
+        // Pressing Escape dismisses the confirmation bar, stops routing, keeps held-repeat suppression,
+        // and resumes the paused recording.
+        XCTAssertEqual(
+            discardMonitor.handleKeyEvent(
+                isKeyDown: true,
+                keyCode: RecordingEscapeMonitor.escapeKeyCode,
+                isRepeat: false
+            ),
+            .consumeAndCancel
+        )
+        await Task.yield()
+
+        XCTAssertNil(controls.state.pendingDiscard)
+        XCTAssertEqual(coordinator.recorder.state, .recording)
+        XCTAssertFalse(discardMonitor.isRoutingActive)
+        XCTAssertTrue(discardMonitor.suppressingHeldEscape)
+        XCTAssertFalse(coordinator.shouldAllowCameraPiPPresentationEscape())
+
+        // Held repeat is swallowed; keyUp disarms suppression and restores PiP presentation Escape eligibility.
+        XCTAssertEqual(
+            discardMonitor.handleKeyEvent(
+                isKeyDown: true,
+                keyCode: RecordingEscapeMonitor.escapeKeyCode,
+                isRepeat: true
+            ),
+            .swallow
+        )
+        XCTAssertEqual(
+            discardMonitor.handleKeyEvent(
+                isKeyDown: false,
+                keyCode: RecordingEscapeMonitor.escapeKeyCode,
+                isRepeat: false
+            ),
+            .swallow
+        )
+        XCTAssertFalse(discardMonitor.suppressingHeldEscape)
+        XCTAssertTrue(coordinator.shouldAllowCameraPiPPresentationEscape())
+
+        // Tearing down recording UI while confirmation is active stops the scoped Escape monitor cleanly.
+        coordinator.confirmDiscardForTesting(.delete)
+        XCTAssertTrue(discardMonitor.isRoutingActive)
+        coordinator.recorder.state = .idle
+        coordinator.hideRecordingUIForTesting()
+        XCTAssertFalse(discardMonitor.isRoutingActive)
+    }
+
+    func testEscapeMonitorPassesThroughWhileIMEHasMarkedText() async throws {
+        var cancelCount = 0
+        var imeComposing = true
+        let monitor = RecordingEscapeMonitor {
+            cancelCount += 1
+        }
+        monitor.isModalOrSheetActive = { false }
+        monitor.isIMEComposing = { imeComposing }
+        monitor.start()
+        defer { monitor.stop() }
+
+        // While CJK IME composition is active (hasMarkedText() == true), Escape passes through untouched.
+        XCTAssertEqual(
+            monitor.handleKeyEvent(
+                isKeyDown: true,
+                keyCode: RecordingEscapeMonitor.escapeKeyCode,
+                isRepeat: false
+            ),
+            .passThrough
+        )
+        XCTAssertEqual(
+            monitor.handleKeyEvent(
+                isKeyDown: true,
+                keyCode: RecordingEscapeMonitor.escapeKeyCode,
+                isRepeat: true
+            ),
+            .passThrough
+        )
+        await Task.yield()
+        XCTAssertEqual(cancelCount, 0)
+        XCTAssertFalse(monitor.suppressingHeldEscape)
+
+        // Once composition commits or cancels (hasMarkedText() == false), Escape resumes normal routing.
+        imeComposing = false
+        XCTAssertEqual(
+            monitor.handleKeyEvent(
+                isKeyDown: true,
+                keyCode: RecordingEscapeMonitor.escapeKeyCode,
+                isRepeat: false
+            ),
+            .consumeAndCancel
+        )
+        await Task.yield()
+        XCTAssertEqual(cancelCount, 1)
+
+        // Verify the default NSTextInputClient check accurately detects marked text on an NSTextView.
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 120),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 240, height: 120))
+        window.contentView = textView
+        defer { window.close() }
+        XCTAssertTrue(window.makeFirstResponder(textView))
+        textView.setMarkedText(
+            "nihao",
+            selectedRange: NSRange(location: 5, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        XCTAssertTrue((window.firstResponder as? NSTextInputClient)?.hasMarkedText() == true)
+        if window.isKeyWindow {
+            let defaultMonitor = RecordingEscapeMonitor {}
+            XCTAssertTrue(defaultMonitor.isIMEComposing())
+        }
+        textView.unmarkText()
+        XCTAssertFalse((window.firstResponder as? NSTextInputClient)?.hasMarkedText() == true)
+    }
+
+    func testChangeAreaPreservesUnsavedToolbarStateAndCameraOnlyKeepsTeleprompter() throws {
+        let suite = "W2RecordingUXTests.ChangeAreaDraft.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            closeAllRecordingWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let settings = AppSettings(defaults: defaults)
+        settings.recordingFormat = .mp4
+        settings.recordingCompletion = .preview
+        settings.recordingSystemAudioEnabled = true
+
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.availableCameraDeviceIDsProviderForTesting = { ["mock-webcam-1"] }
+        defer { coordinator.cancelPendingRecordingFlowForTesting() }
+
+        coordinator.startRecordingFlow(
+            withSelectedArea: CGRect(x: 100, y: 100, width: 400, height: 300),
+            screen: screen
+        )
+        let initialToolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
+        let customVideoProfile = RecordingProfile(format: .mp4, resolution: .hd720, fps: 24)
+        let customGIFProfile = RecordingProfile(format: .gif, resolution: .gif720, fps: 10)
+        initialToolbar.toolbarState.format = .mp4
+        initialToolbar.toolbarState.profile = customVideoProfile
+        initialToolbar.toolbarState.systemAudioEnabled = false
+        initialToolbar.toolbarState.format = .gif
+        initialToolbar.toolbarState.profile = customGIFProfile
+        initialToolbar.toolbarState.completion = .save
+
+        // Unsaved edits must not have been written back to AppSettings yet.
+        XCTAssertEqual(settings.recordingFormat, .mp4)
+        XCTAssertEqual(settings.recordingCompletion, .preview)
+        XCTAssertTrue(settings.recordingSystemAudioEnabled)
+
+        // Change Area tears down and rebuilds the toolbar while preserving unsaved edits.
+        coordinator.triggerChangeAreaForTesting()
+        let overlay = try XCTUnwrap(coordinator.overlayWindowsForTesting.first)
+        overlay.onAreaSelected?(CGRect(x: 140, y: 120, width: 520, height: 340), screen)
+
+        let rebuiltToolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
+        XCTAssertEqual(rebuiltToolbar.toolbarState.format, .gif)
+        XCTAssertEqual(rebuiltToolbar.toolbarState.profile, customGIFProfile)
+        XCTAssertEqual(rebuiltToolbar.toolbarState.completion, .save)
+        XCTAssertFalse(rebuiltToolbar.toolbarState.systemAudioEnabled)
+        rebuiltToolbar.toolbarState.format = .mp4
+        XCTAssertEqual(rebuiltToolbar.toolbarState.profile, customVideoProfile)
+        rebuiltToolbar.toolbarState.format = .gif
+
+        // Open Teleprompter (with readable text so it starts in reading mode), then switch to Camera Only:
+        // Teleprompter must stay open and unsaved draft preserved.
+        settings.teleprompterText = "Camera-only teleprompter script"
+        coordinator.toggleTeleprompter()
+        let teleprompter = try XCTUnwrap(coordinator.teleprompterWindowForTesting)
+        XCTAssertFalse(teleprompter.state.isEditing)
+        coordinator.triggerChangeAreaForTesting()
+        coordinator.selectCameraOnlyForRecording()
+
+        XCTAssertTrue(coordinator.teleprompterWindowForTesting === teleprompter)
+        let cameraOnlyToolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
+        XCTAssertTrue(cameraOnlyToolbar.toolbarState.isCameraOnly)
+        XCTAssertTrue(cameraOnlyToolbar.toolbarState.teleprompterEnabled)
+        XCTAssertEqual(cameraOnlyToolbar.toolbarState.format, .mp4)
+        XCTAssertEqual(cameraOnlyToolbar.toolbarState.profile, customVideoProfile)
+        XCTAssertEqual(cameraOnlyToolbar.toolbarState.completion, .save)
+
+        // Switching back from Camera Only to Area restores the non-camera-only GIF & system-audio choices.
+        coordinator.triggerChangeAreaForTesting()
+        let backToAreaOverlay = try XCTUnwrap(coordinator.overlayWindowsForTesting.first)
+        backToAreaOverlay.onAreaSelected?(CGRect(x: 160, y: 140, width: 480, height: 320), screen)
+        let restoredAreaToolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
+        XCTAssertEqual(restoredAreaToolbar.toolbarState.format, .gif)
+        XCTAssertEqual(restoredAreaToolbar.toolbarState.profile, customGIFProfile)
+        XCTAssertFalse(restoredAreaToolbar.toolbarState.systemAudioEnabled)
+
+        // Cancelling discards the unsaved draft so a fresh flow reads defaults from AppSettings.
+        coordinator.cancelPendingRecordingFlowForTesting()
+        XCTAssertNil(coordinator.toolbarWindowForTesting)
+        coordinator.startRecordingFlow(
+            withSelectedArea: CGRect(x: 100, y: 100, width: 400, height: 300),
+            screen: screen
+        )
+        let freshToolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
+        XCTAssertEqual(freshToolbar.toolbarState.format, .mp4)
+        XCTAssertEqual(freshToolbar.toolbarState.completion, .preview)
+        XCTAssertTrue(freshToolbar.toolbarState.systemAudioEnabled)
+    }
+
     // MARK: - Helpers
 
     private func closeAllRecordingWindows() {

@@ -469,4 +469,136 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         XCTAssertNotNil(recording.selectionBorderWindowForTesting)
         XCTAssertEqual(arbiter.activeKind, .recordingPreFlight)
     }
+
+    func testCameraPiPApplySettingsClampsFrameToVisibleScreenAndShowToolbarPreservesInBoundsPosition() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let visible = screen.visibleFrame
+        let settings = try makeSettings(suitePrefix: "PhaseCCameraPiPClamp")
+        settings.cameraShape = .circle
+        settings.cameraSize = .small
+        settings.cameraCustomSizePt = 0
+
+        let coordinator = RecordingCoordinator(settings: settings)
+        defer { coordinator.cancelPendingRecordingFlowForTesting() }
+
+        let initialRect = CGRect(x: 80, y: 80, width: 420, height: 300)
+        coordinator.startRecordingFlow(withSelectedArea: initialRect, screen: screen)
+
+        let pip = CameraPiPWindow(
+            cameraManager: coordinator.cameraManager,
+            settings: settings,
+            recordingFrame: CGRect(
+                x: screen.frame.origin.x + initialRect.origin.x,
+                y: screen.frame.origin.y + initialRect.origin.y,
+                width: initialRect.width,
+                height: initialRect.height
+            )
+        )
+        coordinator.installExcludedCameraPiPForTesting(pip)
+        pip.show()
+
+        // 1. Place small circle flush against the bottom-right visible edge, then expand to large
+        // landscape and portrait via applySettings(): frame must stay clamped inside visibleFrame.
+        let smallSize = CameraPiPWindow.windowSize(shape: .circle, settings: settings)
+        let bottomRightOrigin = NSPoint(
+            x: visible.maxX - smallSize.width - 8,
+            y: visible.minY + 8
+        )
+        pip.setFrameOrigin(bottomRightOrigin)
+
+        settings.cameraShape = .landscape
+        settings.cameraSize = .large
+        pip.applySettings()
+        XCTAssertTrue(
+            visible.insetBy(dx: CameraPiPPlacement.visibleMargin - 1, dy: CameraPiPPlacement.visibleMargin - 1)
+                .contains(pip.frame),
+            "applySettings() must clamp expanded landscape PiP inside visibleFrame (got \(pip.frame), visible \(visible))"
+        )
+
+        settings.cameraShape = .portrait
+        settings.cameraSize = .large
+        pip.applySettings()
+        XCTAssertTrue(
+            visible.insetBy(dx: CameraPiPPlacement.visibleMargin - 1, dy: CameraPiPPlacement.visibleMargin - 1)
+                .contains(pip.frame),
+            "applySettings() must clamp expanded portrait PiP inside visibleFrame (got \(pip.frame), visible \(visible))"
+        )
+
+        // 2. Custom in-bounds position must be preserved across Change Area / showToolbar rebuild.
+        settings.cameraShape = .circle
+        settings.cameraSize = .small
+        pip.applySettings()
+        let customOrigin = NSPoint(
+            x: visible.minX + 120,
+            y: visible.maxY - pip.frame.height - 90
+        )
+        pip.setFrameOrigin(customOrigin)
+        let savedFrame = pip.frame
+        XCTAssertTrue(visible.contains(savedFrame))
+
+        coordinator.triggerChangeAreaForTesting()
+        let overlay = try XCTUnwrap(coordinator.overlayWindowsForTesting.first)
+        overlay.onAreaSelected?(CGRect(x: 240, y: 200, width: 460, height: 320), screen)
+
+        XCTAssertEqual(pip.frame.origin.x, savedFrame.origin.x, accuracy: 1.0)
+        XCTAssertEqual(pip.frame.origin.y, savedFrame.origin.y, accuracy: 1.0)
+
+        // 3. Out-of-bounds PiP frame must still be repositioned back inside visibleFrame by showToolbar.
+        let offscreenOrigin = NSPoint(x: visible.maxX + 400, y: visible.maxY + 400)
+        pip.setFrameOrigin(offscreenOrigin)
+        if !visible.contains(pip.frame) {
+            coordinator.triggerChangeAreaForTesting()
+            let secondOverlay = try XCTUnwrap(coordinator.overlayWindowsForTesting.first)
+            secondOverlay.onAreaSelected?(CGRect(x: 180, y: 160, width: 440, height: 300), screen)
+            XCTAssertTrue(visible.contains(pip.frame))
+        }
+    }
+
+    func testCountdownWindowClampsToVisibleFrameNotFullScreenFrame() throws {
+        let screenFrame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        // Simulate 37pt top menu bar / notch, 70pt bottom Dock, and 60pt left Dock inset.
+        let visibleFrame = CGRect(x: 60, y: 70, width: 1380, height: 793)
+        let hudSize = CountdownView.size
+
+        // Full-screen selection: HUD placed above selection would exceed top of screen/menu bar.
+        let topClamped = CountdownWindow.targetFrame(
+            forSelectionRect: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            screenFrame: screenFrame,
+            visibleFrame: visibleFrame,
+            size: hudSize
+        )
+        XCTAssertLessThanOrEqual(topClamped.maxY, visibleFrame.maxY - 8)
+        XCTAssertGreaterThanOrEqual(topClamped.minY, visibleFrame.minY + 8)
+        XCTAssertTrue(visibleFrame.contains(topClamped))
+
+        // Bottom-left selection: HUD must clear both bottom Dock and left Dock.
+        let bottomLeftClamped = CountdownWindow.targetFrame(
+            forSelectionRect: CGRect(x: 0, y: 860, width: 60, height: 40),
+            screenFrame: screenFrame,
+            visibleFrame: visibleFrame,
+            size: hudSize
+        )
+        XCTAssertGreaterThanOrEqual(bottomLeftClamped.minX, visibleFrame.minX + 8)
+        XCTAssertGreaterThanOrEqual(bottomLeftClamped.minY, visibleFrame.minY + 8)
+        XCTAssertTrue(visibleFrame.contains(bottomLeftClamped))
+
+        // Right-edge selection: HUD must stay inside right visible edge.
+        let rightClamped = CountdownWindow.targetFrame(
+            forSelectionRect: CGRect(x: 1390, y: 400, width: 50, height: 100),
+            screenFrame: screenFrame,
+            visibleFrame: visibleFrame,
+            size: hudSize
+        )
+        XCTAssertLessThanOrEqual(rightClamped.maxX, visibleFrame.maxX - 8)
+        XCTAssertTrue(visibleFrame.contains(rightClamped))
+
+        // Live CountdownWindow instantiation on NSScreen.main stays strictly within screen.visibleFrame.
+        let screen = try XCTUnwrap(NSScreen.main)
+        let countdown = CountdownWindow(
+            selectionRect: CGRect(origin: .zero, size: screen.frame.size),
+            screen: screen
+        )
+        defer { countdown.cancel() }
+        XCTAssertTrue(screen.visibleFrame.contains(countdown.frame))
+    }
 }

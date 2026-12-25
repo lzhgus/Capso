@@ -609,7 +609,18 @@ final class CameraPiPWindow: NSPanel {
             // Keep top-left fixed when resizing
             newFrame.origin.y += newFrame.size.height - newSize.height
             newFrame.size = newSize
-            self.setFrame(newFrame, display: false, animate: true)
+            let targetScreen = self.screen
+                ?? Self.placementScreen(for: self.frame)
+                ?? Self.placementScreen(for: newFrame)
+                ?? NSScreen.main
+                ?? NSScreen.screens.first
+            if let visibleFrame = targetScreen?.visibleFrame {
+                newFrame = CameraPiPPlacement.clampedFrame(newFrame, in: visibleFrame)
+            }
+            isSuppressingCornerSnap = true
+            defer { isSuppressingCornerSnap = false }
+            let shouldAnimate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            self.setFrame(newFrame, display: false, animate: shouldAnimate)
         }
         updateContentAppearance()
         updateHoverInteraction(animated: true)

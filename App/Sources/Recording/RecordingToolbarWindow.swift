@@ -36,6 +36,18 @@ struct RecordingRequest {
     }
 }
 
+struct RecordingToolbarDraft: Equatable {
+    let videoProfile: RecordingProfile
+    let gifProfile: RecordingProfile
+    let format: RecordingFormat
+    let codec: VideoCodec
+    let completion: RecordingCompletion
+    let systemAudioEnabled: Bool
+    let micEnabled: Bool
+    let selectedMicID: String?
+    let userModifiedMicSelection: Bool
+}
+
 @Observable
 @MainActor
 final class RecordingToolbarState {
@@ -45,7 +57,15 @@ final class RecordingToolbarState {
     var sourceSize: CGSize
     var isCameraOnly: Bool
     let isHEVCSupported: Bool
-    var format: RecordingFormat
+    @ObservationIgnored private var nonCameraOnlyFormat: RecordingFormat
+    @ObservationIgnored private var nonCameraOnlySystemAudioEnabled: Bool
+    var format: RecordingFormat {
+        didSet {
+            if !isCameraOnly {
+                nonCameraOnlyFormat = format
+            }
+        }
+    }
     var codec: VideoCodec {
         didSet { settings.recordingVideoCodec = codec }
     }
@@ -54,7 +74,13 @@ final class RecordingToolbarState {
     var selectedCameraID: String?
     var micEnabled: Bool
     var selectedMicID: String?
-    var systemAudioEnabled: Bool
+    var systemAudioEnabled: Bool {
+        didSet {
+            if !isCameraOnly {
+                nonCameraOnlySystemAudioEnabled = systemAudioEnabled
+            }
+        }
+    }
     var teleprompterEnabled: Bool = false
     @ObservationIgnored private var hasAppliedInitialMicCatalog = false
     @ObservationIgnored private var userModifiedMicSelection = false
@@ -66,6 +92,7 @@ final class RecordingToolbarState {
         initialCameraEnabled: Bool = false,
         initialCameraDeviceID: String? = nil,
         teleprompterEnabled: Bool = false,
+        initialDraft: RecordingToolbarDraft? = nil,
         availableMicDeviceIDs: [String]? = nil,
         defaultMicDeviceID: String? = nil,
         deviceCatalog: CaptureDeviceCatalog = .shared,
@@ -76,13 +103,17 @@ final class RecordingToolbarState {
         self.isCameraOnly = isCameraOnly
         self.isHEVCSupported = isHEVCSupported
         self.teleprompterEnabled = teleprompterEnabled
-        video = settings.recordingProfile(for: .mp4)
-        gif = settings.recordingProfile(for: .gif)
-        format = isCameraOnly ? .mp4 : settings.recordingFormat
-        let storedCodec = settings.recordingVideoCodec
+        video = initialDraft?.videoProfile ?? settings.recordingProfile(for: .mp4)
+        gif = initialDraft?.gifProfile ?? settings.recordingProfile(for: .gif)
+        let restoredFormat = initialDraft?.format ?? settings.recordingFormat
+        nonCameraOnlyFormat = restoredFormat
+        format = isCameraOnly ? .mp4 : restoredFormat
+        let storedCodec = initialDraft?.codec ?? settings.recordingVideoCodec
         codec = (storedCodec == .hevc && !isHEVCSupported) ? .h264 : storedCodec
-        completion = settings.recordingCompletion
-        systemAudioEnabled = isCameraOnly ? false : settings.recordingSystemAudioEnabled
+        completion = initialDraft?.completion ?? settings.recordingCompletion
+        let restoredSystemAudio = initialDraft?.systemAudioEnabled ?? settings.recordingSystemAudioEnabled
+        nonCameraOnlySystemAudioEnabled = restoredSystemAudio
+        systemAudioEnabled = isCameraOnly ? false : restoredSystemAudio
         if initialCameraEnabled || (isCameraOnly && initialCameraDeviceID != nil) {
             cameraEnabled = true
             selectedCameraID = initialCameraDeviceID
@@ -104,14 +135,38 @@ final class RecordingToolbarState {
             hasAppliedInitialMicCatalog = false
             deviceCatalog.prewarm()
         }
+        let micSourceEnabled = initialDraft?.micEnabled ?? settings.recordingMicEnabled
+        let micSourceDeviceID = initialDraft != nil ? initialDraft?.selectedMicID : settings.recordingMicDeviceID
         let mic = RecordingMicSelection.restored(
-            enabled: settings.recordingMicEnabled,
-            storedDeviceID: settings.recordingMicDeviceID,
+            enabled: micSourceEnabled,
+            storedDeviceID: micSourceDeviceID,
             availableDeviceIDs: availableMics,
             defaultDeviceID: defaultMic
         )
-        micEnabled = mic.enabled
-        selectedMicID = mic.deviceID
+        if let initialDraft, !hasAppliedInitialMicCatalog {
+            micEnabled = initialDraft.micEnabled
+            selectedMicID = initialDraft.selectedMicID
+        } else {
+            micEnabled = mic.enabled
+            selectedMicID = mic.deviceID
+        }
+        if let initialDraft, initialDraft.userModifiedMicSelection {
+            userModifiedMicSelection = true
+        }
+    }
+
+    func draftSnapshot() -> RecordingToolbarDraft {
+        RecordingToolbarDraft(
+            videoProfile: video,
+            gifProfile: gif,
+            format: isCameraOnly ? nonCameraOnlyFormat : format,
+            codec: codec,
+            completion: completion,
+            systemAudioEnabled: isCameraOnly ? nonCameraOnlySystemAudioEnabled : systemAudioEnabled,
+            micEnabled: micEnabled,
+            selectedMicID: selectedMicID,
+            userModifiedMicSelection: userModifiedMicSelection
+        )
     }
 
     func applyInitialDeviceSnapshotIfNeeded(_ snapshot: CaptureDeviceSnapshot) {
@@ -199,6 +254,7 @@ final class RecordingToolbarWindow: NSPanel {
         initialCameraEnabled: Bool = false,
         initialCameraDeviceID: String? = nil,
         teleprompterEnabled: Bool = false,
+        initialDraft: RecordingToolbarDraft? = nil,
         onRecord: @escaping (RecordingRequest) -> Void,
         onCameraToggled: @escaping (Bool, String?) async -> Bool,
         onChangeArea: @escaping () -> Void,
@@ -212,7 +268,8 @@ final class RecordingToolbarWindow: NSPanel {
             isCameraOnly: isCameraOnly,
             initialCameraEnabled: initialCameraEnabled,
             initialCameraDeviceID: initialCameraDeviceID,
-            teleprompterEnabled: teleprompterEnabled
+            teleprompterEnabled: teleprompterEnabled,
+            initialDraft: initialDraft
         )
         self.toolbarState = state
         self.onCancelAction = onCancel
@@ -300,6 +357,7 @@ final class RecordingToolbarWindow: NSPanel {
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 {
             if !event.isARepeat {
+                EscapeKeyPressSwallower.shared.swallowPhaseTransitionRemainder(of: event)
                 onCancelAction()
             }
             return
@@ -307,6 +365,7 @@ final class RecordingToolbarWindow: NSPanel {
         let modifiers = event.modifierFlags.intersection([.command, .control, .shift, .option])
         if (event.keyCode == 36 || event.keyCode == 76), modifiers.isEmpty || modifiers == .option {
             if toolbarState.canRecord, !event.isARepeat {
+                EscapeKeyPressSwallower.shared.swallowPhaseTransitionRemainder(of: event)
                 onRecordAction(toolbarState.request(forceGIF: modifiers == .option))
             }
             return

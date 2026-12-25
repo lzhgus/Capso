@@ -93,6 +93,54 @@ final class RecordingSelectionModeTests: XCTestCase {
         XCTAssertEqual(requestedModes, [.window])
     }
 
+    func testEscapeArmsPhaseTransitionSwallowerAndIgnoresHeldRepeats() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        var cancelCount = 0
+        let window = RecordingSelectionModeWindow(
+            screen: screen,
+            selectedMode: .area,
+            canUseLastArea: false,
+            onSelect: { _ in },
+            onCancel: { cancelCount += 1 }
+        )
+        defer { window.close() }
+
+        let escDown = try makeKeyEvent("\u{1B}", keyCode: 53, windowNumber: window.windowNumber)
+        let escRepeat = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: true,
+            keyCode: 53
+        ))
+        let escUp = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyUp,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: false,
+            keyCode: 53
+        ))
+
+        window.keyDown(with: escDown)
+        XCTAssertEqual(cancelCount, 1)
+        XCTAssertTrue(EscapeKeyPressSwallower.shared.isSwallowing)
+        XCTAssertNil(EscapeKeyPressSwallower.shared.handle(escRepeat))
+        window.keyDown(with: escRepeat)
+        XCTAssertEqual(cancelCount, 1)
+        XCTAssertNil(EscapeKeyPressSwallower.shared.handle(escUp))
+        XCTAssertFalse(EscapeKeyPressSwallower.shared.isSwallowing)
+    }
+
     func testRepeatedSpaceCancelsPendingWindowModeRequest() throws {
         let screen = try XCTUnwrap(NSScreen.main)
         var requestedModes: [RecordingSelectionMode] = []

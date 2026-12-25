@@ -11,26 +11,45 @@ final class CountdownWindow: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    /// Create a countdown window positioned above the given selection rectangle on the given screen.
-    init(selectionRect: CGRect, screen: NSScreen, onCancel: (() -> Void)? = nil) {
-        self.value = ValueHolder(value: 3)
-        self.onCancel = onCancel
-
-        let size = CountdownView.size
-        let screenFrame = screen.frame
-
+    /// Computes the countdown panel frame above `selectionRect`, clamped strictly inside `visibleFrame`.
+    static func targetFrame(
+        forSelectionRect selectionRect: CGRect,
+        screenFrame: CGRect,
+        visibleFrame: CGRect,
+        size: CGSize = CountdownView.size
+    ) -> CGRect {
         // Position centered horizontally on the selection, just above it.
         // selectionRect uses CG (top-left origin) coordinates relative to the screen.
         let viewY = screenFrame.height - selectionRect.minY  // top of selection in NS coords
         let x = screenFrame.origin.x + selectionRect.midX - size.width / 2
         let y = screenFrame.origin.y + viewY + 20  // 20pt above selection top
 
-        // Clamp to screen bounds
-        let clampedX = max(screenFrame.minX + 8, min(x, screenFrame.maxX - size.width - 8))
-        let clampedY = max(screenFrame.minY + 8, min(y, screenFrame.maxY - size.height - 8))
+        // Clamp strictly inside visibleFrame so the HUD never overlaps the menu bar, notch, or Dock.
+        let margin: CGFloat = 8
+        let minX = visibleFrame.minX + margin
+        let maxX = max(minX, visibleFrame.maxX - size.width - margin)
+        let minY = visibleFrame.minY + margin
+        let maxY = max(minY, visibleFrame.maxY - size.height - margin)
+
+        let clampedX = max(minX, min(x, maxX))
+        let clampedY = max(minY, min(y, maxY))
+        return CGRect(x: clampedX, y: clampedY, width: size.width, height: size.height)
+    }
+
+    /// Create a countdown window positioned above the given selection rectangle on the given screen.
+    init(selectionRect: CGRect, screen: NSScreen, onCancel: (() -> Void)? = nil) {
+        self.value = ValueHolder(value: 3)
+        self.onCancel = onCancel
+
+        let frame = Self.targetFrame(
+            forSelectionRect: selectionRect,
+            screenFrame: screen.frame,
+            visibleFrame: screen.visibleFrame,
+            size: CountdownView.size
+        )
 
         super.init(
-            contentRect: NSRect(x: clampedX, y: clampedY, width: size.width, height: size.height),
+            contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false

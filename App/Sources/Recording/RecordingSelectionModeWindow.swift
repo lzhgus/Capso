@@ -131,14 +131,20 @@ final class RecordingSelectionModeWindow: NSPanel {
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 {
-            onCancel()
+            if !event.isARepeat {
+                EscapeKeyPressSwallower.shared.swallowPhaseTransitionRemainder(of: event)
+                onCancel()
+            }
             return
         }
         if event.keyCode == 49 {
-            selectMode(selectedMode == .window ? .area : .window)
+            if !event.isARepeat {
+                selectMode(selectedMode == .window ? .area : .window)
+            }
             return
         }
         if let action = CaptureOverlayShortcutAction(event: event) {
+            guard !event.isARepeat else { return }
             let mode = RecordingSelectionMode(action: action)
             guard mode != .lastArea || canUseLastArea else {
                 NSSound.beep()
