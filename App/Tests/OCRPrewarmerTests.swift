@@ -19,7 +19,7 @@ final class OCRPrewarmerTests: XCTestCase {
         let warmer = OCRPrewarmer(settings: settings, systemBuild: "current", helper: {
             calls += 1
             return true
-        }, prewarm: { XCTFail("Launch must not load Vision in the app"); return false })
+        }, otherScriptsHelper: {}, prewarm: { XCTFail("Launch must not load Vision in the app"); return false })
         XCTAssertNil(warmer.prewarmAtLaunch())
 
         settings.ocrOnboardingShown = true
@@ -39,7 +39,7 @@ final class OCRPrewarmerTests: XCTestCase {
         let warmer = OCRPrewarmer(settings: settings, systemBuild: "current", now: { now }, helper: {
             calls.append("helper")
             return true
-        }, prewarm: {
+        }, otherScriptsHelper: {}, prewarm: {
             XCTAssertEqual(settings.ocrPrewarmSystemBuild, "current")
             calls.append("local")
             return true
@@ -56,6 +56,29 @@ final class OCRPrewarmerTests: XCTestCase {
         XCTAssertEqual(calls, ["helper", "local", "local"])
     }
 
+    func testOtherScriptsStartAfterTheHelperAndBlockNothing() async throws {
+        let settings = makeSettings()
+        let (pause, resume) = AsyncStream<Void>.makeStream()
+        defer { resume.finish() }
+        let started = expectation(description: "other scripts started")
+        var calls: [String] = []
+        let warmer = OCRPrewarmer(settings: settings, systemBuild: "current", helper: {
+            calls.append("helper")
+            return true
+        }, otherScriptsHelper: {
+            XCTAssertEqual(calls.first, "helper")
+            started.fulfill()
+            for await _ in pause {}
+        }, prewarm: {
+            calls.append("local")
+            return true
+        })
+        await warmer.prewarmForInteraction()?.value
+        await fulfillment(of: [started], timeout: 2)
+        try await warmer.waitForHelper()
+        XCTAssertEqual(calls, ["helper", "local"])
+    }
+
     func testFailedInteractionNeverLoadsLocallyAndStopsAfterThreeFailures() async throws {
         let settings = makeSettings()
         settings.ocrPrewarmSystemBuild = "previous"
@@ -63,6 +86,8 @@ final class OCRPrewarmerTests: XCTestCase {
         let warmer = OCRPrewarmer(settings: settings, systemBuild: "current", helper: {
             attempts += 1
             return false
+        }, otherScriptsHelper: {
+            XCTFail("Failed helper must not start another one")
         }, prewarm: { XCTFail("Failed helper must not trigger local prewarm"); return false })
         await warmer.prewarmForInteraction()?.value
         XCTAssertEqual(settings.ocrPrewarmSystemBuild, "previous")
@@ -161,7 +186,7 @@ final class OCRPrewarmerTests: XCTestCase {
         let warmer = OCRPrewarmer(settings: settings, systemBuild: "current", helper: {
             attempts += 1
             return attempts == 2
-        }, prewarm: {
+        }, otherScriptsHelper: {}, prewarm: {
             local += 1
             return true
         }, sleep: { _ in
