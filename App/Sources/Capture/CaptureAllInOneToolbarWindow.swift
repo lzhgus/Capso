@@ -92,6 +92,7 @@ final class CaptureAllInOneToolbarWindow {
     private let presets: [CapturePreset.Choice]
     private var activePreset: CapturePreset.Choice
     private let frozenImage: CGImage?
+    private let transitionFromMode: CaptureStageMode?
 
     let screen: NSScreen
 
@@ -125,13 +126,15 @@ final class CaptureAllInOneToolbarWindow {
         screen: NSScreen,
         presets: [CapturePreset.Choice],
         activePreset: CapturePreset.Choice,
-        frozenImage: CGImage? = nil
+        frozenImage: CGImage? = nil,
+        transitionFromMode: CaptureStageMode? = nil
     ) {
         self.screenLocalSelectionRect = selectionRect.standardized
         let resolvedPresets = presets.isEmpty ? [CapturePreset.Choice.freeform] : presets
         self.presets = resolvedPresets
         self.activePreset = activePreset
         self.frozenImage = frozenImage
+        self.transitionFromMode = transitionFromMode
         self.screen = screen
     }
 
@@ -452,7 +455,8 @@ final class CaptureAllInOneToolbarWindow {
             sourceImage: cropped.image,
             selectionRect: screenLocalSelectionRect,
             actions: makeUnifiedToolbarActions(),
-            cropOrigin: cropped.cropOrigin
+            cropOrigin: cropped.cropOrigin,
+            transitionFromMode: transitionFromMode
         )
         setSelectionBodyPassThrough(overlay.isAnnotationActive)
     }

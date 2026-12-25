@@ -1016,7 +1016,11 @@ final class CaptureCoordinator {
                 self.subtitleController = controller
                 switch input {
                 case .screen(_, _, let app):
-                    let overlay = LongCaptureOverlay(subtitles: controller)
+                    let previousStageMode = self.activeStagingMode(on: screen)
+                    let overlay = LongCaptureOverlay(
+                        subtitles: controller,
+                        transitionFromMode: previousStageMode != .subtitles ? previousStageMode : nil
+                    )
                     var currentSelection = CaptureDisplayGeometry.screenLocalRect(
                         fromTopLeftCaptureRect: currentCaptureRect, screenHeight: screen.frame.height
                     )
@@ -1740,7 +1744,8 @@ final class CaptureCoordinator {
         screen: NSScreen,
         frozenImage: CGImage? = nil,
         flush: Bool = true,
-        metadataOverride: CaptureMetadataSnapshot? = nil
+        metadataOverride: CaptureMetadataSnapshot? = nil,
+        transitionFromMode: CaptureStageMode? = nil
     ) {
         dismissAllInOneToolbar()
         isAllInOneActionInFlight = false
@@ -1749,6 +1754,10 @@ final class CaptureCoordinator {
         // selection, even if another screenshot finishes before the user chooses Save.
         let metadata = metadataOverride ?? takeAllInOneMetadata()
         _ = acquireCaptureOverlayArbiterSlot()
+        let effectivePreviousMode = transitionFromMode ?? {
+            let previous = activeStagingMode(on: screen)
+            return previous != .still ? previous : nil
+        }()
         let stage = ensureCaptureStage(mode: .still, selectionRect: selectionRect, screen: screen)
         let visiblePresets = settings.capturePresetsEnabled ? settings.visiblePresetChoices : [.freeform]
         let activePreset = settings.capturePresetsEnabled ? settings.capturePresetChoice : .freeform
@@ -1757,7 +1766,8 @@ final class CaptureCoordinator {
             screen: screen,
             presets: visiblePresets,
             activePreset: activePreset,
-            frozenImage: frozenImage
+            frozenImage: frozenImage,
+            transitionFromMode: effectivePreviousMode
         )
         toolbar.onSelectionRectDidChange = { [weak self, weak stage] updatedRect in
             guard let self, let stage, self.captureStageController === stage else { return }
@@ -2792,6 +2802,13 @@ final class CaptureCoordinator {
 
     // MARK: - Unified Screenshot Stage Helpers
 
+    private func activeStagingMode(on screen: NSScreen) -> CaptureStageMode? {
+        guard let existing = captureStageController,
+              existing.screen.displayID == screen.displayID,
+              existing.state.phase == .staging else { return nil }
+        return existing.mode
+    }
+
     @discardableResult
     private func ensureCaptureStage(
         mode: CaptureStageMode,
@@ -3037,8 +3054,11 @@ final class CaptureCoordinator {
         )
         guard !currentSelection.isNull, currentSelection.width >= 2, currentSelection.height >= 2 else { return false }
 
+        let previousStageMode = activeStagingMode(on: screen)
         let stage = ensureCaptureStage(mode: .scroll, selectionRect: currentSelection, screen: screen)
-        let overlay = LongCaptureOverlay()
+        let overlay = LongCaptureOverlay(
+            transitionFromMode: previousStageMode != .scroll ? previousStageMode : nil
+        )
         overlay.model.canSwitchToSubtitles = (subtitleWindow == nil && subtitleController == nil)
         longCaptureOverlay = overlay
         pendingScrollOutputAction = .done

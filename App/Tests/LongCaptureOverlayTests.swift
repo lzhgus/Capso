@@ -59,10 +59,9 @@ final class LongCaptureOverlayTests: XCTestCase {
         ))
     }
 
-    func testWrappedSubtitleHintReservesSpaceAboveTheButtons() async throws {
+    func testSubtitleDockStays44ptAcrossReadyCapturingAndAdjusting() async throws {
         let locale = Locale(identifier: "fr")
-        let twoLines = NSHostingView(rootView: Text(verbatim: "A\nB").font(.callout)).fittingSize.height
-        for width: CGFloat in [420, 560, 840, 1200] {
+        for width: CGFloat in [560, 840, 1200] {
             let model = LongCaptureModel(subtitles: try await liveWindow())
             defer { model.close() }
             model.onSwitchMode = { _ in }
@@ -76,9 +75,48 @@ final class LongCaptureOverlayTests: XCTestCase {
             model.start()
             XCTAssertEqual(model.phase, .capturing)
             let capturing = measuredSize()
+            model.adjustBand()
+            let adjusting = measuredSize()
+
             XCTAssertLessThanOrEqual(ready.width, width)
             XCTAssertLessThanOrEqual(capturing.width, width)
-            XCTAssertGreaterThanOrEqual(ready.height - capturing.height, twoLines)
+            XCTAssertLessThanOrEqual(adjusting.width, width)
+            XCTAssertEqual(ready.height, 44, accuracy: 0.5)
+            XCTAssertEqual(capturing.height, 44, accuracy: 0.5)
+            XCTAssertEqual(adjusting.height, 44, accuracy: 0.5)
+        }
+    }
+
+    func testWrappedSubtitleErrorReservesSpaceAboveTheButtons() async throws {
+        struct SampleError: LocalizedError {
+            let errorDescription: String?
+        }
+        let locale = Locale(identifier: "fr")
+        let twoLines = NSHostingView(rootView: Text(verbatim: "A\nB").font(.callout)).fittingSize.height
+        for width: CGFloat in [420, 840] {
+            let first = frame()
+            let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in
+                throw SampleError(
+                    errorDescription: "Impossible de capturer le sous-titre pour le moment. Veuillez réessayer après avoir vérifié la zone."
+                )
+            }
+            let controller = try await SubtitleCaptureController(session: SubtitleSession(source: source, firstFrame: first))
+            let model = LongCaptureModel(subtitles: controller)
+            defer { model.close() }
+            model.onSwitchMode = { _ in }
+            func measuredSize() -> CGSize {
+                NSHostingView(rootView:
+                    LongCaptureControls(model: model, availableWidth: width, onSizeChange: { _ in })
+                        .environment(\.locale, locale)
+                ).fittingSize
+            }
+            let baseline = measuredSize()
+            controller.capture()
+            await controller.operation?.value
+            XCTAssertNotNil(controller.message)
+            let withError = measuredSize()
+            XCTAssertLessThanOrEqual(withError.width, width)
+            XCTAssertGreaterThanOrEqual(withError.height - baseline.height, twoLines)
         }
     }
 

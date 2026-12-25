@@ -300,10 +300,11 @@ The magnifier uses 13 × 13 samples in 10 px cells with a black and white outlin
 
 Use the **B1 leading-anchored dock** for all three modes. Place one `44 px` row `10 px` below the selection, aligned with its leading edge. Keep a `12 px` screen margin and flip above the selection when space below runs out. Use dark thin material (`rgba(24,28,36,0.88)`), `13 px` continuous corners, a `0.5 px` white edge at 22% opacity and a soft drop shadow. Inset the row by `8 px` horizontally and `6 px` vertically.
 
-Keep the leading slot fixed at the measured width of the localized three-mode switcher. Follow it with a `1 px` divider. Only the controls to the right change width.
+Keep the leading slot fixed at the measured width of the localized three-mode switcher. Follow it with a `1 px` divider. Only the controls to the right change width, cross-gliding directionally inside the `44 px` bar while the leading mode well stays stationary at `0 pt` drift.
 
-- During `.staging`, place `Still | Scroll | Subtitles` in a recessed `30 px` well with `8.5 px` corners, black at 28% opacity and a `0.5 px` white edge at 12%. Use `2 px` insets and gaps, `26 px` chips, `9 px` horizontal padding and `11.5 px` labels. The selected chip has `6.5 px` corners, a `#0A84FF` fill and semibold white text.
+- During `.staging`, place `Still | Scroll | Subtitles` in a recessed `30 px` well with `8.5 px` corners, black at 28% opacity and a `0.5 px` white edge at 12%. Use `2 px` insets and gaps, `26 px` chips, `9 px` horizontal padding and `11.5 px` labels. The selected chip has `6.5 px` corners, a `#0A84FF` fill and semibold white text, sliding smoothly when switching modes. Keep the subtitle band drag hint attached directly to the cyan `#00D6FF` band overlay rather than stacking extra lines inside the `44 px` dock.
 - During `.capturing`, lock mode switching and replace the chips in place with a centered `6 px` green `#30D158` dot, `Scrolling · N` or `Subtitles · N` in semibold tabular digits, and a closed lock. Keep the well and divider stationary as the count changes.
+- When confirming discard of unsaved Still annotations, keep the leading mode well anchored on the left and morph only the right action tray into `Discard your edits? | Keep Editing | Discard`.
 
 In **Still**, show eight `30 × 30 px` markup slots with a `5 px` lower-right triangle on grouped tools. Follow them with a divider, Undo and Redo, a divider, the OCR icon, `⋯` More and the Studio pill, then a divider and `Cancel | Pin · Upload ⌘U · Save · Copy`. Separate Cancel from Pin with a rule and fill Copy with `#0A84FF`. More contains Translate, Self-Timer and Record Selection.
 

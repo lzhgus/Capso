@@ -29,11 +29,31 @@ private struct LongCapturePlainButtonStyle: ButtonStyle {
 struct LongCaptureControls: View {
     let model: LongCaptureModel
     let availableWidth: CGFloat
+    var transitionFromMode: CaptureStageMode? = nil
     var onSizeChange: (CGSize) -> Void
 
     private var compact: Bool { availableWidth < 840 }
     private var narrow: Bool { availableWidth < 560 }
     private var subtitles: SubtitleCaptureController? { model.subtitles }
+
+    private var trayMotionKey: String {
+        let phaseKey: String = switch model.phase {
+        case .ready: "ready"
+        case .capturing: "capturing"
+        case .adjusting: "adjusting"
+        case .confirmingDiscard: "confirmingDiscard"
+        case .finishing: "finishing"
+        case .closed: "closed"
+        }
+        return "\(model.captureMode.rawValue)-\(phaseKey)-\(subtitles?.mode == .automatic ? "auto" : "manual")"
+    }
+
+    private var trayMotionDirection: CaptureStageTransitionDirection {
+        if model.phase == .ready {
+            return .between(from: transitionFromMode, to: model.captureMode)
+        }
+        return .forward
+    }
 
     var body: some View {
         VStack(spacing: 7) {
@@ -55,12 +75,6 @@ struct LongCaptureControls: View {
                         .foregroundStyle(Color(nsColor: .recoveryWarning))
                         .font(.callout)
                         .frame(width: min(availableWidth - 24, 400))
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if model.editingBand {
-                    Text("Drag to select the subtitle strip. Drag its edges to resize.")
-                        .font(.callout)
-                        .foregroundStyle(.white.opacity(0.85))
-                        .frame(width: min(availableWidth - 24, 440))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if narrow, let subtitles, model.phase == .ready || model.phase == .capturing {
@@ -89,6 +103,7 @@ struct LongCaptureControls: View {
             isEnabled: model.canSwitchMode,
             canSelectSubtitles: model.canSwitchToSubtitles,
             liveStatus: model.liveStatus,
+            initialHighlightMode: transitionFromMode,
             onSelect: { model.switchMode($0) }
         )
     }
@@ -108,6 +123,12 @@ struct LongCaptureControls: View {
                     .scrollIndicators(.hidden)
                     .frame(height: 32)
             }
+            .captureStageRightTrayMotion(
+                key: trayMotionKey,
+                direction: trayMotionDirection,
+                animateInitialAppear: transitionFromMode != nil
+            )
+            .clipped()
         }
     }
 

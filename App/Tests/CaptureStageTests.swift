@@ -127,8 +127,10 @@ final class CaptureStageTests: XCTestCase {
         XCTAssertEqual(subtitlesCapturing.minX, stillVisualMinX, accuracy: 1.0)
         XCTAssertEqual(stillVisualHeight, 44, accuracy: 0.5)
         XCTAssertEqual(scrollReady.height, 44, accuracy: 0.5)
+        XCTAssertEqual(subtitlesReady.height, 44, accuracy: 0.5)
         XCTAssertEqual(subtitlesCapturing.height, 44, accuracy: 0.5)
         XCTAssertEqual(scrollReady.maxY, stillVisualMaxY, accuracy: 1.0)
+        XCTAssertEqual(subtitlesReady.maxY, stillVisualMaxY, accuracy: 1.0)
         XCTAssertEqual(subtitlesCapturing.maxY, stillVisualMaxY, accuracy: 1.0)
     }
 

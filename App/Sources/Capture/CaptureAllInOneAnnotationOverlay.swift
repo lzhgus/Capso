@@ -185,13 +185,15 @@ final class CaptureAllInOneAnnotationOverlay {
     private func makeSession(
         sourceImage: CGImage,
         selectionRect: CGRect,
-        actions: CaptureAllInOneToolbarActions?
+        actions: CaptureAllInOneToolbarActions?,
+        transitionFromMode: CaptureStageMode? = nil
     ) -> AllInOneAnnotationSession {
         let session = AllInOneAnnotationSession(
             sourceImage: sourceImage,
             displayScale: displayScale(for: sourceImage, selectionRect: selectionRect),
             screen: screen,
             actions: actions,
+            transitionFromMode: transitionFromMode,
             recognizeTextRegions: recognizeTextRegions ?? AllInOneAnnotationSession.defaultTextRecognizer
         )
         session.onRequestCanvasFocus = { [weak self] in
@@ -217,13 +219,15 @@ final class CaptureAllInOneAnnotationOverlay {
         sourceImage: CGImage,
         selectionRect: CGRect,
         actions: CaptureAllInOneToolbarActions? = nil,
-        cropOrigin: CGPoint? = nil
+        cropOrigin: CGPoint? = nil,
+        transitionFromMode: CaptureStageMode? = nil
     ) {
         currentActions = actions
         let session = makeSession(
             sourceImage: sourceImage,
             selectionRect: selectionRect,
-            actions: actions
+            actions: actions,
+            transitionFromMode: transitionFromMode
         )
         self.session = session
         canvasSelectionRect = selectionRect
@@ -610,6 +614,25 @@ final class CaptureAllInOneAnnotationOverlay {
                 liveToolbarFastOriginMoveCountForTesting += 1
             }
         } else if sizeChanged || originChanged || appearanceChanged {
+            let isPureRightEdgeMorph = !isLiveDrag
+                && toolbarWindow.isVisible
+                && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+                && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                && !originChanged
+                && abs(currentFrame.size.height - placement.panelFrame.size.height) <= 0.5
+                && !appearanceChanged
+
+            if isPureRightEdgeMorph {
+                CATransaction.commit()
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.24
+                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    toolbarWindow.animator().setFrame(placement.panelFrame, display: true)
+                }
+                fullToolbarLayoutPassCountForTesting += 1
+                return
+            }
+
             toolbarWindow.setFrame(placement.panelFrame, display: false)
             toolbarWindow.contentView?.frame = CGRect(origin: .zero, size: placement.panelFrame.size)
             toolbarWindow.contentView?.layoutSubtreeIfNeeded()
@@ -928,6 +951,7 @@ final class AllInOneAnnotationSession: ObservableObject {
 
     let document: AnnotationDocument
     let autoRedactor: AutoRedactor
+    let transitionFromMode: CaptureStageMode?
     var onRequestCanvasFocus: (() -> Void)?
     var onRequestFocusRestore: (() -> Void)?
     var shouldHandleShortcutWindow: ((NSWindow) -> Bool)?
@@ -1028,9 +1052,11 @@ final class AllInOneAnnotationSession: ObservableObject {
         screen: NSScreen? = nil,
         actions: CaptureAllInOneToolbarActions? = nil,
         initialTool: AnnotationTool? = nil,
+        transitionFromMode: CaptureStageMode? = nil,
         recognizeTextRegions: @escaping HighlighterTextRecognizer = AllInOneAnnotationSession.defaultTextRecognizer
     ) {
         self.settings = settings
+        self.transitionFromMode = transitionFromMode
         self.autoRedactor = AutoRedactor(toastLevel: CaptureAllInOneToolbarWindow.colorPanelLevel, screen: { screen })
         self.beautifyEnabled = settings.autoBeautifyScreenshots
         let geometry = AllInOneCanvasGeometryState(
@@ -1903,18 +1929,59 @@ private struct AllInOneUnifiedToolbarView: View {
 
     // MARK: Main Single-Row Bar
 
+    private var rightTrayMotionKey: String {
+        session.isConfirmingDiscard ? "discard" : "still"
+    }
+
+    private var rightTrayMotionDirection: CaptureStageTransitionDirection {
+        if session.isConfirmingDiscard {
+            return .forward
+        }
+        return .between(from: session.transitionFromMode, to: .still)
+    }
+
     private var mainBarView: some View {
-        Group {
-            if session.isConfirmingDiscard {
-                discardConfirmationBar
-            } else {
-                standardMainBar
+        HStack(spacing: 2) {
+            if let actions = session.actions {
+                CaptureStageModeSwitcher(
+                    activeMode: .still,
+                    isEnabled: !session.isExporting && !session.isConfirmingDiscard,
+                    canSelectSubtitles: actions.canCaptureSubtitles,
+                    initialHighlightMode: session.transitionFromMode,
+                    onSelect: session.selectCaptureMode
+                )
+                barDivider
+            }
+
+            Group {
+                if session.isConfirmingDiscard {
+                    discardConfirmationTray
+                } else {
+                    stillActionTray
+                }
+            }
+            .captureStageRightTrayMotion(
+                key: rightTrayMotionKey,
+                direction: rightTrayMotionDirection,
+                animateInitialAppear: session.transitionFromMode != nil
+            )
+            .clipped()
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(height: CaptureAllInOneAnnotationOverlay.mainBarHeight)
+        .fixedSize(horizontal: true, vertical: false)
+        .captureSurface(radius: 13)
+        .coordinateSpace(name: mainBarSpaceName)
+        .onPreferenceChange(ToolSlotCenterPreferenceKey.self) { centers in
+            if !centers.isEmpty, centers != session.slotCenters {
+                session.slotCenters = centers
             }
         }
     }
 
-    private var discardConfirmationBar: some View {
-        HStack(spacing: 10) {
+    private var discardConfirmationTray: some View {
+        HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.orange)
@@ -1949,25 +2016,11 @@ private struct AllInOneUnifiedToolbarView: View {
             .buttonStyle(.plain)
             .focusEffectDisabled()
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .frame(height: CaptureAllInOneAnnotationOverlay.mainBarHeight)
-        .fixedSize(horizontal: true, vertical: false)
-        .captureSurface(radius: 13)
+        .padding(.horizontal, 4)
     }
 
-    private var standardMainBar: some View {
+    private var stillActionTray: some View {
         HStack(spacing: 2) {
-            if let actions = session.actions {
-                CaptureStageModeSwitcher(
-                    activeMode: .still,
-                    isEnabled: !session.isExporting,
-                    canSelectSubtitles: actions.canCaptureSubtitles,
-                    onSelect: session.selectCaptureMode
-                )
-                barDivider
-            }
-
             ForEach(AllInOneToolSlot.allCases) { slot in
                 slotButton(slot)
             }
@@ -2045,17 +2098,6 @@ private struct AllInOneUnifiedToolbarView: View {
                     isUploading: session.isUploading,
                     onUpload: actions.onUpload
                 )
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .frame(height: CaptureAllInOneAnnotationOverlay.mainBarHeight)
-        .fixedSize(horizontal: true, vertical: false)
-        .captureSurface(radius: 13)
-        .coordinateSpace(name: mainBarSpaceName)
-        .onPreferenceChange(ToolSlotCenterPreferenceKey.self) { centers in
-            if !centers.isEmpty, centers != session.slotCenters {
-                session.slotCenters = centers
             }
         }
     }

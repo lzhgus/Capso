@@ -54,13 +54,20 @@ final class LongCaptureOverlay {
             .compactMap { $0?.sharingType }
     }
 
+    private let transitionFromMode: CaptureStageMode?
+    private static var isRunningUnderTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
     init(
         subtitles: SubtitleCaptureController? = nil,
+        transitionFromMode: CaptureStageMode? = nil,
         appendShortcutEvents: @escaping () -> AsyncStream<KeyboardShortcuts.EventType> = {
             KeyboardShortcuts.events(for: .appendSubtitle)
         }
     ) {
         model = LongCaptureModel(subtitles: subtitles)
+        self.transitionFromMode = transitionFromMode
         self.appendShortcutEvents = appendShortcutEvents
     }
 
@@ -101,7 +108,7 @@ final class LongCaptureOverlay {
                 interactive: true,
                 shadow: false
             )
-            let bandHost = CaptureHostingView(rootView: SubtitleBandOverlay(band: $session.band))
+            let bandHost = CaptureHostingView(rootView: SubtitleBandOverlay(band: $session.band, showsDragHint: true))
             band.installContent(bandHost)
             bandWindow = band
         }
@@ -112,7 +119,9 @@ final class LongCaptureOverlay {
             interactive: true
         )
         let host = CaptureHostingView(rootView: LongCaptureControls(
-            model: model, availableWidth: visibleFrame.width - 2 * ScrollCaptureOverlayPlacement.unifiedDockMargin
+            model: model,
+            availableWidth: visibleFrame.width - 2 * ScrollCaptureOverlayPlacement.unifiedDockMargin,
+            transitionFromMode: transitionFromMode
         ) { [weak self] size in
             self?.positionControls(size)
             self?.updatePreviewPanel()
@@ -210,11 +219,31 @@ final class LongCaptureOverlay {
             horizontalAlignment: .leading
         )
         guard controlsWindow.frame != frame else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        controlsWindow.setFrame(frame, display: true)
-        controlsWindow.invalidateShadow()
-        CATransaction.commit()
+        let isPureRightEdgeMorph = controlsWindow.isVisible
+            && stageFrameWindow?.isDragging != true
+            && !Self.isRunningUnderTests
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            && abs(controlsWindow.frame.minX - frame.minX) < 0.5
+            && abs(controlsWindow.frame.maxY - frame.maxY) < 0.5
+            && abs(controlsWindow.frame.height - frame.height) < 0.5
+
+        if isPureRightEdgeMorph {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.24
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                controlsWindow.animator().setFrame(frame, display: true)
+            } completionHandler: { [weak controlsWindow] in
+                Task { @MainActor in
+                    controlsWindow?.invalidateShadow()
+                }
+            }
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            controlsWindow.setFrame(frame, display: true)
+            controlsWindow.invalidateShadow()
+            CATransaction.commit()
+        }
     }
 
     private func updatePreviewPanel() {
