@@ -1,172 +1,818 @@
 <!DOCTYPE html>
-<html lang="en"><head>
+<html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>/recording/preview</title>
 <style>
-:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --red: #ff3b30; --ink: #1f1f1f; --muted: #727272; --rule: #d8d8d8; --glass: rgba(27,31,39,.83); --frost: rgba(248,249,252,.89); --edge: inset 0 0 0 .5px #ffffff40; --shadow: 0 4px 18px #0004; --font: -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; font: 400 13px/1.24 var(--font); color: var(--ink); }
+:root {
+  color-scheme: light;
+  --blue: #007aff;
+  --blue-dark: #0a84ff;
+  --green: #30d158;
+  --red: #ff3b30;
+  --warning: #ff9400;
+  --warning-light: #c76600;
+  --ink: #1f1f1f;
+  --close-ink: #363c44;
+  --frost: rgba(244, 246, 250, .93);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+}
 * { box-sizing: border-box; }
-body, h1, h2, h3, p, figure, ol, ul, li { margin: 0px; padding: 0px; }
-body { background: rgb(228, 231, 237); }
-.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0px auto; background: rgb(214, 225, 232); }
+body, h1, h2, h3, p { margin: 0; padding: 0; }
+body {
+  font: 400 13px/1.3 var(--font);
+  color: var(--ink);
+  background: rgb(228, 231, 237);
+  -webkit-font-smoothing: antialiased;
+}
+button, kbd {
+  appearance: none;
+  border: 0;
+  background: none;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+}
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  line-height: 1;
+}
+button:focus-visible { outline: 2px solid var(--blue-dark); outline-offset: 2px; }
+svg { display: block; flex: 0 0 auto; }
+.ic { fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
+.center { display: flex; align-items: center; justify-content: center; }
+.flex { flex: 1 1 0%; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+.stage {
+  isolation: isolate;
+  width: 1440px;
+  height: 900px;
+  overflow: hidden;
+  position: relative;
+  margin: 0 auto;
+  background: #d6e1e8;
+}
 @media (min-width: 1440px) and (min-height: 901px) {
   .stage { height: min(100vh, 1024px); }
 }
 @media (max-width: 1439px) {
   .stage { zoom: calc(100vw / 1440px); }
 }
-button, input, select, kbd { appearance: none; border: 0px; background: none; margin: 0px; padding: 0px; font: inherit; color: inherit; white-space: nowrap; }
-button { display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
-button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
-svg { display: block; flex: 0 0 auto; }
-.row, .center, .lights, .window-title, .palette, .stack { display: flex; align-items: center; }
-.center { justify-content: center; }
-.flex { flex: 1 1 0%; }
-.frost { background: var(--frost); backdrop-filter: blur(32px) saturate(145%); box-shadow: rgba(255, 255, 255, 0.565) 0px 0px 0px 1px inset, rgba(0, 0, 0, 0.133) 0px 0px 0px 0.5px, rgba(0, 0, 0, 0.2) 0px 10px 35px; }
-.tool { position: relative; width: 30px; height: 30px; border-radius: 7.5px; }
-.primary { background: var(--blue-dark); color: white; }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
-.native-btn, .field { background: rgb(255, 255, 255); color: rgb(38, 38, 39); border-radius: 5px; border: 0.5px solid rgba(0, 0, 0, 0.133); box-shadow: rgba(0, 0, 0, 0.067) 0px 0.5px 1px; min-height: 22px; padding: 2px 9px; font-size: 12px; font-weight: 450; gap: 5px; }
-.native-btn.blue { background: rgb(0, 122, 255); color: white; border-color: rgba(0, 0, 0, 0.067); }
-.native-btn.plain, .native-btn.link { border: 0px; box-shadow: none; background: none; color: inherit; padding: 0px 2px; }
-.native-btn.link { color: rgb(0, 105, 217); }
-.native-btn.danger { background: var(--red); color: white; }
-.loading-ring { display: inline-block; border-radius: 100%; background: repeating-conic-gradient(from -8deg, rgb(128, 131, 138) 0deg, rgb(128, 131, 138) 20deg, transparent 20deg, transparent 45deg); mask: radial-gradient(transparent 34%, rgb(0, 0, 0) 37%) intersect, conic-gradient(rgb(0, 0, 0), rgba(0, 0, 0, 0.2)); }
-.scroll-inner::-webkit-scrollbar { width: 6px; }
-.scroll-inner::-webkit-scrollbar-thumb { border-radius: 8px; background: rgba(40, 47, 62, 0.2); }
-.plate { height: 100%; padding: 48px 62px 50px; background: linear-gradient(124deg, rgb(232, 238, 243), rgb(247, 248, 250) 54%, rgb(226, 232, 238)); display: flex; flex-direction: column; color: rgb(26, 37, 52); }
-.plate > header { border-bottom: 1px solid rgba(24, 38, 55, 0.14); padding: 0px 0px 22px; display: flex; align-items: end; justify-content: space-between; margin-bottom: 24px; }
-.plate > header > div > div, .plate > header > b { font: 600 12px / 1.5 ui-monospace, Menlo, monospace; color: rgb(86, 110, 132); letter-spacing: 0.08em; }
-.plate > header > b { letter-spacing: 0.025em; font-size: 13px; font-weight: 500; }
-.plate h1 { font-size: 34px; letter-spacing: -1.1px; line-height: 1.1; margin-top: 7px; }
-.sample-grid { display: grid; grid-template-columns: repeat(2, minmax(0px, 1fr)); grid-auto-rows: 1fr; gap: 20px; flex: 1 1 0%; min-height: 0px; }
-.spec { position: relative; display: flex; flex-direction: column; border-radius: 14px; background: rgba(255, 255, 255, 0.6); border: 1px solid rgba(46, 68, 84, 0.1); }
-.spec h2 { padding: 18px 21px 0px; display: flex; justify-content: space-between; font-size: 16px; font-weight: 600; letter-spacing: -0.015em; }
-.spec h2 small { color: rgb(102, 120, 138); font: 500 12px / 1.6 ui-monospace, Menlo, monospace; letter-spacing: 0px; }
-.sample { display: flex; align-items: center; justify-content: center; flex: 1 1 0%; position: relative; min-height: 0px; }
-.round-status { width: 20px; height: 20px; border-radius: 50%; background: rgb(48, 185, 84); color: white; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
-.rec-preview .sample-grid { grid-template-columns: repeat(3, minmax(0px, 1fr)); }
-.rec-card { width: 288px; height: 200px; border-radius: 14px; padding: 10px; position: relative; }
-.rc-media { width: 268px; height: 142px; background: black; display: flex; align-items: center; justify-content: center; position: relative; border-radius: 7px; overflow: hidden; color: white; }
-.rc-media .movie { width: 252px; height: auto; }
-.rc-media .play { position: absolute; height: 34px; width: 34px; border-radius: 50%; background: rgba(0, 0, 0, 0.6); }
-.rc-media .rc-detail { position: absolute; inset: 0px; background: rgba(0, 0, 0, 0.667); text-align: center; display: flex; align-items: center; justify-content: center; flex-direction: column; padding: 10px; gap: 6px; font-size: 12px; }
-.rc-media .rc-detail b { font-size: 13px; }
-.rc-bottom { height: 34px; display: flex; align-items: center; gap: 5px; margin-top: 4px; }
-.rc-bottom .tool { width: 29px; height: 28px; border-radius: 6px; }
-.rc-bottom .rc-actions { display: flex; align-items: center; gap: 2px; padding: 2px 3px; border-radius: 8px; background: rgba(0, 0, 0, 0.047); }
-.rc-bottom .rc-actions .rc-sep { width: 1px; height: 16px; background: rgba(0, 0, 0, 0.12); margin: 0 2px; }
-.rc-bottom .round-status { width: 15px; height: 15px; }
-.rc-bottom small { color: rgb(117, 121, 132); font-size: 10px; }
-.panel-close { display:inline-flex; align-items:center; justify-content:center; flex:none; width:24px; height:24px; padding:0; border:0; border-radius:50%; background:rgba(248,249,250,.93); color:#363c44; box-shadow:inset 0 0 0 .5px rgb(24 33 50 / 14%), 0 1px 4px rgb(18 27 43 / 14%); }
-.panel-close:hover { background:#fff; color:#15191e; }
-.panel-close:focus-visible { outline:2px solid #007aff; outline-offset:1px; }
-.rec-card .exit { position:absolute; top:17px; right:17px; }
-.rec-card:has(.recovery) { height: auto; min-height: 200px; }
-.failure {position:absolute;top:6px;left:6px;max-width:calc(100% - 46px);max-height:calc(100% - 12px);overflow-y:auto;overflow-wrap:anywhere;word-break:break-word;scrollbar-width:thin;background:rgb(0 0 0 / 80%); color:#fff; font-size:11px; line-height:14px; padding:5px 8px; border-radius:7px;}
-.retry-action {display:inline-flex; align-items:center; justify-content:center; flex:none; background:#007aff; color:#fff; border:0; border-radius:6px; font-size:13px; line-height:16px; font-weight:500; min-height:24px; padding:4px 12px; box-shadow:inset 0 0 0 .5px rgb(0 55 113 / 12%),0 1px 2px rgb(9 40 79 / 9%);}
-.retry-action:hover {background:#006fe6;}
-.retry-action:focus-visible {outline:2px solid #007aff; outline-offset:2px;}
-.retry-action:active {background:#005fc8;}
-@media (prefers-contrast:more) { .retry-action { background:#005fc8; } }
-.recovery {display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; flex:none; width:268px; min-height:34px; gap:6px 5px; font-size:11px; color:#262930; padding:4px 3px;}
-.recovery-status {display:flex; align-items:center; gap:5px; flex:1 1 auto; min-width:0; line-height:14px;}
-.recovery-label {overflow-wrap:anywhere; word-break:break-word;}
-.recovery-actions {display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:5px; margin-left:auto; max-width:100%;}
-.recovery .warning-icon {color:#c76600; flex:none;}
-.recovery button {height:23px; min-height:23px; padding:3px 7px; font-size:11.5px; border-radius:6px; line-height:15px;}
-.recovery .secondary-action {background:rgb(25 33 47 / 7%); color:#262930;}
-.recovery .secondary-action:hover {background:rgb(25 33 47 / 12%);}
-.rec-card .recovery {margin-top:4px;}
+
+.wallpaper {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(at 95% 22%, #9dbdc9 0, transparent 57%),
+    radial-gradient(at 36% 105%, #8e9fc0 0, transparent 56%),
+    linear-gradient(127deg, #304465, #617c93 52%, #475869);
+}
+.desktop-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 28px;
+  background: rgba(244, 248, 253, .72);
+  color: #171b22;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 0 21px;
+  font-size: 13px;
+  backdrop-filter: blur(25px);
+  z-index: 20;
+}
+.desktop-menu svg { margin: 0 -4px; }
+
+/* Board header (aligned with Quick Access desktop presentation) */
+.board-header {
+  position: absolute;
+  top: 46px;
+  left: 48px;
+  right: 48px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  color: #fff;
+  z-index: 2;
+}
+.board-kicker {
+  font: 600 11px/14px var(--mono);
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: rgba(226, 238, 250, .86);
+  margin-bottom: 5px;
+}
+.board-header h1 {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -.025em;
+  line-height: 1.15;
+  text-shadow: 0 2px 12px rgba(10, 20, 36, .25);
+}
+.header-chips { display: flex; gap: 8px; align-items: center; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(18, 25, 38, .44);
+  border: 1px solid rgba(255, 255, 255, .18);
+  color: rgba(244, 248, 253, .94);
+  font-size: 11.5px;
+  font-weight: 500;
+  backdrop-filter: blur(14px);
+}
+.chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--blue-dark); }
+.chip i.coral { background: #ff7373; }
+.chip i.amber { background: var(--warning); }
+
+/* 3-Bay Showcase matching Quick Access */
+.showcase {
+  position: absolute;
+  top: 116px;
+  left: 48px;
+  right: 48px;
+  bottom: 42px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  z-index: 2;
+}
+.bay {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: rgba(17, 24, 38, .32);
+  border: 1px solid rgba(255, 255, 255, .17);
+  box-shadow: 0 18px 42px rgba(10, 18, 32, .22), inset 0 1px 0 rgba(255, 255, 255, .16);
+  backdrop-filter: blur(12px);
+  padding: 20px 22px 18px;
+  overflow: hidden;
+}
+.bay-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, .12);
+}
+.bay-title { display: flex; flex-direction: column; gap: 3px; }
+.bay-title h2 { font-size: 15px; font-weight: 650; color: #fff; letter-spacing: -.01em; }
+.bay-title p { font-size: 11.5px; color: rgba(224, 234, 246, .82); }
+.dim-tag {
+  font: 600 11px/14px var(--mono);
+  color: rgba(235, 244, 255, .92);
+  background: rgba(255, 255, 255, .12);
+  border: .5px solid rgba(255, 255, 255, .20);
+  padding: 4px 8px;
+  border-radius: 7px;
+}
+.bay-body {
+  position: relative;
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 20px;
+  gap: 18px;
+}
+.bay-notes {
+  margin-top: auto;
+  width: 100%;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, .12);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.note-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11.5px;
+  line-height: 15px;
+  color: rgba(234, 242, 252, .88);
+}
+.note-dot { width: 5px; height: 5px; border-radius: 50%; background: #6cc4ff; margin-top: 5px; flex: none; }
+.note-dot.red { background: #ff7373; }
+.note-dot.amber { background: #ffb340; }
+
+/* Recording Preview Card — Quick Access 288x200 Parity */
+.rec-card {
+  width: 288px;
+  height: 200px;
+  border-radius: 14px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  background: var(--frost);
+  backdrop-filter: blur(32px) saturate(145%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, .64),
+    0 0 0 .5px rgba(0, 0, 0, .16),
+    0 14px 36px rgba(9, 18, 34, .30);
+  color: var(--ink);
+  position: relative;
+}
+.rec-card.compact {
+  width: 180px;
+  height: 101px;
+  padding: 8px 10px;
+  justify-content: center;
+}
+.rec-card.has-failure {
+  height: auto;
+  padding-bottom: 10px;
+}
+
+.media {
+  position: relative;
+  width: 268px;
+  height: 142px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: #14171d;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .14);
+}
+.compact .media {
+  width: 160px;
+  height: 85px;
+}
+.media svg.thumb { width: 100%; height: 100%; display: block; }
+
+.play-btn {
+  position: absolute;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(16, 20, 28, .72);
+  backdrop-filter: blur(12px);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .28), 0 4px 14px rgba(0, 0, 0, .42);
+  color: #fff;
+  z-index: 2;
+}
+.compact .play-btn { width: 26px; height: 26px; top: 18px; }
+
+.dur-badge {
+  position: absolute;
+  left: 7px;
+  bottom: 7px;
+  z-index: 2;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: rgba(16, 20, 28, .78);
+  backdrop-filter: blur(10px);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+  color: #fff;
+  font: 600 10px/20px var(--mono);
+  letter-spacing: -.01em;
+}
+.compact .dur-badge {
+  top: 6px;
+  bottom: auto;
+  height: 18px;
+  line-height: 18px;
+  padding: 0 5px;
+  font-size: 9.5px;
+}
+
+/* Scrub progress hairline in playback state */
+.scrub-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgba(255, 255, 255, .22);
+  z-index: 3;
+}
+.scrub-track i {
+  display: block;
+  width: 46%;
+  height: 100%;
+  background: var(--blue-dark);
+}
+
+/* Non-blocking top-right FloatingCloseButton */
+.panel-close {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 4;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(248, 249, 250, .94);
+  color: var(--close-ink);
+  box-shadow: inset 0 0 0 .5px rgba(24, 33, 50, .18), 0 1px 4px rgba(18, 27, 43, .22);
+}
+
+/* 6 Clean Action Slots Footer */
+.card-foot {
+  width: 268px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.actions {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 5px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, .055);
+}
+.actions .tool {
+  position: relative;
+  width: 34px;
+  height: 28px;
+  border-radius: 6px;
+  color: #282d35;
+}
+.actions .tool.save {
+  background: var(--blue);
+  color: #fff;
+  box-shadow: 0 1px 3px rgba(0, 74, 165, .30);
+}
+.actions .tool.upload kbd {
+  position: absolute;
+  top: -2px;
+  right: -4px;
+  font: 700 8px/12px var(--mono);
+  padding: 0 3px;
+  border-radius: 4px;
+  background: #232833;
+  color: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .25);
+}
+.actions .tool.discard {
+  color: #c92633;
+  background: rgba(255, 59, 48, .08);
+}
+.actions .sep {
+  width: 1px;
+  height: 16px;
+  background: rgba(0, 0, 0, .13);
+}
+
+/* Action slot map legend in Bay 1 */
+.slot-map {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.slot-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: rgba(15, 22, 34, .44);
+  border: .5px solid rgba(255, 255, 255, .14);
+  color: rgba(238, 245, 253, .92);
+  font-size: 11.5px;
+}
+.slot-num {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, .12);
+  color: #fff;
+  font: 700 10px/18px var(--mono);
+  text-align: center;
+  flex: none;
+}
+.slot-item.primary .slot-num { background: var(--blue); }
+.slot-item.danger .slot-num { background: rgba(255, 59, 48, .75); }
+.slot-item small { margin-left: auto; font: 600 10px/1 var(--mono); color: rgba(210, 226, 245, .74); }
+
+/* Resting / Playback caption */
+.caption-row {
+  width: 268px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 3px;
+  font-size: 12px;
+  color: #242932;
+}
+.status-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--warning-light);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.caption-row small { color: #5f6673; font-size: 10.5px; }
+
+/* Compact Hover Bar (180x101) */
+.compact-bar {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 4px;
+  height: 27px;
+  padding: 2px 3px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: rgba(245, 247, 251, .95);
+  backdrop-filter: blur(20px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .26), inset 0 0 0 .5px rgba(255, 255, 255, .78);
+  z-index: 3;
+}
+.compact-bar .c-tool {
+  width: 23px;
+  height: 23px;
+  border-radius: 5px;
+  color: #292e36;
+}
+.compact-bar .c-tool.save { background: var(--blue); color: #fff; }
+.compact-bar .c-tool.discard { color: #c92633; }
+
+.sub-label {
+  font: 600 10.5px/13px var(--mono);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: rgba(226, 238, 252, .82);
+  margin-bottom: -10px;
+}
+
+/* Inline Discard Confirmation State */
+.discard-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(14, 18, 25, .76);
+  backdrop-filter: blur(4px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 16px 20px;
+  gap: 5px;
+  color: #fff;
+  z-index: 2;
+}
+.discard-overlay b { font-size: 13px; font-weight: 650; }
+.discard-overlay span { font-size: 11px; color: rgba(235, 242, 252, .78); line-height: 15px; }
+
+.inline-confirm-foot {
+  width: 268px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.native-btn {
+  height: 25px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  background: #fff;
+  color: #262930;
+  border: .5px solid rgba(0, 0, 0, .14);
+  box-shadow: 0 .5px 1px rgba(0, 0, 0, .08);
+}
+.native-btn.danger { background: var(--red); color: #fff; border-color: transparent; font-weight: 600; }
+.native-btn.blue { background: var(--blue); color: #fff; border-color: transparent; font-weight: 600; }
+
+/* Unified DeliveryFailureBar (Quick Access parity) */
+.delivery-failure-bar {
+  width: 268px;
+  border-radius: 9px;
+  background: rgba(255, 148, 0, .10);
+  border: .5px solid rgba(199, 102, 0, .30);
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: #242830;
+}
+.df-head { display: flex; align-items: center; gap: 6px; }
+.df-head .warn-ic { color: var(--warning-light); flex: none; }
+.df-title { font-size: 12px; font-weight: 650; color: #1f2329; }
+.df-pill {
+  margin-left: auto;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(199, 102, 0, .14);
+  color: #8f4700;
+  font: 600 9.5px/12px var(--mono);
+}
+.df-reason {
+  background: rgba(255, 255, 255, .72);
+  border: .5px solid rgba(28, 38, 52, .10);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 11px;
+  line-height: 14.5px;
+  color: #3d4450;
+}
+.df-actions { display: flex; align-items: center; justify-content: flex-end; gap: 5px; }
+.df-btn {
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  background: rgba(25, 33, 47, .08);
+  color: #262930;
+}
+.df-btn.primary { background: var(--blue); color: #fff; }
+
+.stage-foot {
+  position: absolute;
+  left: 48px;
+  right: 48px;
+  bottom: 13px;
+  display: flex;
+  justify-content: space-between;
+  font: 500 11px/14px var(--mono);
+  color: rgba(228, 238, 250, .74);
+  z-index: 2;
+}
 </style>
 </head>
-<body><svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true"><defs><path id="icon-0" d="M6 3 21 12 6 21Z"></path><path id="icon-2" d="M20 12a9 9 0 1 1-8-9m-5 14 1-4L18 3l3 3-10 10zM16 5l3 3"></path><path id="icon-3" d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"></path><path id="icon-4" d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"></path><path id="icon-5" d="M7 17H6a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8h-1m-5 4V10m-4 4 4-4 4 4"></path></defs></svg>
-<main class="stage" aria-label="Capso recording preview">
-<div class="plate rec-preview"><header><div><div>CAPSO &nbsp; / &nbsp; MACOS</div><h1>Recording previews</h1></div><b>04 &nbsp; / &nbsp; Recording results</b></header><div class="sample-grid"><section class="spec"><h2>Unsaved<small>288 × 200 · Quick Access</small></h2><div class="sample"><div class="rec-card frost"><div class="rc-media"><svg class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
- <defs><linearGradient id="sky-result0" x2="0" y2="1"><stop stop-color="#215374"></stop><stop offset=".32" stop-color="#89a8b3"></stop><stop offset=".68" stop-color="#efbc99"></stop><stop offset="1" stop-color="#ffdb92"></stop></linearGradient>
- <linearGradient id="water-result0" x2=".02" y2="1"><stop stop-color="#f1bc88"></stop><stop offset=".34" stop-color="#638b9d"></stop><stop offset="1" stop-color="#123e5a"></stop></linearGradient></defs>
- <path fill="url(#sky-result0)" d="M0 0h1280v432H0z"></path>
- <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
- <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path></g>
- <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
- <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
- <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
- <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
- <path fill="url(#water-result0)" d="M0 423h1280v297H0z"></path>
- <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56M21 640h63M58 433h70M95 446h77M132 459h84M169 472h91M206 485h98M243 498h14M280 511h21M317 524h28M354 537h35M391 550h42M428 563h49M465 576h56M502 589h63M539 602h70M576 615h77M613 628h84M650 641h91M687 434h98M724 447h14M761 460h21M798 473h28M835 486h35M872 499h42M909 512h49M946 525h56M983 538h63"></path>
- <path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46M734 456h50M764 493h54M794 530h14M723 567h18M753 604h22M783 641h26M813 439h30M742 476h34M772 513h38M802 550h42M731 587h46M761 624h50M791 661h54M720 459h14M750 496h18M780 533h22M709 570h26M739 607h30M769 644h34M799 442h38M728 479h42M758 516h46"></path>
- <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
- </svg><div class="play center"><svg class="glyph" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></div></div><div class="rc-bottom"><span class="round-status" style="background:#ff9500">!</span><b>Unsaved</b><span class="flex"></span><small class="mono">00:42 · 8.6 MB</small></div><button type="button" aria-label="Close preview" title="Close preview" class="tool exit panel-close"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"></path></svg></button></div></div></section><section class="spec"><h2>Actions<small>Edit · Copy · Cloud · Save</small></h2><div class="sample"><div class="rec-card frost"><div class="rc-media"><svg class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
- <defs><linearGradient id="sky-result1" x2="0" y2="1"><stop stop-color="#215374"></stop><stop offset=".32" stop-color="#89a8b3"></stop><stop offset=".68" stop-color="#efbc99"></stop><stop offset="1" stop-color="#ffdb92"></stop></linearGradient>
- <linearGradient id="water-result1" x2=".02" y2="1"><stop stop-color="#f1bc88"></stop><stop offset=".34" stop-color="#638b9d"></stop><stop offset="1" stop-color="#123e5a"></stop></linearGradient></defs>
- <path fill="url(#sky-result1)" d="M0 0h1280v432H0z"></path>
- <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
- <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path></g>
- <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
- <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
- <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
- <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
- <path fill="url(#water-result1)" d="M0 423h1280v297H0z"></path>
- <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56M21 640h63M58 433h70M95 446h77M132 459h84M169 472h91M206 485h98M243 498h14M280 511h21M317 524h28M354 537h35M391 550h42M428 563h49M465 576h56M502 589h63M539 602h70M576 615h77M613 628h84M650 641h91M687 434h98M724 447h14M761 460h21M798 473h28M835 486h35M872 499h42M909 512h49M946 525h56M983 538h63"></path>
- <path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46M734 456h50M764 493h54M794 530h14M723 567h18M753 604h22M783 641h26M813 439h30M742 476h34M772 513h38M802 550h42M731 587h46M761 624h50M791 661h54M720 459h14M750 496h18M780 533h22M709 570h26M739 607h30M769 644h34M799 442h38M728 479h42M758 516h46"></path>
- <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
- </svg><div class="play center"><svg class="glyph" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-0"></use></svg></div></div><div class="rc-bottom"><span class="flex"></span><div class="rc-actions"><button type="button" aria-label="Edit" title="Edit" class="tool "><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-2"></use></svg></button><button type="button" aria-label="Copy" title="Copy" class="tool "><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-3"></use></svg></button><button type="button" aria-label="Upload to Cloud" title="Upload to Cloud" class="tool "><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-5"></use></svg></button><span class="rc-sep" aria-hidden="true"></span><button type="button" aria-label="Save" title="Save" class="tool primary"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-4"></use></svg></button></div></div><button type="button" aria-label="Close preview" title="Close preview" class="tool exit panel-close"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"></path></svg></button></div></div></section><section class="spec"><h2>Playback<small>Space</small></h2><div class="sample"><div class="rec-card frost"><div class="rc-media"><svg class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
- <defs><linearGradient id="sky-result2" x2="0" y2="1"><stop stop-color="#215374"></stop><stop offset=".32" stop-color="#89a8b3"></stop><stop offset=".68" stop-color="#efbc99"></stop><stop offset="1" stop-color="#ffdb92"></stop></linearGradient>
- <linearGradient id="water-result2" x2=".02" y2="1"><stop stop-color="#f1bc88"></stop><stop offset=".34" stop-color="#638b9d"></stop><stop offset="1" stop-color="#123e5a"></stop></linearGradient></defs>
- <path fill="url(#sky-result2)" d="M0 0h1280v432H0z"></path>
- <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
- <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path></g>
- <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
- <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
- <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
- <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
- <path fill="url(#water-result2)" d="M0 423h1280v297H0z"></path>
- <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56M21 640h63M58 433h70M95 446h77M132 459h84M169 472h91M206 485h98M243 498h14M280 511h21M317 524h28M354 537h35M391 550h42M428 563h49M465 576h56M502 589h63M539 602h70M576 615h77M613 628h84M650 641h91M687 434h98M724 447h14M761 460h21M798 473h28M835 486h35M872 499h42M909 512h49M946 525h56M983 538h63"></path>
- <path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46M734 456h50M764 493h54M794 530h14M723 567h18M753 604h22M783 641h26M813 439h30M742 476h34M772 513h38M802 550h42M731 587h46M761 624h50M791 661h54M720 459h14M750 496h18M780 533h22M709 570h26M739 607h30M769 644h34M799 442h38M728 479h42M758 516h46"></path>
- <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
- </svg><div class="play center"><svg class="glyph" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14m8-14v14"></path></svg></div></div><div class="rc-bottom"><span class="flex"></span><div class="rc-actions"><button type="button" aria-label="Edit" title="Edit" class="tool "><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-2"></use></svg></button><button type="button" aria-label="Copy" title="Copy" class="tool "><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-3"></use></svg></button><button type="button" aria-label="Upload to Cloud" title="Upload to Cloud" class="tool "><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-5"></use></svg></button><span class="rc-sep" aria-hidden="true"></span><button type="button" aria-label="Save" title="Save" class="tool primary"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-4"></use></svg></button></div></div><button type="button" aria-label="Close preview" title="Close preview" class="tool exit panel-close"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"></path></svg></button></div></div></section><section class="spec"><h2>Saving<small>68%</small></h2><div class="sample"><div class="rec-card frost"><div class="rc-media"><svg class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
- <defs><linearGradient id="sky-result3" x2="0" y2="1"><stop stop-color="#215374"></stop><stop offset=".32" stop-color="#89a8b3"></stop><stop offset=".68" stop-color="#efbc99"></stop><stop offset="1" stop-color="#ffdb92"></stop></linearGradient>
- <linearGradient id="water-result3" x2=".02" y2="1"><stop stop-color="#f1bc88"></stop><stop offset=".34" stop-color="#638b9d"></stop><stop offset="1" stop-color="#123e5a"></stop></linearGradient></defs>
- <path fill="url(#sky-result3)" d="M0 0h1280v432H0z"></path>
- <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
- <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path></g>
- <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
- <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
- <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
- <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
- <path fill="url(#water-result3)" d="M0 423h1280v297H0z"></path>
- <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56M21 640h63M58 433h70M95 446h77M132 459h84M169 472h91M206 485h98M243 498h14M280 511h21M317 524h28M354 537h35M391 550h42M428 563h49M465 576h56M502 589h63M539 602h70M576 615h77M613 628h84M650 641h91M687 434h98M724 447h14M761 460h21M798 473h28M835 486h35M872 499h42M909 512h49M946 525h56M983 538h63"></path>
- <path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46M734 456h50M764 493h54M794 530h14M723 567h18M753 604h22M783 641h26M813 439h30M742 476h34M772 513h38M802 550h42M731 587h46M761 624h50M791 661h54M720 459h14M750 496h18M780 533h22M709 570h26M739 607h30M769 644h34M799 442h38M728 479h42M758 516h46"></path>
- <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
- </svg></div><div class="rc-bottom"><i class="loading-ring" style="width:17px;height:17px"></i>Saving…<span class="flex"></span><div style="border-radius:4px;background:linear-gradient(to right,#007aff 68%,#0002 68%);height:4px;width:110px"></div>68%</div></div></div></section><section class="spec"><h2>Save failed<small>Recovery</small></h2><div class="sample"><div class="rec-card frost"><div class="rc-media"><svg class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
- <defs><linearGradient id="sky-result4" x2="0" y2="1"><stop stop-color="#215374"></stop><stop offset=".32" stop-color="#89a8b3"></stop><stop offset=".68" stop-color="#efbc99"></stop><stop offset="1" stop-color="#ffdb92"></stop></linearGradient>
- <linearGradient id="water-result4" x2=".02" y2="1"><stop stop-color="#f1bc88"></stop><stop offset=".34" stop-color="#638b9d"></stop><stop offset="1" stop-color="#123e5a"></stop></linearGradient></defs>
- <path fill="url(#sky-result4)" d="M0 0h1280v432H0z"></path>
- <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
- <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path></g>
- <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
- <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
- <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
- <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
- <path fill="url(#water-result4)" d="M0 423h1280v297H0z"></path>
- <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56M21 640h63M58 433h70M95 446h77M132 459h84M169 472h91M206 485h98M243 498h14M280 511h21M317 524h28M354 537h35M391 550h42M428 563h49M465 576h56M502 589h63M539 602h70M576 615h77M613 628h84M650 641h91M687 434h98M724 447h14M761 460h21M798 473h28M835 486h35M872 499h42M909 512h49M946 525h56M983 538h63"></path>
- <path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46M734 456h50M764 493h54M794 530h14M723 567h18M753 604h22M783 641h26M813 439h30M742 476h34M772 513h38M802 550h42M731 587h46M761 624h50M791 661h54M720 459h14M750 496h18M780 533h22M709 570h26M739 607h30M769 644h34M799 442h38M728 479h42M758 516h46"></path>
- <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
- </svg><div class="failure">The selected folder is unavailable.</div></div><div class="recovery" role="alert"><div class="recovery-status"><svg class="glyph warning-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 21h20ZM12 9v5m0 3v.2"></path></svg><span class="recovery-label" data-reason>Save failed</span></div><div class="recovery-actions"><button type="button" class="secondary-action">Save As…</button><button class="retry-action" type="button">Retry</button><button type="button" class="secondary-action">Back</button></div></div><button type="button" aria-label="Close preview" title="Close preview" class="tool exit panel-close"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"></path></svg></button></div></div></section><section class="spec"><h2>Discard<small>Confirmation</small></h2><div class="sample"><div class="rec-card frost"><div class="rc-media"><svg class="movie" width="1280" height="720" viewBox="0 0 1280 720" aria-label="Sunset over a mountain lake" role="img">
- <defs><linearGradient id="sky-result5" x2="0" y2="1"><stop stop-color="#215374"></stop><stop offset=".32" stop-color="#89a8b3"></stop><stop offset=".68" stop-color="#efbc99"></stop><stop offset="1" stop-color="#ffdb92"></stop></linearGradient>
- <linearGradient id="water-result5" x2=".02" y2="1"><stop stop-color="#f1bc88"></stop><stop offset=".34" stop-color="#638b9d"></stop><stop offset="1" stop-color="#123e5a"></stop></linearGradient></defs>
- <path fill="url(#sky-result5)" d="M0 0h1280v432H0z"></path>
- <circle cx="834" cy="342" r="56" fill="#fff2c7"></circle>
- <g fill="none" stroke="#ffead1" stroke-width="2.3" opacity=".24"><path d="M84 140h135m50-20h48M718 190h150m-90 8h109M926 116h222m-70 10h103M400 239h91M131 89h143"></path></g>
- <path fill="#bc9589" d="M0 108 39 118 63 135 79 133 136 203 208 258 251 267 291 256 362 298 445 287 523 328 563 325 677 362 755 389 841 403 931 371 977 342 998 351 1040 310 1129 315 1238 263 1280 230v204H0Z"></path>
- <path fill="#817d89" d="M0 222 76 260 169 273 305 333 376 335 492 368 584 365 740 401 837 413 950 408 1129 376 1213 341 1280 323v115H0Z"></path>
- <path fill="#476579" d="M0 253 109 279 200 342 275 342 380 389 481 404 638 412 849 423 1052 409 1150 394 1280 360v88H0Z"></path>
- <path fill="#1b435d" d="M0 281Q178 341 271 394L450 420l238 7 170-2 236-8 186-28v74H0Z"></path>
- <path fill="url(#water-result5)" d="M0 423h1280v297H0z"></path>
- <path stroke="#fff4d6" stroke-width="2" opacity=".24" d="M0 431h14M37 444h21M74 457h28M111 470h35M148 483h42M185 496h49M222 509h56M259 522h63M296 535h70M333 548h77M370 561h84M407 574h91M444 587h98M481 600h14M518 613h21M555 626h28M592 639h35M629 432h42M666 445h49M703 458h56M740 471h63M777 484h70M814 497h77M851 510h84M888 523h91M925 536h98M962 549h14M999 562h21M1036 575h28M1073 588h35M1110 601h42M1147 614h49M1184 627h56M21 640h63M58 433h70M95 446h77M132 459h84M169 472h91M206 485h98M243 498h14M280 511h21M317 524h28M354 537h35M391 550h42M428 563h49M465 576h56M502 589h63M539 602h70M576 615h77M613 628h84M650 641h91M687 434h98M724 447h14M761 460h21M798 473h28M835 486h35M872 499h42M909 512h49M946 525h56M983 538h63"></path>
- <path stroke="#ffdfa5" stroke-width="3.1" opacity=".50" d="M740 433h14M770 470h18M800 507h22M830 544h26M759 581h30M789 618h34M819 655h38M748 453h42M778 490h46M808 527h50M737 564h54M767 601h14M797 638h18M827 436h22M756 473h26M786 510h30M816 547h34M745 584h38M775 621h42M805 658h46M734 456h50M764 493h54M794 530h14M723 567h18M753 604h22M783 641h26M813 439h30M742 476h34M772 513h38M802 550h42M731 587h46M761 624h50M791 661h54M720 459h14M750 496h18M780 533h22M709 570h26M739 607h30M769 644h34M799 442h38M728 479h42M758 516h46"></path>
- <path stroke="#203d4d" stroke-width="3" fill="none" stroke-linecap="round" d="M431 174q12-4 20 8 9-12 20-8m10-41q10-4 18 7 7-10 17-7m21-32q8-4 16 5 7-9 16-6m23 68q8-3 13 5 7-8 15-6"></path>
- </svg><div class="rc-detail"><b>Discard unsaved recording?</b>This will delete the original recording.</div></div><div class="rc-bottom"><button class="native-btn danger" type="button">Discard</button><span class="flex"></span><button class="native-btn blue" type="button">Keep</button><button class="native-btn " type="button">Save</button></div></div></div></section></div></div>
-</main>
+<body>
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
+  <defs>
+    <linearGradient id="rec-sky" x2="0" y2="1"><stop stop-color="#7ac2c0"/><stop offset="1" stop-color="#ffdfac"/></linearGradient>
+    <linearGradient id="rec-sea" x2=".2" y2="1"><stop stop-color="#62b7ae"/><stop offset="1" stop-color="#247575"/></linearGradient>
+    <clipPath id="rec-arch"><path d="M210 280V165a155 155 0 0 1 310 0v115Z"/></clipPath>
+    <clipPath id="mini-pip-clip"><circle cx="484" cy="230" r="32"/></clipPath>
+    <g id="video-frame-art">
+      <rect width="536" height="284" fill="#f8f4e9"/>
+      <g clip-path="url(#rec-arch)">
+        <rect x="200" width="336" height="284" fill="url(#rec-sky)"/>
+        <circle cx="392" cy="88" r="40" fill="#ffda85"/>
+        <path fill="#83b4a9" d="M195 135Q248 82 308 112T424 114L524 76v145H195Z"/>
+        <path fill="#226360" d="M200 156q70 11 124 46l120-24 84-66v122H200Z"/>
+        <rect x="195" y="204" width="341" height="80" fill="url(#rec-sea)"/>
+        <rect x="330" y="152" width="122" height="58" fill="#ef9e66"/>
+        <rect x="330" y="152" width="61" height="58" fill="#ffc98d"/>
+        <path fill="#a54835" d="M325 153l17-14h101l13 14Z"/>
+        <rect x="428" y="118" width="30" height="92" fill="#f5c07c"/>
+        <path fill="#993e2b" d="M424 119h38l-19-31Z"/>
+        <path fill="#163e3e" d="M290 212q90-9 234 4v18l-244-16Z"/>
+      </g>
+      <text x="34" y="60" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="600" fill="#1a6963" letter-spacing="1.2">WEEKEND WORKSHOP</text>
+      <text x="34" y="102" font-family="Georgia, serif" font-size="34" font-weight="600" fill="#143836">City Photo</text>
+      <text x="34" y="138" font-family="Georgia, serif" font-size="34" font-weight="600" fill="#143836">Walk</text>
+      <text x="34" y="166" font-family="-apple-system, sans-serif" font-size="12" font-weight="500" fill="#143836">Saturday, July 18 · 9:30 AM</text>
+      <!-- Mini PiP continuity inside recorded clip (bottom-right, clear of duration badge) -->
+      <g clip-path="url(#mini-pip-clip)">
+        <rect x="452" y="198" width="64" height="64" fill="#cfc3ad"/>
+        <circle cx="484" cy="224" r="13" fill="#eab08a"/>
+        <path d="M467 222q2-17 17-17t17 17q-9-4-17-10-8 8-17 10Z" fill="#243041"/>
+        <path d="M457 264q4-19 27-19t27 19Z" fill="#e6a25b"/>
+      </g>
+      <circle cx="484" cy="230" r="32" fill="none" stroke="rgba(255,255,255,.88)" stroke-width="2.4"/>
+    </g>
+    <path id="ic-edit" d="M20 12a9 9 0 1 1-8-9m-5 14 1-4L18 3l3 3-10 10zM16 5l3 3"/>
+    <path id="ic-copy" d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/>
+    <path id="ic-save" d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"/>
+    <path id="ic-up" d="M7 17H6a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8h-1m-5 4V10m-4 4 4-4 4 4"/>
+    <path id="ic-dir" d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>
+    <path id="ic-trash" d="M4 7h16m-10 4v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>
+    <path id="ic-x" d="M5 5l14 14M19 5 5 19"/>
+    <path id="ic-warn" d="M12 3 2 21h20ZM12 9v5m0 3v.2"/>
+  </defs>
+</svg>
 
-</body></html>
+<main class="stage" aria-label="Capso Recording Preview Card">
+  <div class="wallpaper"></div>
+  <div class="desktop-menu">
+    <b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span>
+    <span class="flex"></span>
+    <span class="center">
+      <svg width="18" height="18" viewBox="0 0 36 36" role="img" aria-label="Capso" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+        <path d="M23 3H10Q3 3 3 10v16q0 7 7 7h16q7 0 7-7V14q-4 1-4 6v4q0 4.5-5 4.5h-5q-3 0-4.5-3L9 21q-2-1.5-2-4v-5q0-5 5-5h5q5 0 6-4Zm3 0q7 0 7 7l-3 1q0-4-3-4h-2Z"/>
+        <circle cx="9" cy="27" r="2.1" fill="currentColor" stroke="none"/>
+      </svg>
+    </span>
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
+    <span>Sat Jul 18 &nbsp; 9:00 AM</span>
+  </div>
+
+  <header class="board-header">
+    <div>
+      <div class="board-kicker">CAPSO &nbsp;/&nbsp; SMART RECORDING &nbsp;/&nbsp; PREVIEW</div>
+      <h1>Recording Preview Card</h1>
+    </div>
+    <div class="header-chips">
+      <span class="chip"><i class="coral"></i>Quick Access 288 × 200 Parity</span>
+      <span class="chip"><i></i>6-Slot Action Row · Save Primary</span>
+      <span class="chip"><i class="amber"></i>Inline Discard &amp; DeliveryFailureBar</span>
+    </div>
+  </header>
+
+  <div class="showcase">
+    <!-- Bay 1: Primary Hover Card (288x200) + 6-Slot Action Spec -->
+    <section class="bay" aria-label="Primary Recording Preview Card">
+      <div class="bay-head">
+        <div class="bay-title">
+          <h2>Primary Card · Hover Actions</h2>
+          <p>Dark-framed video preview · 6 clean action slots</p>
+        </div>
+        <span class="dim-tag">288 × 200</span>
+      </div>
+      <div class="bay-body">
+        <div class="rec-card">
+          <div class="media">
+            <svg class="thumb" viewBox="0 0 536 284" role="img" aria-label="Recorded City Photo Walk clip"><use href="#video-frame-art"/></svg>
+            <button type="button" class="play-btn" aria-label="Play recording" title="Play (Space)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4 20 12 7 20Z"/></svg>
+            </button>
+            <span class="dur-badge">01:24 · MP4 · 14.2 MB</span>
+            <button type="button" class="panel-close" aria-label="Close preview" title="Close">
+              <svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg>
+            </button>
+          </div>
+          <div class="card-foot">
+            <div class="actions" role="toolbar" aria-label="Recording preview actions">
+              <button type="button" class="tool" aria-label="Edit in Video Editor" title="Edit"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-edit"/></svg></button>
+              <button type="button" class="tool" aria-label="Copy video" title="Copy"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-copy"/></svg></button>
+              <button type="button" class="tool save" aria-label="Save recording" title="Save (Primary)"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-save"/></svg></button>
+              <span class="sep" aria-hidden="true"></span>
+              <button type="button" class="tool upload" aria-label="Upload to Cloud" title="Upload to Cloud (⌘U)">
+                <svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-up"/></svg>
+                <kbd>⌘U</kbd>
+              </button>
+              <button type="button" class="tool" aria-label="Show in Finder" title="Show in Finder"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-dir"/></svg></button>
+              <button type="button" class="tool discard" aria-label="Discard recording" title="Discard"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-trash"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="slot-map" aria-label="Six action slots">
+          <div class="slot-item"><span class="slot-num">1</span><span>Edit</span><small>Studio</small></div>
+          <div class="slot-item"><span class="slot-num">2</span><span>Copy</span><small>⌘C</small></div>
+          <div class="slot-item primary"><span class="slot-num">3</span><span>Save</span><small>#007AFF</small></div>
+          <div class="slot-item"><span class="slot-num">4</span><span>Upload</span><small>⌘U</small></div>
+          <div class="slot-item"><span class="slot-num">5</span><span>Show in Finder</span><small>Reveal</small></div>
+          <div class="slot-item danger"><span class="slot-num">6</span><span>Discard</span><small>Inline</small></div>
+        </div>
+
+        <div class="bay-notes">
+          <div class="note-row"><span class="note-dot"></span><span><b>Identical 288 × 200 footprint</b> to Quick Access with unobstructed 24 px FloatingCloseButton.</span></div>
+          <div class="note-row"><span class="note-dot"></span><span><b>Primary Save (#007AFF)</b> anchored cleanly beside Edit, Copy, Upload ⌘U, Finder, and Discard.</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bay 2: Playback & Compact Hover Parity (180x101) -->
+    <section class="bay" aria-label="Playback and Compact Parity">
+      <div class="bay-head">
+        <div class="bay-title">
+          <h2>Playback &amp; Compact Parity</h2>
+          <p>Space toggle · Compact 180 × 101 single-row hover</p>
+        </div>
+        <span class="dim-tag">180 × 101</span>
+      </div>
+      <div class="bay-body">
+        <span class="sub-label">Resting · Inline Playback (Space)</span>
+        <div class="rec-card">
+          <div class="media">
+            <svg class="thumb" viewBox="0 0 536 284" role="img" aria-label="Playing recording clip"><use href="#video-frame-art"/></svg>
+            <button type="button" class="play-btn" aria-label="Pause playback" title="Pause (Space)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M8 5v14m8-14v14"/></svg>
+            </button>
+            <span class="dur-badge">00:38 / 01:24</span>
+            <span class="scrub-track" aria-hidden="true"><i></i></span>
+            <button type="button" class="panel-close" aria-label="Close preview" title="Close">
+              <svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg>
+            </button>
+          </div>
+          <div class="caption-row">
+            <span class="status-dot" aria-hidden="true">!</span>
+            <b>Unsaved</b>
+            <span class="flex"></span>
+            <small class="mono">01:24 · MP4 · 14.2 MB</small>
+          </div>
+        </div>
+
+        <span class="sub-label">Compact Hover Parity · 6 Actions Clear of Close</span>
+        <div class="rec-card compact">
+          <div class="media">
+            <svg class="thumb" viewBox="0 0 536 284" role="img" aria-label="Compact recording preview"><use href="#video-frame-art"/></svg>
+            <button type="button" class="play-btn" aria-label="Play clip">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4 20 12 7 20Z"/></svg>
+            </button>
+            <span class="dur-badge">01:24</span>
+            <button type="button" class="panel-close" aria-label="Close preview">
+              <svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg>
+            </button>
+            <div class="compact-bar" role="toolbar" aria-label="Compact recording actions">
+              <button type="button" class="c-tool" title="Edit"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-edit"/></svg></button>
+              <button type="button" class="c-tool" title="Copy"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-copy"/></svg></button>
+              <button type="button" class="c-tool save" title="Save"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-save"/></svg></button>
+              <button type="button" class="c-tool" title="Upload ⌘U"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-up"/></svg></button>
+              <button type="button" class="c-tool" title="Show in Finder"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-dir"/></svg></button>
+              <button type="button" class="c-tool discard" title="Discard"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-trash"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="bay-notes">
+          <div class="note-row"><span class="note-dot"></span><span><b>Space toggles playback</b> directly inside the 268 × 142 thumbnail; auto-close stays disabled for unsaved clips.</span></div>
+          <div class="note-row"><span class="note-dot"></span><span><b>Compact 180 × 101 parity</b> keeps all 6 slots on one 27 px row clear of Close.</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bay 3: Inline Discard Confirmation & Delivery Recovery -->
+    <section class="bay" aria-label="Inline Discard and Delivery Recovery">
+      <div class="bay-head">
+        <div class="bay-title">
+          <h2>Inline Discard &amp; Recovery</h2>
+          <p>Zero modal alerts · Shared DeliveryFailureBar</p>
+        </div>
+        <span class="dim-tag">IN-PLACE</span>
+      </div>
+      <div class="bay-body">
+        <span class="sub-label">Inline Discard Confirmation</span>
+        <div class="rec-card">
+          <div class="media">
+            <svg class="thumb" viewBox="0 0 536 284" role="img" aria-label="Clip pending discard confirmation"><use href="#video-frame-art"/></svg>
+            <div class="discard-overlay" role="alertdialog" aria-label="Discard unsaved recording">
+              <b>Discard unsaved recording?</b>
+              <span>Deletes clip · 01:24 · 14.2 MB</span>
+            </div>
+            <button type="button" class="panel-close" aria-label="Cancel discard" title="Cancel">
+              <svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg>
+            </button>
+          </div>
+          <div class="inline-confirm-foot">
+            <button type="button" class="native-btn danger">Discard</button>
+            <span class="flex"></span>
+            <button type="button" class="native-btn blue">Keep</button>
+            <button type="button" class="native-btn">Save</button>
+          </div>
+        </div>
+
+        <span class="sub-label">Unified DeliveryFailureBar (Save / Upload)</span>
+        <div class="rec-card has-failure">
+          <div class="delivery-failure-bar" role="alert">
+            <div class="df-head">
+              <svg class="ic warn-ic" width="14" height="14" viewBox="0 0 24 24" style="stroke-width:2.1"><use href="#ic-warn"/></svg>
+              <span class="df-title">Save failed</span>
+              <span class="df-pill">PAUSED</span>
+            </div>
+            <div class="df-reason">“~/Movies/Capso/City-Photo-Walk.mp4” could not be written — destination folder is unavailable.</div>
+            <div class="df-actions">
+              <button type="button" class="df-btn">Save As…</button>
+              <button type="button" class="df-btn primary">Retry</button>
+              <button type="button" class="df-btn">Dismiss</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="bay-notes">
+          <div class="note-row"><span class="note-dot red"></span><span><b>Inline Discard confirmation</b> stays inside the 288 × 200 card with Esc dismiss and non-blocking Close.</span></div>
+          <div class="note-row"><span class="note-dot amber"></span><span><b>Adaptive #C76600 amber</b> on light glass with Save As…, Retry (#007AFF), and Dismiss.</span></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <footer class="stage-foot">
+    <span>CAPSO · SMART RECORDING / PREVIEW</span>
+    <span>288 × 200 Primary · 180 × 101 Compact · Inline Discard · DeliveryFailureBar</span>
+  </footer>
+</main>
+</body>
+</html>

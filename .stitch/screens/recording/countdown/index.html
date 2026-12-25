@@ -1,106 +1,530 @@
 <!DOCTYPE html>
-<html lang="en"><head>
+<html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>/recording/countdown</title>
 <style>
-:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --red: #ff3b30; --ink: #1f1f1f; --muted: #727272; --rule: #d8d8d8; --glass: rgba(27,31,39,.83); --frost: rgba(248,249,252,.89); --edge: inset 0 0 0 .5px #ffffff40; --shadow: 0 4px 18px #0004; --font: -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; font: 400 13px/1.24 var(--font); color: var(--ink); }
+:root {
+  color-scheme: light;
+  --blue: #007aff;
+  --blue-dark: #0a84ff;
+  --green: #30d158;
+  --red: #ff3b30;
+  --record-red: #c92633;
+  --record-coral: #ff7373;
+  --ink: #1f1f1f;
+  --glass: rgba(24, 28, 36, .90);
+  --edge: inset 0 0 0 .5px rgba(255, 255, 255, .22);
+  --shadow: 0 14px 40px rgba(0, 0, 0, .44), 0 2px 8px rgba(0, 0, 0, .24);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --rounded: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+}
 * { box-sizing: border-box; }
-body, h1, h2, h3, p, figure, ol, ul, li { margin: 0px; padding: 0px; }
-body { background: rgb(228, 231, 237); }
-.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0px auto; background: rgb(214, 225, 232); }
+body, h1, h2, h3, p { margin: 0; padding: 0; }
+body {
+  font: 400 13px/1.24 var(--font);
+  color: var(--ink);
+  background: rgb(228, 231, 237);
+  -webkit-font-smoothing: antialiased;
+}
+button, kbd {
+  appearance: none;
+  border: 0;
+  background: none;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+}
+button {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  line-height: 1;
+}
+button:focus-visible { outline: 2px solid var(--blue-dark); outline-offset: 2px; }
+svg { display: block; flex: 0 0 auto; }
+
+.stage {
+  --frame-left: 183px;
+  --frame-top: 245px;
+  --frame-width: 1074px;
+  --frame-height: 503px;
+  isolation: isolate;
+  width: 1440px;
+  height: 900px;
+  overflow: hidden;
+  position: relative;
+  margin: 0 auto;
+  background: #d6e1e8;
+}
 @media (min-width: 1440px) and (min-height: 901px) {
   .stage { height: min(100vh, 1024px); }
 }
 @media (max-width: 1439px) {
   .stage { zoom: calc(100vw / 1440px); }
 }
-svg { display: block; flex: 0 0 auto; }
-.row, .center, .lights, .window-title, .palette, .stack { display: flex; align-items: center; }
+.row, .center, .lights { display: flex; align-items: center; }
 .center { justify-content: center; }
-.stack { flex-direction: column; }
 .flex { flex: 1 1 0%; }
-.lights { gap: 8px; }
-.lights i { width: 13px; height: 13px; border-radius: 50%; background: rgb(255, 92, 96); box-shadow: rgba(0, 0, 0, 0.133) 0px 0px 0px 0.5px inset; }
-.lights i + i { background: rgb(250, 200, 0); }
-.lights i:last-child { background: rgb(53, 199, 89); }
-.hud { background: var(--glass); color: white; backdrop-filter: blur(25px) saturate(145%); box-shadow: var(--edge),var(--shadow); border-radius: 13px; }
-.wallpaper { position: absolute; inset: 0px; background: radial-gradient(at 95% 22%, rgb(157, 189, 201) 0px, transparent 57%), radial-gradient(at 36% 105%, rgb(142, 159, 192) 0px, transparent 56%), linear-gradient(127deg, rgb(48, 68, 101), rgb(97, 124, 147) 52%, rgb(71, 88, 105)); }
-.desktop-menu { position: absolute; left: 0px; right: 0px; top: 0px; background: rgba(244, 248, 253, 0.686); color: rgb(23, 27, 34); height: 28px; display: flex; align-items: center; gap: 22px; padding: 0px 21px; font-size: 13px; backdrop-filter: blur(25px); }
-.desktop-menu svg { margin: 0px -4px; }
-.browser { position: absolute; top: 105px; left: 182px; width: 1076px; height: 643px; background: rgb(255, 255, 255); border: 1px solid rgba(20, 39, 61, 0.18); box-shadow: rgba(23, 33, 51, 0.33) 0px 20px 65px, rgba(24, 36, 57, 0.165) 0px 1px 3px; border-radius: 16px; overflow: hidden; }
-.browser-title { display: flex; align-items: center; position: relative; gap: 12px; height: 52px; padding: 0px 16px; background: rgb(243, 244, 246); border-bottom: 1px solid rgba(24, 38, 53, 0.13); color: rgb(92, 101, 115); }
-.browser-title .lights { margin-right: 15px; }
-.url { position: absolute; left: 26%; width: 48%; justify-content: center; font-size: 12px; font-weight: 500; background: rgb(229, 232, 235); height: 28px; gap: 6px; border-radius: 8px; color: rgb(69, 80, 99); }
-.photo { position: relative; background: rgb(251, 250, 244); overflow: hidden; display: block; isolation: isolate; color: rgb(25, 55, 54); container-type: inline-size; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+.wallpaper {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(at 95% 22%, #9dbdc9 0, transparent 57%),
+    radial-gradient(at 36% 105%, #8e9fc0 0, transparent 56%),
+    linear-gradient(127deg, #304465, #617c93 52%, #475869);
+}
+.desktop-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 28px;
+  background: rgba(244, 248, 253, .72);
+  color: #171b22;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 0 21px;
+  font-size: 13px;
+  backdrop-filter: blur(25px);
+  z-index: 30;
+}
+.desktop-menu svg { margin: 0 -4px; }
+
+.browser {
+  position: absolute;
+  top: 192px;
+  left: 182px;
+  width: 1076px;
+  height: 643px;
+  background: #fff;
+  border: 1px solid rgba(20, 39, 61, .18);
+  box-shadow: 0 20px 65px rgba(23, 33, 51, .33), 0 1px 3px rgba(24, 36, 57, .17);
+  border-radius: 16px;
+  overflow: hidden;
+}
+.browser-title {
+  display: flex;
+  align-items: center;
+  position: relative;
+  gap: 12px;
+  height: 52px;
+  padding: 0 16px;
+  background: #f3f4f6;
+  border-bottom: 1px solid rgba(24, 38, 53, .13);
+  color: #5c6573;
+}
+.lights { gap: 8px; margin-right: 15px; }
+.lights i {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ff5c60;
+  box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .14);
+}
+.lights i + i { background: #fac800; }
+.lights i:last-child { background: #35c759; }
+.url {
+  position: absolute;
+  left: 26%;
+  width: 48%;
+  height: 28px;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  background: #e5e8eb;
+  border-radius: 8px;
+  color: #455063;
+}
+.photo { position: relative; background: #fbfaf4; overflow: hidden; color: #193736; }
 .photo svg.art { display: block; width: 100%; height: auto; }
-.poster-copy { position: absolute; top: 15%; left: 6.3%; color: rgb(20, 56, 54); width: 39%; }
-.poster-copy .tagline { display: flex; align-items: center; gap: 1cqw; font: 600 1.17cqw / 1.3 ui-monospace, Menlo, monospace; letter-spacing: 0.08em; color: rgb(26, 105, 99); }
-.poster-copy .tagline::before { content: ""; height: 2px; width: 3.1cqw; background: currentcolor; }
-.poster-copy h2 { font: 600 6.5cqw / 0.99 Georgia, "Times New Roman", serif; letter-spacing: -0.055em; margin: 2.7cqw 0px 2.4cqw; }
-.poster-copy p { font-size: 1.56cqw; line-height: 1.55; font-weight: 500; letter-spacing: -0.01em; }
-.poster-copy .detail { border-top: 1px solid rgba(23, 66, 62, 0.25); margin-top: 2.6cqw; padding-top: 1.55cqw; width: 29cqw; font-size: 1.25cqw; display: flex; align-items: center; gap: 0.6cqw; }
-.detail svg { width: 1.5cqw; height: 1.5cqw; }
-.meta-strip { height: 86px; display: flex; align-items: center; justify-content: space-between; background: rgb(255, 255, 255); padding: 0px 67px; color: rgb(33, 74, 70); font-size: 14px; }
+.poster-copy { position: absolute; top: 54px; left: 68px; color: #143836; width: 420px; }
+.poster-copy .tagline {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  font: 600 12.5px/1.3 var(--mono);
+  letter-spacing: .08em;
+  color: #1a6963;
+}
+.poster-copy .tagline::before { content: ""; height: 2px; width: 33px; background: currentColor; }
+.poster-copy h2 { font: 600 68px/1.02 Georgia, "Times New Roman", serif; letter-spacing: -.055em; margin: 20px 0 18px; }
+.poster-copy p { font-size: 16.5px; line-height: 1.5; font-weight: 500; letter-spacing: -.01em; }
+.poster-copy .detail {
+  border-top: 1px solid rgba(23, 66, 62, .25);
+  margin-top: 20px;
+  padding-top: 14px;
+  width: 312px;
+  font-size: 13.5px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.meta-strip {
+  height: 86px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #fff;
+  padding: 0 67px;
+  color: #214a46;
+  font-size: 14px;
+}
 .meta-strip strong { font-size: 19px; }
 .meta-strip div { display: flex; flex-direction: column; gap: 4px; }
-.meta-strip span { color: rgb(81, 117, 113); }
-.meta-strip b { padding: 12px 20px; background: rgb(22, 66, 62); color: rgb(255, 255, 255); border-radius: 30px; font-size: 14px; }
-.poster-copy h2 { line-height: 1.08; margin: 2.12cqw 0px 1.8cqw; }
-.scroll-inner::-webkit-scrollbar { width: 6px; }
-.scroll-inner::-webkit-scrollbar-thumb { border-radius: 8px; background: rgba(40, 47, 62, 0.2); }
-.rec-area { position: absolute; left: 183px; top: 158px; width: 1074px; height: 503px; outline: 3px solid rgb(255, 59, 48); outline-offset: 2px; }
-.rec-count { position: relative; width: 112px; height: 116px; border-radius: 18px; gap: 7px; justify-content: center; font-size: 11px; font-weight: 500; }
-.rec-count strong { position: relative; font-size: 40px; font-weight: 600; width: 74px; height: 74px; font-family: ui-rounded, -apple-system, Arial, sans-serif; }
-.rec-count strong svg { position: absolute; left: -2px; top: -2px; }
-.count-cancel { position: absolute; top: 7px; right: 7px; width: 20px; height: 20px; border: 0; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.14); color: rgba(255, 255, 255, 0.78); box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.22); }
-.count-cancel:hover { background: rgba(255, 255, 255, 0.24); color: #fff; }
+.meta-strip span { color: #517571; }
+.meta-strip b { padding: 12px 20px; background: #16423e; color: #fff; border-radius: 30px; font-size: 14px; }
+
+/* Clean recording area outline */
+.rec-area {
+  position: absolute;
+  left: var(--frame-left);
+  top: var(--frame-top);
+  width: var(--frame-width);
+  height: var(--frame-height);
+  outline: 2.5px solid rgba(255, 115, 115, .92);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2200px rgba(7, 17, 37, .22), 0 0 0 5px rgba(255, 115, 115, .14);
+  z-index: 6;
+  pointer-events: none;
+}
+
+/* Minimal circular Camera PiP in bottom-left inside visible frame bounds */
+.pip-wrap {
+  position: absolute;
+  left: calc(var(--frame-left) + 20px);
+  top: calc(var(--frame-top) + var(--frame-height) - 140px);
+  z-index: 12;
+}
+.pip {
+  width: 120px;
+  height: 120px;
+  border-radius: 50%;
+  overflow: hidden;
+  position: relative;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .36);
+}
+.pip::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .82);
+}
+.pip svg { width: 100%; height: 100%; display: block; }
+
+/* Top-Center Dynamic Island Cockpit — Compact Countdown State */
+.cockpit {
+  position: absolute;
+  top: 36px;
+  left: 50%;
+  transform: translateX(-50%);
+  height: 44px;
+  padding: 6px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 25;
+  color: #fff;
+  background: var(--glass);
+  backdrop-filter: blur(28px) saturate(150%);
+  border-radius: 14px;
+  box-shadow: var(--edge), var(--shadow);
+}
+.status-well {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8.5px;
+  background: rgba(0, 0, 0, .28);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .12);
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+}
+.pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--record-coral);
+  box-shadow: 0 0 0 3px rgba(255, 115, 115, .24);
+}
+.divider {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, .15);
+  flex: none;
+}
+.esc-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, .82);
+}
+.esc-hint kbd {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, .14);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .18);
+  color: #fff;
+}
+.cockpit-cancel {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .12);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .18);
+  color: rgba(255, 255, 255, .90);
+}
+
+/* Centered (visible-frame-clamped) 112x116 dark-glass countdown card */
+.countdown-anchor {
+  position: absolute;
+  left: calc(var(--frame-left) + (var(--frame-width) - 112px) / 2);
+  top: calc(var(--frame-top) + (var(--frame-height) - 116px) / 2);
+  z-index: 20;
+}
+.countdown-card {
+  position: relative;
+  width: 112px;
+  height: 116px;
+  border-radius: 18px;
+  background: var(--glass);
+  backdrop-filter: blur(28px) saturate(150%);
+  box-shadow: var(--edge), 0 18px 44px rgba(0, 0, 0, .45), 0 2px 10px rgba(0, 0, 0, .25);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: #fff;
+}
+.ring-wrap {
+  position: relative;
+  width: 74px;
+  height: 74px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ring-wrap svg {
+  position: absolute;
+  inset: 0;
+}
+.count-num {
+  position: relative;
+  font-family: var(--rounded);
+  font-size: 40px;
+  font-weight: 600;
+  line-height: 48px;
+  letter-spacing: -.02em;
+  color: #fff;
+}
+.count-sub {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, .72);
+  letter-spacing: .01em;
+}
+/* Hover-revealed top-right 24px circular close button */
+.floating-close {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(46, 52, 64, .96);
+  color: #fff;
+  box-shadow:
+    inset 0 0 0 .5px rgba(255, 255, 255, .30),
+    0 3px 10px rgba(0, 0, 0, .42);
+}
 </style>
 </head>
 <body>
-<main class="stage" aria-label="Capso recording countdown">
-<div class="wallpaper"></div><div class="desktop-menu"><b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span><span class="flex"></span><span class="center "><img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC"></span><svg class="glyph" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"></path></svg><svg class="glyph" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"></path></svg><span>Sat Jul 18 &nbsp; 9:00 AM</span></div><div class="browser"><div class="browser-title"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><svg class="glyph" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM9 4v16"></path></svg><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"></path></svg><div class="url row"><svg class="glyph" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10h12v11H6ZM8 10V7a4 4 0 0 1 8 0v3M12 15v2"></path></svg> example.org/walk</div><div class="flex"></div><svg class="glyph" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17H6a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8h-1m-5 4V10m-4 4 4-4 4 4"></path></svg><svg class="glyph" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16M4 12h16"></path></svg><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"></path></svg></div><div class="photo"><svg class="art" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 506" role="img" aria-label="A coastal hillside, evening sun and old buildings beside the water">
-  <defs>
-    <linearGradient id="walk-main-sky" x2="0" y2="1"><stop stop-color="#7ac2c0"></stop><stop offset="1" stop-color="#ffdfac"></stop></linearGradient>
-    <linearGradient id="walk-main-sea" x2=".2" y2="1"><stop stop-color="#62b7ae"></stop><stop offset="1" stop-color="#247575"></stop></linearGradient>
-    <clipPath id="walk-main-arch"><path d="M420 506V300a311 311 0 0 1 622 0v206Z"></path></clipPath>
-  </defs>
-  <path fill="#f8f4e9" d="M0 0h1080v506H0z"></path>
-  <g clip-path="url(#walk-main-arch)">
-    <path fill="url(#walk-main-sky)" d="M397 0h675v506H397z"></path>
-    <circle cx="785" cy="155" r="80" fill="#ffda85"></circle>
-    <path d="M500 152h140q-54-7-73-15t-67 15M832 103h210q-87-8-117-12t-93 12" fill="#fff2ca" opacity=".78"></path>
-    <path fill="#83b4a9" d="M390 244Q493 141 611 201T843 206L1044 133v276H390Z"></path>
-    <path fill="#387e79" d="M412 321Q500 302 596 267Q702 245 800 274L980 201l90-39v250H412Z"></path>
-    <path fill="#226360" d="M400 282q140 22 248 91l239-48 161-133v233H400Z"></path>
-    <path fill="url(#walk-main-sea)" d="M390 373h690v134H390Z"></path>
-    <path fill="none" stroke="#f5d493" opacity=".5" stroke-width="2.1" d="M396 423h11M457 430h58M518 437h49M579 444h40M640 451h31M701 458h22M762 465h13M823 472h60M884 479h51M945 486h42M401 493h33M462 500h24M523 423h15M584 430h62M645 437h53M706 444h44M767 451h35M828 458h26M889 465h17M950 472h64M406 479h55M467 486h46M528 493h37M589 500h28M650 423h19M711 430h66M772 437h57M833 444h48M894 451h39M955 458h30"></path>
-    <path fill="#205b59" d="M1042 247 959 273l-88 57-178 41-74 18-9 21 432 23Z"></path>
-    <path fill="#ef9e66" d="M659 277h244v116H659Z"></path>
-    <path fill="#ffc98d" d="M659 277h122v116H659Z"></path>
-    <path fill="#a54835" d="M650 278l34-28h202l26 28Z"></path>
-    <path fill="#492d2d" d="M781 278h124v8H781z"></path>
-    <g fill="#52403b"><path fill="#ffd9a1" d="M674 293h15v31h-15zM674 340h15v30h-15z"></path><path fill="#ffd9a1" d="M713 293h15v31h-15zM713 340h15v30h-15z"></path><path fill="#ffd9a1" d="M752 293h15v31h-15zM752 340h15v30h-15z"></path><path fill="#ffd9a1" d="M791 293h15v31h-15zM791 340h15v30h-15z"></path><path fill="#ffd9a1" d="M830 293h15v31h-15zM830 340h15v30h-15z"></path><path fill="#ffd9a1" d="M869 293h15v31h-15zM869 340h15v30h-15z"></path></g>
-    <path fill="#954535" d="M720 393v-37a15 15 0 0 1 30 0v37z"></path>
-    <path fill="#f5c07c" d="M853 213h61v177h-61z"></path>
-    <path fill="#db774c" d="M891 213h23v177h-23z"></path>
-    <path fill="#993e2b" d="M845 214h77l-39-63Z"></path>
-    <path fill="#6b473b" d="M863 253v-16a10 10 0 0 1 20 0v16z"></path>
-    <circle fill="#ffeacc" cx="874" cy="281" r="9"></circle>
-    <path stroke="#735343" stroke-width="2" fill="none" d="M874 275v7h4"></path>
-    <path fill="#ffd399" d="M604 324h64v68h-64z"></path>
-    <path fill="#b4543c" d="M598 325h77l-38-25Z"></path>
-    <path fill="#71423b" d="M620 344h9v17h-9zm21 0h9v17h-9z"></path>
-    <path fill="#163e3e" d="M580 395q180-17 460 7v31l-478-29Z"></path>
-    <g fill="#163d39">
-      <path d="M955 416q-55-41 4-244 39 123 15 186 0-154 42-231 42 159 6 304Z"></path>
-      <path d="M613 394q-36-84 4-171 35 106 5 170zm26-5q-17-67 7-134 24 90 1 135Z"></path>
-    </g>
-    <path fill="#fff3d3" d="M525 369v50h-33zM530 385v34h21z"></path>
-    <path fill="#9e4933" d="M490 422h67l-12 10h-45z"></path>
-    <path d="M662 120q8-2 14 5 4-10 15-11m-67 40q8-2 12 4 5-8 13-9m27-66q6-1 9 3 4-5 10-6" stroke="#235451" stroke-width="2.4" fill="none" stroke-linecap="round"></path>
-  </g>
-</svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13m3-13a3 3 0 1 1-6 0 3 3 0 1 1 6 0"></path></svg>Meet at the north entrance.</div></div></div><div class="meta-strip"><div><strong>Route and meeting point</strong><span>walks@example.org</span></div><b>View route &nbsp; ↗</b></div></div><div class="rec-area"></div><div style="position:absolute;left:664px;top:351px;transform-origin:0 0;transform:scale(1)" class=""><div class="hud rec-count stack"><button type="button" class="count-cancel" aria-label="Cancel countdown" title="Cancel countdown (Esc)"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"></path></svg></button><strong class="center">2<svg viewBox="0 0 78 78" width="78" height="78" fill="none" stroke-width="3"><circle cx="39" cy="39" r="37" stroke="#ffffff29"></circle><circle cx="39" cy="39" r="37" stroke="#ff3b30" stroke-linecap="round" stroke-dasharray="155 240" transform="rotate(-90 39 39)"></circle></svg></strong>Esc to cancel</div></div>
-</main>
+<main class="stage" aria-label="Capso Recording Countdown">
+  <div class="wallpaper"></div>
+  <div class="desktop-menu">
+    <b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span>
+    <span class="flex"></span>
+    <span class="center">
+      <svg width="18" height="18" viewBox="0 0 36 36" role="img" aria-label="Capso" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+        <path d="M23 3H10Q3 3 3 10v16q0 7 7 7h16q7 0 7-7V14q-4 1-4 6v4q0 4.5-5 4.5h-5q-3 0-4.5-3L9 21q-2-1.5-2-4v-5q0-5 5-5h5q5 0 6-4Zm3 0q7 0 7 7l-3 1q0-4-3-4h-2Z"/>
+        <circle cx="9" cy="27" r="2.1" fill="currentColor" stroke="none"/>
+      </svg>
+    </span>
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
+    <span>Sat Jul 18 &nbsp; 9:00 AM</span>
+  </div>
 
-</body></html>
+  <!-- Target desktop window -->
+  <div class="browser">
+    <div class="browser-title">
+      <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 4h18v16H3zM9 4v16"/></svg>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+      <div class="url row"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 10h12v11H6ZM8 10V7a4 4 0 0 1 8 0v3M12 15v2"/></svg>example.org/walk</div>
+      <div class="flex"></div>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/></svg>
+    </div>
+
+    <div class="photo">
+      <svg class="art" viewBox="0 0 1080 506" role="img" aria-label="City Photo Walk coastal scene">
+        <defs>
+          <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#7ac2c0"/><stop offset="1" stop-color="#ffdfac"/></linearGradient>
+          <linearGradient id="sea" x2=".2" y2="1"><stop stop-color="#62b7ae"/><stop offset="1" stop-color="#247575"/></linearGradient>
+          <clipPath id="arch"><path d="M420 506V300a311 311 0 0 1 622 0v206Z"/></clipPath>
+        </defs>
+        <path fill="#f8f4e9" d="M0 0h1080v506H0z"/>
+        <g clip-path="url(#arch)">
+          <path fill="url(#sky)" d="M397 0h675v506H397z"/>
+          <circle cx="785" cy="155" r="80" fill="#ffda85"/>
+          <path d="M500 152h140q-54-7-73-15t-67 15M832 103h210q-87-8-117-12t-93 12" fill="#fff2ca" opacity=".78"/>
+          <path fill="#83b4a9" d="M390 244Q493 141 611 201T843 206L1044 133v276H390Z"/>
+          <path fill="#387e79" d="M412 321Q500 302 596 267Q702 245 800 274L980 201l90-39v250H412Z"/>
+          <path fill="#226360" d="M400 282q140 22 248 91l239-48 161-133v233H400Z"/>
+          <path fill="url(#sea)" d="M390 373h690v134H390Z"/>
+          <path fill="none" stroke="#f5d493" opacity=".5" stroke-width="2.1" d="M396 423h11M457 430h58M518 437h49M579 444h40M640 451h31M701 458h22M762 465h13M823 472h60M884 479h51M945 486h42M523 423h15M584 430h62M645 437h53M706 444h44M767 451h35M828 458h26M889 465h17M950 472h64M650 423h19M711 430h66M772 437h57M833 444h48M894 451h39"/>
+          <path fill="#205b59" d="M1042 247 959 273l-88 57-178 41-74 18-9 21 432 23Z"/>
+          <path fill="#ef9e66" d="M659 277h244v116H659Z"/>
+          <path fill="#ffc98d" d="M659 277h122v116H659Z"/>
+          <path fill="#a54835" d="M650 278l34-28h202l26 28Z"/>
+          <path fill="#492d2d" d="M781 278h124v8H781z"/>
+          <g fill="#ffd9a1">
+            <path d="M674 293h15v31h-15zM674 340h15v30h-15zM713 293h15v31h-15zM713 340h15v30h-15zM752 293h15v31h-15zM752 340h15v30h-15zM791 293h15v31h-15zM791 340h15v30h-15zM830 293h15v31h-15zM830 340h15v30h-15zM869 293h15v31h-15zM869 340h15v30h-15z"/>
+          </g>
+          <path fill="#954535" d="M720 393v-37a15 15 0 0 1 30 0v37z"/>
+          <path fill="#f5c07c" d="M853 213h61v177h-61z"/>
+          <path fill="#db774c" d="M891 213h23v177h-23z"/>
+          <path fill="#993e2b" d="M845 214h77l-39-63Z"/>
+          <path fill="#6b473b" d="M863 253v-16a10 10 0 0 1 20 0v16z"/>
+          <circle fill="#ffeacc" cx="874" cy="281" r="9"/>
+          <path stroke="#735343" stroke-width="2" fill="none" d="M874 275v7h4"/>
+          <path fill="#ffd399" d="M604 324h64v68h-64z"/>
+          <path fill="#b4543c" d="M598 325h77l-38-25Z"/>
+          <path fill="#71423b" d="M620 344h9v17h-9zm21 0h9v17h-9z"/>
+          <path fill="#163e3e" d="M580 395q180-17 460 7v31l-478-29Z"/>
+          <g fill="#163d39">
+            <path d="M955 416q-55-41 4-244 39 123 15 186 0-154 42-231 42 159 6 304Z"/>
+            <path d="M613 394q-36-84 4-171 35 106 5 170zm26-5q-17-67 7-134 24 90 1 135Z"/>
+          </g>
+          <path fill="#fff3d3" d="M525 369v50h-33zM530 385v34h21z"/>
+          <path fill="#9e4933" d="M490 422h67l-12 10h-45z"/>
+          <path d="M662 120q8-2 14 5 4-10 15-11m-67 40q8-2 12 4 5-8 13-9m27-66q6-1 9 3 4-5 10-6" stroke="#235451" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+        </g>
+      </svg>
+      <div class="poster-copy">
+        <div class="tagline">WEEKEND WORKSHOP</div>
+        <h2>City Photo<br>Walk</h2>
+        <p>Saturday, July 18<br>9:30 AM – 11:00 AM</p>
+        <div class="detail">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13m3-13a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></svg>
+          Meet at the north entrance.
+        </div>
+      </div>
+    </div>
+
+    <div class="meta-strip">
+      <div><strong>Route and meeting point</strong><span>walks@example.org</span></div>
+      <b>View route &nbsp; ↗</b>
+    </div>
+  </div>
+
+  <!-- Clean recording area outline -->
+  <div class="rec-area" aria-hidden="true"></div>
+
+  <!-- Continuous minimal Camera PiP -->
+  <div class="pip-wrap">
+    <div class="pip">
+      <svg viewBox="0 0 240 240" role="img" aria-label="Presenter camera PiP">
+        <defs>
+          <linearGradient id="studio-cam" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#dfd5c0"/><stop offset="1" stop-color="#a49a8b"/></linearGradient>
+          <linearGradient id="skin-cam" x1="0" x2="1" y1=".25" y2=".8"><stop stop-color="#ffcfaa"/><stop offset="1" stop-color="#cd8461"/></linearGradient>
+        </defs>
+        <rect width="240" height="240" fill="url(#studio-cam)"/>
+        <rect x="6" y="7" width="55" height="130" fill="#5a7275"/>
+        <path d="M10 11h47v122H10z" fill="#d8f0f2"/>
+        <path d="M33 13v120M10 71h47" stroke="#fff" stroke-width="4"/>
+        <path d="M173 58h67v85h-67z" fill="#f3ece1"/>
+        <path fill="#ae7f58" d="M166 89h74v6h-74zm0 41h74v6h-74z"/>
+        <path fill="#385967" d="M202 66h6v23h-6zm12 3h5v20h-5zm3 33 6-2 7 28-6 2z"/>
+        <path fill="#bb5f44" d="M208 62h6v27h-6zm-5 43h7v25h-7z"/>
+        <path fill="#3b6051" d="M33 171q-22-33-31-22 5 12 25 20-30-16-35 1 18 9 36 5-16-38 1-44 9 26 4 40 6-39 27-36-1 14-27 36 28-21 35-11-12 14-35 11Z"/>
+        <path fill="#19293c" d="M45 198q-2-36 8-67 3-10 2-39 4-58 62-62 46-3 60 36 7 18 6 39l14 75z"/>
+        <path fill="#c67b57" d="M99 137v33l-23 10q21 46 69 21l19-20-25-13v-32z"/>
+        <path d="M99 143q13 30 40 19v-28Z" fill="#a45b42"/>
+        <path fill="url(#skin-cam)" d="M75 86q6-35 47-34 39 1 42 41l-1 16q10-9 9 5-2 15-12 14-9 26-33 33-10 3-18-2-24-12-29-31-13 0-14-15 1-11 11-4Z"/>
+        <path fill="#243041" d="M68 111q-7-65 49-73 58-2 54 66-23-7-38-42-19 31-59 33z"/>
+        <path d="M77 80q30-7 47-32M141 53q9 24 26 34" stroke="#455167" stroke-width="2" fill="none"/>
+        <g stroke-linecap="round" fill="none">
+          <path d="M89 98q9-6 18-1m25 0q10-5 18 2" stroke="#4b322b" stroke-width="3"/>
+          <path d="M119 110l-3 14 7 1" stroke="#ac694d" stroke-width="2"/>
+          <path d="M78 107q13-5 35 1 0 17-13 17t-17-16m78-2q-13-5-35 1 0 17 13 17t17-16m-43 1q5-4 13 0" stroke="#27313c" stroke-width="2.5"/>
+        </g>
+        <g fill="#342c2b"><ellipse cx="100" cy="111" rx="3.2" ry="4"/><ellipse cx="139" cy="111" rx="3.2" ry="4"/></g>
+        <path fill="#9f493f" d="M106 134q15 4 28 0-13 17-28 0"/>
+        <path fill="#fff7df" d="M109 135q11 2 22 0-11 7-22 0"/>
+        <g fill="#ffda87"><circle cx="73" cy="128" r="4"/><circle cx="166" cy="128" r="4"/></g>
+        <path fill="#e6a25b" d="M24 240q3-49 30-56l42-18q21 51 47 0l45 17q26 12 30 57z"/>
+        <path fill="#f4c485" d="M96 164q4 17 24 26l-21 16-17-34zm47 0q-5 17-23 26l21 16 16-34z"/>
+        <path d="M120 191v49" stroke="#ae613a"/><circle cx="127" cy="215" r="2.4" fill="#fffadf"/>
+      </svg>
+    </div>
+  </div>
+
+  <!-- Top-Center Dynamic Island Cockpit (Compact Starting State) -->
+  <section class="cockpit" role="status" aria-label="Recording starting countdown">
+    <div class="status-well">
+      <i class="pulse-dot" aria-hidden="true"></i>
+      <span>Starting…</span>
+    </div>
+    <span class="divider" aria-hidden="true"></span>
+    <span class="esc-hint">
+      <kbd>Esc</kbd>
+      <span>to cancel</span>
+    </span>
+    <button type="button" class="cockpit-cancel" aria-label="Cancel countdown" title="Cancel (Esc)">
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>
+    </button>
+  </section>
+
+  <!-- Centered 112x116 Dark-Glass Countdown Card (visible-frame-clamped) -->
+  <div class="countdown-anchor">
+    <div class="countdown-card" role="timer" aria-label="Recording starts in 3 seconds">
+      <button type="button" class="floating-close" aria-label="Cancel countdown" title="Cancel countdown (Esc)">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.45" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>
+      </button>
+      <div class="ring-wrap">
+        <svg width="74" height="74" viewBox="0 0 74 74" fill="none" aria-hidden="true">
+          <circle cx="37" cy="37" r="34" stroke="rgba(255,255,255,.16)" stroke-width="3.5"/>
+          <circle cx="37" cy="37" r="34" stroke="#ff7373" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="198 220" transform="rotate(-90 37 37)"/>
+        </svg>
+        <strong class="count-num">3</strong>
+      </div>
+      <span class="count-sub">Starting…</span>
+    </div>
+  </div>
+</main>
+</body>
+</html>
