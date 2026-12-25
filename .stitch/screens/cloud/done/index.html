@@ -1,83 +1,364 @@
 <!DOCTYPE html>
-<html lang="en"><head>
+<html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>/cloud/done</title>
 <style>
-:root { color-scheme: light; --blue: #007aff; --green: #19ad46; --green-dot: #30d158; --amber-dot: #ff9400; --red: #ff3b30; --ink: #191b20; --muted: #6c707a; --font: -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif; --mono: ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace; font: 400 13px/1.24 var(--font); color: var(--ink); }
+:root {
+  color-scheme: light;
+  --blue: #007aff;
+  --blue-ink: #0066d6;
+  --blue-pill: rgba(0, 122, 255, 0.12);
+  --green: #19ad46;
+  --green-dot: #30d158;
+  --amber: #c76600;
+  --red: #ff3b30;
+  --ink: #1a1d24;
+  --muted: #666c78;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  font: 400 13px/1.24 var(--font);
+  color: var(--ink);
+}
 * { box-sizing: border-box; }
 body, h1, h2, h3, p, figure, ol, ul, li { margin: 0; padding: 0; }
 body { background: rgb(228, 231, 237); -webkit-font-smoothing: antialiased; }
-.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0 auto; background: rgb(214, 225, 232); }
-@media (min-width: 1440px) and (min-height: 901px) { .stage { height: min(100vh, 1024px); } }
-@media (max-width: 1439px) { .stage { zoom: calc(100vw / 1440px); } }
-button, input, select, kbd { appearance: none; border: 0; background: none; margin: 0; padding: 0; font: inherit; color: inherit; white-space: nowrap; }
-button { display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
-button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
+.stage {
+  isolation: isolate;
+  width: 1440px;
+  height: 900px;
+  overflow: hidden;
+  position: relative;
+  margin: 0 auto;
+  background: #d6e1e8;
+}
+@media (min-width: 1440px) and (min-height: 901px) {
+  .stage { height: min(100vh, 1024px); }
+}
+@media (max-width: 1439px) {
+  .stage { zoom: calc(100vw / 1440px); }
+}
+button, input, select, kbd {
+  appearance: none;
+  border: 0;
+  background: none;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+}
+button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  line-height: 1;
+}
+button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 svg { display: block; flex: 0 0 auto; }
-.row, .center, .lights, .window-title, .stack { display: flex; align-items: center; }
+.row, .center, .lights, .window-title { display: flex; align-items: center; }
 .center { justify-content: center; }
-.stack { flex-direction: column; }
 .flex { flex: 1 1 0%; min-width: 0; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-.wallpaper { position: absolute; inset: 0; background: radial-gradient(at 95% 22%, rgb(157, 189, 201) 0, transparent 57%), radial-gradient(at 36% 105%, rgb(142, 159, 192) 0, transparent 56%), linear-gradient(127deg, rgb(48, 68, 101), rgb(97, 124, 147) 52%, rgb(71, 88, 105)); }
-.desktop-menu { position: absolute; left: 0; right: 0; top: 0; background: rgba(244, 248, 253, 0.72); color: rgb(23, 27, 34); height: 28px; display: flex; align-items: center; gap: 22px; padding: 0 21px; font-size: 13px; backdrop-filter: blur(25px); box-shadow: inset 0 -0.5px 0 rgba(255, 255, 255, 0.45); }
+
+.wallpaper {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(at 95% 22%, #9dbdc9 0, transparent 57%),
+    radial-gradient(at 36% 105%, #8e9fc0 0, transparent 56%),
+    linear-gradient(127deg, #304465, #617c93 52%, #475869);
+}
+.desktop-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 28px;
+  background: rgba(244, 248, 253, 0.72);
+  color: #171b22;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 0 21px;
+  font-size: 13px;
+  backdrop-filter: blur(25px);
+  box-shadow: inset 0 -0.5px 0 rgba(255, 255, 255, 0.45);
+}
 .desktop-menu svg { margin: 0 -4px; }
 .float-center { position: absolute; left: 50%; top: 51.6%; width: max-content; height: max-content; }
 
-/* Parent Settings Window (dimmed behind attached sheet) */
-.native-win { width: 720px; border-radius: 14px; overflow: hidden; background: linear-gradient(125deg, rgba(226, 233, 241, 0.97), rgba(244, 245, 247, 0.96) 57%, rgba(235, 238, 245, 0.98)); backdrop-filter: blur(30px); box-shadow: rgba(16, 21, 26, 0.34) 0 0 0 0.5px, rgba(255, 255, 255, 0.88) 0 0.5px 0 inset, rgba(10, 20, 41, 0.32) 0 20px 54px; position: relative; }
-.window-title { height: 32px; background: rgba(238, 241, 246, 0.82); border-bottom: 0.5px solid rgba(45, 53, 68, 0.14); justify-content: center; position: relative; font-size: 13px; font-weight: 700; color: #3d424d; }
+/* Parent 720x560 Settings Window */
+.native-win {
+  width: 720px;
+  height: 560px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  overflow: hidden;
+  background: linear-gradient(135deg, rgba(235, 239, 246, 0.96), rgba(245, 247, 250, 0.95) 56%, rgba(238, 241, 246, 0.97));
+  backdrop-filter: blur(32px) saturate(145%);
+  box-shadow:
+    0 0 0 0.5px rgba(24, 30, 42, 0.30),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.90),
+    0 24px 60px rgba(10, 20, 41, 0.36);
+  position: relative;
+}
+.window-title {
+  height: 32px;
+  flex: 0 0 auto;
+  background: rgba(238, 241, 246, 0.88);
+  border-bottom: 1px solid rgba(41, 45, 58, 0.10);
+  justify-content: center;
+  position: relative;
+  font-size: 13px;
+  font-weight: 700;
+  color: #3d424d;
+}
 .lights { position: absolute; left: 13px; gap: 8px; }
-.lights i { width: 12px; height: 12px; border-radius: 50%; background: #c9cdd3; box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.10); }
-.sides { display: flex; align-items: stretch; height: 560px; position: relative; }
-.prefs-nav { width: 192px; flex: 0 0 auto; border-right: 1px solid rgba(65, 73, 92, 0.14); padding: 12px 8px; background: rgba(193, 208, 229, 0.28); display: flex; flex-direction: column; }
-.prefs-nav button { width: 100%; justify-content: flex-start; height: 31px; border-radius: 6px; margin-bottom: 2px; padding: 6px 10px; gap: 9px; font-size: 13px; font-weight: 450; color: #565e6b; }
-.prefs-nav button svg { width: 16px; height: 16px; color: #677080; }
-.prefs-nav button.current { background: rgba(255, 255, 255, 0.68); color: #161a20; font-weight: 600; box-shadow: inset 0 0.5px 0 #fff, 0 0.5px 2px rgba(0, 0, 0, 0.08); }
+.lights i {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #c7ccd4;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.10);
+}
+.sides { display: flex; align-items: stretch; flex: 1 1 0%; min-height: 0; position: relative; }
+.prefs-nav {
+  width: 180px;
+  flex: 0 0 auto;
+  border-right: 1px solid rgba(41, 45, 58, 0.10);
+  padding: 10px 8px;
+  background: rgba(238, 241, 246, 0.86);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.prefs-nav button {
+  width: 100%;
+  justify-content: flex-start;
+  height: 30px;
+  border-radius: 7px;
+  padding: 0 9px;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 450;
+  color: #545d6b;
+}
+.prefs-nav button svg { width: 15px; height: 15px; color: #677080; }
+.prefs-nav button.current {
+  background: var(--blue-pill);
+  color: var(--blue-ink);
+  font-weight: 600;
+}
 .prefs-nav button.current svg { color: var(--blue); }
-.nav-dot { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--amber-dot); opacity: 0.7; }
-.prefs-bg-pane { flex: 1 1 0%; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; opacity: 0.45; }
-.prefs-bg-pane h1 { font-size: 19px; font-weight: 700; letter-spacing: -0.3px; }
-.bg-card { border-radius: 8px; background: rgba(255, 255, 255, 0.62); border: 0.5px solid rgba(41, 45, 58, 0.12); padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
-.bg-line { height: 12px; border-radius: 4px; background: rgba(68, 78, 96, 0.12); }
+.nav-dot { margin-left: auto; width: 6.5px; height: 6.5px; border-radius: 50%; background: var(--amber); opacity: 0.7; }
+.prefs-bg-pane { flex: 1 1 0%; padding: 18px 24px; display: flex; flex-direction: column; gap: 12px; opacity: 0.42; }
+.prefs-bg-pane h1 { font-size: 19px; font-weight: 700; }
+.bg-card { border-radius: 9px; background: rgba(255, 255, 255, 0.78); border: 1px solid rgba(41, 45, 58, 0.10); padding: 12px 14px; display: flex; flex-direction: column; gap: 9px; }
+.bg-line { height: 11px; border-radius: 4px; background: rgba(68, 78, 96, 0.14); }
 
-.sheet-scrim { position: absolute; inset: 0; background: rgba(22, 30, 44, 0.22); backdrop-filter: blur(1.5px); }
+.sheet-scrim { position: absolute; inset: 0; background: rgba(20, 28, 42, 0.24); backdrop-filter: blur(1.5px); }
 
-/* Window-Attached Native Adaptive Sheet */
-.sheet { position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: 584px; height: 524px; border-radius: 0 0 13px 13px; background: linear-gradient(180deg, #fafbfd 0%, #f3f5f9 100%); box-shadow: 0 0 0 0.5px rgba(20, 28, 42, 0.22), inset 0 0.5px 0 rgba(255, 255, 255, 0.92), 0 18px 44px rgba(10, 20, 41, 0.30), 0 4px 12px rgba(10, 20, 41, 0.14); display: flex; flex-direction: column; overflow: hidden; }
-.sheet-head { padding: 12px 18px 10px; background: rgba(255, 255, 255, 0.84); border-bottom: 0.5px solid rgba(41, 49, 64, 0.11); display: flex; flex-direction: column; gap: 9px; }
+/* Exact Same 600x520 Attached Sheet (Step 3 of 3 — Done) */
+.sheet {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 600px;
+  height: 520px;
+  border-radius: 0 0 13px 13px;
+  background: linear-gradient(180deg, #fbfcfe 0%, #f2f5fa 100%);
+  box-shadow:
+    0 0 0 0.5px rgba(24, 30, 42, 0.24),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.94),
+    0 18px 46px rgba(10, 20, 41, 0.34),
+    0 4px 12px rgba(10, 20, 41, 0.16);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.sheet-head {
+  padding: 10px 18px 9px;
+  background: rgba(255, 255, 255, 0.88);
+  border-bottom: 1px solid rgba(41, 45, 58, 0.10);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
 .sheet-title-row { display: flex; align-items: center; justify-content: space-between; }
-.sheet-title { font-size: 14px; font-weight: 700; color: #181b22; }
-.close-btn { width: 22px; height: 22px; border-radius: 50%; background: rgba(54, 60, 68, 0.09); color: #363c44; box-shadow: inset 0 0 0 0.5px rgba(54, 60, 68, 0.14); }
+.sheet-title { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 700; color: #161a22; }
+.dim-chip {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: #556072;
+  background: rgba(41, 45, 58, 0.07);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.close-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(54, 60, 68, 0.08);
+  color: #363c44;
+  box-shadow: inset 0 0 0 0.5px rgba(54, 60, 68, 0.14);
+}
 
 /* 3-Step Stepper */
-.stepper { display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
-.step-item { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; color: #7a818f; }
-.step-item.done { color: #197a37; }
+.stepper { display: flex; align-items: center; gap: 8px; font-size: 11px; }
+.step-item { display: inline-flex; align-items: center; gap: 5px; font-weight: 500; color: #78808f; }
+.step-item.done { color: #157834; }
 .step-item.now { color: #161a22; font-weight: 650; }
-.step-dot { width: 17px; height: 17px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; background: rgba(120, 128, 142, 0.16); color: #676f7d; }
-.step-item.done .step-dot { background: rgba(48, 209, 88, 0.18); color: #148a38; }
-.step-item.now .step-dot { background: #19ad46; color: #fff; box-shadow: 0 0 0 2.5px rgba(48, 209, 88, 0.22); }
+.step-dot {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(48, 209, 88, 0.20);
+  color: #148236;
+}
+.step-item.now .step-dot { background: #19ad46; color: #fff; box-shadow: 0 0 0 2.5px rgba(48, 209, 88, 0.24); }
 .step-line { flex: 1 1 0%; height: 1.5px; background: rgba(48, 209, 88, 0.45); border-radius: 2px; }
 
 /* Completion Body */
-.done-body { flex: 1 1 0%; min-height: 0; padding: 24px 36px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 14px; }
-.medal { width: 104px; height: 104px; border-radius: 50%; background: radial-gradient(closest-side, rgba(48, 209, 88, 0.22), transparent); display: flex; align-items: center; justify-content: center; }
-.medal span { width: 66px; height: 66px; border-radius: 50%; background: linear-gradient(145deg, #34d058, #1fa647); color: #fff; box-shadow: 0 8px 20px rgba(31, 166, 71, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.4); }
+.done-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  padding: 20px 36px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 13px;
+}
+.medal {
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(48, 209, 88, 0.24), transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.medal span {
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #34d058, #1fa647);
+  color: #fff;
+  box-shadow: 0 8px 20px rgba(31, 166, 71, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.42);
+}
 .done-body h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.4px; color: #161a22; }
-.done-body p { font-size: 13px; line-height: 1.45; color: #565d6a; max-width: 416px; }
+.done-body p { font-size: 12.5px; line-height: 1.46; color: #545b68; max-width: 440px; }
 
-.url-card { width: 100%; max-width: 460px; padding: 11px 14px; border-radius: 10px; background: #fff; border: 0.5px solid rgba(41, 49, 64, 0.12); box-shadow: 0 2px 6px rgba(24, 34, 54, 0.05); text-align: left; display: flex; flex-direction: column; gap: 6px; }
-.url-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: #676f7d; }
-.r2-mini { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: #1f232b; }
-.r2-mini i { width: 18px; height: 18px; border-radius: 5px; background: linear-gradient(135deg, #f6821f, #e55f00); color: #fff; font-style: normal; font-size: 9px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; }
-.url-sample { font-family: var(--mono); font-size: 11.5px; color: #15345a; background: rgba(232, 237, 244, 0.72); padding: 6px 9px; border-radius: 6px; }
+.url-card {
+  width: 100%;
+  max-width: 492px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.90);
+  border: 1px solid rgba(41, 45, 58, 0.10);
+  box-shadow: inset 0 0.5px 0 #ffffff, 0 2px 6px rgba(24, 34, 54, 0.05);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.url-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: #5f6776; }
+.r2-mini { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; color: #1a1d24; }
+.r2-mini i {
+  width: 19px;
+  height: 19px;
+  border-radius: 5px;
+  background: linear-gradient(135deg, #f6821f, #e55f00);
+  color: #fff;
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.verified-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #137530;
+  background: rgba(48, 209, 88, 0.14);
+  border: 0.5px solid rgba(48, 209, 88, 0.30);
+  padding: 2px 7px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.prefix-row { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: #5c6370; }
+.prefix-row code { font-family: var(--mono); color: #1f2530; font-weight: 500; }
+.url-sample {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: #163760;
+  background: rgba(232, 237, 245, 0.80);
+  border: 0.5px solid rgba(41, 45, 58, 0.10);
+  padding: 6px 9px;
+  border-radius: 6px;
+}
 
-.native-btn { background: #fff; color: #262627; border-radius: 7px; border: 0.5px solid rgba(0, 0, 0, 0.16); box-shadow: 0 0.5px 1.5px rgba(0, 0, 0, 0.08); min-height: 30px; padding: 6px 14px; font-size: 12.5px; font-weight: 550; gap: 6px; }
-.native-btn.primary { background: linear-gradient(180deg, #1a88ff, #007aff); color: #fff; border-color: rgba(0, 62, 138, 0.25); font-weight: 600; min-height: 28px; padding: 5px 15px; box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.30), 0 2px 5px rgba(0, 122, 255, 0.26); }
+/* Action Row: Exact 32px neutral Re-test (matching Step 2) + Copy Sample Link */
+.done-actions { display: flex; align-items: center; gap: 10px; margin-top: 2px; }
+.retest-neutral {
+  height: 32px;
+  padding: 8px 14px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 550;
+  gap: 6px;
+  background: #ffffff;
+  color: #1e232c;
+  border: 0.5px solid rgba(41, 45, 58, 0.18);
+  box-shadow: 0 0.5px 1.5px rgba(20, 28, 42, 0.08);
+}
+.copy-sample-btn {
+  height: 32px;
+  padding: 8px 14px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 550;
+  gap: 6px;
+  background: rgba(0, 122, 255, 0.10);
+  color: var(--blue-ink);
+  border: 0.5px solid rgba(0, 122, 255, 0.24);
+}
+.native-btn.primary {
+  background: linear-gradient(180deg, #1a88ff, #007aff);
+  color: #ffffff;
+  border: 0.5px solid rgba(0, 62, 138, 0.24);
+  border-radius: 7px;
+  font-weight: 600;
+  height: 30px;
+  padding: 0 16px;
+  font-size: 12.5px;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.30), 0 2px 5px rgba(0, 122, 255, 0.26);
+}
 
-.sheet-foot { padding: 10px 18px; background: rgba(255, 255, 255, 0.84); border-top: 0.5px solid rgba(41, 49, 64, 0.11); display: flex; align-items: center; gap: 10px; }
+.sheet-foot {
+  padding: 9px 18px;
+  background: rgba(255, 255, 255, 0.88);
+  border-top: 1px solid rgba(41, 45, 58, 0.10);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
 .dots { display: flex; align-items: center; gap: 5px; }
 .dots i { width: 6px; height: 6px; border-radius: 50%; background: #30d158; }
 .dots i.now { width: 8px; height: 8px; background: var(--blue); }
@@ -94,15 +375,22 @@ svg { display: block; flex: 0 0 auto; }
   <path id="i-ocr" d="M3 8V6q0-3 3-3h2m8 0h2q3 0 3 3v2M3 16v2q0 3 3 3h2m8 0h2q3 0 3-3v-2M7 9h10M7 12h10M7 15h7"/>
   <path id="i-kbd" d="M2 5h20v14H2ZM5 9h.5m3 0h.5m3 0h.5m3 0h.5M5 12h.5m3 0h.5m3 0h.5m3 0h.5m-8 3h8"/>
   <path id="i-check" d="m3 12 6 6L21 5"/>
+  <path id="i-retest" d="M4 11v-8m0 8h8m-8 0a9 9 0 1 1 1 6"/>
+  <path id="i-copy" d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/>
   <path id="i-x" d="M5 5l14 14M19 5 5 19"/>
 </defs></svg>
-<main class="stage" aria-label="Capso cloud done">
+<main class="stage" aria-label="Capso cloud share setup done step 3 of 3">
   <div class="wallpaper"></div>
   <div class="desktop-menu">
     <b>Capso</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span><span class="flex"></span>
-    <span class="center"><img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC"></span>
-    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
+    <span class="center">
+      <svg width="17" height="17" viewBox="0 0 36 36" role="img" aria-label="Capso" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+        <path d="M23 3H10Q3 3 3 10v16q0 7 7 7h16q7 0 7-7V14q-4 1-4 6v4q0 4.5-5 4.5h-5q-3 0-4.5-3L9 21q-2-1.5-2-4v-5q0-5 5-5h5q5 0 6-4Zm3 0q7 0 7 7l-3 1q0-4-3-4h-2Z"/>
+        <circle cx="9" cy="27" r="2.1" fill="currentColor" stroke="none"/>
+      </svg>
+    </span>
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
     <span>Sat Jul 18 &nbsp; 9:00 AM</span>
   </div>
 
@@ -114,13 +402,13 @@ svg { display: block; flex: 0 0 auto; }
       </div>
       <div class="sides">
         <nav class="prefs-nav" aria-hidden="true">
-          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round"><use href="#i-gear"/></svg>General</button>
-          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round"><use href="#i-shield"/></svg>Permissions<span class="nav-dot"></span></button>
-          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round"><use href="#i-cam"/></svg>Screenshots</button>
-          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round"><use href="#i-rec"/></svg>Recording</button>
-          <button type="button" class="current"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round"><use href="#i-cloud"/></svg>Delivery &amp; Cloud</button>
-          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round"><use href="#i-ocr"/></svg>Text &amp; Translation</button>
-          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round"><use href="#i-kbd"/></svg>Shortcuts</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#i-gear"/></svg>General</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#i-shield"/></svg>Permissions<span class="nav-dot"></span></button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#i-cam"/></svg>Screenshots</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#i-rec"/></svg>Recording</button>
+          <button type="button" class="current"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#i-cloud"/></svg>Delivery &amp; Cloud</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#i-ocr"/></svg>Text &amp; Translation</button>
+          <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#i-kbd"/></svg>Shortcuts</button>
         </nav>
         <div class="prefs-bg-pane" aria-hidden="true">
           <h1>Delivery &amp; Cloud</h1>
@@ -131,11 +419,11 @@ svg { display: block; flex: 0 0 auto; }
 
         <div class="sheet-scrim" aria-hidden="true"></div>
 
-        <!-- Attached 3-Step Native Adaptive Sheet (Step 3 of 3) -->
+        <!-- Exact 600x520 Attached Sheet (Step 3 of 3) -->
         <div class="sheet" role="dialog" aria-label="Cloud Share Setup Step 3 of 3">
           <header class="sheet-head">
             <div class="sheet-title-row">
-              <div class="sheet-title">Cloud Share Setup</div>
+              <div class="sheet-title">Cloud Share Setup <span class="dim-chip">600×520</span></div>
               <button type="button" class="close-btn" aria-label="Close">
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><use href="#i-x"/></svg>
               </button>
@@ -152,24 +440,34 @@ svg { display: block; flex: 0 0 auto; }
           <div class="done-body">
             <div class="medal">
               <span class="center">
-                <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg>
+                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg>
               </span>
             </div>
             <h1>Cloud Share is ready</h1>
-            <p>Next time you capture a screenshot or recording, click Upload to Cloud in Quick Access or press ⌘U — your public share link will be copied to the clipboard.</p>
+            <p>Press ⌘U from Smart Screenshot, Quick Access, or Image Studio to upload directly to your bucket and copy the public share link.</p>
 
             <div class="url-card">
               <div class="url-meta">
                 <span class="r2-mini"><i>R2</i>Cloudflare R2 · photo-walk</span>
-                <span style="color:#137a32;font-weight:600">Verified (0.4s)</span>
+                <span class="verified-pill">✓ Verified (0.4s)</span>
+              </div>
+              <div class="prefix-row">
+                <span>Public URL Prefix</span>
+                <code>https://cdn.example.com/screenshots</code>
               </div>
               <div class="url-sample">https://cdn.example.com/screenshots/2026-07-18-screenshot.png</div>
             </div>
 
-            <button class="native-btn" type="button">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><use href="#i-cam"/></svg>
-              Take a Test Capture &nbsp; →
-            </button>
+            <div class="done-actions">
+              <button class="retest-neutral" type="button">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-retest"/></svg>
+                Re-test
+              </button>
+              <button class="copy-sample-btn" type="button">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-copy"/></svg>
+                Copy Sample Link
+              </button>
+            </div>
           </div>
 
           <footer class="sheet-foot">
@@ -181,7 +479,7 @@ svg { display: block; flex: 0 0 auto; }
             <span class="step-count">Step 3 of 3</span>
             <span class="flex"></span>
             <button class="native-btn primary" type="button">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg>
               Done
             </button>
           </footer>
@@ -190,4 +488,5 @@ svg { display: block; flex: 0 0 auto; }
     </section>
   </div>
 </main>
-</body></html>
+</body>
+</html>

@@ -1,19 +1,64 @@
 <!DOCTYPE html>
-<html lang="en"><head>
+<html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>/feedback/status</title>
 <style>
-:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #19ad46; --green-dark: #30d158; --amber-light: #c76600; --amber-dark: #ff9400; --red: #ff3b30; --ink: #191b20; --muted: #6c707a; --frost: rgba(250, 251, 254, 0.94); --font: -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif; --mono: ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace; font: 400 13px/1.24 var(--font); color: var(--ink); }
+:root {
+  color-scheme: light;
+  --blue: #007aff;
+  --blue-dark: #0a84ff;
+  --green: #19ad46;
+  --green-dark: #30d158;
+  --amber-light: #c76600;
+  --amber-dark: #ff9400;
+  --red: #ff3b30;
+  --ink: #1a1d24;
+  --muted: #666c78;
+  --frost: rgba(250, 251, 254, 0.94);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  font: 400 13px/1.24 var(--font);
+  color: var(--ink);
+}
 * { box-sizing: border-box; }
 body, h1, h2, h3, p, figure, ol, ul, li { margin: 0; padding: 0; }
 body { background: rgb(228, 231, 237); -webkit-font-smoothing: antialiased; }
-.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0 auto; background: rgb(214, 225, 232); }
-@media (min-width: 1440px) and (min-height: 901px) { .stage { height: min(100vh, 1024px); } }
-@media (max-width: 1439px) { .stage { zoom: calc(100vw / 1440px); } }
-button, input, select, kbd { appearance: none; border: 0; background: none; margin: 0; padding: 0; font: inherit; color: inherit; white-space: nowrap; }
-button { display: inline-flex; gap: 5px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
-button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
+.stage {
+  isolation: isolate;
+  width: 1440px;
+  height: 900px;
+  overflow: hidden;
+  position: relative;
+  margin: 0 auto;
+  background: #d6e1e8;
+}
+@media (min-width: 1440px) and (min-height: 901px) {
+  .stage { height: min(100vh, 1024px); }
+}
+@media (max-width: 1439px) {
+  .stage { zoom: calc(100vw / 1440px); }
+}
+button, input, select, kbd {
+  appearance: none;
+  border: 0;
+  background: none;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+}
+button {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  line-height: 1;
+}
+button:focus-visible { outline: 2px solid var(--blue-dark); outline-offset: 2px; }
 svg { display: block; flex: 0 0 auto; }
 .row, .center, .stack { display: flex; align-items: center; }
 .center { justify-content: center; }
@@ -21,54 +66,287 @@ svg { display: block; flex: 0 0 auto; }
 .flex { flex: 1 1 0%; min-width: 0; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
-.plate { height: 100%; padding: 40px 56px 42px; background: linear-gradient(124deg, rgb(232, 238, 243), rgb(247, 248, 250) 54%, rgb(226, 232, 238)); display: flex; flex-direction: column; color: rgb(26, 37, 52); }
-.plate > header { border-bottom: 1px solid rgba(24, 38, 55, 0.14); padding: 0 0 18px; display: flex; align-items: end; justify-content: space-between; margin-bottom: 20px; }
-.plate > header > div > div, .plate > header > b { font: 600 12px/1.5 ui-monospace, Menlo, monospace; color: rgb(86, 110, 132); letter-spacing: 0.08em; }
-.plate > header > b { letter-spacing: 0.025em; font-size: 13px; font-weight: 500; }
-.plate h1 { font-size: 32px; letter-spacing: -1px; line-height: 1.1; margin-top: 6px; }
+.plate {
+  height: 100%;
+  padding: 36px 52px 38px;
+  background: linear-gradient(124deg, #e7edf4, #f6f8fb 54%, #e2e8f0);
+  display: flex;
+  flex-direction: column;
+  color: #1a2534;
+}
+.plate > header {
+  border-bottom: 1px solid rgba(41, 45, 58, 0.13);
+  padding: 0 0 15px;
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  margin-bottom: 18px;
+}
+.plate > header > div > div, .plate > header > b {
+  font: 600 11.5px/1.5 var(--mono);
+  color: #546980;
+  letter-spacing: 0.07em;
+}
+.plate > header > b { letter-spacing: 0.02em; font-size: 12.5px; font-weight: 500; }
+.plate h1 { font-size: 30px; letter-spacing: -0.9px; line-height: 1.1; margin-top: 5px; color: #161c26; }
 
-.sample-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 18px; flex: 1 1 0%; min-height: 0; }
-.spec { position: relative; display: flex; flex-direction: column; border-radius: 14px; background: rgba(255, 255, 255, 0.64); border: 1px solid rgba(46, 68, 84, 0.10); overflow: hidden; }
-.spec.dark { background: linear-gradient(135deg, #1b1f27, #14171d); border-color: rgba(255, 255, 255, 0.10); color: rgba(255, 255, 255, 0.94); }
-.spec h2 { padding: 16px 20px 0; display: flex; justify-content: space-between; align-items: center; font-size: 15.5px; font-weight: 650; letter-spacing: -0.015em; }
-.spec h2 small { color: rgb(102, 120, 138); font: 500 11.5px/1.5 ui-monospace, Menlo, monospace; }
+.sample-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  flex: 1 1 0%;
+  min-height: 0;
+}
+.spec {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(41, 45, 58, 0.10);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.94), 0 2px 10px rgba(20, 30, 48, 0.04);
+  overflow: hidden;
+}
+.spec.dark {
+  background: linear-gradient(135deg, #1b1f27, #12151b);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.10), 0 8px 24px rgba(10, 15, 26, 0.24);
+  color: rgba(255, 255, 255, 0.94);
+}
+.spec h2 {
+  padding: 15px 20px 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+.spec h2 small { color: #5f7085; font: 500 11px/1.4 var(--mono); }
 .spec.dark h2 small { color: rgba(255, 255, 255, 0.56); }
-.tier-tag { font-family: var(--mono); font-size: 10px; font-weight: 700; color: #fff; background: var(--blue); border-radius: 5px; padding: 2px 6px; margin-right: 8px; }
+.tier-tag {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--blue);
+  border-radius: 5px;
+  padding: 2px 6px;
+  margin-right: 8px;
+}
 .tier-tag.t2 { background: var(--amber-light); }
-.sample { display: flex; align-items: center; justify-content: center; flex: 1 1 0%; position: relative; min-height: 0; padding: 16px 24px 20px; }
+.sample {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 0%;
+  position: relative;
+  min-height: 0;
+  padding: 14px 22px 18px;
+}
 
-/* Tier 1 Toasts */
-.toast-stack { display: flex; flex-direction: column; align-items: flex-start; gap: 11px; width: 100%; max-width: 490px; }
-.toast-pill { display: inline-flex; align-items: center; gap: 9px; padding: 9px 16px; border-radius: 999px; background: var(--frost); backdrop-filter: blur(28px); box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.9), 0 0 0 0.5px rgba(24, 34, 54, 0.14), 0 6px 18px rgba(20, 32, 56, 0.13); font-size: 13px; font-weight: 500; color: #191b20; }
-.toast-pill.dark { background: rgba(34, 38, 46, 0.88); color: #f5f6f8; box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.18), 0 0 0 0.5px rgba(0, 0, 0, 0.45), 0 8px 22px rgba(0, 0, 0, 0.36); }
-.toast-meta { margin-left: auto; font-family: var(--mono); font-size: 10.5px; color: #7a8391; padding-left: 10px; }
-.toast-pill.dark .toast-meta { color: rgba(255, 255, 255, 0.5); }
-.contrast-note { font-size: 11px; color: rgba(255, 255, 255, 0.62); margin-top: 4px; display: flex; align-items: center; gap: 8px; }
-.swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+/* Tier 1 Passive Toasts (Zero Retry Button, 50px Above Bottom Edge) */
+.toast-stack { display: flex; flex-direction: column; align-items: stretch; gap: 10px; width: 100%; max-width: 520px; }
+.toast-pill {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 15px;
+  border-radius: 999px;
+  background: var(--frost);
+  backdrop-filter: blur(28px);
+  border: 0.5px solid rgba(41, 45, 58, 0.14);
+  box-shadow: inset 0 0.5px 0 #ffffff, 0 6px 18px rgba(20, 32, 56, 0.11);
+  font-size: 13px;
+  font-weight: 500;
+  color: #191b20;
+}
+.toast-pill.dark {
+  background: rgba(34, 38, 46, 0.90);
+  color: #f5f6f8;
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.16), 0 8px 22px rgba(0, 0, 0, 0.36);
+}
+.toast-meta { margin-left: auto; font-family: var(--mono); font-size: 10px; color: #6e7786; padding-left: 10px; }
+.toast-pill.dark .toast-meta { color: rgba(255, 255, 255, 0.52); }
 
-/* Tier 2 Shared InlineRecoveryView */
-.recovery-panel { width: 100%; max-width: 520px; border-radius: 12px; background: #fff; border: 0.5px solid rgba(41, 49, 64, 0.14); box-shadow: 0 8px 24px rgba(15, 25, 44, 0.09); overflow: hidden; display: flex; flex-direction: column; }
-.rec-body { padding: 18px 20px 14px; display: flex; gap: 13px; align-items: flex-start; }
-.rec-icon { width: 34px; height: 34px; border-radius: 9px; background: rgba(255, 148, 0, 0.12); color: var(--amber-light); display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+.edge-rule {
+  margin-top: 2px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: rgba(41, 45, 58, 0.055);
+  border: 0.5px dashed rgba(41, 45, 58, 0.18);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: #4d5869;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.spec.dark .edge-rule {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.68);
+}
+.swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; vertical-align: -1px; margin-right: 5px; }
+
+/* Tier 2 Shared InlineRecoveryView (Panel Context) */
+.recovery-panel {
+  width: 100%;
+  max-width: 548px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid rgba(41, 45, 58, 0.12);
+  box-shadow: 0 10px 26px rgba(15, 25, 44, 0.09);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.rec-body { padding: 16px 18px 13px; display: flex; gap: 12px; align-items: flex-start; }
+.rec-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: rgba(199, 102, 0, 0.11);
+  border: 0.5px solid rgba(199, 102, 0, 0.24);
+  color: var(--amber-light);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
 .rec-text { flex: 1 1 0%; min-width: 0; }
-.rec-text h3 { font-size: 14px; font-weight: 650; color: #191b20; }
-.rec-scroll { margin-top: 6px; padding: 8px 10px; border-radius: 7px; background: #f4f6f9; border: 0.5px solid rgba(41, 49, 64, 0.09); font-size: 11.5px; line-height: 1.45; color: #494f5c; max-height: 68px; overflow-y: auto; }
-.rec-foot { padding: 10px 20px; background: #f8f9fc; border-top: 0.5px solid rgba(41, 49, 64, 0.09); display: flex; align-items: center; gap: 8px; }
-.rec-hint { font-size: 11px; color: #6c707a; }
+.rec-text h3 { font-size: 13.5px; font-weight: 650; color: #191b20; }
+.rec-scroll {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: #f4f6fa;
+  border: 0.5px solid rgba(41, 45, 58, 0.11);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.44;
+  color: #3f4654;
+  max-height: 76px;
+  overflow-y: auto;
+  word-break: break-word;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(199, 102, 0, 0.36) transparent;
+}
+.rec-foot {
+  padding: 10px 18px;
+  background: #f7f9fc;
+  border-top: 1px solid rgba(41, 45, 58, 0.09);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rec-hint { font-size: 10.5px; color: #666c78; font-family: var(--mono); }
 
-.native-btn { background: #fff; color: #262627; border-radius: 6px; border: 0.5px solid rgba(0, 0, 0, 0.15); box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.07); min-height: 26px; padding: 4px 12px; font-size: 12px; font-weight: 500; gap: 5px; }
-.retry-btn { background: var(--blue); color: #fff; border-radius: 6px; min-height: 26px; padding: 4px 13px; font-size: 12px; font-weight: 600; gap: 5px; box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.28), 0 1px 3px rgba(0, 122, 255, 0.25); }
+.native-btn {
+  background: #ffffff;
+  color: #22262e;
+  border-radius: 6px;
+  border: 0.5px solid rgba(41, 45, 58, 0.18);
+  box-shadow: 0 0.5px 1.5px rgba(20, 28, 42, 0.08);
+  height: 26px;
+  padding: 0 11px;
+  font-size: 12px;
+  font-weight: 500;
+  gap: 5px;
+}
+.retry-btn {
+  background: var(--blue);
+  color: #ffffff;
+  border-radius: 6px;
+  height: 26px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 600;
+  gap: 5px;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.28), 0 1px 3px rgba(0, 122, 255, 0.28);
+}
 
-/* Tier 2 Compact Banners */
-.compact-stack { width: 100%; max-width: 530px; display: flex; flex-direction: column; gap: 14px; }
-.inline-banner { padding: 11px 14px; border-radius: 10px; background: rgba(255, 148, 0, 0.09); border: 1px solid rgba(199, 102, 0, 0.28); display: flex; align-items: center; gap: 11px; }
-.inline-banner b { font-size: 12.5px; font-weight: 650; color: #7a3e00; display: block; }
-.inline-banner small { font-size: 11px; color: #7e4b16; display: block; margin-top: 2px; line-height: 1.35; }
-.delivery-bar { padding: 8px 10px 8px 12px; border-radius: 10px; background: rgba(27, 31, 39, 0.90); color: #f5f6f8; box-shadow: 0 8px 20px rgba(10, 18, 32, 0.22); display: flex; align-items: center; gap: 8px; }
+/* Tier 2 Compact Banners & DeliveryFailureBar */
+.compact-stack { width: 100%; max-width: 556px; display: flex; flex-direction: column; gap: 14px; }
+.inline-banner {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(199, 102, 0, 0.08);
+  border: 1px solid rgba(199, 102, 0, 0.30);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.ib-top { display: flex; align-items: center; gap: 9px; }
+.ib-top svg { color: var(--amber-light); }
+.ib-top b { font-size: 12px; font-weight: 650; color: var(--amber-light); display: block; }
+.ib-top small { font-size: 10.5px; color: #7a4912; display: block; margin-top: 1px; }
+.ib-scroll {
+  max-height: 44px;
+  overflow-y: auto;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 0.5px solid rgba(199, 102, 0, 0.24);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.38;
+  color: #3a3f4a;
+}
+.retest-32 {
+  height: 32px;
+  padding: 8px 14px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  gap: 6px;
+  background: var(--blue);
+  color: #ffffff;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.28), 0 2px 5px rgba(0, 122, 255, 0.26);
+}
+
+.delivery-bar {
+  padding: 8px 10px 8px 12px;
+  border-radius: 11px;
+  background: rgba(27, 31, 39, 0.92);
+  border: 0.5px solid rgba(255, 255, 255, 0.14);
+  color: #f5f6f8;
+  box-shadow: 0 10px 24px rgba(10, 18, 32, 0.24);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .delivery-bar .msg { flex: 1 1 0%; min-width: 0; font-size: 11.5px; line-height: 1.3; }
-.delivery-bar .msg small { display: block; color: rgba(255, 255, 255, 0.62); font-size: 10.5px; }
-.dark-neutral { background: rgba(255, 255, 255, 0.12); color: #fff; border: 0.5px solid rgba(255, 255, 255, 0.16); border-radius: 6px; min-height: 24px; padding: 3px 9px; font-size: 11.5px; font-weight: 500; }
-.close-sm { width: 22px; height: 22px; border-radius: 50%; background: rgba(255, 255, 255, 0.14); color: #fff; }
+.delivery-bar .msg b { color: #ffffff; font-weight: 600; }
+.delivery-bar .msg small { display: block; color: rgba(255, 255, 255, 0.66); font-size: 10.5px; margin-top: 1px; }
+.dark-neutral {
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+  border: 0.5px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  height: 23px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.retry-23 {
+  background: var(--blue);
+  color: #ffffff;
+  border-radius: 6px;
+  height: 23px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.close-sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
 </style>
 </head>
 <body>
@@ -79,98 +357,104 @@ svg { display: block; flex: 0 0 auto; }
   <path id="i-retest" d="M4 11v-8m0 8h8m-8 0a9 9 0 1 1 1 6"/>
   <path id="i-x" d="M5 5l14 14M19 5 5 19"/>
 </defs></svg>
-<main class="stage" aria-label="Capso feedback status">
+<main class="stage" aria-label="Capso 3-tier feedback status and inline recovery">
   <div class="plate">
     <header>
       <div>
-        <div>CAPSO &nbsp; / &nbsp; MACOS</div>
-        <h1>Status and recovery</h1>
+        <div>CAPSO &nbsp; / &nbsp; MACOS &nbsp; · &nbsp; 3-TIER FEEDBACK CONTRACT</div>
+        <h1>Passive toasts &amp; inline recovery</h1>
       </div>
-      <b>Feedback &nbsp; / &nbsp; Tier 1 toasts &amp; Tier 2 inline recovery</b>
+      <b>Tier 1: ToastPresenter.shared (50px bottom) &nbsp;·&nbsp; Tier 2: InlineRecoveryView / DeliveryFailureBar</b>
     </header>
+
     <div class="sample-grid">
-      <!-- Q1: Tier 1 Unified ToastPresenter (Light Glass) -->
+      <!-- Q1: Tier 1 Passive Toast — Light Glass -->
       <section class="spec">
-        <h2><span><span class="tier-tag">TIER 1</span>ToastPresenter.shared</span><small>Light glass · 1.5–4s passive</small></h2>
+        <h2><span><span class="tier-tag">TIER 1</span>Passive Toast · Light Glass</span><small>50px above bottom · Zero Retry</small></h2>
         <div class="sample">
           <div class="toast-stack">
             <div class="toast-pill">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#19ad46" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg>
-              <span>Copied 172 characters</span>
-              <span class="toast-meta">Success</span>
-            </div>
-            <div class="toast-pill">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#19ad46" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#19ad46" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg>
               <span>Link copied to clipboard.</span>
-              <span class="toast-meta">Success</span>
+              <span class="toast-meta">1.5s · Success</span>
             </div>
             <div class="toast-pill">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#007aff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-info"/></svg>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#007aff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-info"/></svg>
               <span>Redacted 3 sensitive items</span>
-              <span class="toast-meta">Info</span>
+              <span class="toast-meta">1.5s · Info</span>
             </div>
             <div class="toast-pill">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#c76600" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#c76600" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
               <span>Allow Accessibility to translate selected text</span>
-              <span class="toast-meta">Warning</span>
+              <span class="toast-meta">4.0s · #C76600</span>
             </div>
             <div class="toast-pill">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#c76600" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#c76600" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
               <span>Offline Mode — Cloud Share paused</span>
-              <span class="toast-meta">Warning</span>
+              <span class="toast-meta">4.0s · #C76600</span>
+            </div>
+            <div class="edge-rule">
+              <span>ToastPresenter.shared · Single instance · Non-interactive</span>
+              <span>↑ 50px bottom edge</span>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Q2: Tier 1 Adaptive Dark Glass -->
+      <!-- Q2: Tier 1 Passive Toast — Dark Glass -->
       <section class="spec dark">
-        <h2><span><span class="tier-tag">TIER 1</span>Adaptive Dark Contrast</span><small>Dark glass · Reduce Motion</small></h2>
+        <h2><span><span class="tier-tag">TIER 1</span>Passive Toast · Dark Glass</span><small>Reduce Motion &amp; VoiceOver</small></h2>
         <div class="sample">
           <div class="toast-stack">
             <div class="toast-pill dark">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#30d158" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg>
-              <span>Saved to Desktop</span>
-              <span class="toast-meta">Success</span>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#30d158" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg>
+              <span>Link copied to clipboard.</span>
+              <span class="toast-meta">1.5s · Success</span>
             </div>
             <div class="toast-pill dark">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#0a84ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-info"/></svg>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#0a84ff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-info"/></svg>
               <span>Marker added at 00:14.2</span>
-              <span class="toast-meta">Info</span>
+              <span class="toast-meta">1.5s · Info</span>
             </div>
             <div class="toast-pill dark">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#ff9400" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#ff9400" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
               <span>Copy failed — clipboard unavailable</span>
-              <span class="toast-meta">Warning</span>
+              <span class="toast-meta">4.0s · #FF9400</span>
             </div>
-            <div class="contrast-note">
-              <span class="swatch" style="background:#c76600"></span><span>Light warning: #C76600</span>
-              <span class="swatch" style="background:#ff9400;margin-left:10px"></span><span>Dark warning: #FF9400</span>
+            <div class="toast-pill dark">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#ff9400" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
+              <span>Cloud quota reached — saved locally</span>
+              <span class="toast-meta">4.0s · #FF9400</span>
+            </div>
+            <div class="edge-rule">
+              <span><i class="swatch" style="background:#c76600"></i>Light #C76600 &nbsp; <i class="swatch" style="background:#ff9400"></i>Dark #FF9400</span>
+              <span>Zero Retry on Tier 1</span>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Q3: Tier 2 Shared InlineRecoveryView (Panel Context) -->
+      <!-- Q3: Tier 2 Shared InlineRecoveryView (OCR & Translation Panes) -->
       <section class="spec">
-        <h2><span><span class="tier-tag t2">TIER 2</span>Shared InlineRecoveryView</span><small>OCR &amp; Translation panes</small></h2>
+        <h2><span><span class="tier-tag t2">TIER 2</span>InlineRecoveryView</span><small>OCR &amp; Translation panes</small></h2>
         <div class="sample">
           <div class="recovery-panel">
             <div class="rec-body">
               <span class="rec-icon">
-                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
               </span>
               <div class="rec-text">
                 <h3>Translation failed</h3>
-                <div class="rec-scroll">The translation provider returned HTTP 401 (Unauthorized). Verify the API key stored in Keychain or switch back to on-device Apple Translation in Settings.</div>
+                <div class="rec-scroll">HTTP 401 Unauthorized · {"error":{"code":"invalid_api_key","message":"Incorrect API key provided in Keychain. Verify your key in Settings › Text &amp; Translation or switch to on-device Apple Translation."}}</div>
               </div>
             </div>
             <div class="rec-foot">
-              <span class="rec-hint">Scrollable reason · Fixed actions</span>
+              <span class="rec-hint">Bounded scroll · Fixed footer</span>
               <span class="flex"></span>
+              <button class="native-btn" type="button">Open in OCR</button>
               <button class="native-btn" type="button">Open Settings</button>
               <button class="retry-btn" type="button">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-retest"/></svg>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-retest"/></svg>
                 Retry
               </button>
             </div>
@@ -178,32 +462,35 @@ svg { display: block; flex: 0 0 auto; }
         </div>
       </section>
 
-      <!-- Q4: Tier 2 InlineRecoveryView (Cloud Test & DeliveryFailureBar) -->
+      <!-- Q4: Tier 2 Cloud Test Inline & Quick Access DeliveryFailureBar -->
       <section class="spec">
-        <h2><span><span class="tier-tag t2">TIER 2</span>Inline Recovery Banners</span><small>Cloud Test &amp; Quick Access</small></h2>
+        <h2><span><span class="tier-tag t2">TIER 2</span>DeliveryFailureBar &amp; Cloud Inline</span><small>In-context recovery · Never modal</small></h2>
         <div class="sample">
           <div class="compact-stack">
             <div class="inline-banner">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#c76600" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
-              <div class="flex">
-                <b>Credentials rejected</b>
-                <small>The storage provider returned an authentication error. Verify Access Key, Secret Key, and bucket write permissions.</small>
+              <div class="ib-top">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
+                <div class="flex">
+                  <b>Cloud Share connection failed</b>
+                  <small>Adaptive #C76600 · Raw response bounded in scrollable box</small>
+                </div>
+                <button class="native-btn" style="height:32px;border-radius:7px" type="button">Configure…</button>
+                <button class="retest-32" type="button">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-retest"/></svg>
+                  Re-test
+                </button>
               </div>
-              <button class="native-btn" type="button">Open Settings</button>
-              <button class="retry-btn" type="button">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-retest"/></svg>
-                Retry
-              </button>
+              <div class="ib-scroll">HTTP 403 Forbidden · &lt;Error&gt;&lt;Code&gt;AccessDenied&lt;/Code&gt;&lt;Message&gt;Access Denied on bucket "photo-walk".&lt;/Message&gt;&lt;/Error&gt;</div>
             </div>
 
             <div class="delivery-bar">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#ff9400" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#ff9400" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
               <div class="msg">
-                <b>Upload failed</b>
-                <small>Request timed out · Auto-dismiss paused</small>
+                <b>Upload failed — request timed out</b>
+                <small>DeliveryFailureBar (8px above bottom) · Auto-dismiss paused</small>
               </div>
               <button class="dark-neutral" type="button">Save As…</button>
-              <button class="retry-btn" style="min-height:24px;padding:3px 10px;font-size:11.5px" type="button">Retry</button>
+              <button class="retry-23" type="button">Retry</button>
               <button class="close-sm" type="button" aria-label="Dismiss">
                 <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><use href="#i-x"/></svg>
               </button>
@@ -214,4 +501,5 @@ svg { display: block; flex: 0 0 auto; }
     </div>
   </div>
 </main>
-</body></html>
+</body>
+</html>

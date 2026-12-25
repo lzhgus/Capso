@@ -1,114 +1,320 @@
 <!DOCTYPE html>
-<html lang="en"><head>
+<html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>/feedback/dialogs</title>
 <style>
-:root { color-scheme: light; --blue: #007aff; --green: #30d158; --red: #ff3b30; --ink: #191b20; --muted: #6c707a; --font: -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif; --mono: ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace; font: 400 13px/1.24 var(--font); color: var(--ink); }
+:root {
+  color-scheme: light;
+  --blue: #007aff;
+  --green: #30d158;
+  --amber: #c76600;
+  --red: #ff3b30;
+  --ink: #1a1d24;
+  --muted: #666c78;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  font: 400 13px/1.24 var(--font);
+  color: var(--ink);
+}
 * { box-sizing: border-box; }
 body, h1, h2, h3, p, figure, ol, ul, li { margin: 0; padding: 0; }
 body { background: rgb(228, 231, 237); -webkit-font-smoothing: antialiased; }
-.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0 auto; background: rgb(214, 225, 232); }
-@media (min-width: 1440px) and (min-height: 901px) { .stage { height: min(100vh, 1024px); } }
-@media (max-width: 1439px) { .stage { zoom: calc(100vw / 1440px); } }
-button, input, select, kbd { appearance: none; border: 0; background: none; margin: 0; padding: 0; font: inherit; color: inherit; white-space: nowrap; }
-button { display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
-button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
+.stage {
+  isolation: isolate;
+  width: 1440px;
+  height: 900px;
+  overflow: hidden;
+  position: relative;
+  margin: 0 auto;
+  background: #d6e1e8;
+}
+@media (min-width: 1440px) and (min-height: 901px) {
+  .stage { height: min(100vh, 1024px); }
+}
+@media (max-width: 1439px) {
+  .stage { zoom: calc(100vw / 1440px); }
+}
+button, input, select, kbd {
+  appearance: none;
+  border: 0;
+  background: none;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+}
+button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  line-height: 1;
+}
+button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 svg { display: block; flex: 0 0 auto; }
 .row, .stack { display: flex; align-items: center; }
 .stack { flex-direction: column; }
 
-.plate { height: 100%; padding: 34px 52px 36px; background: linear-gradient(124deg, rgb(232, 238, 243), rgb(247, 248, 250) 54%, rgb(226, 232, 238)); display: flex; flex-direction: column; color: rgb(26, 37, 52); }
-.plate > header { border-bottom: 1px solid rgba(24, 38, 55, 0.14); padding: 0 0 15px; display: flex; align-items: end; justify-content: space-between; margin-bottom: 16px; }
-.plate > header > div > div, .plate > header > b { font: 600 11.5px/1.5 ui-monospace, Menlo, monospace; color: rgb(86, 110, 132); letter-spacing: 0.08em; }
-.plate > header > b { letter-spacing: 0.025em; font-size: 12.5px; font-weight: 500; }
-.plate h1 { font-size: 30px; letter-spacing: -0.9px; line-height: 1.1; margin-top: 5px; }
+.plate {
+  height: 100%;
+  padding: 32px 48px 34px;
+  background: linear-gradient(124deg, #e7edf4, #f6f8fb 54%, #e2e8f0);
+  display: flex;
+  flex-direction: column;
+  color: #1a2534;
+}
+.plate > header {
+  border-bottom: 1px solid rgba(41, 45, 58, 0.13);
+  padding: 0 0 14px;
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  margin-bottom: 15px;
+}
+.plate > header > div > div, .plate > header > b {
+  font: 600 11.5px/1.5 var(--mono);
+  color: #546980;
+  letter-spacing: 0.07em;
+}
+.plate > header > b { letter-spacing: 0.02em; font-size: 12px; font-weight: 500; }
+.plate h1 { font-size: 29px; letter-spacing: -0.85px; line-height: 1.1; margin-top: 4px; color: #161c26; }
 
 .bands { flex: 1 1 0%; min-height: 0; display: flex; flex-direction: column; gap: 16px; }
 .band { flex: 1 1 0%; min-height: 0; display: flex; flex-direction: column; gap: 9px; }
 .band-head { display: flex; align-items: center; justify-content: space-between; padding: 0 2px; }
-.band-title { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.65px; color: #2b384c; }
-.band-pill { font-family: var(--mono); font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 5px; background: #007aff; color: #fff; letter-spacing: 0.02em; }
-.band-pill.sys { background: #4a5568; }
-.band-desc { font-size: 11.5px; color: #5c6c80; font-family: var(--mono); }
+.band-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.65px;
+  color: #263448;
+}
+.band-pill {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2.5px 7px;
+  border-radius: 5px;
+  background: var(--blue);
+  color: #fff;
+  letter-spacing: 0.02em;
+}
+.band-pill.sys { background: #465266; }
+.band-desc { font-size: 11px; color: #56667a; font-family: var(--mono); }
 
 .grid-3 { flex: 1 1 0%; min-height: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-.spec { position: relative; display: flex; flex-direction: column; border-radius: 13px; background: rgba(255, 255, 255, 0.64); border: 1px solid rgba(46, 68, 84, 0.10); overflow: hidden; }
-.spec h2 { padding: 11px 16px 0; display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; font-weight: 650; letter-spacing: -0.015em; }
-.spec h2 small { color: rgb(102, 120, 138); font: 500 10.5px/1.5 ui-monospace, Menlo, monospace; }
-.sample { display: flex; align-items: center; justify-content: center; flex: 1 1 0%; position: relative; min-height: 0; padding: 8px 14px 12px; }
+.spec {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(41, 45, 58, 0.10);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.94), 0 2px 10px rgba(20, 30, 48, 0.04);
+  overflow: hidden;
+}
+.spec h2 {
+  padding: 11px 16px 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: #181e28;
+}
+.spec h2 small { color: #5f7085; font: 500 10.5px/1.4 var(--mono); }
+.sample {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 0%;
+  position: relative;
+  min-height: 0;
+  padding: 8px 14px 12px;
+}
 
-/* Window-Attached Sheet Host Frame */
-.sheet-host { width: 344px; height: 266px; border-radius: 10px; overflow: hidden; background: linear-gradient(180deg, #272a30, #1f2126); box-shadow: 0 0 0 0.5px rgba(15, 22, 34, 0.34), 0 8px 22px rgba(15, 25, 44, 0.18); display: flex; flex-direction: column; position: relative; }
-.host-bar { height: 24px; background: #30333a; border-bottom: 0.5px solid rgba(255, 255, 255, 0.08); display: flex; align-items: center; justify-content: center; position: relative; font-size: 10.5px; font-weight: 600; color: rgba(255, 255, 255, 0.72); }
-.host-lights { position: absolute; left: 9px; display: flex; gap: 5px; }
+/* Window-Attached Sheet Host Frame (Owning Studio / Editor Window) */
+.sheet-host {
+  width: 386px;
+  height: 274px;
+  border-radius: 11px;
+  overflow: hidden;
+  background: linear-gradient(180deg, #24272e, #1b1d22);
+  box-shadow:
+    0 0 0 0.5px rgba(15, 22, 34, 0.42),
+    0 12px 28px rgba(15, 25, 44, 0.22);
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.host-bar {
+  height: 26px;
+  background: #2e323a;
+  border-bottom: 0.5px solid rgba(255, 255, 255, 0.09);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.78);
+}
+.host-lights { position: absolute; left: 10px; display: flex; gap: 5px; }
 .host-lights i { width: 8px; height: 8px; border-radius: 50%; background: rgba(255, 255, 255, 0.24); }
-.host-canvas { flex: 1 1 0%; position: relative; background: radial-gradient(circle at 50% 60%, rgba(255, 255, 255, 0.05), transparent 70%); display: flex; justify-content: center; align-items: flex-start; }
+.host-badge {
+  position: absolute;
+  right: 10px;
+  font-family: var(--mono);
+  font-size: 9px;
+  color: rgba(255, 255, 255, 0.48);
+}
+.host-canvas {
+  flex: 1 1 0%;
+  position: relative;
+  background:
+    radial-gradient(circle at 50% 62%, rgba(77, 140, 250, 0.08), transparent 68%),
+    linear-gradient(180deg, rgba(16, 19, 24, 0.50), rgba(16, 19, 24, 0.20));
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+.host-mock-bar {
+  position: absolute;
+  bottom: 10px;
+  left: 14px;
+  right: 14px;
+  height: 18px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 0.5px solid rgba(255, 255, 255, 0.07);
+}
 
-/* Attached macOS Sheet */
-.mac-sheet { width: 268px; border-radius: 0 0 12px 12px; background: linear-gradient(180deg, #f7f8fb, #eef0f5); box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.16), 0 12px 26px rgba(0, 0, 0, 0.36); padding: 12px 14px 13px; align-items: stretch; text-align: center; }
-.mac-sheet h3 { font-size: 12.5px; line-height: 1.24; font-weight: 650; margin: 5px 0 4px; color: #191b20; }
-.mac-sheet p { line-height: 1.32; font-size: 11px; color: #4e525d; margin-bottom: 10px; }
-.mac-sheet button { font-size: 12px; font-weight: 450; height: 23px; border-radius: 6px; width: 100%; background: #dfe1e6; color: #191b20; }
+/* Attached macOS Sheet (slides directly from titlebar) */
+.mac-sheet {
+  width: 280px;
+  border-radius: 0 0 12px 12px;
+  background: linear-gradient(180deg, #fafbfe, #eff2f7);
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.20),
+    0 14px 28px rgba(0, 0, 0, 0.42);
+  padding: 12px 15px 13px;
+  align-items: stretch;
+  text-align: center;
+  position: relative;
+  z-index: 2;
+}
+.mac-sheet h3 { font-size: 12.5px; line-height: 1.24; font-weight: 650; margin: 6px 0 4px; color: #191b20; }
+.mac-sheet p { line-height: 1.34; font-size: 11px; color: #4d5360; margin-bottom: 10px; }
+.mac-sheet button {
+  font-size: 12px;
+  font-weight: 450;
+  height: 24px;
+  border-radius: 6px;
+  width: 100%;
+  background: rgba(41, 45, 58, 0.10);
+  color: #191b20;
+}
 .mac-sheet button + button { margin-top: 5px; }
-.mac-sheet button.prominent { background: var(--blue); color: #fff; font-weight: 550; }
-.mac-sheet button.destructive { color: #cf3028; font-weight: 550; }
+.mac-sheet button.prominent {
+  background: var(--blue);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.28);
+}
+.mac-sheet button.destructive { color: #d62d24; font-weight: 600; }
 .mac-sheet > svg { margin: auto; }
 
-/* Windowless Floating System Alert */
-.mac-alert { width: 274px; background: linear-gradient(120deg, rgb(241, 243, 247), rgb(247, 248, 251)); box-shadow: rgba(0, 0, 0, 0.14) 0 0 0 0.5px, rgba(19, 39, 67, 0.16) 0 10px 24px, #fff 0 0.5px 0 inset; border-radius: 14px; padding: 13px 15px 14px; align-items: stretch; text-align: center; }
-.mac-alert h3 { font-size: 12.5px; line-height: 1.24; font-weight: 650; margin: 5px 0 4px; color: #191b20; }
-.mac-alert p { line-height: 1.32; font-size: 11px; color: #4e525d; margin-bottom: 10px; }
-.mac-alert code { font-family: var(--mono); font-size: 10.5px; background: rgba(0, 0, 0, 0.055); padding: 1px 5px; border-radius: 4px; color: #1b2434; }
-.mac-alert button { font-size: 12px; font-weight: 450; height: 23px; border-radius: 6px; width: 100%; background: #dfe1e6; color: #191b20; }
+/* Windowless Floating System Alert (NSAlert) */
+.mac-alert {
+  width: 288px;
+  background: linear-gradient(180deg, #fafbfe, #eef1f7);
+  border: 1px solid rgba(41, 45, 58, 0.14);
+  box-shadow:
+    inset 0 0.5px 0 #ffffff,
+    0 14px 32px rgba(16, 28, 48, 0.18),
+    0 2px 6px rgba(16, 28, 48, 0.10);
+  border-radius: 14px;
+  padding: 14px 16px 15px;
+  align-items: stretch;
+  text-align: center;
+}
+.mac-alert h3 { font-size: 13px; line-height: 1.24; font-weight: 650; margin: 7px 0 4px; color: #191b20; }
+.mac-alert p { line-height: 1.36; font-size: 11px; color: #4d5360; margin-bottom: 11px; }
+.mac-alert code {
+  font-family: var(--mono);
+  font-size: 10px;
+  background: rgba(41, 45, 58, 0.07);
+  padding: 1.5px 5px;
+  border-radius: 4px;
+  color: #192438;
+}
+.mac-alert button {
+  font-size: 12px;
+  font-weight: 450;
+  height: 25px;
+  border-radius: 6px;
+  width: 100%;
+  background: rgba(41, 45, 58, 0.10);
+  color: #191b20;
+}
 .mac-alert button + button { margin-top: 5px; }
-.mac-alert button.prominent { background: var(--blue); color: #fff; font-weight: 550; }
+.mac-alert button.prominent {
+  background: var(--blue);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.28);
+}
 .mac-alert > svg { margin: auto; }
 </style>
 </head>
 <body>
-<main class="stage" aria-label="Capso feedback dialogs">
-  <svg aria-hidden="true" style="position:absolute" width="0" height="0"><defs><image id="appmark" width="64" height="64" href="data:image/png;base64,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"></image></defs></svg>
+<svg aria-hidden="true" style="position:absolute;pointer-events:none" width="0" height="0">
+  <defs>
+    <linearGradient id="capso-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3ca2ff"/>
+      <stop offset="100%" stop-color="#0066e6"/>
+    </linearGradient>
+    <g id="appmark">
+      <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#capso-bg)"/>
+      <rect x="4.75" y="4.75" width="54.5" height="54.5" rx="13.25" fill="none" stroke="rgba(255,255,255,0.34)" stroke-width="1.5"/>
+      <g transform="translate(14,14) scale(1)">
+        <path d="M23 3H10Q3 3 3 10v16q0 7 7 7h16q7 0 7-7V14q-4 1-4 6v4q0 4.5-5 4.5h-5q-3 0-4.5-3L9 21q-2-1.5-2-4v-5q0-5 5-5h5q5 0 6-4Zm3 0q7 0 7 7l-3 1q0-4-3-4h-2Z" fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linejoin="round"/>
+        <circle cx="9.2" cy="26.8" r="2.3" fill="#ffffff"/>
+      </g>
+    </g>
+  </defs>
+</svg>
+<main class="stage" aria-label="Capso tier 3 confirmation sheets and system alerts">
   <div class="plate">
     <header>
       <div>
-        <div>CAPSO &nbsp; / &nbsp; MACOS</div>
-        <h1>Confirmation dialogs</h1>
+        <div>CAPSO &nbsp; / &nbsp; MACOS &nbsp; · &nbsp; TIER 3 FEEDBACK CONTRACT</div>
+        <h1>Confirmation sheets &amp; system alerts</h1>
       </div>
-      <b>Feedback &nbsp; / &nbsp; Tier 3 sheets &amp; system alerts</b>
+      <b>Document-scoped: beginSheetModal(for:) &nbsp;·&nbsp; Windowless consent/permissions: NSAlert</b>
     </header>
 
     <div class="bands">
-      <!-- Band 1: Window-Attached Sheets -->
+      <!-- Band 1: Tier 3 Window-Attached Confirmation Sheets -->
       <div class="band">
         <div class="band-head">
-          <div class="band-title"><span class="band-pill">TIER 3 · SHEETS</span>Window-Attached Sheets</div>
-          <span class="band-desc">beginSheetModal(for:) · Non-app-modal · Leaves other Capso panels interactive</span>
+          <div class="band-title"><span class="band-pill">TIER 3 · SHEETS</span>Window-Attached Confirmation Sheets</div>
+          <span class="band-desc">beginSheetModal(for:) · Non-app-blocking · Attached to owning Studio / Editor window</span>
         </div>
         <div class="grid-3">
           <section class="spec">
-            <h2>Annotation Editor<small>beginSheetModal(for:)</small></h2>
+            <h2>Save Opened Image<small>beginSheetModal(for:)</small></h2>
             <div class="sample">
               <div class="sheet-host">
-                <div class="host-bar"><span class="host-lights"><i></i><i></i><i></i></span>Annotation Editor</div>
-                <div class="host-canvas">
-                  <div class="mac-sheet stack">
-                    <svg role="img" aria-label="Capso" viewBox="0 0 64 64" width="40" height="40"><use href="#appmark"/></svg>
-                    <h3>Discard your edits?</h3>
-                    <p>Your annotations haven't been saved and will be lost.</p>
-                    <button class="destructive" type="button">Discard</button>
-                    <button type="button">Cancel</button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section class="spec">
-            <h2>Opened Image<small>beginSheetModal(for:)</small></h2>
-            <div class="sample">
-              <div class="sheet-host">
-                <div class="host-bar"><span class="host-lights"><i></i><i></i><i></i></span>City Walk.png</div>
+                <div class="host-bar"><span class="host-lights"><i></i><i></i><i></i></span>City Walk.png<span class="host-badge">Studio</span></div>
                 <div class="host-canvas">
                   <div class="mac-sheet stack">
                     <svg role="img" aria-label="Capso" viewBox="0 0 64 64" width="38" height="38"><use href="#appmark"/></svg>
@@ -118,25 +324,46 @@ svg { display: block; flex: 0 0 auto; }
                     <button class="destructive" type="button">Overwrite Original</button>
                     <button type="button">Cancel</button>
                   </div>
+                  <div class="host-mock-bar" aria-hidden="true"></div>
                 </div>
               </div>
             </div>
           </section>
 
           <section class="spec">
-            <h2>Recording Editor<small>beginSheetModal(for:)</small></h2>
+            <h2>Discard Unsaved Edits<small>beginSheetModal(for:)</small></h2>
             <div class="sample">
               <div class="sheet-host">
-                <div class="host-bar"><span class="host-lights"><i></i><i></i><i></i></span>Recording Editor</div>
+                <div class="host-bar"><span class="host-lights"><i></i><i></i><i></i></span>Annotation Studio<span class="host-badge">Studio</span></div>
+                <div class="host-canvas">
+                  <div class="mac-sheet stack">
+                    <svg role="img" aria-label="Capso" viewBox="0 0 64 64" width="40" height="40"><use href="#appmark"/></svg>
+                    <h3>Discard your edits?</h3>
+                    <p>Your annotations haven’t been saved and will be lost.</p>
+                    <button class="prominent" type="button">Keep Editing</button>
+                    <button class="destructive" type="button">Discard</button>
+                  </div>
+                  <div class="host-mock-bar" aria-hidden="true"></div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="spec">
+            <h2>Save Recording<small>beginSheetModal(for:)</small></h2>
+            <div class="sample">
+              <div class="sheet-host">
+                <div class="host-bar"><span class="host-lights"><i></i><i></i><i></i></span>Recording Editor<span class="host-badge">Editor</span></div>
                 <div class="host-canvas">
                   <div class="mac-sheet stack">
                     <svg role="img" aria-label="Capso" viewBox="0 0 64 64" width="38" height="38"><use href="#appmark"/></svg>
                     <h3>Save this recording before closing?</h3>
-                    <p>Discarding will delete the original recording and any unsaved edits.</p>
+                    <p>Discarding deletes the raw recording and any unsaved timeline edits.</p>
                     <button class="prominent" type="button">Keep Editing</button>
                     <button type="button">Save…</button>
                     <button class="destructive" type="button">Discard</button>
                   </div>
+                  <div class="host-mock-bar" aria-hidden="true"></div>
                 </div>
               </div>
             </div>
@@ -144,33 +371,33 @@ svg { display: block; flex: 0 0 auto; }
         </div>
       </div>
 
-      <!-- Band 2: Windowless System Alerts -->
+      <!-- Band 2: Tier 3 Windowless System Alerts -->
       <div class="band">
         <div class="band-head">
           <div class="band-title"><span class="band-pill sys">TIER 3 · SYSTEM ALERTS</span>Windowless System Alerts</div>
-          <span class="band-desc">NSAlert · Used only for system consent &amp; permission checks without a parent window</span>
+          <span class="band-desc">NSAlert · Reserved strictly for Automation URL consent &amp; macOS permission prompts</span>
         </div>
         <div class="grid-3">
           <section class="spec">
-            <h2>Automation URL<small>System consent</small></h2>
+            <h2>Automation URL Consent<small>Windowless NSAlert</small></h2>
             <div class="sample">
               <div class="mac-alert stack">
                 <svg role="img" aria-label="Capso" viewBox="0 0 64 64" width="46" height="46"><use href="#appmark"/></svg>
                 <h3>Another app wants to control Capso</h3>
-                <p>Command: <code>capso://grab/area</code><br>Allow other apps to start captures with Capso? Change this anytime in Settings › General.</p>
+                <p>Command: <code>capso://grab/smart-screenshot</code><br>Allow other apps to trigger captures? Change anytime in Settings › General.</p>
                 <button class="prominent" type="button">Allow</button>
-                <button type="button">Don't Allow</button>
+                <button type="button">Don’t Allow</button>
               </div>
             </div>
           </section>
 
           <section class="spec">
-            <h2>Input Monitoring<small>Permission alert</small></h2>
+            <h2>Input Monitoring<small>macOS permission</small></h2>
             <div class="sample">
               <div class="mac-alert stack">
                 <svg role="img" aria-label="Capso" viewBox="0 0 64 64" width="46" height="46"><use href="#appmark"/></svg>
                 <h3>Input Monitoring Needed</h3>
-                <p>To show key presses while recording, enable Capso in System Settings › Privacy &amp; Security › Input Monitoring, then start recording again.</p>
+                <p>To show key presses while recording, enable Capso in System Settings › Privacy &amp; Security › Input Monitoring.</p>
                 <button class="prominent" type="button">Open Input Monitoring Settings</button>
                 <button type="button">Continue Without Overlay</button>
               </div>
@@ -178,7 +405,7 @@ svg { display: block; flex: 0 0 auto; }
           </section>
 
           <section class="spec">
-            <h2>Camera<small>Permission alert</small></h2>
+            <h2>Camera Access<small>macOS permission</small></h2>
             <div class="sample">
               <div class="mac-alert stack">
                 <svg role="img" aria-label="Capso" viewBox="0 0 64 64" width="46" height="46"><use href="#appmark"/></svg>
@@ -194,4 +421,5 @@ svg { display: block; flex: 0 0 auto; }
     </div>
   </div>
 </main>
-</body></html>
+</body>
+</html>
