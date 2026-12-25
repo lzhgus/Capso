@@ -6,24 +6,27 @@
 <title>/translation/states</title>
 <style>
 :root {
-  color-scheme: dark;
-  --blue: #0a84ff;
-  --blue-bright: #8cc8ff;
-  --amber: #ff9400;
-  --dock-glass: rgba(24, 28, 36, .90);
-  --surround: #26272a;
-  --paper: #333538;
-  --paper-ink: #efeff2;
-  --dock-edge: inset 0 0 0 .5px rgba(255, 255, 255, .20);
-  --dock-shadow: 0 12px 36px rgba(0, 0, 0, .44);
+  color-scheme: light;
+  --blue: #007aff;
+  --blue-dark: #0a84ff;
+  --green: #30d158;
+  --warning-light: #c76600;
+  --warning-dark: #ff9400;
+  --paper-base-dark: #26272a;
+  --paper-dark: #333538;
+  --paper-ink-dark: #efeff2;
+  --ink: #1f1f1f;
+  --muted: #68686b;
+  --close-ink: #363c44;
+  --divider: rgba(24, 34, 48, .10);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
-  font: 400 13px/1.25 var(--font);
-  color: #eef2f8;
+  font: 400 13px/1.3 var(--font);
+  color: var(--ink);
 }
 * { box-sizing: border-box; }
 body, h1, h2, h3, p { margin: 0; padding: 0; }
-body { background: #12161d; -webkit-font-smoothing: antialiased; }
+body { background: #e4e7ed; -webkit-font-smoothing: antialiased; }
 button, kbd {
   appearance: none;
   border: 0;
@@ -42,11 +45,11 @@ button {
   flex: 0 0 auto;
   line-height: 1;
 }
-button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 button:disabled { opacity: .34; }
 svg { display: block; flex: 0 0 auto; }
+.ic { fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
 .flex { flex: 1 1 0%; min-width: 0; }
-.row { display: flex; align-items: center; }
+.center { display: flex; align-items: center; justify-content: center; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
 .stage {
@@ -56,7 +59,7 @@ svg { display: block; flex: 0 0 auto; }
   overflow: hidden;
   position: relative;
   margin: 0 auto;
-  background: #171c24;
+  background: #d6e1e8;
 }
 @media (min-width: 1440px) and (min-height: 901px) {
   .stage { height: min(100vh, 1024px); }
@@ -65,111 +68,158 @@ svg { display: block; flex: 0 0 auto; }
   .stage { zoom: calc(100vw / 1440px); }
 }
 
-.plate {
-  height: 100%;
-  padding: 28px 48px 30px;
+.wallpaper {
+  position: absolute;
+  inset: 0;
   background:
-    radial-gradient(at 88% 12%, rgba(74, 118, 158, .22), transparent 48%),
-    radial-gradient(at 14% 92%, rgba(62, 88, 128, .20), transparent 52%),
-    linear-gradient(135deg, #171c24, #1e242f 54%, #151a22);
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+    radial-gradient(at 95% 22%, #9dbdc9 0, transparent 57%),
+    radial-gradient(at 36% 105%, #8e9fc0 0, transparent 56%),
+    linear-gradient(127deg, #304465, #617c93 52%, #475869);
 }
+.desktop-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 28px;
+  background: rgba(244, 248, 253, .72);
+  color: #171b22;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 0 21px;
+  font-size: 13px;
+  backdrop-filter: blur(25px);
+  z-index: 10;
+}
+.desktop-menu svg { margin: 0 -4px; }
 
-.plate-head {
+.board-header {
+  position: absolute;
+  top: 42px;
+  left: 36px;
+  right: 36px;
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  padding-bottom: 14px;
-  border-bottom: 1px solid rgba(255, 255, 255, .10);
-  flex: none;
+  gap: 16px;
+  color: #fff;
+  z-index: 2;
 }
-.kicker {
-  font: 600 11px/1.4 var(--mono);
-  letter-spacing: .10em;
-  color: #8499b2;
+.board-kicker {
+  font: 600 11px/14px var(--mono);
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: rgba(226, 238, 250, .86);
+  margin-bottom: 4px;
 }
-.plate-head h1 {
-  font-size: 28px;
+.board-header h1 {
+  font-size: 26px;
   font-weight: 700;
-  letter-spacing: -.03em;
+  letter-spacing: -.025em;
   line-height: 1.15;
-  margin-top: 4px;
-  color: #f4f7fc;
+  white-space: nowrap;
+  text-shadow: 0 2px 12px rgba(10, 20, 36, .25);
 }
-.plate-meta {
-  font: 500 12px/1.4 var(--mono);
-  color: #8fa2b8;
+.header-chips { display: flex; gap: 8px; align-items: center; flex: none; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(18, 25, 38, .44);
+  border: 1px solid rgba(255, 255, 255, .18);
+  color: rgba(244, 248, 253, .94);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  backdrop-filter: blur(14px);
 }
+.chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--blue-dark); }
+.chip i.amber { background: var(--warning-dark); }
+.chip i.dark { background: #333538; box-shadow: 0 0 0 1px rgba(255, 255, 255, .6); }
 
-/* 4-Panel 2x2 Component Reference Grid */
-.states-grid {
+/* 3 Equal 444px Bays (12px side padding → exact 420px 1:1 TranslationPanel in every column) */
+.matrix {
+  position: absolute;
+  top: 108px;
+  left: 36px;
+  right: 36px;
+  bottom: 36px;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: 416px 328px;
-  gap: 18px 20px;
-  flex: 1 1 0%;
-  min-height: 0;
+  grid-template-columns: repeat(3, 444px);
+  gap: 18px;
+  z-index: 2;
 }
-.spec-card {
-  border-radius: 16px;
-  background: rgba(255, 255, 255, .035);
-  border: 1px solid rgba(255, 255, 255, .08);
-  padding: 15px 22px 18px;
+.bay {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  min-height: 0;
+  border-radius: 18px;
+  background: rgba(17, 24, 38, .30);
+  border: 1px solid rgba(255, 255, 255, .17);
+  box-shadow: 0 18px 42px rgba(10, 18, 32, .22), inset 0 1px 0 rgba(255, 255, 255, .16);
+  backdrop-filter: blur(10px);
+  padding: 16px 12px 15px;
+  overflow: hidden;
+  gap: 14px;
 }
-.card-head {
+.bay.dark-bay {
+  background:
+    radial-gradient(at 85% 15%, rgba(56, 78, 114, .46), transparent 62%),
+    linear-gradient(155deg, rgba(18, 20, 26, .92), rgba(14, 16, 22, .96));
+  border-color: rgba(255, 255, 255, .14);
+}
+.bay-head {
   width: 100%;
+  padding: 0 6px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, .12);
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  margin-bottom: 12px;
-  flex: none;
 }
-.card-head h2 {
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: -.015em;
-  color: #f2f5fa;
+.bay-title { display: flex; flex-direction: column; gap: 2px; }
+.bay-title h2 { font-size: 15px; font-weight: 650; color: #fff; letter-spacing: -.01em; }
+.bay-title p { font-size: 11px; color: rgba(224, 234, 246, .82); }
+.state-tag {
+  font: 600 10px/12px var(--mono);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .12);
+  border: .5px solid rgba(255, 255, 255, .20);
+  color: #eef5ff;
 }
-.card-head small {
-  font: 500 11px/1.2 var(--mono);
-  color: #8496ac;
-}
-.sample-slot {
-  flex: 1 1 0%;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  min-height: 0;
-}
+.state-tag.blue { background: rgba(10, 132, 255, .24); border-color: rgba(10, 132, 255, .54); color: #9ed0ff; }
+.state-tag.amber { background: rgba(255, 148, 0, .22); border-color: rgba(255, 148, 0, .54); color: #ffd08a; }
 
-/* Shared 352px Dark Glass Translation Panel Shell */
+/* Exact 420px TranslationPanel Light Shell */
 .t-panel {
-  width: 352px;
-  border-radius: 15px;
-  background: var(--dock-glass);
-  backdrop-filter: blur(28px) saturate(155%);
-  box-shadow: var(--dock-edge), var(--dock-shadow);
+  width: 420px;
+  border-radius: 14px;
+  background: rgba(248, 249, 252, .97);
+  box-shadow:
+    0 18px 46px rgba(12, 22, 40, .34),
+    0 2px 8px rgba(12, 22, 40, .14),
+    inset 0 0 0 .5px rgba(255, 255, 255, .86),
+    0 0 0 .5px rgba(20, 32, 48, .20);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  color: var(--ink);
 }
+.t-panel.min-240 { height: 240px; }
 .t-header {
-  height: 42px;
+  height: 40px;
   flex: none;
   padding: 0 11px;
-  border-bottom: 1px solid rgba(255, 255, 255, .09);
+  background: rgba(255, 255, 255, .90);
+  border-bottom: 1px solid var(--divider);
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 .head-left { justify-self: start; display: flex; align-items: center; }
 .head-right { justify-self: end; display: flex; align-items: center; gap: 7px; }
@@ -177,632 +227,617 @@ svg { display: block; flex: 0 0 auto; }
   width: 26px;
   height: 26px;
   border-radius: 7px;
-  background: rgba(255, 255, 255, .09);
-  color: rgba(255, 255, 255, .86);
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .14);
+  background: rgba(0, 0, 0, .055);
+  color: #363c44;
+  box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08);
 }
-.icon-btn.pinned {
-  background: rgba(10, 132, 255, .24);
-  color: var(--blue-bright);
-  box-shadow: inset 0 0 0 .5px rgba(10, 132, 255, .52);
-}
-.lang-pill {
+.lang-btn {
   height: 25px;
   padding: 0 10px;
   border-radius: 7px;
-  background: rgba(255, 255, 255, .08);
-  border: .5px solid rgba(255, 255, 255, .14);
-  color: #edf2fa;
+  background: rgba(0, 0, 0, .05);
+  border: .5px solid rgba(0, 0, 0, .10);
+  color: var(--ink);
   font-size: 12px;
   font-weight: 550;
   gap: 5px;
 }
-.lang-pill.active {
-  background: rgba(10, 132, 255, .22);
-  border-color: rgba(10, 132, 255, .48);
-  color: var(--blue-bright);
-  font-weight: 600;
-}
-.floating-close {
+.panel-close {
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, .13);
-  color: rgba(255, 255, 255, .88);
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+  background: rgba(0, 0, 0, .06);
+  color: var(--close-ink);
+  box-shadow: inset 0 0 0 .5px rgba(24, 33, 50, .12);
 }
 .t-footer {
-  height: 35px;
+  height: 34px;
   flex: none;
   padding: 0 13px;
-  border-top: 1px solid rgba(255, 255, 255, .09);
-  background: rgba(16, 19, 26, .58);
+  background: rgba(255, 255, 255, .90);
+  border-top: 1px solid var(--divider);
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   font-size: 11px;
-  color: rgba(226, 234, 246, .66);
+  color: var(--muted);
 }
 .foot-kbd {
   font: 600 10px/1 var(--mono);
-  color: #e6eefc;
-  background: rgba(10, 132, 255, .20);
-  border: .5px solid rgba(10, 132, 255, .42);
   padding: 2px 5px;
   border-radius: 4px;
+  background: rgba(0, 0, 0, .06);
+  color: #555c66;
   margin-right: 4px;
 }
 
-/* 1. Compose (Translate Text…) */
-.compose-body {
-  background: var(--surround);
-  padding: 11px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-.compose-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 2px;
-}
-.compose-meta span {
-  font-size: 10px;
-  font-weight: 650;
-  letter-spacing: .07em;
-  color: rgba(226, 234, 246, .56);
-}
-.compose-meta small {
-  font: 500 10.5px/1 var(--mono);
-  color: rgba(226, 234, 246, .56);
-}
-.paper-editor {
-  min-height: 122px;
-  padding: 13px 14px;
-  border-radius: 10px;
-  background: var(--paper);
-  color: var(--paper-ink);
-  font: 400 13.5px/22px var(--font);
-  white-space: pre-wrap;
-  box-shadow:
-    0 2px 8px rgba(0, 0, 0, .28),
-    0 0 0 1px rgba(10, 132, 255, .74),
-    0 0 0 3px rgba(10, 132, 255, .15);
-}
-.caret {
-  display: inline-block;
-  width: 1.5px;
-  height: 15px;
-  background: var(--blue);
-  vertical-align: -2px;
-  margin-left: 1px;
-  border-radius: 1px;
-}
-.provider-notice {
-  height: 29px;
-  padding: 0 8px;
-  border-radius: 7.5px;
-  background: rgba(10, 132, 255, .12);
-  border: .5px solid rgba(10, 132, 255, .34);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: #d6e4f7;
-}
-.provider-notice .link-btn {
-  color: var(--blue-bright);
-  font-weight: 600;
-  margin-left: auto;
-  padding-right: 3px;
-}
-.provider-notice .dismiss-x {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, .10);
-  color: rgba(255, 255, 255, .74);
-}
-.compose-footer {
-  height: 44px;
-  padding: 0 12px;
-  border-top: 1px solid rgba(255, 255, 255, .09);
-  background: rgba(16, 19, 26, .60);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.prov-tag { font-size: 11px; color: rgba(226, 234, 246, .62); }
-.btn-action {
-  height: 28px;
-  padding: 0 11px;
-  border-radius: 7px;
-  font-size: 12px;
-  font-weight: 500;
-  background: rgba(255, 255, 255, .11);
-  color: #f2f5fa;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .14);
-}
-.btn-action.primary {
-  background: var(--blue);
-  color: #fff;
-  font-weight: 600;
-}
-.btn-action .kbd-in {
-  font: 600 10px/1 var(--mono);
-  padding: 2px 4px;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, .20);
-}
-
-/* 2. Anchored Language Popover */
-.popover-stack {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-.anchor-bar {
-  width: 352px;
-  border-radius: 13px;
-  background: var(--dock-glass);
-  box-shadow: var(--dock-edge), var(--dock-shadow);
-  overflow: hidden;
-}
-.anchor-bar .t-header { border-bottom: 0; }
-.pop-wrap {
-  position: relative;
-  margin-top: 10px;
-  width: 256px;
-}
-.pop-caret {
-  position: absolute;
-  left: 50%;
-  top: -6px;
-  margin-left: -6px;
-  width: 12px;
-  height: 12px;
-  background: #1d222c;
-  transform: rotate(45deg);
-  border-radius: 2px;
-  box-shadow: -.5px -.5px 0 rgba(255, 255, 255, .20);
-  z-index: 0;
-}
-.lang-pop {
-  position: relative;
-  z-index: 1;
-  width: 256px;
-  border-radius: 12px;
-  background: rgba(27, 32, 42, .96);
-  box-shadow: var(--dock-edge), 0 14px 36px rgba(0, 0, 0, .50);
-  overflow: hidden;
-}
-.lang-pop h3 {
-  font-size: 10px;
-  font-weight: 650;
-  letter-spacing: .08em;
-  text-transform: uppercase;
-  padding: 9px 13px 7px;
-  color: rgba(226, 234, 246, .58);
-  border-bottom: 1px solid rgba(255, 255, 255, .08);
-}
-.lang-list {
-  padding: 4px 0;
-  position: relative;
-}
-.lang-list::after {
-  content: "";
-  position: absolute;
-  right: 4px;
-  top: 28px;
-  width: 3.5px;
-  height: 76px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, .22);
-}
-.lang-row {
-  width: 100%;
-  height: 24px;
-  padding: 0 18px 0 13px;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 8px;
-  font-size: 12.5px;
-  color: #e9edf5;
-}
-.lang-row .code {
-  margin-left: auto;
-  font: 500 10px/1 var(--mono);
-  color: #8896aa;
-}
-.lang-row.active {
-  background: rgba(10, 132, 255, .22);
-  color: #fff;
-  font-weight: 600;
-}
-.lang-row.active .code { color: var(--blue-bright); }
-.lang-footer-btn {
-  width: 100%;
-  height: 33px;
-  padding: 0 13px;
-  background: rgba(16, 19, 26, .62);
-  border-top: 1px solid rgba(255, 255, 255, .08);
-  color: var(--blue-bright);
-  font-size: 12px;
-  font-weight: 550;
-  gap: 6px;
-}
-
-/* 3. Streaming */
+/* 1. Streaming Body */
 .stream-body {
-  padding: 14px 15px 13px;
-  min-height: 152px;
+  padding: 15px 16px 14px;
+  background: #ffffff;
+  min-height: 174px;
   display: flex;
   flex-direction: column;
 }
-.eyebrow {
-  font-size: 10px;
-  line-height: 14px;
-  font-weight: 650;
-  letter-spacing: .07em;
-  color: rgba(226, 234, 246, .56);
-}
+.eyebrow { font-size: 10px; font-weight: 650; letter-spacing: .07em; color: var(--muted); }
 .stream-text {
-  margin-top: 8px;
-  font-size: 14.5px;
-  line-height: 22px;
-  font-weight: 500;
-  color: #f3f5fa;
+  margin-top: 9px;
+  font: 500 15px/23px var(--font);
+  color: #1c1c1e;
 }
 .stream-cursor {
   display: inline-block;
   width: 2px;
-  height: 15px;
+  height: 16px;
   background: var(--blue);
-  vertical-align: -2px;
+  vertical-align: -2.5px;
   margin-left: 2px;
   border-radius: 1px;
 }
 .ongoing {
   margin-top: auto;
-  padding-top: 14px;
+  padding-top: 16px;
   display: flex;
   align-items: center;
   gap: 7px;
   font-size: 11.5px;
-  color: #9ba6b8;
+  color: var(--muted);
 }
 
-/* 4. Failed / OCR Empty */
-.recovery-body {
-  padding: 13px 14px;
-}
-.recovery-inset {
-  padding: 12px;
-  border-radius: 10px;
-  background: rgba(255, 148, 0, .10);
-  border: 1px solid rgba(255, 148, 0, .34);
+/* 2. Failed Body inside exact 420×240 min */
+.failed-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  padding: 11px 14px;
+  background: #f6f6f7;
   display: flex;
   flex-direction: column;
-  gap: 9px;
-}
-.recovery-top {
-  display: flex;
-  align-items: center;
   gap: 8px;
 }
-.recovery-title {
-  font-size: 12.5px;
-  font-weight: 650;
-  color: #f5f7fb;
-}
-.recovery-scroll {
-  padding: 8px 16px 8px 10px;
+.fail-top { display: flex; align-items: center; gap: 7px; }
+.fail-top h3 { font-size: 12.5px; font-weight: 650; color: var(--ink); }
+.fail-scroll {
+  flex: 1 1 0%;
+  min-height: 0;
   border-radius: 7px;
-  background: rgba(20, 23, 30, .66);
-  border: .5px solid rgba(255, 255, 255, .10);
-  font-size: 11.5px;
-  line-height: 17px;
-  color: #cfd7e3;
+  background: #ffffff;
+  border: .5px solid rgba(199, 102, 0, .30);
+  padding: 7px 14px 7px 9px;
+  font: 400 11px/15.5px var(--mono);
+  color: #3c414b;
   position: relative;
-  height: 67px;
   overflow: hidden;
+  overflow-wrap: anywhere;
 }
-.recovery-scroll::after {
+.fail-scroll::after {
   content: "";
   position: absolute;
   right: 4px;
-  top: 8px;
+  top: 7px;
   width: 3px;
-  height: 28px;
+  height: 30px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, .24);
+  background: rgba(0, 0, 0, .24);
 }
-.recovery-actions {
+.fail-actions {
   display: flex;
   align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex: none;
 }
-.btn-rec-primary {
-  height: 26px;
+.btn-retry {
+  height: 24px;
   padding: 0 11px;
-  border-radius: 6.5px;
+  border-radius: 6px;
   background: var(--blue);
-  color: #fff;
-  font-size: 11.5px;
-  font-weight: 600;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 550;
+  box-shadow: 0 1px 2px rgba(0, 82, 185, .28);
 }
 .btn-rec-neutral {
-  height: 26px;
+  height: 24px;
   padding: 0 10px;
-  border-radius: 6.5px;
-  background: rgba(255, 255, 255, .11);
-  color: #eef2f8;
-  font-size: 11.5px;
+  border-radius: 6px;
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 12px;
   font-weight: 500;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .15);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .06), inset 0 0 0 .5px rgba(0, 0, 0, .14);
+}
+.ruler-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 148, 0, .16);
+  border: .5px solid rgba(255, 148, 0, .48);
+  color: #ffd08a;
+  font: 600 10.5px/1 var(--mono);
+}
+
+/* 3. Dark-Mode 420px TranslationPanel (#EFEFF2 on #333538 over #26272A) */
+.t-panel.dark {
+  background: rgba(32, 34, 39, .96);
+  color: var(--paper-ink-dark);
+  box-shadow:
+    0 20px 50px rgba(0, 0, 0, .52),
+    inset 0 0 0 .5px rgba(255, 255, 255, .18);
+}
+.t-panel.dark .t-header {
+  background: rgba(38, 40, 46, .95);
+  border-bottom: 1px solid rgba(255, 255, 255, .09);
+}
+.t-panel.dark .icon-btn {
+  background: rgba(255, 255, 255, .09);
+  color: rgba(255, 255, 255, .86);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .14);
+}
+.t-panel.dark .lang-btn {
+  background: rgba(255, 255, 255, .08);
+  border-color: rgba(255, 255, 255, .14);
+  color: #f0f2f7;
+}
+.t-panel.dark .panel-close {
+  background: rgba(255, 255, 255, .13);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+}
+.dark-compose-body {
+  background: var(--paper-base-dark);
+  padding: 11px 14px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dark-compose-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: .07em;
+  color: rgba(239, 239, 242, .56);
+}
+.dark-paper-editor {
+  min-height: 118px;
+  border-radius: 12px;
+  background: var(--paper-dark);
+  color: var(--paper-ink-dark);
+  padding: 15px 17px;
+  font: 400 14px/24px var(--font);
+  letter-spacing: .005em;
+  white-space: pre-wrap;
+  box-shadow:
+    0 2px 10px rgba(0, 0, 0, .34),
+    inset 0 1px 0 rgba(255, 255, 255, .06),
+    0 0 0 1px rgba(10, 132, 255, .76),
+    0 0 0 3px rgba(10, 132, 255, .18),
+    0 6px 20px -5px rgba(10, 132, 255, .30);
+}
+.dark-caret {
+  display: inline-block;
+  width: 1.5px;
+  height: 16px;
+  background: var(--blue-dark);
+  vertical-align: -2.5px;
+  margin-left: 1px;
+  border-radius: 1px;
+}
+.t-panel.dark .t-footer {
+  height: 44px;
+  background: rgba(26, 28, 34, .95);
+  border-top: 1px solid rgba(255, 255, 255, .09);
+  color: rgba(239, 239, 242, .64);
+}
+.btn-dark-neutral {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .11);
+  color: #f2f4f8;
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .14);
+}
+.btn-dark-primary {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 6px;
+  background: var(--blue-dark);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.kbd-in {
+  font: 600 10px/1 var(--mono);
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, .22);
+  color: #fff;
+}
+
+/* Info Cards inside Bays */
+.info-panel {
+  width: 420px;
+  border-radius: 12px;
+  background: rgba(12, 18, 30, .44);
+  border: 1px solid rgba(255, 255, 255, .14);
+  padding: 13px 15px;
+  color: #eef4fc;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dark-bay .info-panel { background: rgba(255, 255, 255, .05); border-color: rgba(255, 255, 255, .11); }
+.info-panel h3 {
+  font-size: 12px;
+  font-weight: 650;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.info-panel h3 small { font: 600 10px/12px var(--mono); color: #9ed0ff; }
+.info-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11.5px;
+  line-height: 15.5px;
+  color: rgba(232, 240, 252, .88);
+}
+.info-row i { width: 5px; height: 5px; border-radius: 50%; background: #6cc4ff; margin-top: 5px; flex: none; }
+.info-row i.amber { background: #ffb340; }
+
+.budget-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.b-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .07);
+  font-size: 11px;
+}
+.b-row strong { font-family: var(--mono); color: #9ed0ff; }
+
+.swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.sw-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .06);
+  border: .5px solid rgba(255, 255, 255, .10);
+}
+.sw-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, .26);
+  flex: none;
+}
+.sw-meta { display: flex; flex-direction: column; gap: 2px; }
+.sw-meta b { font-size: 11px; color: #fff; }
+.sw-meta span { font: 600 10px/1 var(--mono); color: #9db4d0; }
+
+.bay-notes {
+  margin-top: auto;
+  width: 100%;
+  padding: 10px 6px 0;
+  border-top: 1px solid rgba(255, 255, 255, .12);
+  font-size: 11px;
+  line-height: 15px;
+  color: rgba(230, 239, 250, .86);
+}
+
+.stage-foot {
+  position: absolute;
+  left: 36px;
+  right: 36px;
+  bottom: 12px;
+  display: flex;
+  justify-content: space-between;
+  font: 500 11px/14px var(--mono);
+  color: rgba(228, 238, 250, .74);
+  z-index: 2;
 }
 </style>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
   <defs>
-    <path id="copy-glyph" d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/>
-    <path id="pin-glyph" d="m9 4 1-1 11 11-1 1-3-1-5 4-1 3-8-8 3-1 4-5zm-2 13-5 5"/>
-    <path id="close-glyph" d="M5 5l14 14M19 5 5 19"/>
-    <path id="chev-down" d="m6 9 6 6 6-6"/>
+    <path id="ic-pin" d="m9 4 1-1 11 11-1 1-3-1-5 4-1 3-8-8 3-1 4-5zm-2 13-5 5"/>
+    <path id="ic-copy" d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/>
+    <path id="ic-x" d="M5 5l14 14M19 5 5 19"/>
+    <path id="ic-chev" d="m6 9 6 6 6-6"/>
   </defs>
 </svg>
 
-<main class="stage" aria-label="Capso translation panel states">
-  <div class="plate">
-    <header class="plate-head">
-      <div>
-        <div class="kicker">CAPSO &nbsp;/&nbsp; MACOS &nbsp;/&nbsp; TRANSLATION</div>
-        <h1>Translation Panel states</h1>
+<main class="stage" aria-label="Capso TranslationPanel states and dark-mode paper verification">
+  <div class="wallpaper"></div>
+  <div class="desktop-menu">
+    <b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span>
+    <span class="flex"></span>
+    <span class="center">
+      <svg width="18" height="18" viewBox="0 0 36 36" role="img" aria-label="Capso" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+        <path d="M23 3H10Q3 3 3 10v16q0 7 7 7h16q7 0 7-7V14q-4 1-4 6v4q0 4.5-5 4.5h-5q-3 0-4.5-3L9 21q-2-1.5-2-4v-5q0-5 5-5h5q5 0 6-4Zm3 0q7 0 7 7l-3 1q0-4-3-4h-2Z"/>
+        <circle cx="9" cy="27" r="2.1" fill="currentColor" stroke="none"/>
+      </svg>
+    </span>
+    <svg class="ic" width="19" height="19" viewBox="0 0 24 24"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
+    <svg class="ic" width="17" height="17" viewBox="0 0 24 24" style="stroke-width:2.6"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
+    <span>Sat Jul 18 &nbsp; 9:00 AM</span>
+  </div>
+
+  <header class="board-header">
+    <div>
+      <div class="board-kicker">CAPSO &nbsp;/&nbsp; POST-CAPTURE &nbsp;/&nbsp; TRANSLATION STATES</div>
+      <h1>TranslationPanel States &amp; Dark-Mode Paper</h1>
+    </div>
+    <div class="header-chips">
+      <span class="chip"><i></i>.streaming · Copy Disabled</span>
+      <span class="chip"><i class="amber"></i>.failed · 420 × 240 Min</span>
+      <span class="chip"><i class="dark"></i>Dark #EFEFF2 / #333538 / #26272A</span>
+    </div>
+  </header>
+
+  <div class="matrix">
+    <!-- 1. .streaming -->
+    <section class="bay" aria-label="TranslationPanel streaming state">
+      <div class="bay-head">
+        <div class="bay-title">
+          <h2>1. Streaming</h2>
+          <p>Live partial tokens · Header Copy disabled until ready</p>
+        </div>
+        <span class="state-tag blue">.STREAMING</span>
       </div>
-      <span class="plate-meta">352 px dark glass panel · Detached compose, language popover, streaming &amp; recovery</span>
-    </header>
 
-    <div class="states-grid">
-      <!-- 1. Compose (Translate Text…) -->
-      <section class="spec-card">
-        <div class="card-head">
-          <h2>Compose (Translate Text…)</h2>
-          <small>Detached floating panel · .compose</small>
-        </div>
-        <div class="sample-slot">
-          <section class="t-panel" aria-label="Detached compose translation panel">
-            <header class="t-header">
-              <div class="head-left">
-                <button type="button" class="icon-btn" aria-label="Pin panel">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#pin-glyph"/></svg>
-                </button>
-              </div>
-              <button type="button" class="lang-pill" aria-label="Select target language">
-                <span>Auto → French</span>
-                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><use href="#chev-down"/></svg>
-              </button>
-              <div class="head-right">
-                <button type="button" class="floating-close" aria-label="Close">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><use href="#close-glyph"/></svg>
-                </button>
-              </div>
-            </header>
+      <section class="t-panel" aria-label="Streaming 420px TranslationPanel">
+        <header class="t-header">
+          <div class="head-left">
+            <button type="button" class="icon-btn" aria-label="Pin panel">
+              <svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-pin"/></svg>
+            </button>
+          </div>
+          <button type="button" class="lang-btn">
+            <span>EN → French</span>
+            <svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="stroke-width:2.2"><use href="#ic-chev"/></svg>
+          </button>
+          <div class="head-right">
+            <button type="button" class="icon-btn" title="Copy disabled while streaming" aria-label="Copy translation" disabled>
+              <svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-copy"/></svg>
+            </button>
+            <button type="button" class="panel-close" aria-label="Close">
+              <svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.4"><use href="#ic-x"/></svg>
+            </button>
+          </div>
+        </header>
 
-            <div class="compose-body">
-              <div class="compose-meta">
-                <span>ORIGINAL</span>
-                <small>89 chars</small>
-              </div>
-              <div class="paper-editor" role="textbox" aria-multiline="true" aria-label="Text to translate">City Photo Walk
-Saturday, July 18 · 9:30 AM – 11:00 AM
-
-Meet at the north entrance.<span class="caret" aria-hidden="true"></span></div>
-
-              <div class="provider-notice" role="status">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#8cc8ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg>
-                <span>Sends text to OpenAI for translation.</span>
-                <button type="button" class="link-btn">Settings</button>
-                <button type="button" class="dismiss-x" aria-label="Dismiss notice">
-                  <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"><use href="#close-glyph"/></svg>
-                </button>
-              </div>
-            </div>
-
-            <footer class="compose-footer">
-              <span class="prov-tag">OpenAI</span>
-              <span class="flex"></span>
-              <button type="button" class="btn-action">Cancel</button>
-              <button type="button" class="btn-action primary">
-                <kbd class="kbd-in">⌘↩</kbd>
-                <span>Translate</span>
-              </button>
-            </footer>
-          </section>
-        </div>
-      </section>
-
-      <!-- 2. Language Popover -->
-      <section class="spec-card">
-        <div class="card-head">
-          <h2>Language Popover</h2>
-          <small>Anchored to EN → French ▾</small>
-        </div>
-        <div class="sample-slot">
-          <div class="popover-stack">
-            <div class="anchor-bar">
-              <header class="t-header">
-                <div class="head-left">
-                  <button type="button" class="icon-btn pinned" aria-label="Pinned">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="rgba(10,132,255,.28)" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><use href="#pin-glyph"/></svg>
-                  </button>
-                </div>
-                <button type="button" class="lang-pill active" aria-expanded="true">
-                  <span>EN → French</span>
-                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><use href="#chev-down"/></svg>
-                </button>
-                <div class="head-right">
-                  <button type="button" class="icon-btn" aria-label="Copy translation">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#copy-glyph"/></svg>
-                  </button>
-                  <button type="button" class="floating-close" aria-label="Close">
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><use href="#close-glyph"/></svg>
-                  </button>
-                </div>
-              </header>
-            </div>
-
-            <div class="pop-wrap" role="dialog" aria-label="Translate to language list">
-              <i class="pop-caret" aria-hidden="true"></i>
-              <div class="lang-pop">
-                <h3>Translate to</h3>
-                <div class="lang-list">
-                  <button type="button" class="lang-row"><span>Arabic</span><span class="code">ar</span></button>
-                  <button type="button" class="lang-row"><span>Chinese (Simplified)</span><span class="code">zh-Hans</span></button>
-                  <button type="button" class="lang-row"><span>English</span><span class="code">en</span></button>
-                  <button type="button" class="lang-row active">
-                    <span>French</span>
-                    <span class="code">fr</span>
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#8cc8ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m4 12 5 5L20 6"/></svg>
-                  </button>
-                  <button type="button" class="lang-row"><span>German</span><span class="code">de</span></button>
-                  <button type="button" class="lang-row"><span>Japanese</span><span class="code">ja</span></button>
-                  <button type="button" class="lang-row"><span>Korean</span><span class="code">ko</span></button>
-                  <button type="button" class="lang-row"><span>Spanish</span><span class="code">es</span></button>
-                </div>
-                <button type="button" class="lang-footer-btn">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z"/></svg>
-                  <span>Open Settings…</span>
-                </button>
-              </div>
-            </div>
+        <div class="stream-body" role="status">
+          <div class="eyebrow">TRANSLATION</div>
+          <p class="stream-text">Balade photo en ville<br>Atelier du week-end<br>Samedi 18 juillet, de 9 h 30<span class="stream-cursor" aria-hidden="true"></span></p>
+          <div class="ongoing">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-width="2.8" aria-hidden="true">
+              <path transform="rotate(0 12 12)" stroke="#484e57" d="M12 2.5v4"/>
+              <path transform="rotate(45 12 12)" stroke="rgba(72,78,87,.22)" d="M12 2.5v4"/>
+              <path transform="rotate(90 12 12)" stroke="rgba(72,78,87,.32)" d="M12 2.5v4"/>
+              <path transform="rotate(135 12 12)" stroke="rgba(72,78,87,.44)" d="M12 2.5v4"/>
+              <path transform="rotate(180 12 12)" stroke="rgba(72,78,87,.56)" d="M12 2.5v4"/>
+              <path transform="rotate(225 12 12)" stroke="rgba(72,78,87,.68)" d="M12 2.5v4"/>
+              <path transform="rotate(270 12 12)" stroke="rgba(72,78,87,.80)" d="M12 2.5v4"/>
+              <path transform="rotate(315 12 12)" stroke="rgba(72,78,87,.90)" d="M12 2.5v4"/>
+            </svg>
+            <span>Translating…</span>
           </div>
         </div>
+
+        <footer class="t-footer">
+          <span>OpenRouter</span>
+          <span class="flex"></span>
+          <span style="opacity:.44"><kbd class="foot-kbd">⇧⌘C</kbd>Copy</span>
+          <span style="opacity:.4">·</span>
+          <span class="mono">Esc</span>
+        </footer>
       </section>
 
-      <!-- 3. Streaming -->
-      <section class="spec-card">
-        <div class="card-head">
-          <h2>Streaming</h2>
-          <small>.streaming · Copy disabled</small>
-        </div>
-        <div class="sample-slot">
-          <section class="t-panel" aria-label="Streaming translation panel">
-            <header class="t-header">
-              <div class="head-left">
-                <button type="button" class="icon-btn" aria-label="Pin panel">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#pin-glyph"/></svg>
-                </button>
-              </div>
-              <button type="button" class="lang-pill">
-                <span>EN → French</span>
-                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><use href="#chev-down"/></svg>
-              </button>
-              <div class="head-right">
-                <button type="button" class="icon-btn" aria-label="Copy translation" disabled>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#copy-glyph"/></svg>
-                </button>
-                <button type="button" class="floating-close" aria-label="Close">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><use href="#close-glyph"/></svg>
-                </button>
-              </div>
-            </header>
+      <div class="info-panel">
+        <h3>Streaming Contract <small>420 PX · TOP-ANCHORED</small></h3>
+        <div class="info-row"><i></i><span><b>Disabled header Copy</b> prevents copying incomplete output while tokens stream in place.</span></div>
+        <div class="info-row"><i></i><span><b>Top-edge anchor</b> expands downward smoothly with Reduce Motion guard — zero center-jump.</span></div>
+        <div class="info-row"><i></i><span><b>Esc cancels</b> the active stream cleanly without closing an already-pinned panel.</span></div>
+      </div>
 
-            <div class="stream-body" role="status">
-              <div class="eyebrow">TRANSLATION</div>
-              <p class="stream-text">Balade photo en ville<br>Samedi 18 juillet, de 9 h 30<span class="stream-cursor" aria-hidden="true"></span></p>
-              <div class="ongoing">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-width="2.8" aria-hidden="true">
-                  <path transform="rotate(0 12 12)" stroke="#ffffff" d="M12 2.5v4"/>
-                  <path transform="rotate(45 12 12)" stroke="rgba(255,255,255,.22)" d="M12 2.5v4"/>
-                  <path transform="rotate(90 12 12)" stroke="rgba(255,255,255,.32)" d="M12 2.5v4"/>
-                  <path transform="rotate(135 12 12)" stroke="rgba(255,255,255,.44)" d="M12 2.5v4"/>
-                  <path transform="rotate(180 12 12)" stroke="rgba(255,255,255,.56)" d="M12 2.5v4"/>
-                  <path transform="rotate(225 12 12)" stroke="rgba(255,255,255,.68)" d="M12 2.5v4"/>
-                  <path transform="rotate(270 12 12)" stroke="rgba(255,255,255,.80)" d="M12 2.5v4"/>
-                  <path transform="rotate(315 12 12)" stroke="rgba(255,255,255,.90)" d="M12 2.5v4"/>
-                </svg>
-                <span>Translating…</span>
-              </div>
-            </div>
+      <div class="bay-notes">
+        <b>Exact 420 px width</b> · Same shell transitions smoothly from <code>.compose</code> or OCR <code>⌘T</code> handoff.
+      </div>
+    </section>
 
-            <footer class="t-footer">
-              <span>OpenRouter</span>
-              <span class="flex"></span>
-              <span style="opacity:.42"><kbd class="foot-kbd">⇧⌘C</kbd>Copy</span>
-              <span style="opacity:.4">·</span>
-              <span class="mono">Esc</span>
-            </footer>
-          </section>
+    <!-- 2. .failed at Exact 420×240 Minimum -->
+    <section class="bay" aria-label="TranslationPanel failed state at 420 by 240 min">
+      <div class="bay-head">
+        <div class="bay-title">
+          <h2>2. Failed (420 × 240 Min)</h2>
+          <p>#C76600 amber · Scrollable raw error · All actions visible</p>
         </div>
+        <span class="state-tag amber">.FAILED · MIN</span>
+      </div>
+
+      <section class="t-panel min-240" aria-label="Failed 420 by 240 minimum TranslationPanel">
+        <header class="t-header">
+          <div class="head-left">
+            <button type="button" class="icon-btn" aria-label="Pin panel">
+              <svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-pin"/></svg>
+            </button>
+          </div>
+          <button type="button" class="lang-btn">
+            <span>Auto → French</span>
+            <svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="stroke-width:2.2"><use href="#ic-chev"/></svg>
+          </button>
+          <div class="head-right">
+            <button type="button" class="icon-btn" aria-label="Copy translation" disabled>
+              <svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-copy"/></svg>
+            </button>
+            <button type="button" class="panel-close" aria-label="Close">
+              <svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.4"><use href="#ic-x"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <div class="failed-body" role="alert">
+          <div class="fail-top">
+            <svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="color:#c76600;stroke-width:2.2" aria-hidden="true">
+              <path d="M12 3 2 21h20ZM12 9v5m0 3.2v.2"/>
+            </svg>
+            <h3>Translation failed</h3>
+          </div>
+          <div class="fail-scroll">
+            POST https://openrouter.ai/api/v1/chat/completions returned HTTP 429 (rate_limit_exceeded): quota exhausted for key sk-or-v1-… Check provider settings or retry.
+          </div>
+          <div class="fail-actions">
+            <button type="button" class="btn-retry">Retry</button>
+            <button type="button" class="btn-rec-neutral">Open Settings</button>
+            <button type="button" class="btn-rec-neutral">Open in OCR</button>
+          </div>
+        </div>
+
+        <footer class="t-footer">
+          <span>Screen OCR · Inline Recovery</span>
+          <span class="flex"></span>
+          <span class="mono">Esc</span>
+        </footer>
       </section>
 
-      <!-- 4. Failed / OCR Empty -->
-      <section class="spec-card">
-        <div class="card-head">
-          <h2>Failed / OCR Empty</h2>
-          <small>.failed · Inline recovery</small>
-        </div>
-        <div class="sample-slot">
-          <section class="t-panel" aria-label="Failed translation inline recovery panel">
-            <header class="t-header">
-              <div class="head-left">
-                <button type="button" class="icon-btn" aria-label="Pin panel">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#pin-glyph"/></svg>
-                </button>
-              </div>
-              <button type="button" class="lang-pill">
-                <span>Auto → French</span>
-                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><use href="#chev-down"/></svg>
-              </button>
-              <div class="head-right">
-                <button type="button" class="icon-btn" aria-label="Copy translation" disabled>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#copy-glyph"/></svg>
-                </button>
-                <button type="button" class="floating-close" aria-label="Close">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><use href="#close-glyph"/></svg>
-                </button>
-              </div>
-            </header>
+      <span class="ruler-chip">EXACT 420 × 240 MINIMUM HEIGHT VERIFIED</span>
 
-            <div class="recovery-body">
-              <div class="recovery-inset" role="alert">
-                <div class="recovery-top">
-                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#ff9400" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 4h.01"/></svg>
-                  <div class="recovery-title">No text recognized in captured region</div>
-                </div>
-                <div class="recovery-scroll">
-                  Vision OCR found 0 text regions in this area, or the translation provider could not be reached. Retry in place or inspect in OCR.
-                </div>
-                <div class="recovery-actions">
-                  <button type="button" class="btn-rec-primary">
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"/></svg>
-                    <span>Retry</span>
-                  </button>
-                  <button type="button" class="btn-rec-neutral">
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h3m10 0h3v3m0 10v3h-3M7 20H4v-3M8 10h8M8 14h5"/></svg>
-                    <span>Open in OCR</span>
-                  </button>
-                  <button type="button" class="btn-rec-neutral">
-                    <span>Open Settings</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <footer class="t-footer">
-              <span>Screen OCR · Inline Recovery</span>
-              <span class="flex"></span>
-              <span class="mono">Esc</span>
-            </footer>
-          </section>
+      <div class="info-panel">
+        <h3>420 × 240 Vertical Budget <small>P1 FIX ≥ 240 PX</small></h3>
+        <div class="budget-bars">
+          <div class="b-row"><span>Header (Pin · Language · Copy · Close)</span><strong>40 px</strong></div>
+          <div class="b-row"><span>Warning + Scrollable Error + 24 px Actions</span><strong>166 px</strong></div>
+          <div class="b-row"><span>Footer (Provider + Esc)</span><strong>34 px</strong></div>
         </div>
+        <div class="info-row"><i class="amber"></i><span><b>Retry</b> (24 px, #007AFF, 6 px corners), <b>Open Settings</b>, <b>Open in OCR</b> &amp; footer remain strictly outside the scroll box.</span></div>
+      </div>
+
+      <div class="bay-notes">
+        <b>Adaptive warning</b>: <code>#C76600</code> on light surfaces, <code>#FF9400</code> on dark surfaces.
+      </div>
+    </section>
+
+    <!-- 3. Dark-Mode Paper Verification -->
+    <section class="bay dark-bay" aria-label="Dark-mode editing paper verification">
+      <div class="bay-head">
+        <div class="bay-title">
+          <h2>3. Dark-Mode Paper</h2>
+          <p>#EFEFF2 on #333538 over #26272A · Native dark tokens</p>
+        </div>
+        <span class="state-tag">DARK MODE</span>
+      </div>
+
+      <section class="t-panel dark" aria-label="Dark mode 420px TranslationPanel">
+        <header class="t-header">
+          <div class="head-left">
+            <button type="button" class="icon-btn" aria-label="Pin panel">
+              <svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-pin"/></svg>
+            </button>
+          </div>
+          <button type="button" class="lang-btn">
+            <span>Auto → French</span>
+            <svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="stroke-width:2.2"><use href="#ic-chev"/></svg>
+          </button>
+          <div class="head-right">
+            <button type="button" class="panel-close" aria-label="Close">
+              <svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.4"><use href="#ic-x"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <div class="dark-compose-body">
+          <div class="dark-compose-meta">
+            <span>ORIGINAL</span>
+            <span class="mono">89 chars</span>
+          </div>
+          <div class="dark-paper-editor" role="textbox" aria-multiline="true" aria-label="Dark mode shared editing paper">City Photo Walk
+Saturday, July 18 · 9:30 AM – 11:00 AM
+Meet at the north entrance.<span class="dark-caret" aria-hidden="true"></span></div>
+        </div>
+
+        <footer class="t-footer">
+          <span>OpenAI</span>
+          <span class="flex"></span>
+          <button type="button" class="btn-dark-neutral">Cancel</button>
+          <button type="button" class="btn-dark-primary">
+            <kbd class="kbd-in">⌘↩</kbd>
+            <span>Translate</span>
+          </button>
+        </footer>
       </section>
-    </div>
+
+      <div class="info-panel">
+        <h3>Dark Paper Token Verification <small>DESIGN.MD §2 &amp; §4</small></h3>
+        <div class="swatch-grid">
+          <div class="sw-item">
+            <span class="sw-dot" style="background:#efeff2"></span>
+            <div class="sw-meta"><b>Paper Text</b><span>#EFEFF2</span></div>
+          </div>
+          <div class="sw-item">
+            <span class="sw-dot" style="background:#333538"></span>
+            <div class="sw-meta"><b>Dark Paper</b><span>#333538</span></div>
+          </div>
+          <div class="sw-item">
+            <span class="sw-dot" style="background:#26272a"></span>
+            <div class="sw-meta"><b>Paper Surround</b><span>#26272A</span></div>
+          </div>
+          <div class="sw-item">
+            <span class="sw-dot" style="background:#ff9400"></span>
+            <div class="sw-meta"><b>Dark Warning</b><span>#FF9400</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bay-notes">
+        <b>Shared editing surface parity</b>: Identical dark tokens across OCR Window &amp; TranslationPanel compose.
+      </div>
+    </section>
   </div>
+
+  <footer class="stage-foot">
+    <span>CAPSO · POST-CAPTURE / TRANSLATION STATES &amp; DARK MODE</span>
+    <span>420 px Shell · .streaming · .failed (420 × 240 Min) · Dark Paper (#EFEFF2 on #333538 over #26272A)</span>
+  </footer>
 </main>
 </body>
 </html>

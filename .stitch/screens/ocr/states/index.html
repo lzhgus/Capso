@@ -6,24 +6,28 @@
 <title>/ocr/states</title>
 <style>
 :root {
-  color-scheme: dark;
-  --blue: #0a84ff;
-  --amber: #ff9400;
-  --dock-glass: rgba(24, 28, 36, .90);
-  --surround: #26272a;
-  --paper: #333538;
-  --paper-ink: #efeff2;
-  --dock-edge: inset 0 0 0 .5px rgba(255, 255, 255, .20);
-  --dock-shadow: 0 12px 36px rgba(0, 0, 0, .44);
+  color-scheme: light;
+  --blue: #007aff;
+  --blue-dark: #0a84ff;
+  --green: #30d158;
+  --warning-light: #c76600;
+  --warning-dark: #ff9400;
+  --preview-gray: #f6f6f6;
+  --material-gray: #f1f1f1;
+  --divider: #e6e6e6;
+  --ink: #1f1f1f;
+  --msg-ink: #494949;
+  --muted: #727272;
+  --viewfinder: #b1b1b1;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
-  font: 400 13px/1.25 var(--font);
-  color: #eef2f8;
+  font: 400 13px/1.3 var(--font);
+  color: var(--ink);
 }
 * { box-sizing: border-box; }
-body, h1, h2, h3, h4, p { margin: 0; padding: 0; }
-body { background: #12161d; -webkit-font-smoothing: antialiased; }
-button, kbd {
+body, h1, h2, h3, p { margin: 0; padding: 0; }
+body { background: #e4e7ed; -webkit-font-smoothing: antialiased; }
+button {
   appearance: none;
   border: 0;
   background: none;
@@ -32,8 +36,6 @@ button, kbd {
   font: inherit;
   color: inherit;
   white-space: nowrap;
-}
-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -41,10 +43,10 @@ button {
   flex: 0 0 auto;
   line-height: 1;
 }
-button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-button:disabled { opacity: .34; }
 svg { display: block; flex: 0 0 auto; }
+.ic { fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
 .flex { flex: 1 1 0%; min-width: 0; }
+.center { display: flex; align-items: center; justify-content: center; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
 .stage {
@@ -54,7 +56,7 @@ svg { display: block; flex: 0 0 auto; }
   overflow: hidden;
   position: relative;
   margin: 0 auto;
-  background: #171c24;
+  background: #d6e1e8;
 }
 @media (min-width: 1440px) and (min-height: 901px) {
   .stage { height: min(100vh, 1024px); }
@@ -63,582 +65,586 @@ svg { display: block; flex: 0 0 auto; }
   .stage { zoom: calc(100vw / 1440px); }
 }
 
-.plate {
-  height: 100%;
-  padding: 30px 48px 30px;
+.wallpaper {
+  position: absolute;
+  inset: 0;
   background:
-    radial-gradient(at 88% 12%, rgba(74, 118, 158, .22), transparent 48%),
-    radial-gradient(at 14% 92%, rgba(62, 88, 128, .20), transparent 52%),
-    linear-gradient(135deg, #171c24, #1e242f 54%, #151a22);
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
+    radial-gradient(at 95% 22%, #9dbdc9 0, transparent 57%),
+    radial-gradient(at 36% 105%, #8e9fc0 0, transparent 56%),
+    linear-gradient(127deg, #304465, #617c93 52%, #475869);
 }
+.desktop-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 28px;
+  background: rgba(244, 248, 253, .72);
+  color: #171b22;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 0 21px;
+  font-size: 13px;
+  backdrop-filter: blur(25px);
+  z-index: 10;
+}
+.desktop-menu svg { margin: 0 -4px; }
 
-.plate-head {
+.board-header {
+  position: absolute;
+  top: 42px;
+  left: 44px;
+  right: 44px;
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  padding-bottom: 14px;
-  border-bottom: 1px solid rgba(255, 255, 255, .10);
-  flex: none;
+  color: #fff;
+  z-index: 2;
 }
-.kicker {
-  font: 600 11px/1.4 var(--mono);
-  letter-spacing: .10em;
-  color: #8499b2;
+.board-kicker {
+  font: 600 11px/14px var(--mono);
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: rgba(226, 238, 250, .86);
+  margin-bottom: 4px;
 }
-.plate-head h1 {
-  font-size: 28px;
+.board-header h1 {
+  font-size: 27px;
   font-weight: 700;
-  letter-spacing: -.03em;
+  letter-spacing: -.025em;
   line-height: 1.15;
-  margin-top: 4px;
-  color: #f4f7fc;
+  text-shadow: 0 2px 12px rgba(10, 20, 36, .25);
 }
-.plate-meta {
-  font: 500 12px/1.4 var(--mono);
-  color: #8fa2b8;
+.header-chips { display: flex; gap: 8px; align-items: center; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(18, 25, 38, .44);
+  border: 1px solid rgba(255, 255, 255, .18);
+  color: rgba(244, 248, 253, .94);
+  font-size: 11.5px;
+  font-weight: 500;
+  backdrop-filter: blur(14px);
 }
+.chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--blue-dark); }
+.chip i.green { background: var(--green); }
+.chip i.amber { background: var(--warning-dark); }
 
-/* 3-Column Non-Ready States Grid */
-.states-grid {
+/* 2×2 Matrix: 3 Identical 508×310 OCR Windows (exact 900:550 ratio) + 1 Continuity Contract Card */
+.matrix {
+  position: absolute;
+  top: 108px;
+  left: 44px;
+  right: 44px;
+  bottom: 36px;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px;
-  flex: 1 1 0%;
-  min-height: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 18px 22px;
+  z-index: 2;
 }
-.spec-col {
-  border-radius: 16px;
-  background: rgba(255, 255, 255, .035);
-  border: 1px solid rgba(255, 255, 255, .08);
-  padding: 16px 20px 20px;
+.bay {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
-  min-height: 0;
-}
-.col-head {
-  width: 100%;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-}
-.col-head h2 {
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: -.015em;
-  color: #f2f5fa;
-}
-.col-head small {
-  font: 500 11px/1.2 var(--mono);
-  color: #8496ac;
-}
-
-/* Exact 320px Dark Glass OCR Side Dock Shell */
-.side-dock {
-  width: 320px;
-  flex: 1 1 0%;
-  min-height: 380px;
-  border-radius: 15px;
-  background: var(--dock-glass);
-  backdrop-filter: blur(28px) saturate(155%);
-  box-shadow: var(--dock-edge), var(--dock-shadow);
-  display: flex;
-  flex-direction: column;
+  border-radius: 18px;
+  background: rgba(17, 24, 38, .32);
+  border: 1px solid rgba(255, 255, 255, .17);
+  box-shadow: 0 18px 42px rgba(10, 18, 32, .22), inset 0 1px 0 rgba(255, 255, 255, .16);
+  backdrop-filter: blur(10px);
+  padding: 10px 18px 12px;
   overflow: hidden;
-}
-.dock-head {
-  padding: 12px 12px 10px 14px;
-  border-bottom: 1px solid rgba(255, 255, 255, .09);
-  display: flex;
-  align-items: center;
   gap: 8px;
 }
-.dock-title-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.dock-title-stack h3 {
-  font-size: 13.5px;
-  font-weight: 650;
-  line-height: 1.15;
-  color: #fff;
-}
-.state-pill {
-  align-self: flex-start;
-  font: 500 10.5px/1 var(--mono);
-  color: rgba(226, 234, 246, .74);
-  background: rgba(255, 255, 255, .08);
-  padding: 3px 7px;
-  border-radius: 5px;
-}
-.state-pill.blue {
-  color: #7cc0ff;
-  background: rgba(10, 132, 255, .18);
-}
-.state-pill.amber {
-  color: #ffb84d;
-  background: rgba(255, 148, 0, .18);
-}
-.dock-controls {
-  margin-left: auto;
+.bay-head {
+  width: 100%;
   display: flex;
   align-items: center;
-  gap: 7px;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, .12);
+  flex: none;
 }
-.icon-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, .09);
-  color: rgba(255, 255, 255, .86);
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .14);
+.bay-head h2 { font-size: 14.5px; font-weight: 650; color: #fff; letter-spacing: -.01em; }
+.bay-head small {
+  font: 600 10.5px/13px var(--mono);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .12);
+  border: .5px solid rgba(255, 255, 255, .18);
+  color: #eaf3ff;
 }
-.icon-btn.pinned {
-  background: rgba(10, 132, 255, .26);
-  color: #7cc0ff;
-  box-shadow: inset 0 0 0 .5px rgba(10, 132, 255, .55);
-}
-.floating-close {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, .13);
-  color: rgba(255, 255, 255, .88);
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
-}
+.bay-head small.blue { background: rgba(10, 132, 255, .24); border-color: rgba(10, 132, 255, .52); color: #9ed0ff; }
+.bay-head small.amber { background: rgba(255, 148, 0, .22); border-color: rgba(255, 148, 0, .54); color: #ffd08a; }
 
-.dock-body {
+/* Exact Consistent Proportions: 508×310 (exact 900:550 aspect ratio, 32px title bar, 1px divider) */
+.ocr-win {
+  width: 508px;
+  height: 310px;
+  flex: none;
+  border-radius: 11px;
+  background: #ffffff;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow:
+    0 18px 46px rgba(10, 20, 38, .36),
+    0 3px 10px rgba(10, 20, 38, .18),
+    0 0 0 .5px rgba(18, 28, 44, .22);
+}
+.titlebar {
+  height: 32px;
+  flex: none;
+  background: #ffffff;
+  border-bottom: 1px solid var(--divider);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  padding: 0 11px;
+}
+.lights { display: flex; gap: 7px; align-items: center; }
+.lights i { width: 11px; height: 11px; border-radius: 50%; background: #ff5c60; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .14); }
+.lights i + i { background: #fac800; }
+.lights i:last-child { background: #35c759; }
+.win-title { font-size: 13px; font-weight: 700; color: var(--ink); }
+.win-ratio { justify-self: end; font: 500 10px/1 var(--mono); color: #8c9099; }
+
+.panes {
   flex: 1 1 0%;
   min-height: 0;
-  background: var(--surround);
-  padding: 18px 16px;
+  display: grid;
+  grid-template-columns: 1fr 1px 1fr;
+}
+.center-divider { background: var(--divider); }
+
+/* Left Source Image Pane (Intact across all 4 states, no region outlines before ready) */
+.left-pane {
+  background: var(--preview-gray);
+  padding: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+}
+.source-thumb {
+  width: 100%;
+  border-radius: 3px;
+  overflow: hidden;
+  background: #fff;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, .14);
+}
+.thumb-photo { position: relative; background: #fbfaf4; overflow: hidden; color: #193736; }
+.thumb-photo svg { display: block; width: 100%; height: auto; }
+.thumb-copy { position: absolute; top: 12px; left: 12px; width: 108px; color: #143836; }
+.thumb-copy small { display: block; font: 600 5px/1.2 var(--mono); letter-spacing: .06em; color: #1a6963; }
+.thumb-copy b { display: block; font: 700 12px/1.05 Georgia, serif; margin: 3px 0 4px; }
+.thumb-copy span { display: block; font-size: 6px; line-height: 1.35; font-weight: 500; }
+.thumb-meta {
+  height: 30px;
+  background: #fff;
+  border-top: 1px solid rgba(23, 66, 62, .12);
+  padding: 0 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 6.5px;
+  color: #214a46;
+}
+.thumb-meta b { display: block; font-size: 7px; }
+
+/* Right Pane: #F1F1F1 Material Gray */
+.right-pane {
+  background: var(--material-gray);
+  padding: 20px 24px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   text-align: center;
-  gap: 12px;
+  gap: 14px;
+  min-width: 0;
+  min-height: 0;
+}
+.right-pane.failed-pane { gap: 12px; padding: 18px 24px; }
+
+.rec-label { font-size: 13px; font-weight: 500; color: var(--msg-ink); }
+.rec-sub { font-size: 11.5px; color: var(--muted); line-height: 15px; }
+
+.empty-title {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 32px;
+  letter-spacing: -.025em;
+  color: var(--msg-ink);
+}
+.empty-sub {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+  max-width: 196px;
 }
 
-.status-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: #eef1f7;
-  line-height: 1.3;
-}
-.status-sub {
-  font-size: 12px;
-  line-height: 1.45;
-  color: #9ba3b0;
-  max-width: 248px;
-}
-.btn-cancel {
-  margin-top: 4px;
-  height: 28px;
-  padding: 0 14px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, .12);
-  color: #f2f5fa;
-  font-size: 12px;
-  font-weight: 500;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .16);
-}
-
-/* Failed scrollable error region */
+.fail-title { font-size: 13px; font-weight: 700; color: var(--ink); }
 .error-scroll {
   width: 100%;
-  max-height: 110px;
-  padding: 10px 16px 10px 12px;
-  border-radius: 9px;
-  background: var(--paper);
-  border: .5px solid rgba(255, 148, 0, .34);
+  height: 80px;
+  border-radius: 7px;
+  background: #ffffff;
+  border: .5px solid rgba(0, 0, 0, .12);
+  padding: 8px 14px 8px 10px;
   text-align: left;
-  font-size: 12px;
-  line-height: 18px;
-  color: #e4e7ee;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--msg-ink);
   position: relative;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.error-scroll-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
   overflow: hidden;
 }
 .error-scroll::after {
   content: "";
   position: absolute;
   right: 4px;
-  top: 10px;
-  width: 3.5px;
-  height: 44px;
+  top: 8px;
+  width: 3px;
+  height: 34px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, .26);
+  background: rgba(0, 0, 0, .24);
 }
 .btn-retry {
-  margin-top: 2px;
-  height: 30px;
-  padding: 0 18px;
-  border-radius: 7.5px;
+  height: 24px;
+  padding: 0 14px;
+  border-radius: 6px;
   background: var(--blue);
-  color: #fff;
-  font-size: 12.5px;
-  font-weight: 600;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22), 0 4px 12px rgba(10, 132, 255, .32);
-}
-
-.dock-foot {
-  padding: 10px 12px;
-  border-top: 1px solid rgba(255, 255, 255, .09);
-  background: rgba(16, 19, 26, .58);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.dock-btn {
-  flex: 1 1 0%;
-  height: 30px;
-  border-radius: 8px;
-  font-size: 12px;
+  color: #ffffff;
+  font-size: 13px;
   font-weight: 500;
-  padding: 0 9px;
+  box-shadow: 0 1px 2px rgba(0, 82, 185, .28), inset 0 0 0 .5px rgba(255, 255, 255, .20);
 }
-.dock-btn.secondary {
-  background: rgba(255, 255, 255, .11);
-  color: #f4f6fa;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .15);
+
+/* 4th Cell: State Continuity & Minimum-Size (600×400) Contract */
+.contract-body {
+  width: 100%;
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: #eef4fc;
 }
-.dock-btn.primary {
-  background: var(--blue);
-  color: #fff;
+.flow-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: rgba(12, 18, 30, .48);
+  border: 1px solid rgba(255, 255, 255, .12);
+}
+.flow-node {
+  flex: 1 1 0%;
+  padding: 8px 6px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .08);
+  border: .5px solid rgba(255, 255, 255, .14);
+  text-align: center;
+  font-size: 11.5px;
   font-weight: 600;
 }
-.kbd-chip {
-  font: 600 10px/1 var(--mono);
-  padding: 2px 5px;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, .20);
-  color: rgba(255, 255, 255, .90);
-}
-.dock-btn.secondary .kbd-chip {
-  background: rgba(255, 255, 255, .10);
-  color: rgba(255, 255, 255, .78);
-}
+.flow-node.blue { background: rgba(10, 132, 255, .22); border-color: rgba(10, 132, 255, .52); color: #a8d5ff; }
+.flow-node.green { background: rgba(48, 209, 88, .18); border-color: rgba(48, 209, 88, .48); color: #8af2a3; }
+.flow-node.amber { background: rgba(255, 148, 0, .18); border-color: rgba(255, 148, 0, .50); color: #ffd08a; }
 
-/* Compact Detached / Pinned Standalone Sample Strip */
-.detached-strip {
-  height: 206px;
-  flex: none;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, .035);
-  border: 1px solid rgba(255, 255, 255, .08);
-  padding: 16px 24px;
+.token-grid {
   display: grid;
-  grid-template-columns: 1fr 540px;
-  align-items: center;
-  gap: 28px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
 }
-.detached-info {
+.swatch-card {
+  border-radius: 9px;
+  background: rgba(12, 18, 30, .42);
+  border: 1px solid rgba(255, 255, 255, .12);
+  padding: 8px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
 }
-.detached-info .tag-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.swatch-chip {
+  height: 24px;
+  border-radius: 5px;
+  border: .5px solid rgba(255, 255, 255, .22);
 }
-.tag-chip {
-  font: 600 10.5px/1 var(--mono);
-  padding: 4px 8px;
-  border-radius: 999px;
-  background: rgba(10, 132, 255, .18);
-  border: .5px solid rgba(10, 132, 255, .44);
-  color: #7cc0ff;
-}
-.tag-chip.neutral {
-  background: rgba(255, 255, 255, .08);
-  border-color: rgba(255, 255, 255, .14);
-  color: #c5d1e0;
-}
-.detached-info h2 {
-  font-size: 16px;
-  font-weight: 650;
-  color: #f4f7fc;
-  letter-spacing: -.015em;
-}
-.detached-info p {
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: #9ba8b9;
-  max-width: 680px;
-}
+.swatch-card b { font-size: 10.5px; color: #fff; }
+.swatch-card span { font: 500 10px/1 var(--mono); color: #9eb3cc; }
 
-.detached-vignette {
-  height: 174px;
-  border-radius: 12px;
-  position: relative;
-  overflow: hidden;
-  background:
-    radial-gradient(at 92% 18%, #9dbdc9 0, transparent 58%),
-    radial-gradient(at 24% 108%, #8e9fc0 0, transparent 56%),
-    linear-gradient(127deg, #304465, #617c93 52%, #475869);
-  border: 1px solid rgba(255, 255, 255, .14);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 12px;
-}
-.floating-sample {
-  width: 340px;
-  border-radius: 13px;
-  background: var(--dock-glass);
-  backdrop-filter: blur(26px) saturate(150%);
-  box-shadow: var(--dock-edge), 0 10px 28px rgba(0, 0, 0, .44);
-  overflow: hidden;
+.rule-list {
+  margin-top: auto;
   display: flex;
   flex-direction: column;
-}
-.floating-sample .fs-head {
-  height: 36px;
-  padding: 0 10px 0 12px;
-  border-bottom: 1px solid rgba(255, 255, 255, .09);
-  display: flex;
-  align-items: center;
   gap: 7px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: rgba(12, 18, 30, .42);
+  border: 1px solid rgba(255, 255, 255, .12);
+  font-size: 11.5px;
+  line-height: 16px;
+  color: rgba(232, 240, 252, .90);
 }
-.floating-sample .fs-head strong { font-size: 12.5px; font-weight: 650; color: #fff; }
-.floating-sample .fs-head .pin-badge {
-  font: 600 10px/1 var(--mono);
-  color: #7cc0ff;
-  background: rgba(10, 132, 255, .20);
-  padding: 3px 6px;
-  border-radius: 4px;
-}
-.floating-sample .fs-body {
-  background: var(--surround);
-  padding: 8px 10px;
-}
-.floating-sample .fs-paper {
-  background: var(--paper);
-  color: var(--paper-ink);
-  border-radius: 8px;
-  padding: 8px 10px;
-  font-size: 12px;
-  line-height: 17px;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .08);
-}
-.floating-sample .fs-foot {
-  height: 36px;
-  padding: 0 10px;
-  background: rgba(16, 19, 26, .60);
-  border-top: 1px solid rgba(255, 255, 255, .08);
+.rule-item { display: flex; align-items: flex-start; gap: 7px; }
+.rule-item i { width: 5px; height: 5px; border-radius: 50%; background: #6cc4ff; margin-top: 6px; flex: none; }
+.rule-item i.amber { background: #ffb340; }
+
+.stage-foot {
+  position: absolute;
+  left: 44px;
+  right: 44px;
+  bottom: 12px;
   display: flex;
-  align-items: center;
-  gap: 7px;
+  justify-content: space-between;
+  font: 500 11px/14px var(--mono);
+  color: rgba(228, 238, 250, .74);
+  z-index: 2;
 }
-.floating-sample .fs-foot .dock-btn { height: 24px; font-size: 11px; border-radius: 6px; }
 </style>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
   <defs>
-    <path id="pin-glyph" d="m9 4 1-1 11 11-1 1-3-1-5 4-1 3-8-8 3-1 4-5zm-2 13-5 5"/>
-    <path id="close-glyph" d="M5 5l14 14M19 5 5 19"/>
-    <path id="translate-glyph" d="M4 5h10M9 3v2m-3 0c0 4 2.5 7 6.5 9M11.5 5c-.8 3.6-3.2 6.8-7 9m9.5 6 4-10 4 10m-6.6-3h5.2"/>
+    <linearGradient id="st-sky" x2="0" y2="1"><stop stop-color="#7ac2c0"/><stop offset="1" stop-color="#ffdfac"/></linearGradient>
+    <linearGradient id="st-sea" x2=".2" y2="1"><stop stop-color="#62b7ae"/><stop offset="1" stop-color="#247575"/></linearGradient>
+    <clipPath id="st-arch"><path d="M460 540V320a300 300 0 0 1 600 0v220Z"/></clipPath>
+    <g id="art-source">
+      <path fill="#f8f4e9" d="M0 0h1080v540H0z"/>
+      <g clip-path="url(#st-arch)">
+        <path fill="url(#st-sky)" d="M440 0h640v540H440z"/>
+        <circle cx="805" cy="175" r="78" fill="#ffda85"/>
+        <path fill="#83b4a9" d="M430 264Q533 161 651 221T873 226L1064 153v276H430Z"/>
+        <path fill="#387e79" d="M452 341Q540 322 636 287Q742 265 840 294L1010 221l70-32v250H452Z"/>
+        <path fill="#226360" d="M440 302q140 22 248 91l229-48 161-133v233H440Z"/>
+        <path fill="url(#st-sea)" d="M430 398h650v142H430Z"/>
+        <path fill="#ef9e66" d="M689 302h244v116H689Z"/>
+        <path fill="#ffc98d" d="M689 302h122v116H689Z"/>
+        <path fill="#a54835" d="M680 303l34-28h202l26 28Z"/>
+        <path fill="#f5c07c" d="M883 238h61v177h-61z"/>
+        <path fill="#993e2b" d="M875 239h77l-39-63Z"/>
+        <path fill="#163e3e" d="M610 420q180-17 460 7v31l-478-29Z"/>
+        <path fill="#163d39" d="M975 441q-55-41 4-244 39 123 15 186 0-154 42-231 42 159 6 304Z"/>
+      </g>
+    </g>
   </defs>
 </svg>
 
-<main class="stage" aria-label="Capso OCR side dock states">
-  <div class="plate">
-    <header class="plate-head">
-      <div>
-        <div class="kicker">CAPSO &nbsp;/&nbsp; MACOS &nbsp;/&nbsp; OCR</div>
-        <h1>OCR Side Dock states</h1>
-      </div>
-      <span class="plate-meta">320 px dark glass dock · Non-ready &amp; detached states</span>
-    </header>
+<main class="stage" aria-label="Capso OCR Window states matrix">
+  <div class="wallpaper"></div>
+  <div class="desktop-menu">
+    <b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span>
+    <span class="flex"></span>
+    <span class="center">
+      <svg width="18" height="18" viewBox="0 0 36 36" role="img" aria-label="Capso" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+        <path d="M23 3H10Q3 3 3 10v16q0 7 7 7h16q7 0 7-7V14q-4 1-4 6v4q0 4.5-5 4.5h-5q-3 0-4.5-3L9 21q-2-1.5-2-4v-5q0-5 5-5h5q5 0 6-4Zm3 0q7 0 7 7l-3 1q0-4-3-4h-2Z"/>
+        <circle cx="9" cy="27" r="2.1" fill="currentColor" stroke="none"/>
+      </svg>
+    </span>
+    <svg class="ic" width="19" height="19" viewBox="0 0 24 24"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
+    <svg class="ic" width="17" height="17" viewBox="0 0 24 24" style="stroke-width:2.6"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
+    <span>Sat Jul 18 &nbsp; 9:00 AM</span>
+  </div>
 
-    <div class="states-grid">
-      <!-- 1. Recognizing -->
-      <section class="spec-col">
-        <div class="col-head">
-          <h2>Recognizing</h2>
-          <small>Source box frozen on left</small>
-        </div>
-        <aside class="side-dock" aria-label="OCR side dock recognizing state">
-          <header class="dock-head">
-            <div class="dock-title-stack">
-              <h3>Recognized Text</h3>
-              <span class="state-pill blue">Scanning…</span>
-            </div>
-            <div class="dock-controls">
-              <button type="button" class="icon-btn" aria-label="Pin as floating panel" disabled>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#pin-glyph"/></svg>
-              </button>
-              <button type="button" class="floating-close" aria-label="Close">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><use href="#close-glyph"/></svg>
-              </button>
-            </div>
-          </header>
-
-          <div class="dock-body" role="status">
-            <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke-linecap="round" stroke-width="3.6" aria-hidden="true">
-              <path transform="rotate(0 16 16)" stroke="#ffffff" d="M16 3v5.5"/>
-              <path transform="rotate(45 16 16)" stroke="rgba(255,255,255,.22)" d="M16 3v5.5"/>
-              <path transform="rotate(90 16 16)" stroke="rgba(255,255,255,.32)" d="M16 3v5.5"/>
-              <path transform="rotate(135 16 16)" stroke="rgba(255,255,255,.42)" d="M16 3v5.5"/>
-              <path transform="rotate(180 16 16)" stroke="rgba(255,255,255,.52)" d="M16 3v5.5"/>
-              <path transform="rotate(225 16 16)" stroke="rgba(255,255,255,.64)" d="M16 3v5.5"/>
-              <path transform="rotate(270 16 16)" stroke="rgba(255,255,255,.76)" d="M16 3v5.5"/>
-              <path transform="rotate(315 16 16)" stroke="rgba(255,255,255,.88)" d="M16 3v5.5"/>
-            </svg>
-            <div class="status-title">Recognizing text…</div>
-            <p class="status-sub">Your capture selection remains frozen on the left while Vision scans the region.</p>
-            <button type="button" class="btn-cancel">Cancel</button>
-          </div>
-
-          <footer class="dock-foot">
-            <button type="button" class="dock-btn secondary" disabled>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4da3ff" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><use href="#translate-glyph"/></svg>
-              <span>Translate</span>
-              <kbd class="kbd-chip">⌘T</kbd>
-            </button>
-            <button type="button" class="dock-btn primary" disabled>
-              <kbd class="kbd-chip">⌘↩</kbd>
-              <span>Copy</span>
-            </button>
-          </footer>
-        </aside>
-      </section>
-
-      <!-- 2. Empty -->
-      <section class="spec-col">
-        <div class="col-head">
-          <h2>Empty</h2>
-          <small>Copy &amp; Translate disabled</small>
-        </div>
-        <aside class="side-dock" aria-label="OCR side dock empty state">
-          <header class="dock-head">
-            <div class="dock-title-stack">
-              <h3>Recognized Text</h3>
-              <span class="state-pill">0 regions</span>
-            </div>
-            <div class="dock-controls">
-              <button type="button" class="icon-btn" aria-label="Pin as floating panel" disabled>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#pin-glyph"/></svg>
-              </button>
-              <button type="button" class="floating-close" aria-label="Close">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><use href="#close-glyph"/></svg>
-              </button>
-            </div>
-          </header>
-
-          <div class="dock-body" role="status">
-            <svg width="38" height="38" viewBox="0 0 36 36" fill="none" stroke="#7d8594" stroke-width="2.6" stroke-linecap="round" aria-hidden="true">
-              <path d="M2 10V7Q2 2 7 2h4m14 0h4q5 0 5 5v3M2 26v3q0 5 5 5h4m14 0h4q5 0 5-5v-3"/>
-              <path stroke-width="2.3" d="M10 11h16m-16 7h16m-16 7h10"/>
-            </svg>
-            <div class="status-title">No text detected</div>
-            <p class="status-sub">Adjust the frozen selection box or re-capture a clearer region to scan again.</p>
-          </div>
-
-          <footer class="dock-foot">
-            <button type="button" class="dock-btn secondary" disabled>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4da3ff" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><use href="#translate-glyph"/></svg>
-              <span>Translate</span>
-              <kbd class="kbd-chip">⌘T</kbd>
-            </button>
-            <button type="button" class="dock-btn primary" disabled>
-              <kbd class="kbd-chip">⌘↩</kbd>
-              <span>Copy</span>
-            </button>
-          </footer>
-        </aside>
-      </section>
-
-      <!-- 3. Failed -->
-      <section class="spec-col">
-        <div class="col-head">
-          <h2>Failed</h2>
-          <small>Inline error &amp; Retry</small>
-        </div>
-        <aside class="side-dock" aria-label="OCR side dock failed state">
-          <header class="dock-head">
-            <div class="dock-title-stack">
-              <h3>Recognized Text</h3>
-              <span class="state-pill amber">Recognition failed</span>
-            </div>
-            <div class="dock-controls">
-              <button type="button" class="icon-btn" aria-label="Pin as floating panel" disabled>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#pin-glyph"/></svg>
-              </button>
-              <button type="button" class="floating-close" aria-label="Close">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><use href="#close-glyph"/></svg>
-              </button>
-            </div>
-          </header>
-
-          <div class="dock-body" role="alert">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#ff9400" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 3 2 21h20ZM12 9v5m0 3.2v.2"/>
-            </svg>
-            <div class="error-scroll">
-              OCR could not read this image. The Vision text recognition request returned an unexpected processing error for the captured bitmap. Retry in place or capture a clearer region.
-            </div>
-            <button type="button" class="btn-retry">Retry</button>
-          </div>
-
-          <footer class="dock-foot">
-            <button type="button" class="dock-btn secondary" disabled>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4da3ff" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><use href="#translate-glyph"/></svg>
-              <span>Translate</span>
-              <kbd class="kbd-chip">⌘T</kbd>
-            </button>
-            <button type="button" class="dock-btn primary" disabled>
-              <kbd class="kbd-chip">⌘↩</kbd>
-              <span>Copy</span>
-            </button>
-          </footer>
-        </aside>
-      </section>
+  <header class="board-header">
+    <div>
+      <div class="board-kicker">CAPSO &nbsp;/&nbsp; POST-CAPTURE &nbsp;/&nbsp; OCR STATES</div>
+      <h1>OCR Window States Matrix</h1>
     </div>
+    <div class="header-chips">
+      <span class="chip"><i class="green"></i>Left Source Image Always Intact</span>
+      <span class="chip"><i></i>Consistent 900 : 550 Proportions</span>
+      <span class="chip"><i class="amber"></i>#C76600 Amber + 24 px Retry</span>
+    </div>
+  </header>
 
-    <!-- Compact Footer Sample: Detached / Pinned Standalone Floating Panel -->
-    <section class="detached-strip" aria-label="Detached and pinned OCR floating panel">
-      <div class="detached-info">
-        <div class="tag-row">
-          <span class="tag-chip">DETACHED / PINNED</span>
-          <span class="tag-chip neutral">Pin button or Quick Access</span>
-          <span class="tag-chip neutral">Min height 380 px</span>
-        </div>
-        <h2>Standalone floating panel after detaching from capture</h2>
-        <p>Clicking <strong>Pin</strong> on the OCR side dock detaches the same dark glass panel into an independent floating window so you can dismiss the capture overlay and keep editing, translating, or copying text across apps. Invoking OCR from Quick Access opens directly in this floating form.</p>
+  <div class="matrix">
+    <!-- 1. Recognizing -->
+    <section class="bay" aria-label="OCR Recognizing state">
+      <div class="bay-head">
+        <h2>1. Recognizing</h2>
+        <small class="blue">LEFT INTACT · 32 PX SPINNER</small>
       </div>
-
-      <div class="detached-vignette">
-        <div class="floating-sample" aria-label="Pinned floating OCR panel preview">
-          <div class="fs-head">
-            <strong>Recognized Text</strong>
-            <span class="pin-badge">Pinned</span>
-            <span class="flex"></span>
-            <button type="button" class="icon-btn pinned" style="width:22px;height:22px;border-radius:6px" aria-label="Pinned">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="rgba(10,132,255,.28)" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><use href="#pin-glyph"/></svg>
-            </button>
-            <button type="button" class="floating-close" style="width:20px;height:20px" aria-label="Close">
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><use href="#close-glyph"/></svg>
-            </button>
+      <div class="ocr-win">
+        <header class="titlebar">
+          <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="win-title">Recognized Text</span>
+          <span class="win-ratio">900 : 550</span>
+        </header>
+        <div class="panes">
+          <div class="left-pane">
+            <div class="source-thumb">
+              <div class="thumb-photo">
+                <svg viewBox="0 0 1080 540"><use href="#art-source"/></svg>
+                <div class="thumb-copy"><small>WEEKEND WORKSHOP</small><b>City Photo Walk</b><span>Saturday, July 18<br>9:30 AM – 11:00 AM</span></div>
+              </div>
+              <div class="thumb-meta"><div><b>Route and meeting point</b>https://example.org/walk</div></div>
+            </div>
           </div>
-          <div class="fs-body">
-            <div class="fs-paper">City Photo Walk<br>Saturday, July 18 · 9:30 AM – 11:00 AM<br>Meet at the north entrance.</div>
-          </div>
-          <div class="fs-foot">
-            <button type="button" class="dock-btn secondary">Translate <kbd class="kbd-chip">⌘T</kbd></button>
-            <button type="button" class="dock-btn primary"><kbd class="kbd-chip">⌘↩</kbd> Copy</button>
+          <div class="center-divider"></div>
+          <div class="right-pane" role="status">
+            <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke-linecap="round" stroke-width="3.4" aria-label="Recognizing">
+              <path transform="rotate(0 16 16)" stroke="#50545c" d="M16 3v5.5"/>
+              <path transform="rotate(45 16 16)" stroke="rgba(80,84,92,.22)" d="M16 3v5.5"/>
+              <path transform="rotate(90 16 16)" stroke="rgba(80,84,92,.32)" d="M16 3v5.5"/>
+              <path transform="rotate(135 16 16)" stroke="rgba(80,84,92,.42)" d="M16 3v5.5"/>
+              <path transform="rotate(180 16 16)" stroke="rgba(80,84,92,.54)" d="M16 3v5.5"/>
+              <path transform="rotate(225 16 16)" stroke="rgba(80,84,92,.66)" d="M16 3v5.5"/>
+              <path transform="rotate(270 16 16)" stroke="rgba(80,84,92,.78)" d="M16 3v5.5"/>
+              <path transform="rotate(315 16 16)" stroke="rgba(80,84,92,.90)" d="M16 3v5.5"/>
+            </svg>
+            <div class="rec-label">Recognizing text…</div>
+            <p class="rec-sub">Vision scans text &amp; QR codes while the source image stays locked in place.</p>
           </div>
         </div>
       </div>
     </section>
+
+    <!-- 2. Empty -->
+    <section class="bay" aria-label="OCR Empty state">
+      <div class="bay-head">
+        <h2>2. Empty</h2>
+        <small>#B1B1B1 VIEWFINDER · 26 PX BOLD</small>
+      </div>
+      <div class="ocr-win">
+        <header class="titlebar">
+          <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="win-title">Recognized Text</span>
+          <span class="win-ratio">900 : 550</span>
+        </header>
+        <div class="panes">
+          <div class="left-pane">
+            <div class="source-thumb">
+              <div class="thumb-photo">
+                <svg viewBox="0 0 1080 540"><use href="#art-source"/></svg>
+                <div class="thumb-copy"><small>WEEKEND WORKSHOP</small><b>City Photo Walk</b><span>Saturday, July 18<br>9:30 AM – 11:00 AM</span></div>
+              </div>
+              <div class="thumb-meta"><div><b>Route and meeting point</b>https://example.org/walk</div></div>
+            </div>
+          </div>
+          <div class="center-divider"></div>
+          <div class="right-pane" role="status">
+            <svg width="42" height="42" viewBox="0 0 36 36" fill="none" stroke="#b1b1b1" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+              <path d="M3 11V8Q3 3 8 3h4m12 0h4q5 0 5 5v3M3 25v3q0 5 5 5h4m12 0h4q5 0 5-5v-3"/>
+              <path stroke-width="2.2" d="M10 12h16m-16 6h16m-16 6h10"/>
+            </svg>
+            <div class="empty-title">No text found</div>
+            <p class="empty-sub">No recognizable text or QR codes were detected in this capture.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Failed -->
+    <section class="bay" aria-label="OCR Failed state">
+      <div class="bay-head">
+        <h2>3. Failed</h2>
+        <small class="amber">#C76600 WARNING · 24 PX RETRY</small>
+      </div>
+      <div class="ocr-win">
+        <header class="titlebar">
+          <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="win-title">Recognized Text</span>
+          <span class="win-ratio">900 : 550</span>
+        </header>
+        <div class="panes">
+          <div class="left-pane">
+            <div class="source-thumb">
+              <div class="thumb-photo">
+                <svg viewBox="0 0 1080 540"><use href="#art-source"/></svg>
+                <div class="thumb-copy"><small>WEEKEND WORKSHOP</small><b>City Photo Walk</b><span>Saturday, July 18<br>9:30 AM – 11:00 AM</span></div>
+              </div>
+              <div class="thumb-meta"><div><b>Route and meeting point</b>https://example.org/walk</div></div>
+            </div>
+          </div>
+          <div class="center-divider"></div>
+          <div class="right-pane failed-pane" role="alert">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#c76600" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3 2 21h20ZM12 9v5m0 3.2v.2"/>
+            </svg>
+            <div class="fail-title">Recognition failed</div>
+            <div class="error-scroll">
+              <span class="error-scroll-text">VNRecognizeTextRequest failed for /var/folders/capso/capture-2026-07-18.png (error 9: buffer allocation timed out). Retry in place.</span>
+            </div>
+            <button type="button" class="btn-retry">Retry</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. State Continuity & Minimum-Size Contract -->
+    <section class="bay" aria-label="OCR Window continuity contract">
+      <div class="bay-head">
+        <h2>State Continuity &amp; Minimum Window Contract</h2>
+        <small>MIN 600 × 400 · ZERO JUMP</small>
+      </div>
+      <div class="contract-body">
+        <div class="flow-row" aria-label="OCR state lifecycle">
+          <div class="flow-node blue">Recognizing</div>
+          <svg class="ic" width="14" height="14" viewBox="0 0 24 24" style="color:rgba(255,255,255,.55)"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+          <div class="flow-node green">Ready</div>
+          <span style="opacity:.45;font-size:11px">/</span>
+          <div class="flow-node">Empty</div>
+          <span style="opacity:.45;font-size:11px">/</span>
+          <div class="flow-node amber">Failed → Retry</div>
+        </div>
+
+        <div class="token-grid">
+          <div class="swatch-card">
+            <span class="swatch-chip" style="background:#f6f6f6"></span>
+            <b>Left Pane</b>
+            <span>#F6F6F6</span>
+          </div>
+          <div class="swatch-card">
+            <span class="swatch-chip" style="background:#f1f1f1"></span>
+            <b>State Pane</b>
+            <span>#F1F1F1</span>
+          </div>
+          <div class="swatch-card">
+            <span class="swatch-chip" style="background:#b1b1b1"></span>
+            <b>Viewfinder</b>
+            <span>#B1B1B1</span>
+          </div>
+          <div class="swatch-card">
+            <span class="swatch-chip" style="background:#c76600"></span>
+            <b>Warning</b>
+            <span>#C76600</span>
+          </div>
+          <div class="swatch-card">
+            <span class="swatch-chip" style="background:#007aff"></span>
+            <b>Retry CTA</b>
+            <span>#007AFF</span>
+          </div>
+        </div>
+
+        <div class="rule-list">
+          <div class="rule-item"><i></i><span><b>Spatial stability</b>: Left source image stays fixed across all 4 states at identical proportions — zero window resize or jump.</span></div>
+          <div class="rule-item"><i class="amber"></i><span><b>Recovery layout</b>: Long file paths wrap inside the error scroll area; 24 px <b>Retry</b> (#007AFF, 6 px radius) stays permanently visible outside the scroll container.</span></div>
+          <div class="rule-item"><i></i><span><b>600 × 400 min-size</b>: At widths ≤ 670 px, paper margins tighten to 12 px side / 14 px bottom / 15 px text inset while keeping both panes legible.</span></div>
+        </div>
+      </div>
+    </section>
   </div>
+
+  <footer class="stage-foot">
+    <span>CAPSO · POST-CAPTURE / OCR WINDOW STATES</span>
+    <span>Recognizing (32 px Spinner) · Empty (#B1B1B1 + 26 px Bold) · Failed (#C76600 + 24 px Retry)</span>
+  </footer>
 </main>
 </body>
 </html>

@@ -1,127 +1,617 @@
 <!DOCTYPE html>
-<html lang="en"><head>
+<html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>/results/gestures</title>
 <style>
-:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --warning: #ff9400; --ink: #1f1f1f; --muted: #727272; --frost: rgba(248, 249, 252, .91); --font: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; --mono: ui-monospace, SFMono-Regular, Menlo, monospace; font: 400 13px/1.24 var(--font); color: var(--ink); }
+:root {
+  color-scheme: light;
+  --blue: #007aff;
+  --blue-dark: #0a84ff;
+  --green: #30d158;
+  --warning: #ff9400;
+  --red: #ff3b30;
+  --ink: #1f1f1f;
+  --close-ink: #363c44;
+  --frost: rgba(244, 246, 250, .93);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  font: 400 13px/1.3 var(--font);
+  color: var(--ink);
+}
 * { box-sizing: border-box; }
 body, h1, h2, h3, p, figure { margin: 0; padding: 0; }
 body { background: #e4e7ed; -webkit-font-smoothing: antialiased; }
-.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0 auto; background: #d6e1e8; }
+.stage {
+  isolation: isolate;
+  width: 1440px;
+  height: 900px;
+  overflow: hidden;
+  position: relative;
+  margin: 0 auto;
+  background: #d6e1e8;
+}
 @media (min-width: 1440px) and (min-height: 901px) {
   .stage { height: min(100vh, 1024px); }
 }
 @media (max-width: 1439px) {
   .stage { zoom: calc(100vw / 1440px); }
 }
-button { appearance: none; border: 0; background: none; margin: 0; padding: 0; font: inherit; color: inherit; white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 1; }
-button:focus-visible { outline: 2px solid var(--blue-dark); outline-offset: 2px; }
+button {
+  appearance: none;
+  border: 0;
+  background: none;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  line-height: 1;
+}
 svg { display: block; flex: 0 0 auto; }
-.ic { fill: none; stroke: currentColor; stroke-width: 1.83; stroke-linecap: round; stroke-linejoin: round; }
+.ic { fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
 .center { display: flex; align-items: center; justify-content: center; }
 .flex { flex: 1 1 0%; }
-.frost { background: var(--frost); backdrop-filter: blur(32px) saturate(145%); box-shadow: rgba(255, 255, 255, .6) 0 0 0 1px inset, rgba(0, 0, 0, .14) 0 0 0 .5px, rgba(0, 0, 0, .2) 0 10px 30px; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-.photo { position: relative; background: #fbfaf4; overflow: hidden; display: block; isolation: isolate; color: #193736; container-type: inline-size; width: 100%; }
+
+.wallpaper {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(at 95% 22%, #9dbdc9 0, transparent 57%),
+    radial-gradient(at 36% 105%, #8e9fc0 0, transparent 56%),
+    linear-gradient(127deg, #304465, #617c93 52%, #475869);
+}
+.desktop-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 28px;
+  background: rgba(244, 248, 253, .72);
+  color: #171b22;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 0 21px;
+  font-size: 13px;
+  backdrop-filter: blur(25px);
+  z-index: 10;
+}
+.desktop-menu svg { margin: 0 -4px; }
+
+.board-header {
+  position: absolute;
+  top: 44px;
+  left: 44px;
+  right: 44px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  color: #fff;
+  z-index: 2;
+}
+.board-kicker {
+  font: 600 11px/14px var(--mono);
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: rgba(226, 238, 250, .86);
+  margin-bottom: 4px;
+}
+.board-header h1 {
+  font-size: 27px;
+  font-weight: 700;
+  letter-spacing: -.025em;
+  line-height: 1.15;
+  text-shadow: 0 2px 12px rgba(10, 20, 36, .25);
+}
+.header-chips { display: flex; gap: 8px; align-items: center; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(18, 25, 38, .44);
+  border: 1px solid rgba(255, 255, 255, .18);
+  color: rgba(244, 248, 253, .94);
+  font-size: 11.5px;
+  font-weight: 500;
+  backdrop-filter: blur(14px);
+}
+.chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--blue-dark); }
+.chip i.green { background: var(--green); }
+.chip i.amber { background: var(--warning); }
+
+.grid {
+  position: absolute;
+  top: 110px;
+  left: 44px;
+  right: 44px;
+  bottom: 36px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  z-index: 2;
+}
+.bay {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: rgba(17, 24, 38, .32);
+  border: 1px solid rgba(255, 255, 255, .17);
+  box-shadow: 0 18px 42px rgba(10, 18, 32, .22), inset 0 1px 0 rgba(255, 255, 255, .16);
+  backdrop-filter: blur(10px);
+  padding: 16px 20px 15px;
+  overflow: hidden;
+  gap: 12px;
+}
+.bay-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, .12);
+}
+.bay-title { display: flex; flex-direction: column; gap: 2px; }
+.bay-title h2 { font-size: 15.5px; font-weight: 650; color: #fff; letter-spacing: -.01em; }
+.bay-title p { font-size: 11.5px; color: rgba(224, 234, 246, .82); }
+.gesture-tag {
+  font: 600 10.5px/13px var(--mono);
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .12);
+  border: .5px solid rgba(255, 255, 255, .20);
+  color: #eef5ff;
+}
+.gesture-tag.green { background: rgba(48, 209, 88, .20); border-color: rgba(48, 209, 88, .50); color: #8af2a3; }
+.gesture-tag.blue { background: rgba(10, 132, 255, .22); border-color: rgba(10, 132, 255, .52); color: #9ed0ff; }
+.gesture-tag.amber { background: rgba(255, 148, 0, .20); border-color: rgba(255, 148, 0, .52); color: #ffd08a; }
+
+.vignette {
+  position: relative;
+  flex: 1 1 0%;
+  min-height: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background:
+    radial-gradient(at 88% 18%, rgba(157, 189, 201, .42), transparent 56%),
+    radial-gradient(at 24% 108%, rgba(142, 159, 192, .38), transparent 56%),
+    linear-gradient(127deg, rgba(38, 56, 86, .88), rgba(76, 102, 124, .82) 55%, rgba(56, 72, 88, .88));
+  border: 1px solid rgba(255, 255, 255, .14);
+}
+.bay-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11.5px;
+  line-height: 15px;
+  color: rgba(232, 241, 252, .88);
+}
+.bay-caption kbd {
+  font: 600 10.5px/1 var(--mono);
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, .12);
+  border: .5px solid rgba(255, 255, 255, .18);
+  color: #fff;
+  flex: none;
+}
+
+/* Shared Quick Access Mini Card */
+.frost {
+  background: var(--frost);
+  backdrop-filter: blur(28px) saturate(145%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, .64),
+    0 0 0 .5px rgba(0, 0, 0, .18),
+    0 12px 30px rgba(9, 18, 34, .32);
+}
+.photo {
+  position: relative;
+  background: #fbfaf4;
+  overflow: hidden;
+  display: block;
+  isolation: isolate;
+  color: #193736;
+  container-type: inline-size;
+  width: 100%;
+}
 .photo svg.art { display: block; width: 100%; height: auto; }
-.poster-copy { position: absolute; top: 15%; left: 6.3%; color: #143836; width: 39%; }
+.poster-copy { position: absolute; top: 15%; left: 6.3%; color: #143836; width: 41%; }
 .poster-copy .tagline { display: flex; align-items: center; gap: 1cqw; font: 600 1.17cqw/1.3 var(--mono); letter-spacing: .08em; color: #1a6963; }
 .poster-copy .tagline::before { content: ""; height: 2px; width: 3.1cqw; background: currentColor; }
-.poster-copy h2 { font: 600 6.5cqw/1.08 Georgia, "Times New Roman", serif; letter-spacing: -.055em; margin: 2.12cqw 0 1.8cqw; color: #143836; }
-.poster-copy p { font-size: 1.56cqw; line-height: 1.55; font-weight: 500; letter-spacing: -.01em; color: #143836; }
-.poster-copy .detail { border-top: 1px solid rgba(23, 66, 62, .25); margin-top: 2.6cqw; padding-top: 1.55cqw; width: 29cqw; font-size: 1.25cqw; display: flex; align-items: center; gap: .6cqw; }
-.detail svg { width: 1.5cqw; height: 1.5cqw; }
-.plate { height: 100%; padding: 40px 52px 42px; background: linear-gradient(124deg, #e8eef3, #f7f8fa 54%, #e2e8ee); display: flex; flex-direction: column; color: #1a2534; }
-.plate > header { border-bottom: 1px solid rgba(24, 38, 55, .14); padding: 0 0 18px; display: flex; align-items: end; justify-content: space-between; margin-bottom: 20px; }
-.plate > header > div > div, .plate > header > b { font: 600 12px/1.5 var(--mono); color: #566e84; letter-spacing: .08em; }
-.plate > header > b { letter-spacing: .025em; font-size: 13px; font-weight: 500; }
-.plate h1 { font-size: 32px; letter-spacing: -1px; line-height: 1.1; margin-top: 6px; }
-.sample-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 18px; flex: 1 1 0%; min-height: 0; }
-.spec { position: relative; display: flex; flex-direction: column; border-radius: 14px; background: rgba(255, 255, 255, .64); border: 1px solid rgba(46, 68, 84, .1); }
-.spec > h2 { padding: 15px 18px 0; display: flex; justify-content: space-between; align-items: baseline; font-size: 15px; font-weight: 600; letter-spacing: -.015em; }
-.spec > h2 small { color: #66788a; font: 500 11.5px/1.5 var(--mono); letter-spacing: 0; }
-.sample { display: flex; flex-direction: column; align-items: center; justify-content: center; flex: 1 1 0%; position: relative; min-height: 0; padding: 12px 18px 15px; gap: 10px; }
-.sample > p { font-size: 12.5px; color: #425265; line-height: 1.48; align-self: start; }
-.shot { width: 100%; flex: 1 1 auto; min-height: 206px; overflow: hidden; position: relative; border-radius: 9px; isolation: isolate; background: linear-gradient(125deg, #5d7890, #a5c7c4 62%, #e0d7ba); }
-.shot::before, .shot::after { content: ""; width: 145%; height: 90%; border-radius: 55%; position: absolute; left: -2%; bottom: -37%; transform: rotate(-14deg); z-index: -1; background: rgba(65, 105, 118, .8); }
-.shot::after { left: -44%; bottom: -52%; transform: rotate(13deg); background: rgba(44, 71, 91, .84); }
-.quick-card { width: 288px; height: 200px; border-radius: 14px; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px 10px; color: var(--ink); background: rgba(238, 241, 246, .94); position: relative; }
-.media { position: relative; display: flex; align-items: center; width: 268px; height: 142px; overflow: hidden; border-radius: 7px; background: #000; flex: 0 0 auto; }
-.card-foot { height: 34px; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 268px; gap: 6px; padding: 0 6px; }
-.caption small { font-size: 10px; color: #555d66; font-weight: 500; }
-.ok-tick { width: 13px; height: 13px; border-radius: 50%; color: #fff; background: #32c65b; display: flex; align-items: center; justify-content: center; }
-.panel-close { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 24px; border-radius: 50%; background: rgba(248, 249, 250, .94); color: #363c44; box-shadow: inset 0 0 0 .5px rgba(24, 33, 50, .14), 0 1px 4px rgba(18, 27, 43, .14); }
-.media > .panel-close { position: absolute; top: 7px; right: 7px; z-index: 2; }
-.actions { display: flex; align-items: center; justify-content: center; padding: 3px 5px; gap: 3px; border-radius: 8px; background: rgba(0, 0, 0, .055); width: 100%; }
-.actions .tool { width: 29px; height: 28px; border-radius: 6px; color: #292e36; }
-.actions .tool.save { background: rgba(0, 122, 255, .92); color: #fff; }
-.actions .divider { width: 1px; height: 16px; background: rgba(0, 0, 0, .14); margin: 0 4px; }
-.loading-ring { display: inline-block; border-radius: 100%; background: repeating-conic-gradient(from -8deg, #747880 0deg, #747880 20deg, transparent 20deg, transparent 45deg); mask: radial-gradient(transparent 34%, #000 37%) intersect, conic-gradient(#000, rgba(0, 0, 0, .2)); }
-.status-pill { position: absolute; left: 7px; top: 7px; z-index: 2; display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px 0 6px; border-radius: 999px; background: rgba(27, 31, 39, .82); color: #fff; font-size: 10.5px; font-weight: 550; backdrop-filter: blur(12px); box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22), 0 2px 6px rgba(0, 0, 0, .25); }
-.status-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--warning); }
-.status-pill.copied { background: rgba(24, 96, 48, .88); }
-.status-pill.copied .dot { background: #5ce67e; }
-.shot .quick-card { position: absolute; right: 12px; bottom: 10px; transform-origin: bottom right; transform: scale(.82); }
-.shot.closed .quick-card { right: -70px; opacity: .74; }
-.shot.moving .quick-card { bottom: -68px; }
-.shot.shown .quick-card { bottom: 0; height: 22px; border-radius: 14px 14px 0 0; overflow: hidden; padding: 8px 10px 0; transform: scale(.86); }
-.shot.shown .tucked-preview { height: 14px; width: 268px; border-radius: 7px 7px 0 0; background: linear-gradient(135deg, transparent 55%, #82bebb 55%) 100% 8px / 152px 14px no-repeat, linear-gradient(#0a0a0b 8px, #f8f3e9 8px); }
-.shot.shown .quick-card::before { content: ""; position: absolute; left: 126px; top: 2px; background: rgba(25, 28, 33, .35); width: 36px; height: 4px; border-radius: 8px; }
-.shot .ghost { position: absolute; right: 12px; bottom: 10px; width: 236px; height: 164px; border: 1px dashed rgba(255, 255, 255, .76); border-radius: 12px; }
-.shot .path { position: absolute; right: 256px; top: 50%; width: 96px; height: 22px; transform: translateY(-50%); color: #fff; filter: drop-shadow(rgba(38, 52, 69, .35) 0 1px 3px); }
-.shot.original .path { right: 248px; top: 48%; width: 62px; transform: rotate(196deg); }
-.shot.closed .path { right: 196px; }
-.shot.moving .path { right: 254px; top: 44%; width: 88px; transform: rotate(90deg); }
-.shot.shown .path { right: 86px; top: 56%; width: 88px; transform: rotate(-90deg); }
-.shot .dragcopy { position: absolute; left: 18px; top: 28px; width: 122px; transform: rotate(-4deg); box-shadow: rgba(24, 37, 55, .28) 0 5px 17px; border-radius: 5px; overflow: hidden; }
-.shot .cursor { position: absolute; left: 120px; top: 64px; color: #fff; filter: drop-shadow(rgba(32, 37, 52, .6) 0 .8px 2px); }
-.shot .cursor svg { fill: #202931; stroke: #fff; stroke-width: 1.5; }
-.upload-stage { width: 100%; flex: 1 1 auto; min-height: 206px; display: flex; align-items: center; justify-content: center; border-radius: 9px; background: radial-gradient(at 80% 20%, rgba(124, 156, 178, .28), transparent 60%), linear-gradient(135deg, #2d3748, #3d4f64); }
-.upload-stage .quick-card { border: .5px solid rgba(255, 255, 255, .18); }
+.poster-copy h2 { font: 600 6.5cqw/1.05 Georgia, "Times New Roman", serif; letter-spacing: -.055em; margin: 2.1cqw 0 1.8cqw; color: #143836; }
+.poster-copy p { font-size: 1.56cqw; line-height: 1.55; font-weight: 500; color: #143836; }
+
+.qa-card {
+  width: 244px;
+  height: 170px;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  color: var(--ink);
+  position: relative;
+}
+.qa-media {
+  position: relative;
+  width: 228px;
+  height: 120px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #000;
+  display: flex;
+  align-items: center;
+}
+.qa-foot {
+  width: 228px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  font-size: 11.5px;
+}
+.qa-foot small { font-size: 10px; color: #5b636e; }
+.ok-tick {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--green);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.panel-close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgba(248, 249, 250, .94);
+  color: var(--close-ink);
+  box-shadow: inset 0 0 0 .5px rgba(24, 33, 50, .18), 0 1px 4px rgba(18, 27, 43, .20);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3;
+}
+.drag-grip {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  z-index: 3;
+  height: 19px;
+  padding: 0 6px 0 5px;
+  border-radius: 5px;
+  background: rgba(23, 28, 36, .76);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+}
+
+/* Vignette 1: Swipe Left to Dismiss */
+.ghost-outline {
+  position: absolute;
+  width: 244px;
+  height: 170px;
+  border-radius: 12px;
+  border: 1.5px dashed rgba(255, 255, 255, .58);
+  background: rgba(255, 255, 255, .05);
+}
+.v1-ghost { right: 34px; top: 34px; }
+.v1-card { position: absolute; left: 56px; top: 34px; opacity: .82; }
+.motion-pill {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: rgba(20, 24, 32, .88);
+  border: 1px solid rgba(255, 255, 255, .22);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, .35);
+  z-index: 5;
+}
+.motion-pill.dismiss { left: 320px; top: 102px; border-color: rgba(255, 105, 97, .55); }
+.motion-pill.dismiss svg { color: #ff6961; }
+.swipe-arrow-svg { position: absolute; z-index: 4; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, .4)); }
+
+/* Vignette 2: Swipe Right to Save / Copy */
+.v2-ghost { left: 34px; top: 34px; }
+.v2-card { position: absolute; right: 44px; top: 34px; }
+.v2-action-reveal {
+  position: absolute;
+  left: 48px;
+  top: 78px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(18, 26, 38, .88);
+  border: 1px solid rgba(48, 209, 88, .55);
+  color: #fff;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, .34);
+  z-index: 4;
+}
+.v2-action-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--blue);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.v2-action-reveal strong { font-size: 12px; color: #8af2a3; }
+.v2-action-reveal span { font: 500 10px/1 var(--mono); color: rgba(235, 245, 255, .82); }
+.saved-badge {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(22, 108, 48, .92);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  z-index: 3;
+}
+
+/* Vignette 3: Direct Drag-Out into Another App */
+.target-app {
+  position: absolute;
+  left: 20px;
+  top: 20px;
+  bottom: 20px;
+  width: 288px;
+  border-radius: 10px;
+  background: rgba(248, 250, 253, .95);
+  border: 1px solid rgba(20, 32, 50, .20);
+  box-shadow: 0 10px 26px rgba(10, 18, 32, .30);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: #1f242c;
+}
+.app-bar {
+  height: 26px;
+  padding: 0 10px;
+  background: #eceef2;
+  border-bottom: 1px solid rgba(20, 32, 50, .10);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #4b5563;
+}
+.dots { display: inline-flex; gap: 4px; margin-right: 4px; }
+.dots i { width: 8px; height: 8px; border-radius: 50%; background: #ff5c60; }
+.dots i + i { background: #fac800; }
+.dots i:last-child { background: #35c759; }
+.drop-zone {
+  margin: 12px;
+  flex: 1 1 0%;
+  border-radius: 8px;
+  border: 1.5px dashed var(--blue);
+  background: rgba(0, 122, 255, .07);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  color: #0b5bc4;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.drop-zone small { font: 500 10px/1 var(--mono); color: #476c99; }
+.v3-card { position: absolute; right: 20px; top: 34px; }
+.drag-ghost {
+  position: absolute;
+  left: 222px;
+  top: 40px;
+  width: 136px;
+  border-radius: 7px;
+  overflow: hidden;
+  transform: rotate(-5deg);
+  opacity: .92;
+  box-shadow: 0 14px 30px rgba(8, 18, 36, .42), 0 0 0 1.5px rgba(10, 132, 255, .85);
+  z-index: 6;
+}
+.file-chip {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(0, 122, 255, .94);
+  color: #fff;
+  font: 700 9px/11px var(--mono);
+}
+.cursor-ptr {
+  position: absolute;
+  left: 342px;
+  top: 90px;
+  z-index: 7;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .5));
+}
+
+/* Vignette 4: Queue Protection for Uploading & Failed Cards */
+.queue-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  height: 100%;
+  padding: 16px 20px;
+}
+.protect-card {
+  width: 266px;
+  border-radius: 12px;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  position: relative;
+}
+.protect-media {
+  position: relative;
+  width: 248px;
+  height: 118px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #000;
+}
+.shield-badge {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  z-index: 3;
+  height: 22px;
+  padding: 0 8px 0 6px;
+  border-radius: 999px;
+  background: rgba(20, 25, 34, .90);
+  border: .75px solid rgba(10, 132, 255, .68);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .32);
+}
+.shield-badge.amber { border-color: rgba(255, 148, 0, .74); }
+.shield-badge .s-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--blue-dark); }
+.shield-badge.amber .s-dot { background: var(--warning); }
+.mini-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 3px 5px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, .06);
+  height: 30px;
+}
+.mini-actions .m-tool { width: 26px; height: 24px; border-radius: 5px; color: #2a2f38; }
+.mini-actions .m-tool.save { background: var(--blue); color: #fff; }
+.mini-actions .m-div { width: 1px; height: 14px; background: rgba(0, 0, 0, .14); margin: 0 3px; }
+.spinner {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: repeating-conic-gradient(from -8deg, #007aff 0deg, #007aff 22deg, transparent 22deg, transparent 45deg);
+  -webkit-mask: radial-gradient(transparent 34%, #000 38%);
+  mask: radial-gradient(transparent 34%, #000 38%);
+}
+.queue-rules {
+  width: 266px;
+  border-radius: 12px;
+  background: rgba(16, 22, 34, .78);
+  border: 1px solid rgba(255, 255, 255, .16);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: #eef4fc;
+}
+.qr-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 650;
+  color: #fff;
+}
+.qr-badge {
+  font: 700 9.5px/11px var(--mono);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(255, 148, 0, .22);
+  border: .5px solid rgba(255, 148, 0, .55);
+  color: #ffd08a;
+}
+.qr-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .07);
+  font-size: 11px;
+  line-height: 14px;
+}
+.qr-row .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--blue-dark); }
+.qr-row .dot.amber { background: var(--warning); }
+.qr-row .dot.green { background: var(--green); }
+
+.stage-foot {
+  position: absolute;
+  left: 44px;
+  right: 44px;
+  bottom: 12px;
+  display: flex;
+  justify-content: space-between;
+  font: 500 11px/14px var(--mono);
+  color: rgba(228, 238, 250, .74);
+  z-index: 2;
+}
 </style>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
   <defs>
-    <linearGradient id="walk-qa-sky" x2="0" y2="1"><stop stop-color="#7ac2c0"/><stop offset="1" stop-color="#ffdfac"/></linearGradient>
-    <linearGradient id="walk-qa-sea" x2=".2" y2="1"><stop stop-color="#62b7ae"/><stop offset="1" stop-color="#247575"/></linearGradient>
-    <clipPath id="walk-qa-arch"><path d="M420 506V300a311 311 0 0 1 622 0v206Z"/></clipPath>
+    <linearGradient id="g-sky" x2="0" y2="1"><stop stop-color="#7ac2c0"/><stop offset="1" stop-color="#ffdfac"/></linearGradient>
+    <linearGradient id="g-sea" x2=".2" y2="1"><stop stop-color="#62b7ae"/><stop offset="1" stop-color="#247575"/></linearGradient>
+    <clipPath id="g-arch"><path d="M420 506V300a311 311 0 0 1 622 0v206Z"/></clipPath>
     <g id="art-qa">
       <path fill="#f8f4e9" d="M0 0h1080v506H0z"/>
-      <g clip-path="url(#walk-qa-arch)">
-        <path fill="url(#walk-qa-sky)" d="M397 0h675v506H397z"/>
+      <g clip-path="url(#g-arch)">
+        <path fill="url(#g-sky)" d="M397 0h675v506H397z"/>
         <circle cx="785" cy="155" r="80" fill="#ffda85"/>
-        <path d="M500 152h140q-54-7-73-15t-67 15M832 103h210q-87-8-117-12t-93 12" fill="#fff2ca" opacity=".78"/>
         <path fill="#83b4a9" d="M390 244Q493 141 611 201T843 206L1044 133v276H390Z"/>
         <path fill="#387e79" d="M412 321Q500 302 596 267Q702 245 800 274L980 201l90-39v250H412Z"/>
         <path fill="#226360" d="M400 282q140 22 248 91l239-48 161-133v233H400Z"/>
-        <path fill="url(#walk-qa-sea)" d="M390 373h690v134H390Z"/>
-        <path fill="none" stroke="#f5d493" opacity=".5" stroke-width="2.1" d="M396 423h11M457 430h58M518 437h49M579 444h40M640 451h31M701 458h22M762 465h13M823 472h60M884 479h51M945 486h42M401 493h33M462 500h24M523 423h15M584 430h62M645 437h53M706 444h44M767 451h35M828 458h26M889 465h17M950 472h64M406 479h55M467 486h46M528 493h37M589 500h28M650 423h19M711 430h66M772 437h57M833 444h48M894 451h39M955 458h30"/>
-        <path fill="#205b59" d="M1042 247 959 273l-88 57-178 41-74 18-9 21 432 23Z"/>
+        <path fill="url(#g-sea)" d="M390 373h690v134H390Z"/>
         <path fill="#ef9e66" d="M659 277h244v116H659Z"/>
         <path fill="#ffc98d" d="M659 277h122v116H659Z"/>
         <path fill="#a54835" d="M650 278l34-28h202l26 28Z"/>
-        <path fill="#492d2d" d="M781 278h124v8H781z"/>
-        <path fill="#ffd9a1" d="M674 293h15v31h-15zM674 340h15v30h-15zM713 293h15v31h-15zM713 340h15v30h-15zM752 293h15v31h-15zM752 340h15v30h-15zM791 293h15v31h-15zM791 340h15v30h-15zM830 293h15v31h-15zM830 340h15v30h-15zM869 293h15v31h-15zM869 340h15v30h-15z"/>
-        <path fill="#954535" d="M720 393v-37a15 15 0 0 1 30 0v37z"/>
         <path fill="#f5c07c" d="M853 213h61v177h-61z"/>
-        <path fill="#db774c" d="M891 213h23v177h-23z"/>
         <path fill="#993e2b" d="M845 214h77l-39-63Z"/>
-        <path fill="#6b473b" d="M863 253v-16a10 10 0 0 1 20 0v16z"/>
-        <circle fill="#ffeacc" cx="874" cy="281" r="9"/>
-        <path stroke="#735343" stroke-width="2" fill="none" d="M874 275v7h4"/>
-        <path fill="#ffd399" d="M604 324h64v68h-64z"/>
-        <path fill="#b4543c" d="M598 325h77l-38-25Z"/>
-        <path fill="#71423b" d="M620 344h9v17h-9zm21 0h9v17h-9z"/>
         <path fill="#163e3e" d="M580 395q180-17 460 7v31l-478-29Z"/>
-        <path fill="#163d39" d="M955 416q-55-41 4-244 39 123 15 186 0-154 42-231 42 159 6 304ZM613 394q-36-84 4-171 35 106 5 170zm26-5q-17-67 7-134 24 90 1 135Z"/>
-        <path fill="#fff3d3" d="M525 369v50h-33zM530 385v34h21z"/>
-        <path fill="#9e4933" d="M490 422h67l-12 10h-45z"/>
-        <path d="M662 120q8-2 14 5 4-10 15-11m-67 40q8-2 12 4 5-8 13-9m27-66q6-1 9 3 4-5 10-6" stroke="#235451" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+        <path fill="#163d39" d="M955 416q-55-41 4-244 39 123 15 186 0-154 42-231 42 159 6 304Z"/>
       </g>
     </g>
-    <path id="ic-loc" d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13m3-13a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/>
     <path id="ic-check" d="m3 12 6 6L21 5"/>
     <path id="ic-ann" d="M20 12a9 9 0 1 1-8-9m-5 14 1-4L18 3l3 3-10 10zM16 5l3 3"/>
     <path id="ic-copy" d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/>
@@ -129,146 +619,243 @@ svg { display: block; flex: 0 0 auto; }
     <path id="ic-pin" d="m9 4 1-1 11 11-1 1-3-1-5 4-1 3-8-8 3-1 4-5zm-2 13-5 5"/>
     <path id="ic-more" d="M5 12h.25m6.75 0h.25M19 12h.25"/>
     <path id="ic-x" d="M5 5l14 14M19 5 5 19"/>
+    <path id="ic-shield" d="M12 3 4 6.5v5.5c0 4.6 3.2 8.2 8 9.5 4.8-1.3 8-4.9 8-9.5V6.5Z"/>
   </defs>
 </svg>
 
-<main class="stage" aria-label="Capso results gestures">
-  <div class="plate">
-    <header>
-      <div>
-        <div>CAPSO &nbsp; / &nbsp; MACOS &nbsp; / &nbsp; RESULTS</div>
-        <h1>Quick Access gestures &amp; cloud upload</h1>
-      </div>
-      <b>Trackpad, pointer &amp; sharing states</b>
-    </header>
-
-    <div class="sample-grid">
-      <!-- 1. Drag out -->
-      <section class="spec">
-        <h2>Drag the image<small>Pointer</small></h2>
-        <div class="sample">
-          <div class="shot original">
-            <div class="quick-card frost">
-              <div class="media">
-                <div class="photo"><svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div></div></div>
-              </div>
-              <div class="card-foot caption"><span class="ok-tick"><svg class="ic" width="10" height="10" viewBox="0 0 24 24"><use href="#ic-check"/></svg></span><b>Captured</b><span class="flex"></span><small class="mono">2148×1006 · Just now</small></div>
-            </div>
-            <div class="dragcopy">
-              <div class="photo"><svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div></div></div>
-            </div>
-            <div class="cursor"><svg width="24" height="24" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3 20 13l-7 1 4 6-3 1-4-6-5 5z"/></svg></div>
-            <svg class="path" viewBox="0 0 126 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5"><circle cx="7" cy="11" r="4" fill="#fff"/><path d="M9 11h109m-10-9 11 9-11 9"/></svg>
-          </div>
-          <p>Drag the thumbnail directly into another app. Double-click to open in FloatingScreenshotWindow.</p>
-        </div>
-      </section>
-
-      <!-- 2. Swipe dismiss -->
-      <section class="spec">
-        <h2>Close a preview<small>Swipe toward edge</small></h2>
-        <div class="sample">
-          <div class="shot closed">
-            <div class="ghost"></div>
-            <div class="quick-card frost">
-              <div class="media">
-                <div class="photo"><svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div></div></div>
-              </div>
-              <div class="card-foot caption"><span class="ok-tick"><svg class="ic" width="10" height="10" viewBox="0 0 24 24"><use href="#ic-check"/></svg></span><b>Captured</b><span class="flex"></span><small class="mono">2148×1006 · Just now</small></div>
-            </div>
-            <svg class="path" viewBox="0 0 126 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5"><circle cx="7" cy="11" r="4" fill="#fff"/><path d="M9 11h109m-10-9 11 9-11 9"/></svg>
-          </div>
-          <p>Swipe toward the screen edge to dismiss the card. A short swipe springs back into place.</p>
-        </div>
-      </section>
-
-      <!-- 3. Swipe down collapse -->
-      <section class="spec">
-        <h2>Tuck away the stack<small>Swipe down</small></h2>
-        <div class="sample">
-          <div class="shot moving">
-            <div class="quick-card frost">
-              <div class="media">
-                <div class="photo"><svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div></div></div>
-              </div>
-              <div class="card-foot caption"><span class="ok-tick"><svg class="ic" width="10" height="10" viewBox="0 0 24 24"><use href="#ic-check"/></svg></span><b>Captured</b><span class="flex"></span><small class="mono">2148×1006 · Just now</small></div>
-            </div>
-            <svg class="path" viewBox="0 0 126 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5"><circle cx="7" cy="11" r="4" fill="#fff"/><path d="M9 11h109m-10-9 11 9-11 9"/></svg>
-          </div>
-          <p>Swipe down to tuck the preview stack neatly against the bottom edge of the display.</p>
-        </div>
-      </section>
-
-      <!-- 4. Expand tucked stack -->
-      <section class="spec">
-        <h2>Show the stack<small>Click or swipe up</small></h2>
-        <div class="sample">
-          <div class="shot shown">
-            <div class="quick-card frost" role="button" tabindex="0" aria-label="Show screenshot"><div class="tucked-preview"></div></div>
-            <svg class="path" viewBox="0 0 126 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5"><circle cx="7" cy="11" r="4" fill="#fff"/><path d="M9 11h109m-10-9 11 9-11 9"/></svg>
-          </div>
-          <p>Click the 22 pt edge handle or swipe up to restore the active preview stack.</p>
-        </div>
-      </section>
-
-      <!-- 5. Cloud upload in progress -->
-      <section class="spec">
-        <h2>Uploading to Cloud<small>In progress</small></h2>
-        <div class="sample">
-          <div class="upload-stage">
-            <div class="quick-card frost">
-              <div class="media">
-                <div class="photo"><svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div></div></div>
-                <div class="status-pill"><span class="dot"></span><span>Auto-dismiss paused</span></div>
-                <button type="button" aria-label="Close preview" class="panel-close"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg></button>
-              </div>
-              <div class="card-foot">
-                <div class="actions" role="toolbar" aria-label="Quick Access actions">
-                  <button type="button" aria-label="Annotate" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-ann"/></svg></button>
-                  <button type="button" aria-label="Copy" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-copy"/></svg></button>
-                  <button type="button" aria-label="Save" class="tool save"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-save"/></svg></button>
-                  <span class="divider"></span>
-                  <button type="button" aria-label="Pin" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-pin"/></svg></button>
-                  <span class="center" style="width:29px;height:28px" aria-label="Uploading"><i class="loading-ring" style="width:16px;height:16px"></i></span>
-                  <span class="divider"></span>
-                  <button type="button" aria-label="More actions" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="stroke-width:2.8"><use href="#ic-more"/></svg></button>
-                </div>
-              </div>
-            </div>
-          </div>
-          <p>The upload slot switches to a spinner and pauses auto-dismiss until the cloud upload finishes.</p>
-        </div>
-      </section>
-
-      <!-- 6. Link copied checkmark -->
-      <section class="spec">
-        <h2>Link copied<small>Upload complete</small></h2>
-        <div class="sample">
-          <div class="upload-stage">
-            <div class="quick-card frost">
-              <div class="media">
-                <div class="photo"><svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg><div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Saturday, July 18<br>9:30 AM – 11:00 AM</p><div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div></div></div>
-                <div class="status-pill copied"><span class="dot"></span><span>Link copied</span></div>
-                <button type="button" aria-label="Close preview" class="panel-close"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg></button>
-              </div>
-              <div class="card-foot">
-                <div class="actions" role="toolbar" aria-label="Quick Access actions">
-                  <button type="button" aria-label="Annotate" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-ann"/></svg></button>
-                  <button type="button" aria-label="Copy" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-copy"/></svg></button>
-                  <button type="button" aria-label="Save" class="tool save"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-save"/></svg></button>
-                  <span class="divider"></span>
-                  <button type="button" aria-label="Pin" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-pin"/></svg></button>
-                  <span class="center" style="color:#27a64c;width:29px;height:28px" aria-label="Link copied"><svg class="ic" width="17" height="17" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7 12l3 3 7-7"/></svg></span>
-                  <span class="divider"></span>
-                  <button type="button" aria-label="More actions" class="tool"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="stroke-width:2.8"><use href="#ic-more"/></svg></button>
-                </div>
-              </div>
-            </div>
-          </div>
-          <p>On success, the public link is copied to the clipboard and confirmed with a green checkmark.</p>
-        </div>
-      </section>
-    </div>
+<main class="stage" aria-label="Capso Quick Access gestures and drag-out continuity">
+  <div class="wallpaper"></div>
+  <div class="desktop-menu">
+    <b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span>
+    <span class="flex"></span>
+    <span class="center">
+      <svg width="18" height="18" viewBox="0 0 36 36" role="img" aria-label="Capso" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+        <path d="M23 3H10Q3 3 3 10v16q0 7 7 7h16q7 0 7-7V14q-4 1-4 6v4q0 4.5-5 4.5h-5q-3 0-4.5-3L9 21q-2-1.5-2-4v-5q0-5 5-5h5q5 0 6-4Zm3 0q7 0 7 7l-3 1q0-4-3-4h-2Z"/>
+        <circle cx="9" cy="27" r="2.1" fill="currentColor" stroke="none"/>
+      </svg>
+    </span>
+    <svg class="ic" width="19" height="19" viewBox="0 0 24 24"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
+    <svg class="ic" width="17" height="17" viewBox="0 0 24 24" style="stroke-width:2.6"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
+    <span>Sat Jul 18 &nbsp; 9:00 AM</span>
   </div>
+
+  <header class="board-header">
+    <div>
+      <div class="board-kicker">CAPSO &nbsp;/&nbsp; POST-CAPTURE &nbsp;/&nbsp; GESTURES</div>
+      <h1>Trackpad Swipe Gestures &amp; Drag-Out Continuity</h1>
+    </div>
+    <div class="header-chips">
+      <span class="chip"><i></i>Swipe ← Dismiss · Swipe → Save / Copy</span>
+      <span class="chip"><i class="green"></i>Direct Thumbnail Drag-Out</span>
+      <span class="chip"><i class="amber"></i>Queue Eviction Protection</span>
+    </div>
+  </header>
+
+  <div class="grid">
+    <!-- 1. Swipe Left to Dismiss -->
+    <section class="bay" aria-label="Swipe left to dismiss">
+      <div class="bay-head">
+        <div class="bay-title">
+          <h2>1. Swipe Left to Dismiss</h2>
+          <p>Two-finger horizontal trackpad gesture slides card off screen</p>
+        </div>
+        <span class="gesture-tag">← SWIPE LEFT</span>
+      </div>
+      <div class="vignette">
+        <div class="ghost-outline v1-ghost" aria-hidden="true"></div>
+        <div class="qa-card frost v1-card">
+          <div class="qa-media">
+            <div class="photo">
+              <svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg>
+              <div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Sat, Jul 18 · 9:30 AM</p></div>
+            </div>
+            <button type="button" aria-label="Close" class="panel-close"><svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="stroke-width:2.5"><use href="#ic-x"/></svg></button>
+          </div>
+          <div class="qa-foot">
+            <span class="ok-tick"><svg class="ic" width="9" height="9" viewBox="0 0 24 24" style="stroke-width:2.8"><use href="#ic-check"/></svg></span>
+            <b>Captured</b><span class="flex"></span><small class="mono">2148×1006</small>
+          </div>
+        </div>
+        <svg class="swipe-arrow-svg" style="left:316px;top:72px" width="128" height="22" viewBox="0 0 128 22" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M122 11H10m10-8L8 11l12 8"/><circle cx="122" cy="11" r="3.5" fill="#fff"/>
+        </svg>
+        <div class="motion-pill dismiss">
+          <svg class="ic" width="13" height="13" viewBox="0 0 24 24" style="stroke-width:2.4"><use href="#ic-x"/></svg>
+          <span>Dismiss card</span>
+        </div>
+      </div>
+      <div class="bay-caption">
+        <span>Release past 40% threshold to dismiss cleanly; short swipes spring back. Blocked while uploading or failed.</span>
+        <kbd>2-Finger ←</kbd>
+      </div>
+    </section>
+
+    <!-- 2. Swipe Right to Save / Copy -->
+    <section class="bay" aria-label="Swipe right to save or copy">
+      <div class="bay-head">
+        <div class="bay-title">
+          <h2>2. Swipe Right to Save / Copy</h2>
+          <p>Immediate single-gesture delivery without opening hover chrome</p>
+        </div>
+        <span class="gesture-tag green">SWIPE RIGHT →</span>
+      </div>
+      <div class="vignette">
+        <div class="ghost-outline v2-ghost" aria-hidden="true"></div>
+        <div class="v2-action-reveal">
+          <span class="v2-action-icon"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="stroke-width:2.1"><use href="#ic-save"/></svg></span>
+          <strong>Save &amp; Copy</strong>
+          <span>Default Folder + Clipboard</span>
+        </div>
+        <svg class="swipe-arrow-svg" style="left:214px;top:106px" width="118" height="22" viewBox="0 0 118 22" fill="none" stroke="#8af2a3" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="6" cy="11" r="3.5" fill="#8af2a3"/><path d="M10 11h98m-10-8 11 8-11 8"/>
+        </svg>
+        <div class="qa-card frost v2-card">
+          <div class="qa-media">
+            <div class="photo">
+              <svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg>
+              <div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Sat, Jul 18 · 9:30 AM</p></div>
+            </div>
+            <span class="saved-badge"><svg class="ic" width="10" height="10" viewBox="0 0 24 24" style="stroke-width:2.8"><use href="#ic-check"/></svg>Saved &amp; Copied</span>
+            <button type="button" aria-label="Close" class="panel-close"><svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="stroke-width:2.5"><use href="#ic-x"/></svg></button>
+          </div>
+          <div class="qa-foot">
+            <span class="ok-tick"><svg class="ic" width="9" height="9" viewBox="0 0 24 24" style="stroke-width:2.8"><use href="#ic-check"/></svg></span>
+            <b>Saved to Captures</b><span class="flex"></span><small class="mono">PNG</small>
+          </div>
+        </div>
+      </div>
+      <div class="bay-caption">
+        <span>Configurable in Settings → Delivery &amp; Cloud. Confirms via green status badge &amp; Tier-1 passive toast.</span>
+        <kbd>2-Finger →</kbd>
+      </div>
+    </section>
+
+    <!-- 3. Drag Thumbnail Directly into Another App -->
+    <section class="bay" aria-label="Drag thumbnail directly into another app">
+      <div class="bay-head">
+        <div class="bay-title">
+          <h2>3. Direct Thumbnail Drag-Out</h2>
+          <p>Subtle hover drag grip + ghost preview directly into any app</p>
+        </div>
+        <span class="gesture-tag blue">DRAG &amp; DROP</span>
+      </div>
+      <div class="vignette">
+        <div class="target-app">
+          <div class="app-bar">
+            <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>Notes — Weekend Route</span>
+          </div>
+          <div class="drop-zone">
+            <svg class="ic" width="22" height="22" viewBox="0 0 24 24" style="stroke-width:2"><path d="M12 16V4m-5 5 5-5 5 5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+            <span>Drop City-Photo-Walk.png</span>
+            <small>2148 × 1006 · 482 KB PNG</small>
+          </div>
+        </div>
+
+        <div class="qa-card frost v3-card">
+          <div class="qa-media">
+            <div class="photo">
+              <svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg>
+              <div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Sat, Jul 18 · 9:30 AM</p></div>
+            </div>
+            <div class="drag-grip">
+              <svg width="9" height="11" viewBox="0 0 10 12" fill="currentColor"><circle cx="3" cy="2.5" r="1.1"/><circle cx="7" cy="2.5" r="1.1"/><circle cx="3" cy="6" r="1.1"/><circle cx="7" cy="6" r="1.1"/><circle cx="3" cy="9.5" r="1.1"/><circle cx="7" cy="9.5" r="1.1"/></svg>
+              <span>Drag</span>
+            </div>
+            <button type="button" aria-label="Close" class="panel-close"><svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="stroke-width:2.5"><use href="#ic-x"/></svg></button>
+          </div>
+          <div class="qa-foot">
+            <span class="ok-tick"><svg class="ic" width="9" height="9" viewBox="0 0 24 24" style="stroke-width:2.8"><use href="#ic-check"/></svg></span>
+            <b>Captured</b><span class="flex"></span><small class="mono">2148×1006</small>
+          </div>
+        </div>
+
+        <svg class="swipe-arrow-svg" style="left:286px;top:86px" width="112" height="44" viewBox="0 0 112 44" fill="none" stroke="#9ed0ff" stroke-width="2.3" stroke-dasharray="5 4" stroke-linecap="round" aria-hidden="true">
+          <path d="M104 34 Q 58 2 10 18"/><path stroke-dasharray="none" d="M20 9 9 18l13 5"/>
+        </svg>
+
+        <div class="drag-ghost">
+          <div class="photo">
+            <svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg>
+            <div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2></div>
+          </div>
+          <span class="file-chip">PNG</span>
+        </div>
+        <svg class="cursor-ptr" width="22" height="22" viewBox="0 0 24 24" fill="#181c24" stroke="#fff" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M5 3 20 13l-7 1 4 6-3 1-4-6-5 5z"/></svg>
+      </div>
+      <div class="bay-caption">
+        <span>Retires redundant Drag icon button: drag directly from the 268 × 142 thumbnail into Slack, Mail, Notes, or Finder.</span>
+        <kbd>Click + Drag</kbd>
+      </div>
+    </section>
+
+    <!-- 4. Queue Protection for Uploading / Failed Cards -->
+    <section class="bay" aria-label="Queue protection for uploading and failed cards">
+      <div class="bay-head">
+        <div class="bay-title">
+          <h2>4. Queue Protection &amp; Continuity</h2>
+          <p>Uploading &amp; failed cards are shielded from auto-dismiss and eviction</p>
+        </div>
+        <span class="gesture-tag amber">PROTECTED QUEUE</span>
+      </div>
+      <div class="vignette">
+        <div class="queue-stage">
+          <div class="protect-card frost">
+            <div class="protect-media">
+              <div class="photo">
+                <svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg>
+                <div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Sat, Jul 18 · 9:30 AM</p></div>
+              </div>
+              <span class="shield-badge">
+                <svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="color:#6cc4ff;stroke-width:2.2"><use href="#ic-shield"/></svg>
+                <span class="s-dot"></span>
+                <span>Protected · Uploading</span>
+              </span>
+              <button type="button" aria-label="Close" class="panel-close"><svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="stroke-width:2.5"><use href="#ic-x"/></svg></button>
+            </div>
+            <div class="mini-actions" role="toolbar" aria-label="Uploading Quick Access actions">
+              <button type="button" aria-label="Annotate" class="m-tool"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-ann"/></svg></button>
+              <button type="button" aria-label="Copy" class="m-tool"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-copy"/></svg></button>
+              <button type="button" aria-label="Save" class="m-tool save"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-save"/></svg></button>
+              <span class="m-div"></span>
+              <button type="button" aria-label="Pin" class="m-tool"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-pin"/></svg></button>
+              <span class="center" style="width:26px;height:24px" aria-label="Uploading"><i class="spinner"></i></span>
+              <span class="m-div"></span>
+              <button type="button" aria-label="More" class="m-tool"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" style="stroke-width:2.6"><use href="#ic-more"/></svg></button>
+            </div>
+          </div>
+
+          <div class="queue-rules">
+            <div class="qr-title">
+              <span>Queue Eviction Guard</span>
+              <span class="qr-badge">P1 FIX</span>
+            </div>
+            <div class="qr-row">
+              <span class="dot"></span>
+              <span><b>Uploading cards</b> keep spinner in slot 5 &amp; skip stack eviction.</span>
+            </div>
+            <div class="qr-row">
+              <span class="dot amber"></span>
+              <span><b>Failed cards</b> show amber shield &amp; suspend auto-dismiss + swipe-close.</span>
+            </div>
+            <div class="qr-row">
+              <span class="dot green"></span>
+              <span><b>Completed idle cards</b> remain eligible for oldest-first eviction.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="bay-caption">
+        <span>Rapid consecutive captures never silently drop an in-flight upload or unrecovered DeliveryFailureBar card.</span>
+        <kbd>No Eviction</kbd>
+      </div>
+    </section>
+  </div>
+
+  <footer class="stage-foot">
+    <span>CAPSO · POST-CAPTURE / QUICK ACCESS GESTURES</span>
+    <span>Swipe ← Dismiss · Swipe → Save/Copy · Direct Drag-Out · Queue Protection</span>
+  </footer>
 </main>
-</body></html>
+</body>
+</html>

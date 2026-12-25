@@ -1,112 +1,599 @@
 <!DOCTYPE html>
-<html lang="en"><head>
+<html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>/results/quick-access</title>
 <style>
-:root { color-scheme: light; --blue: #007aff; --blue-dark: #0a84ff; --green: #30d158; --warning: #ff9400; --warning-light: #c76600; --ink: #1f1f1f; --close-ink: #363c44; --frost: rgba(248, 249, 252, .91); --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; font: 400 13px/1.3 var(--font); color: var(--ink); }
+:root {
+  color-scheme: light;
+  --blue: #007aff;
+  --blue-dark: #0a84ff;
+  --green: #30d158;
+  --warning: #ff9400;
+  --warning-light: #c76600;
+  --ink: #1f1f1f;
+  --close-ink: #363c44;
+  --frost: rgba(244, 246, 250, .93);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  font: 400 13px/1.3 var(--font);
+  color: var(--ink);
+}
 * { box-sizing: border-box; }
 body, h1, h2, h3, p, figure { margin: 0; padding: 0; }
 body { background: #e4e7ed; -webkit-font-smoothing: antialiased; }
-.stage { isolation: isolate; width: 1440px; height: 900px; overflow: hidden; position: relative; margin: 0 auto; background: #d6e1e8; }
+.stage {
+  isolation: isolate;
+  width: 1440px;
+  height: 900px;
+  overflow: hidden;
+  position: relative;
+  margin: 0 auto;
+  background: #d6e1e8;
+}
 @media (min-width: 1440px) and (min-height: 901px) {
   .stage { height: min(100vh, 1024px); }
 }
 @media (max-width: 1439px) {
   .stage { zoom: calc(100vw / 1440px); }
 }
-button, kbd { appearance: none; border: 0; background: none; margin: 0; padding: 0; font: inherit; color: inherit; white-space: nowrap; }
-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 0 0 auto; line-height: 1; }
+button, kbd {
+  appearance: none;
+  border: 0;
+  background: none;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+}
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  line-height: 1;
+}
 button:focus-visible { outline: 2px solid var(--blue-dark); outline-offset: 2px; }
 svg { display: block; flex: 0 0 auto; }
 .ic { fill: none; stroke: currentColor; stroke-width: 1.83; stroke-linecap: round; stroke-linejoin: round; }
 .center { display: flex; align-items: center; justify-content: center; }
 .flex { flex: 1 1 0%; }
-.wallpaper { position: absolute; inset: 0; background: radial-gradient(at 95% 22%, rgb(157, 189, 201) 0, transparent 57%), radial-gradient(at 36% 105%, rgb(142, 159, 192) 0, transparent 56%), linear-gradient(127deg, rgb(48, 68, 101), rgb(97, 124, 147) 52%, rgb(71, 88, 105)); }
-.desktop-menu { position: absolute; left: 0; right: 0; top: 0; height: 28px; background: rgba(244, 248, 253, .72); color: #171b22; display: flex; align-items: center; gap: 22px; padding: 0 21px; font-size: 13px; backdrop-filter: blur(25px); z-index: 10; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+.wallpaper {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(at 95% 22%, #9dbdc9 0, transparent 57%),
+    radial-gradient(at 36% 105%, #8e9fc0 0, transparent 56%),
+    linear-gradient(127deg, #304465, #617c93 52%, #475869);
+}
+.desktop-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 28px;
+  background: rgba(244, 248, 253, .72);
+  color: #171b22;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 0 21px;
+  font-size: 13px;
+  backdrop-filter: blur(25px);
+  z-index: 10;
+}
 .desktop-menu svg { margin: 0 -4px; }
-.board-header { position: absolute; top: 46px; left: 48px; right: 48px; display: flex; align-items: flex-end; justify-content: space-between; color: #fff; z-index: 2; }
-.board-kicker { display: inline-flex; align-items: center; gap: 8px; font: 600 11px/14px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: rgba(226, 238, 250, .88); margin-bottom: 5px; }
-.board-header h1 { font-size: 28px; font-weight: 700; letter-spacing: -.025em; line-height: 1.15; text-shadow: 0 2px 12px rgba(10, 20, 36, .25); }
+
+.board-header {
+  position: absolute;
+  top: 44px;
+  left: 44px;
+  right: 44px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  color: #fff;
+  z-index: 2;
+}
+.board-kicker {
+  font: 600 11px/14px var(--mono);
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: rgba(226, 238, 250, .86);
+  margin-bottom: 4px;
+}
+.board-header h1 {
+  font-size: 27px;
+  font-weight: 700;
+  letter-spacing: -.025em;
+  line-height: 1.15;
+  text-shadow: 0 2px 12px rgba(10, 20, 36, .25);
+}
 .header-chips { display: flex; gap: 8px; align-items: center; }
-.chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; background: rgba(18, 25, 38, .44); border: 1px solid rgba(255, 255, 255, .18); color: rgba(244, 248, 253, .94); font-size: 11.5px; font-weight: 500; backdrop-filter: blur(14px); }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(18, 25, 38, .44);
+  border: 1px solid rgba(255, 255, 255, .18);
+  color: rgba(244, 248, 253, .94);
+  font-size: 11.5px;
+  font-weight: 500;
+  backdrop-filter: blur(14px);
+}
 .chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--blue-dark); }
 .chip i.green { background: var(--green); }
 .chip i.amber { background: var(--warning); }
-.showcase { position: absolute; top: 116px; left: 48px; right: 48px; bottom: 42px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; z-index: 2; }
-.bay { position: relative; display: flex; flex-direction: column; border-radius: 18px; background: rgba(17, 24, 38, .30); border: 1px solid rgba(255, 255, 255, .17); box-shadow: 0 18px 42px rgba(10, 18, 32, .22), inset 0 1px 0 rgba(255, 255, 255, .16); backdrop-filter: blur(10px); padding: 20px 22px 18px; overflow: hidden; }
-.bay-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 12px; border-bottom: 1px solid rgba(255, 255, 255, .12); }
-.bay-title { display: flex; flex-direction: column; gap: 3px; }
+
+.showcase {
+  position: absolute;
+  top: 110px;
+  left: 44px;
+  right: 44px;
+  bottom: 36px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 22px;
+  z-index: 2;
+}
+.bay {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: rgba(17, 24, 38, .30);
+  border: 1px solid rgba(255, 255, 255, .17);
+  box-shadow: 0 18px 42px rgba(10, 18, 32, .22), inset 0 1px 0 rgba(255, 255, 255, .16);
+  backdrop-filter: blur(10px);
+  padding: 18px 20px 16px;
+  overflow: hidden;
+}
+.bay-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 11px;
+  border-bottom: 1px solid rgba(255, 255, 255, .12);
+}
+.bay-title { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .bay-title h2 { font-size: 15px; font-weight: 650; color: #fff; letter-spacing: -.01em; }
-.bay-title p { font-size: 11.5px; color: rgba(224, 234, 246, .82); }
-.dim-tag { font: 600 11px/14px var(--mono); color: rgba(235, 244, 255, .92); background: rgba(255, 255, 255, .12); border: .5px solid rgba(255, 255, 255, .2); padding: 4px 8px; border-radius: 7px; }
-.bay-body { position: relative; flex: 1 1 0%; display: flex; flex-direction: column; align-items: center; padding-top: 22px; }
-.bay-notes { margin-top: auto; width: 100%; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, .12); display: flex; flex-direction: column; gap: 5px; }
-.note-row { display: flex; align-items: flex-start; gap: 7px; font-size: 11.5px; line-height: 15px; color: rgba(234, 242, 252, .88); }
+.bay-title p { font-size: 11.5px; color: rgba(224, 234, 246, .82); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dim-tag {
+  font: 600 11px/14px var(--mono);
+  color: rgba(235, 244, 255, .94);
+  background: rgba(255, 255, 255, .12);
+  border: .5px solid rgba(255, 255, 255, .2);
+  padding: 4px 8px;
+  border-radius: 7px;
+  white-space: nowrap;
+  flex: none;
+}
+.bay-body {
+  position: relative;
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 18px;
+  min-height: 0;
+}
+.bay-notes {
+  margin-top: auto;
+  width: 100%;
+  padding-top: 11px;
+  border-top: 1px solid rgba(255, 255, 255, .12);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.note-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11.5px;
+  line-height: 15px;
+  color: rgba(234, 242, 252, .88);
+}
 .note-dot { width: 5px; height: 5px; border-radius: 50%; background: #6cc4ff; margin-top: 5px; flex: none; }
 .note-dot.green { background: #5ce67e; }
 .note-dot.amber { background: #ffb340; }
-.frost { background: var(--frost); backdrop-filter: blur(32px) saturate(145%); box-shadow: rgba(255, 255, 255, .62) 0 0 0 1px inset, rgba(0, 0, 0, .16) 0 0 0 .5px, rgba(9, 18, 34, .28) 0 12px 34px; }
-.photo { position: relative; background: #fbfaf4; overflow: hidden; display: block; isolation: isolate; color: #193736; container-type: inline-size; width: 100%; }
+
+/* Shared Quick Access Card & Sample Photo */
+.frost {
+  background: var(--frost);
+  backdrop-filter: blur(32px) saturate(145%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, .64),
+    0 0 0 .5px rgba(0, 0, 0, .18),
+    0 12px 34px rgba(9, 18, 34, .30);
+}
+.photo {
+  position: relative;
+  background: #fbfaf4;
+  overflow: hidden;
+  display: block;
+  isolation: isolate;
+  color: #193736;
+  container-type: inline-size;
+  width: 100%;
+}
 .photo svg.art { display: block; width: 100%; height: auto; }
-.poster-copy { position: absolute; top: 15%; left: 6.3%; color: #143836; width: 39%; }
-.poster-copy .tagline { display: flex; align-items: center; gap: 1cqw; font: 600 1.17cqw/1.3 var(--mono); letter-spacing: .08em; color: #1a6963; }
+.poster-copy { position: absolute; top: 15%; left: 6.3%; color: #143836; width: 41%; }
+.poster-copy .tagline {
+  display: flex;
+  align-items: center;
+  gap: 1cqw;
+  font: 600 1.17cqw/1.3 var(--mono);
+  letter-spacing: .08em;
+  color: #1a6963;
+}
 .poster-copy .tagline::before { content: ""; height: 2px; width: 3.1cqw; background: currentColor; }
-.poster-copy h2 { font: 600 6.5cqw/1.04 Georgia, "Times New Roman", serif; letter-spacing: -.055em; margin: 2.3cqw 0 2cqw; color: #143836; }
+.poster-copy h2 { font: 600 6.5cqw/1.04 Georgia, "Times New Roman", serif; letter-spacing: -.055em; margin: 2.2cqw 0 1.9cqw; color: #143836; }
 .poster-copy p { font-size: 1.56cqw; line-height: 1.55; font-weight: 500; letter-spacing: -.01em; color: #143836; }
-.poster-copy .detail { border-top: 1px solid rgba(23, 66, 62, .25); margin-top: 2.4cqw; padding-top: 1.5cqw; width: 29cqw; font-size: 1.25cqw; display: flex; align-items: center; gap: .6cqw; }
+.poster-copy .detail {
+  border-top: 1px solid rgba(23, 66, 62, .25);
+  margin-top: 2.3cqw;
+  padding-top: 1.4cqw;
+  width: 29cqw;
+  font-size: 1.25cqw;
+  display: flex;
+  align-items: center;
+  gap: .6cqw;
+}
 .detail svg { width: 1.5cqw; height: 1.5cqw; }
-.quick-card { width: 288px; height: 200px; border-radius: 14px; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px 10px; color: var(--ink); background: rgba(238, 241, 246, .94); position: relative; }
-.quick-card.small { width: 180px; height: 101px; }
+
+.quick-card {
+  width: 288px;
+  height: 200px;
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  color: var(--ink);
+  position: relative;
+}
+.quick-card.small { width: 180px; height: 101px; padding: 8px 10px; }
 .quick-card.has-failure { height: auto; padding-bottom: 10px; }
-.media { position: relative; display: flex; align-items: center; width: 268px; height: 142px; overflow: hidden; border-radius: 7px; background: #000; flex: 0 0 auto; }
+.quick-card.small.has-failure { width: 180px; height: auto; padding: 8px 10px 9px; gap: 7px; }
+.media {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 268px;
+  height: 142px;
+  overflow: hidden;
+  border-radius: 7px;
+  background: #000;
+  flex: 0 0 auto;
+}
 .small .media { width: 160px; height: 85px; }
-.panel-close { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 24px; border-radius: 50%; background: rgba(248, 249, 250, .94); color: var(--close-ink); box-shadow: inset 0 0 0 .5px rgba(24, 33, 50, .16), 0 1px 4px rgba(18, 27, 43, .18); }
+.panel-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(248, 249, 250, .94);
+  color: var(--close-ink);
+  box-shadow: inset 0 0 0 .5px rgba(24, 33, 50, .18), 0 1px 4px rgba(18, 27, 43, .20);
+}
 .media > .panel-close { position: absolute; top: 7px; right: 7px; z-index: 3; }
-.pages { position: absolute; left: 7px; top: 7px; z-index: 2; display: inline-flex; align-items: center; gap: 1px; height: 22px; padding: 0 4px; border-radius: 8px; background: rgba(248, 249, 250, .92); color: var(--close-ink); font: 600 10.5px/1 var(--mono); box-shadow: 0 1px 4px rgba(0, 0, 0, .16); }
-.pages .mini-btn { width: 18px; height: 18px; border-radius: 5px; }
-.drag-affordance { position: absolute; left: 7px; bottom: 7px; z-index: 2; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px 0 5px; border-radius: 6px; background: rgba(23, 28, 36, .72); color: rgba(255, 255, 255, .94); font-size: 10px; font-weight: 500; backdrop-filter: blur(10px); box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .2); }
-.grab-cursor { position: absolute; left: 118px; top: 58px; z-index: 3; filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .35)); }
-.card-foot { height: 34px; width: 268px; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
-.actions { display: flex; align-items: center; justify-content: center; padding: 3px 5px; gap: 3px; border-radius: 8px; background: rgba(0, 0, 0, .055); width: 100%; }
+.pages {
+  position: absolute;
+  left: 7px;
+  top: 7px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: rgba(248, 249, 250, .92);
+  color: var(--close-ink);
+  font: 600 10.5px/1 var(--mono);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .16);
+}
+.pages .mini-btn { width: 16px; height: 16px; border-radius: 4px; }
+.drag-affordance {
+  position: absolute;
+  left: 7px;
+  bottom: 7px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px 0 5px;
+  border-radius: 6px;
+  background: rgba(23, 28, 36, .74);
+  color: rgba(255, 255, 255, .94);
+  font-size: 10px;
+  font-weight: 500;
+  backdrop-filter: blur(10px);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+}
+.card-foot {
+  height: 34px;
+  width: 268px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 5px;
+  gap: 3px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, .055);
+  width: 100%;
+}
 .actions .tool { width: 29px; height: 28px; border-radius: 6px; color: #292e36; }
-.actions .tool.save { background: rgba(0, 122, 255, .92); color: #fff; box-shadow: 0 1px 2px rgba(0, 74, 165, .28); }
-.actions .tool.active { background: rgba(0, 0, 0, .11); color: #111; }
+.actions .tool.save {
+  background: var(--blue);
+  color: #fff;
+  box-shadow: 0 1px 2px rgba(0, 74, 165, .28);
+}
+.actions .tool.active { background: rgba(0, 0, 0, .12); color: #111; }
 .actions .divider { width: 1px; height: 16px; background: rgba(0, 0, 0, .14); margin: 0 4px; }
-.menu-wrap { position: relative; width: 288px; }
-.menu { position: absolute; right: 2px; top: 206px; width: 242px; border-radius: 11px; padding: 5px; background: rgba(246, 247, 251, .96); box-shadow: rgba(39, 45, 54, .24) 0 0 0 .5px, rgba(16, 21, 37, .24) 0 12px 32px, rgba(255, 255, 255, .85) 0 .5px 0 inset; color: #1c2128; z-index: 5; }
-.menu-head { padding: 3px 9px 5px; font: 600 9.5px/12px var(--mono); letter-spacing: .05em; text-transform: uppercase; color: #6b7480; white-space: nowrap; }
-.menu button { display: flex; width: 100%; padding: 0 9px; height: 25px; gap: 8px; font-size: 12.5px; justify-content: flex-start; border-radius: 6px; }
+
+/* Unified More Menu */
+.menu-wrap { position: relative; width: 288px; height: 422px; }
+.menu {
+  position: absolute;
+  right: 2px;
+  top: 206px;
+  width: 248px;
+  border-radius: 11px;
+  padding: 5px;
+  background: rgba(246, 247, 251, .97);
+  box-shadow:
+    0 0 0 .5px rgba(39, 45, 54, .24),
+    0 14px 32px rgba(16, 21, 37, .28),
+    inset 0 .5px 0 rgba(255, 255, 255, .88);
+  color: #1c2128;
+  z-index: 5;
+}
+.menu-head {
+  padding: 3px 9px 5px;
+  font: 600 9.5px/12px var(--mono);
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: #6b7480;
+}
+.menu button {
+  display: flex;
+  width: 100%;
+  padding: 0 9px;
+  height: 26px;
+  gap: 8px;
+  font-size: 12.5px;
+  justify-content: flex-start;
+  border-radius: 6px;
+}
 .menu button.picked { background: var(--blue); color: #fff; }
-.menu button.picked kbd { color: rgba(255, 255, 255, .88); opacity: 1; }
+.menu button.picked kbd { color: rgba(255, 255, 255, .90); opacity: 1; }
 .menu hr { height: 1px; border: 0; background: rgba(28, 44, 66, .11); margin: 4px 8px; }
 .menu kbd { opacity: .62; font-size: 11px; font-family: var(--font); font-weight: 500; }
-.compact-stack { display: flex; flex-direction: column; align-items: center; gap: 20px; width: 100%; margin-top: 6px; }
-.compact-group { display: flex; flex-direction: column; align-items: center; gap: 8px; }
-.state-sublabel { font: 600 11px/14px var(--mono); letter-spacing: .05em; text-transform: uppercase; color: rgba(226, 238, 252, .84); }
-.compact-hover .media .photo { opacity: .84; }
-.compact-bar { position: absolute; left: 4px; right: 4px; bottom: 4px; height: 27px; padding: 2px 3px; border-radius: 7px; display: flex; align-items: center; justify-content: space-between; background: rgba(245, 247, 251, .94); backdrop-filter: blur(20px); box-shadow: 0 2px 8px rgba(0, 0, 0, .25), inset 0 0 0 .5px rgba(255, 255, 255, .75); z-index: 3; }
+
+/* Compact Column */
+.compact-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+}
+.compact-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+}
+.state-sublabel {
+  font: 600 10.5px/13px var(--mono);
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: rgba(226, 238, 252, .86);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.p0-pill {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(255, 148, 0, .24);
+  border: .5px solid rgba(255, 148, 0, .6);
+  color: #ffd08a;
+  font: 700 9.5px/11px var(--mono);
+}
+.compact-hover .media .photo { opacity: .88; }
+.compact-bar {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 4px;
+  height: 27px;
+  padding: 2px 3px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: rgba(245, 247, 251, .95);
+  backdrop-filter: blur(20px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .25), inset 0 0 0 .5px rgba(255, 255, 255, .78);
+  z-index: 3;
+}
 .compact-bar .c-tool { width: 23px; height: 23px; border-radius: 5px; color: #292e36; }
-.compact-bar .c-tool.save { background: rgba(0, 122, 255, .92); color: #fff; }
-.compact-callout { display: flex; align-items: center; gap: 10px; padding: 10px 13px; border-radius: 11px; background: rgba(15, 22, 34, .45); border: 1px solid rgba(255, 255, 255, .14); width: 318px; margin-top: 8px; }
-.metric-badge { flex: none; padding: 4px 8px; border-radius: 7px; background: rgba(10, 132, 255, .22); border: .5px solid rgba(10, 132, 255, .5); color: #9ed0ff; font: 700 11px/14px var(--mono); }
-.compact-callout p { font-size: 11.5px; line-height: 15px; color: rgba(235, 243, 252, .9); }
-.paused-badge { position: absolute; left: 7px; top: 7px; z-index: 3; display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px 0 6px; border-radius: 999px; background: rgba(27, 31, 39, .82); color: #fff; font-size: 10.5px; font-weight: 550; backdrop-filter: blur(12px); box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22), 0 2px 6px rgba(0, 0, 0, .25); }
+.compact-bar .c-tool.save { background: var(--blue); color: #fff; }
+.hidden-footer-pill {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  z-index: 3;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(27, 31, 39, .86);
+  border: .5px solid rgba(255, 148, 0, .55);
+  color: #ffd38e;
+  font: 600 9.5px/1 var(--mono);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Unified DeliveryFailureBar (Dark-surface adaptive #FF9400 amber + wrapping buttons) */
+.paused-badge {
+  position: absolute;
+  left: 7px;
+  top: 7px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px 0 6px;
+  border-radius: 999px;
+  background: rgba(27, 31, 39, .88);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 550;
+  backdrop-filter: blur(12px);
+  box-shadow: inset 0 0 0 .5px rgba(255, 148, 0, .48), 0 2px 6px rgba(0, 0, 0, .28);
+}
 .paused-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--warning); }
-.delivery-failure-bar { width: 268px; border-radius: 9px; background: rgba(255, 148, 0, .09); border: .5px solid rgba(199, 102, 0, .28); padding: 8px 9px; display: flex; flex-direction: column; gap: 6px; color: #242830; }
+
+.delivery-failure-bar {
+  width: 268px;
+  border-radius: 9px;
+  background: rgba(27, 31, 39, .92);
+  border: .5px solid rgba(255, 148, 0, .40);
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: #f2f4f8;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07);
+}
+.delivery-failure-bar.compact-df {
+  width: 160px;
+  padding: 7px;
+  gap: 5px;
+  border-radius: 8px;
+}
 .df-head { display: flex; align-items: center; gap: 6px; }
-.df-head .warn-ic { color: var(--warning-light); flex: none; }
-.df-title { font-size: 12px; font-weight: 650; color: #1f2329; }
-.df-pill { margin-left: auto; display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 999px; background: rgba(199, 102, 0, .13); color: #8f4700; font: 600 9.5px/12px var(--mono); }
-.df-reason-wrap { position: relative; background: rgba(255, 255, 255, .68); border: .5px solid rgba(28, 38, 52, .1); border-radius: 6px; padding: 5px 12px 5px 7px; height: 40px; overflow: hidden; font-size: 11px; line-height: 15px; color: #3d4450; }
-.df-reason-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.df-scrollbar { position: absolute; top: 5px; right: 3px; width: 3px; height: 16px; border-radius: 99px; background: rgba(38, 46, 58, .28); }
-.df-actions { display: flex; align-items: center; justify-content: flex-end; gap: 5px; margin-top: 1px; }
-.df-btn { height: 23px; padding: 0 8px; border-radius: 6px; font-size: 11.5px; font-weight: 500; background: rgba(25, 33, 47, .08); color: #262930; box-shadow: inset 0 0 0 .5px rgba(25, 33, 47, .08); }
-.df-btn.primary { background: var(--blue); color: #fff; box-shadow: inset 0 0 0 .5px rgba(0, 55, 113, .14), 0 1px 2px rgba(9, 40, 79, .14); }
-.variant-label { margin-top: 18px; margin-bottom: 8px; font: 600 10.5px/13px var(--mono); letter-spacing: .05em; text-transform: uppercase; color: rgba(226, 238, 252, .8); }
-.variant-shell { width: 288px; border-radius: 13px; padding: 9px 10px; background: rgba(238, 241, 246, .94); }
-.stage-foot { position: absolute; left: 48px; right: 48px; bottom: 13px; display: flex; justify-content: space-between; font: 500 11px/14px var(--mono); color: rgba(228, 238, 250, .72); z-index: 2; }
+.df-head .warn-ic { color: var(--warning); flex: none; }
+.df-title { font-size: 12px; font-weight: 650; color: #fff; }
+.compact-df .df-title { font-size: 11px; }
+.df-pill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 148, 0, .18);
+  border: .5px solid rgba(255, 148, 0, .42);
+  color: #ffb84d;
+  font: 600 9px/11px var(--mono);
+}
+.df-reason-wrap {
+  position: relative;
+  background: rgba(15, 18, 24, .68);
+  border: .5px solid rgba(255, 255, 255, .10);
+  border-radius: 6px;
+  padding: 5px 12px 5px 7px;
+  height: 40px;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 15px;
+  color: rgba(226, 233, 244, .88);
+}
+.compact-df .df-reason-wrap { height: 34px; font-size: 10px; line-height: 13px; padding: 4px 10px 4px 6px; }
+.df-reason-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.df-scrollbar {
+  position: absolute;
+  top: 5px;
+  right: 3px;
+  width: 3px;
+  height: 16px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, .28);
+}
+.df-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  margin-top: 1px;
+}
+.compact-df .df-actions { justify-content: flex-start; gap: 4px; }
+.df-btn {
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  background: rgba(255, 255, 255, .12);
+  color: #f4f6fa;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .16);
+}
+.compact-df .df-btn { height: 22px; padding: 0 7px; font-size: 10.5px; }
+.df-btn.primary {
+  background: var(--blue);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22), 0 1px 3px rgba(0, 82, 185, .36);
+}
+
+.variant-label {
+  margin-top: 14px;
+  margin-bottom: 7px;
+  font: 600 10.5px/13px var(--mono);
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: rgba(226, 238, 252, .84);
+}
+.variant-shell {
+  width: 288px;
+  border-radius: 13px;
+  padding: 9px 10px;
+}
+
+.stage-foot {
+  position: absolute;
+  left: 44px;
+  right: 44px;
+  bottom: 12px;
+  display: flex;
+  justify-content: space-between;
+  font: 500 11px/14px var(--mono);
+  color: rgba(228, 238, 250, .74);
+  z-index: 2;
+}
 </style>
 </head>
 <body>
@@ -125,7 +612,7 @@ svg { display: block; flex: 0 0 auto; }
         <path fill="#387e79" d="M412 321Q500 302 596 267Q702 245 800 274L980 201l90-39v250H412Z"/>
         <path fill="#226360" d="M400 282q140 22 248 91l239-48 161-133v233H400Z"/>
         <path fill="url(#walk-sea)" d="M390 373h690v134H390Z"/>
-        <path fill="none" stroke="#f5d493" opacity=".5" stroke-width="2.1" d="M396 423h11M457 430h58M518 437h49M579 444h40M640 451h31M701 458h22M762 465h13M823 472h60M884 479h51M945 486h42M401 493h33M462 500h24M523 423h15M584 430h62M645 437h53M706 444h44M767 451h35M828 458h26M889 465h17M950 472h64M406 479h55M467 486h46M528 493h37M589 500h28M650 423h19M711 430h66M772 437h57M833 444h48M894 451h39M955 458h30"/>
+        <path fill="none" stroke="#f5d493" opacity=".5" stroke-width="2.1" d="M396 423h11M457 430h58M518 437h49M579 444h40M640 451h31M701 458h22M762 465h13M823 472h60M884 479h51M945 486h42M523 423h15M584 430h62M645 437h53M706 444h44M767 451h35M828 458h26M889 465h17M950 472h64"/>
         <path fill="#205b59" d="M1042 247 959 273l-88 57-178 41-74 18-9 21 432 23Z"/>
         <path fill="#ef9e66" d="M659 277h244v116H659Z"/>
         <path fill="#ffc98d" d="M659 277h122v116H659Z"/>
@@ -160,16 +647,21 @@ svg { display: block; flex: 0 0 auto; }
     <path id="ic-ocr" d="M3 8V6q0-3 3-3h2m8 0h2q3 0 3 3v2M3 16v2q0 3 3 3h2m8 0h2q3 0 3-3v-2M7 9h10M7 12h10M7 15h7"/>
     <path id="ic-tr" d="M2 6h12M8 3v3m4 0q-1 7-9 11M5 9q2 4 6 6m0 6 5-12h1l5 12m-9-4h7"/>
     <path id="ic-dir" d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>
-    <path id="ic-warn" d="M12 3 2 21h20ZM12 9v5m0 3v.2"/>
+    <path id="ic-warn" d="M12 3 2 21h20ZM12 9v5m0 3.2v.2"/>
   </defs>
 </svg>
 
-<main class="stage" aria-label="Capso results quick-access">
+<main class="stage" aria-label="Capso Quick Access cards and recovery">
   <div class="wallpaper"></div>
   <div class="desktop-menu">
     <b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span>
     <span class="flex"></span>
-    <span class="center"><img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC"></span>
+    <span class="center">
+      <svg width="18" height="18" viewBox="0 0 36 36" role="img" aria-label="Capso" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+        <path d="M23 3H10Q3 3 3 10v16q0 7 7 7h16q7 0 7-7V14q-4 1-4 6v4q0 4.5-5 4.5h-5q-3 0-4.5-3L9 21q-2-1.5-2-4v-5q0-5 5-5h5q5 0 6-4Zm3 0q7 0 7 7l-3 1q0-4-3-4h-2Z"/>
+        <circle cx="9" cy="27" r="2.1" fill="currentColor" stroke="none"/>
+      </svg>
+    </span>
     <svg class="ic" width="19" height="19" viewBox="0 0 24 24"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
     <svg class="ic" width="17" height="17" viewBox="0 0 24 24" style="stroke-width:2.6"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
     <span>Sat Jul 18 &nbsp; 9:00 AM</span>
@@ -177,23 +669,23 @@ svg { display: block; flex: 0 0 auto; }
 
   <header class="board-header">
     <div>
-      <div class="board-kicker"><span>CAPSO &nbsp;/&nbsp; MACOS &nbsp;/&nbsp; RESULTS</span></div>
-      <h1>Quick Access &amp; Delivery Recovery</h1>
+      <div class="board-kicker">CAPSO &nbsp;/&nbsp; POST-CAPTURE &nbsp;/&nbsp; QUICK ACCESS</div>
+      <h1>Quick Access Cards &amp; Unified Delivery Recovery</h1>
     </div>
     <div class="header-chips">
-      <span class="chip"><i class="green"></i>6-Slot Toolbar · Direct Thumbnail Drag</span>
-      <span class="chip"><i></i>1:1 Menu &amp; Context Parity</span>
-      <span class="chip"><i class="amber"></i>Unified DeliveryFailureBar</span>
+      <span class="chip"><i class="green"></i>288 × 200 · 6 Actions + Unified ⋯</span>
+      <span class="chip"><i></i>Compact 180 × 101 · Footer Suppression</span>
+      <span class="chip"><i class="amber"></i>Wrapping DeliveryFailureBar</span>
     </div>
   </header>
 
   <div class="showcase">
-    <!-- Regular Hover + Unified More Menu -->
+    <!-- 1. Regular Hover + Unified More Menu -->
     <section class="bay" aria-label="Regular Hover state">
       <div class="bay-head">
         <div class="bay-title">
-          <h2>Regular Hover &amp; More Menu</h2>
-          <p>Direct thumbnail drag · 6-slot toolbar · Unified ⋯ menu</p>
+          <h2>1. Regular Hover &amp; Unified ⋯</h2>
+          <p>268 × 142 draggable thumb · 6 slots · Shared menu</p>
         </div>
         <span class="dim-tag">288 × 200</span>
       </div>
@@ -219,7 +711,6 @@ svg { display: block; flex: 0 0 auto; }
                 <svg width="10" height="12" viewBox="0 0 10 12" fill="currentColor"><circle cx="3" cy="2.5" r="1.1"/><circle cx="7" cy="2.5" r="1.1"/><circle cx="3" cy="6" r="1.1"/><circle cx="7" cy="6" r="1.1"/><circle cx="3" cy="9.5" r="1.1"/><circle cx="7" cy="9.5" r="1.1"/></svg>
                 <span>Drag</span>
               </div>
-              <svg class="grab-cursor" width="22" height="22" viewBox="0 0 24 24" fill="#fff" stroke="#181c24" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a1.5 1.5 0 0 0-3 0v4m0-4V4.5a1.5 1.5 0 0 0-3 0V10m0-4.5V4a1.5 1.5 0 0 0-3 0v6.5m0-3.5a1.5 1.5 0 0 0-3 0V14c0 4 2.7 7 6.5 7 3.8 0 6.5-2.7 6.5-6.5V9.5a1.5 1.5 0 0 0-3 0V11"/></svg>
               <button type="button" aria-label="Close" class="panel-close"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg></button>
             </div>
             <div class="card-foot">
@@ -236,11 +727,11 @@ svg { display: block; flex: 0 0 auto; }
             </div>
           </div>
 
-          <div class="menu" role="menu">
-            <div class="menu-head">More Actions · Right-Click Parity</div>
+          <div class="menu" role="menu" aria-label="Unified More menu">
+            <div class="menu-head">Unified ⋯ &amp; Context Menu</div>
             <button type="button" role="menuitem"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-save"/></svg><span>Save As…</span><span class="flex"></span><kbd>⇧⌘S</kbd></button>
             <button type="button" role="menuitem"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-ocr"/></svg><span>Extract Text</span><span class="flex"></span><kbd>⇧⌘O</kbd></button>
-            <button type="button" role="menuitem" class="picked"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-tr"/></svg><span>Translate to French</span><span class="flex"></span><kbd>⇧⌘T</kbd></button>
+            <button type="button" role="menuitem" class="picked"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-tr"/></svg><span>Translate to Chinese</span><span class="flex"></span><kbd>⇧⌘T</kbd></button>
             <hr>
             <button type="button" role="menuitem"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-up"/></svg><span>Upload to Cloud</span><span class="flex"></span><kbd>⌘U</kbd></button>
             <button type="button" role="menuitem"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-dir"/></svg><span>Show in Finder</span><span class="flex"></span></button>
@@ -248,45 +739,26 @@ svg { display: block; flex: 0 0 auto; }
         </div>
 
         <div class="bay-notes">
-          <div class="note-row"><span class="note-dot green"></span><span><b>Direct thumbnail drag</b> with subtle grip affordance; double-click opens FloatingScreenshotWindow.</span></div>
-          <div class="note-row"><span class="note-dot"></span><span><b>6-action toolbar</b>: Annotate · Copy · Save (primary) · Pin · Upload · More.</span></div>
-          <div class="note-row"><span class="note-dot"></span><span><b>Unified ⋯ menu</b> mirrors right-click items, including Upload to Cloud and Show in Finder.</span></div>
+          <div class="note-row"><span class="note-dot green"></span><span><b>Direct thumbnail drag</b> with subtle hover grip; double-click opens FloatingScreenshotWindow.</span></div>
+          <div class="note-row"><span class="note-dot"></span><span><b>6 slots · 2 dividers</b>: Annotate · Copy · Save (#007AFF) | Pin · Upload | ⋯.</span></div>
+          <div class="note-row"><span class="note-dot"></span><span><b>1:1 menu parity</b> between ⋯ popover and right-click context menu.</span></div>
         </div>
       </div>
     </section>
 
-    <!-- Compact Mode -->
-    <section class="bay" aria-label="Compact state">
+    <!-- 2. Compact 180×101 Mode + P0 Failure Footer Suppression -->
+    <section class="bay" aria-label="Compact mode and failure suppression">
       <div class="bay-head">
         <div class="bay-title">
-          <h2>Compact Mode</h2>
-          <p>Single-row bottom action overlay on hover</p>
+          <h2>2. Compact Mode &amp; P0 Guard</h2>
+          <p>6 hover actions clear of Close · Hides footer on failure</p>
         </div>
         <span class="dim-tag">180 × 101</span>
       </div>
       <div class="bay-body">
         <div class="compact-stack">
           <div class="compact-group">
-            <span class="state-sublabel">Resting · Unobstructed Thumbnail</span>
-            <div class="quick-card frost small">
-              <div class="media">
-                <div class="photo">
-                  <svg class="art" viewBox="0 0 1080 506"><use href="#art-city-walk"/></svg>
-                  <div class="poster-copy">
-                    <div class="tagline">WEEKEND WORKSHOP</div>
-                    <h2>City Photo<br>Walk</h2>
-                    <p>Saturday, July 18<br>9:30 AM – 11:00 AM</p>
-                    <div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <svg class="ic" width="16" height="18" viewBox="0 0 16 18" style="color:rgba(255,255,255,.5);stroke-width:1.6"><path d="M8 2v14m-4-4 4 4 4-4"/></svg>
-
-          <div class="compact-group">
-            <span class="state-sublabel">Hover · Single-Row Overlay (6 Actions)</span>
+            <span class="state-sublabel">Hover · All 6 Actions Clear of Close</span>
             <div class="quick-card frost small compact-hover">
               <div class="media">
                 <div class="photo">
@@ -311,28 +783,59 @@ svg { display: block; flex: 0 0 auto; }
             </div>
           </div>
 
-          <div class="compact-callout">
-            <span class="metric-badge">1 ROW</span>
-            <p>All <b>6 actions fit in a single 27 px bottom strip</b>, keeping the upper 62% of the 160 × 85 thumbnail and Close button clear.</p>
+          <svg class="ic" width="16" height="16" viewBox="0 0 16 16" style="color:rgba(255,255,255,.48);stroke-width:1.6"><path d="M8 1v13m-4-4 4 4 4-4"/></svg>
+
+          <div class="compact-group">
+            <span class="state-sublabel">Failure Active · Hover Bar Hidden <span class="p0-pill">P0 #6</span></span>
+            <div class="quick-card frost small has-failure">
+              <div class="media">
+                <div class="photo">
+                  <svg class="art" viewBox="0 0 1080 506"><use href="#art-city-walk"/></svg>
+                  <div class="poster-copy">
+                    <div class="tagline">WEEKEND WORKSHOP</div>
+                    <h2>City Photo<br>Walk</h2>
+                    <p>Saturday, July 18<br>9:30 AM – 11:00 AM</p>
+                    <div class="detail"><svg class="ic" viewBox="0 0 24 24"><use href="#ic-loc"/></svg>Meet at the north entrance.</div>
+                  </div>
+                </div>
+                <span class="hidden-footer-pill">Hover bar hidden</span>
+                <button type="button" aria-label="Close" class="panel-close"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg></button>
+              </div>
+              <div class="delivery-failure-bar compact-df" role="alert">
+                <div class="df-head">
+                  <svg class="ic warn-ic" width="13" height="13" viewBox="0 0 24 24" style="stroke-width:2.1"><use href="#ic-warn"/></svg>
+                  <span class="df-title">Upload failed</span>
+                </div>
+                <div class="df-reason-wrap">
+                  <span class="df-reason-text">Offline Mode active. Reconnect or save locally.</span>
+                  <span class="df-scrollbar"></span>
+                </div>
+                <div class="df-actions">
+                  <button type="button" class="df-btn">Save As…</button>
+                  <button type="button" class="df-btn primary">Retry</button>
+                  <button type="button" class="df-btn">Back</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
         <div class="bay-notes">
-          <div class="note-row"><span class="note-dot green"></span><span><b>Clean single-row bar</b> pinned to bottom of preview on hover.</span></div>
-          <div class="note-row"><span class="note-dot"></span><span><b>23 × 23 px targets</b> with zero overlap against top-right Close button.</span></div>
-          <div class="note-row"><span class="note-dot"></span><span><b>Consistent action order</b> across Regular and Compact cards.</span></div>
+          <div class="note-row"><span class="note-dot green"></span><span><b>23 × 23 px targets</b> fit all 6 actions on one 27 px row clear of top-right Close.</span></div>
+          <div class="note-row"><span class="note-dot amber"></span><span><b>P0 #6 fix</b>: Compact suppresses hover action bar whenever <code>activeFailure != nil</code>.</span></div>
+          <div class="note-row"><span class="note-dot"></span><span><b>Wrapping actions</b> cleanly stack onto 2 rows at 160 px inner width with zero clipping.</span></div>
         </div>
       </div>
     </section>
 
-    <!-- Unified Delivery Failure -->
-    <section class="bay" aria-label="Unified Delivery Failure state">
+    <!-- 3. Unified DeliveryFailureBar Recovery -->
+    <section class="bay" aria-label="Unified DeliveryFailureBar state">
       <div class="bay-head">
         <div class="bay-title">
-          <h2>Unified Delivery Failure</h2>
-          <p>Shared DeliveryFailureBar for Save &amp; Upload errors</p>
+          <h2>3. Unified DeliveryFailureBar</h2>
+          <p>#FF9400 amber · Wrapping [Save As…] [Retry] [Back]</p>
         </div>
-        <span class="dim-tag">288 × 254</span>
+        <span class="dim-tag">PROTECTED</span>
       </div>
       <div class="bay-body">
         <div class="quick-card frost has-failure">
@@ -348,8 +851,7 @@ svg { display: block; flex: 0 0 auto; }
             </div>
             <div class="paused-badge">
               <span class="paused-dot"></span>
-              <svg width="9" height="10" viewBox="0 0 10 10" fill="currentColor"><rect x="1.5" y="1" width="2.4" height="8" rx=".8"/><rect x="6.1" y="1" width="2.4" height="8" rx=".8"/></svg>
-              <span>Auto-dismiss paused</span>
+              <span>Protected · Auto-dismiss paused</span>
             </div>
             <button type="button" aria-label="Close" class="panel-close"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg></button>
           </div>
@@ -357,52 +859,53 @@ svg { display: block; flex: 0 0 auto; }
             <div class="df-head">
               <svg class="ic warn-ic" width="14" height="14" viewBox="0 0 24 24" style="stroke-width:2.1"><use href="#ic-warn"/></svg>
               <span class="df-title">Save failed</span>
-              <span class="df-pill">PAUSED</span>
+              <span class="df-pill">EVICTION LOCKED</span>
             </div>
             <div class="df-reason-wrap">
-              <span class="df-reason-text">“~/Documents/Captures/City-Photo-Walk.png” is unavailable or the external volume was ejected.</span>
+              <span class="df-reason-text">“~/Volumes/Archive/Captures/City-Photo-Walk.png” is unavailable or read-only.</span>
               <span class="df-scrollbar"></span>
             </div>
             <div class="df-actions">
               <button type="button" class="df-btn">Save As…</button>
               <button type="button" class="df-btn primary">Retry</button>
-              <button type="button" class="df-btn">Dismiss</button>
+              <button type="button" class="df-btn">Back</button>
             </div>
           </div>
         </div>
 
-        <div class="variant-label">Cloud Upload Variant · Same DeliveryFailureBar</div>
+        <div class="variant-label">12-Locale Wrapping Proof (de) · Zero Truncation</div>
         <div class="variant-shell frost">
           <div class="delivery-failure-bar" role="alert">
             <div class="df-head">
               <svg class="ic warn-ic" width="14" height="14" viewBox="0 0 24 24" style="stroke-width:2.1"><use href="#ic-warn"/></svg>
-              <span class="df-title">Upload failed</span>
+              <span class="df-title">Upload fehlgeschlagen</span>
               <span class="df-pill">PAUSED</span>
             </div>
             <div class="df-reason-wrap">
-              <span class="df-reason-text">Cloud quota exceeded (2.0 GB / 2.0 GB used). Free up storage in Cloud Share settings or retry.</span>
+              <span class="df-reason-text">Cloud-Kontingent erreicht (2,0 GB / 2,0 GB). Speicher freigeben oder erneut versuchen.</span>
               <span class="df-scrollbar"></span>
             </div>
             <div class="df-actions">
-              <button type="button" class="df-btn">Save As…</button>
-              <button type="button" class="df-btn primary">Retry</button>
-              <button type="button" class="df-btn">Dismiss</button>
+              <button type="button" class="df-btn">Sichern unter…</button>
+              <button type="button" class="df-btn primary">Erneut versuchen</button>
+              <button type="button" class="df-btn">Zurück</button>
             </div>
           </div>
         </div>
 
         <div class="bay-notes">
-          <div class="note-row"><span class="note-dot amber"></span><span><b>Inline recovery bar</b> keeps the screenshot preview unobstructed while surfacing full reason text.</span></div>
-          <div class="note-row"><span class="note-dot"></span><span><b>Auto-dismiss paused</b> while uploading or failed so cards never vanish mid-recovery.</span></div>
-          <div class="note-row"><span class="note-dot"></span><span><b>Uniform actions</b>: Save As… · Retry (primary) · Dismiss with scrollable details.</span></div>
+          <div class="note-row"><span class="note-dot amber"></span><span><b>Adaptive #FF9400 triangle</b> + scrollable error reason; 23 px buttons wrap automatically.</span></div>
+          <div class="note-row"><span class="note-dot"></span><span><b>Canonical button order</b>: Save As… · Retry (#007AFF) · Back across Save &amp; Upload failures.</span></div>
+          <div class="note-row"><span class="note-dot green"></span><span><b>Protected lifecycle</b>: auto-dismiss &amp; queue eviction paused until recovered or closed.</span></div>
         </div>
       </div>
     </section>
   </div>
 
   <footer class="stage-foot">
-    <span>CAPSO · RESULTS / QUICK ACCESS</span>
-    <span>Regular 288 × 200 · Compact 180 × 101 · DeliveryFailureBar</span>
+    <span>CAPSO · POST-CAPTURE / QUICK ACCESS</span>
+    <span>Regular 288 × 200 · Compact 180 × 101 · Unified DeliveryFailureBar</span>
   </footer>
 </main>
-</body></html>
+</body>
+</html>
