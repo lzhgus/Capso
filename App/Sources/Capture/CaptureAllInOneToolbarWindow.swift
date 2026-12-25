@@ -25,10 +25,10 @@ enum AllInOneEscapeAction: Equatable {
         hasUnsavedChanges: Bool = false,
         isConfirmingDiscard: Bool = false
     ) -> Self {
+        if isConfirmingDiscard { return isExternalWindowKey ? .passThrough : .dismissDiscardPrompt }
         if isEditingText { return .commitText }
         if isColorPanelVisible { return .closeColorPanel }
         if isExternalWindowKey { return .passThrough }
-        if isConfirmingDiscard { return .dismissDiscardPrompt }
         if hasSelectedObject { return .clearSelection }
         if hasUnsavedChanges { return .promptDiscard }
         return .cancelCapture
@@ -715,8 +715,10 @@ final class CaptureAllInOneToolbarWindow {
             if event.type == .keyUp {
                 return consumedPhaseKeys.remove(53) != nil ? nil : event
             }
-            // The text view commits on Esc itself, after any input-method composition.
-            guard event.type == .keyDown, annotationOverlay?.isTextViewFocused != true else { return event }
+            // The text view handles Esc after composition unless the inline prompt owns it.
+            guard event.type == .keyDown,
+                  annotationOverlay?.isConfirmingDiscard == true || annotationOverlay?.isTextViewFocused != true
+            else { return event }
             // Holding Esc must not run through every step and cancel the capture.
             if event.isARepeat, externalKeyWindow == nil { return nil }
             consumedPhaseKeys.insert(53)

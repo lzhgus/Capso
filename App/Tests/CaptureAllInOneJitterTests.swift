@@ -3,6 +3,7 @@ import AnnotationKit
 import CaptureKit
 import Combine
 import SharedKit
+import SwiftUI
 import Synchronization
 import XCTest
 
@@ -299,6 +300,54 @@ final class CaptureAllInOneJitterTests: XCTestCase {
 
     // MARK: - B1 + B2: Zero first-show jump & zero vertical hop / stranded height on subbar toggle
 
+    func testStagedStillRowUsesSelectionLeadingEdgeAndMeasuredSlotCenters() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let visible = screen.visibleFrame.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
+        let selection = CGRect(x: visible.minX + 24, y: visible.minY + 150, width: 300, height: 180)
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: selection, screen: screen, presets: [.freeform], activePreset: .freeform,
+            frozenImage: try makeImage(width: Int(screen.frame.width), height: Int(screen.frame.height))
+        )
+        defer { toolbar.close() }
+        toolbar.onOpenStudio = { _, _, _ in }
+        toolbar.onSubtitles = { _ in }
+        toolbar.show()
+
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let session = try XCTUnwrap(overlay.session)
+        let panel = try XCTUnwrap(overlay.toolbarWindow)
+        let padding = CaptureAllInOneAnnotationOverlay.shadowPadding
+        let row = panel.frame.insetBy(dx: padding.width, dy: padding.height)
+        XCTAssertEqual(row.height, 44)
+        XCTAssertEqual(row.minX, screen.frame.minX + selection.minX, accuracy: 0.5)
+        XCTAssertEqual(row.width, session.measuredMainBarWidth, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(panel.contentView).fittingSize.width, panel.frame.width, accuracy: 1)
+
+        let rail = NSHostingView(rootView: CaptureStageModeSwitcher(activeMode: .still, onSelect: { _ in }))
+        // 8pt inset, two 2pt gaps around a 7pt divider, then half a 30pt slot.
+        let firstCenter = rail.fittingSize.width + 34
+        for (index, slot) in AllInOneToolSlot.allCases.enumerated() {
+            XCTAssertEqual(try XCTUnwrap(session.slotCenters[slot]), firstCenter + CGFloat(index) * 32, accuracy: 1)
+        }
+
+        session.tapSlot(.shape)
+        XCTAssertEqual(panel.frame.height - 2 * padding.height, 44 + 4 + 48)
+        let atRight = CGRect(x: visible.maxX - 300, y: selection.minY, width: 300, height: 180)
+        overlay.repositionToolbar(selectionRect: atRight)
+        let content = panel.frame.insetBy(dx: padding.width, dy: padding.height)
+        let mainLeft = content.minX + session.mainBarLeadInContent
+        XCTAssertEqual(mainLeft + session.measuredMainBarWidth, screen.visibleFrame.maxX - 12, accuracy: 0.5)
+        let anchor = try XCTUnwrap(session.slotCenters[session.subbarAnchorSlot])
+        let subbarWidth: CGFloat = 580
+        let layout = CaptureChromeLayout.subbarHorizontalLayout(
+            containerWidth: content.width, mainBarWidth: session.measuredMainBarWidth,
+            subbarWidth: subbarWidth, anchorXInMainBar: anchor,
+            mainBarLeftInContainer: session.mainBarLeadInContent
+        )
+        let tip = content.midX + layout.subbarOffsetX - subbarWidth / 2 + layout.caretXInSubbar
+        XCTAssertEqual(tip, mainLeft + firstCenter + 32, accuracy: 1)
+    }
+
     func testUnifiedToolbarFirstShowFrameStableAndSubbarTogglePreservesMainBarAnchor() throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let frozenImage = try makeImage(width: Int(screen.frame.width), height: Int(screen.frame.height))
@@ -349,13 +398,14 @@ final class CaptureAllInOneJitterTests: XCTestCase {
         session.tapSlot(.counter)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
         let counterFrame = toolbarWindow.frame
+        let counterLead = session.mainBarLeadInContent
 
         session.tapSlot(.vector)
         session.selectSubtool(.arrow)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
         let arrowFrame = toolbarWindow.frame
 
-        let counterMainBarLeft = counterFrame.minX + CaptureAllInOneAnnotationOverlay.shadowPadding.width + session.mainBarLeadInContent
+        let counterMainBarLeft = counterFrame.minX + CaptureAllInOneAnnotationOverlay.shadowPadding.width + counterLead
         let arrowMainBarLeft = arrowFrame.minX + CaptureAllInOneAnnotationOverlay.shadowPadding.width + session.mainBarLeadInContent
         XCTAssertEqual(counterMainBarLeft, arrowMainBarLeft, accuracy: 1.0)
 

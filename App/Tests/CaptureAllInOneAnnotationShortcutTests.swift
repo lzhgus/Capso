@@ -682,6 +682,8 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         XCTAssertEqual(resolve(selected: true), .clearSelection)
         XCTAssertEqual(resolve(unsaved: true, confirmingDiscard: false), .promptDiscard)
         XCTAssertEqual(resolve(unsaved: true, confirmingDiscard: true), .dismissDiscardPrompt)
+        XCTAssertEqual(resolve(editing: true, confirmingDiscard: true), .dismissDiscardPrompt)
+        XCTAssertEqual(resolve(external: true, confirmingDiscard: true), .passThrough)
         XCTAssertEqual(resolve(), .cancelCapture)
     }
 
@@ -1198,6 +1200,78 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
 
         try sendEscape()
         XCTAssertFalse(overlay.isConfirmingDiscard)
+    }
+
+    func testStillModeSwitcherImmediatelyForwardsCleanSelections() throws {
+        let toolbar = try makeFrozenToolbar()
+        defer { toolbar.close() }
+        var switches: [CaptureStageMode] = []
+        toolbar.onScrolling = { _ in switches.append(.scroll) }
+        toolbar.onSubtitles = { _ in switches.append(.subtitles) }
+        toolbar.show()
+        let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+
+        session.selectCaptureMode(.still)
+        session.selectCaptureMode(.scroll)
+        session.selectCaptureMode(.subtitles)
+
+        XCTAssertEqual(switches, [.scroll, .subtitles])
+        XCTAssertFalse(session.isConfirmingDiscard)
+    }
+
+    func testStillModeSwitchConfirmsInlineAndPreservesEditsUntilDiscard() throws {
+        let toolbar = try makeFrozenToolbar()
+        defer { toolbar.close() }
+        var switches: [CaptureStageMode] = []
+        var cancellations = 0
+        toolbar.onScrolling = { _ in switches.append(.scroll) }
+        toolbar.onSubtitles = { _ in switches.append(.subtitles) }
+        toolbar.onCancel = { cancellations += 1 }
+        toolbar.show()
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let session = try XCTUnwrap(overlay.session)
+        let panel = try XCTUnwrap(overlay.toolbarWindow)
+        let initialFrame = panel.frame
+        session.tapSlot(.shape)
+        let object = RectangleObject(rect: CGRect(x: 20, y: 20, width: 80, height: 60))
+        session.document.addObject(object)
+
+        session.selectCaptureMode(.scroll)
+        XCTAssertTrue(overlay.isConfirmingDiscard)
+        XCTAssertTrue(overlay.toolbarWindow === panel)
+        XCTAssertFalse(session.showsSubbar)
+        XCTAssertEqual(panel.frame.height - 2 * CaptureAllInOneAnnotationOverlay.shadowPadding.height, 44)
+        XCTAssertEqual(panel.frame.minY, initialFrame.minY, accuracy: 0.5)
+        XCTAssertTrue(switches.isEmpty)
+
+        overlay.dismissDiscardConfirmation()
+        XCTAssertFalse(overlay.isConfirmingDiscard)
+        XCTAssertTrue(session.showsSubbar)
+        XCTAssertEqual(session.document.objects.first?.id, object.id)
+        XCTAssertTrue(session.document.hasUnsavedChanges)
+        XCTAssertTrue(switches.isEmpty)
+
+        session.selectCaptureMode(.scroll)
+        let escape = try commandEvent(
+            character: "\u{1B}", keyCode: 53, modifiers: [],
+            windowNumber: try XCTUnwrap(overlay.canvasWindow).windowNumber
+        )
+        XCTAssertNil(toolbar.handleKeyboardEvent(escape))
+        XCTAssertFalse(overlay.isConfirmingDiscard)
+        XCTAssertEqual(session.document.objects.first?.id, object.id)
+        XCTAssertTrue(switches.isEmpty)
+
+        session.selectCaptureMode(.subtitles)
+        XCTAssertTrue(overlay.isConfirmingDiscard)
+        overlay.confirmDiscard()
+        XCTAssertFalse(overlay.isConfirmingDiscard)
+        XCTAssertEqual(switches, [.subtitles])
+        XCTAssertEqual(cancellations, 0)
+
+        overlay.promptDiscardConfirmation()
+        overlay.confirmDiscard()
+        XCTAssertEqual(cancellations, 1)
+        XCTAssertEqual(switches, [.subtitles])
     }
 
     func testDestructiveModeSwitchesPromptDiscardWhenAnnotationsExist() throws {
