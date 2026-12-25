@@ -7,9 +7,12 @@ struct EffectsTrackView: View {
     @State private var activeDrag: TimelineDragState?
 
     static let timelineCoordinateSpace = "EffectsTrackView.timeline"
+    static let laneHeight: Double = 24
+    static let laneGap: Double = 4
+    static let preferredHeight: Double = laneHeight * 5 + laneGap * 4
 
-    private let laneHeight: Double = 24
-    private let laneGap: Double = 4
+    private let laneHeight: Double = EffectsTrackView.laneHeight
+    private let laneGap: Double = EffectsTrackView.laneGap
     private let handleWidth: Double = 9
 
     private enum TimelineDragAction: Equatable {
@@ -65,7 +68,7 @@ struct EffectsTrackView: View {
                 }
             }
             .coordinateSpace(name: Self.timelineCoordinateSpace)
-            .padding(6)
+            .padding(.horizontal, 6)
             .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
             .onTapGesture {
@@ -73,7 +76,7 @@ struct EffectsTrackView: View {
                 coordinator.clearSelection()
             }
         }
-        .frame(height: laneHeight * 5 + laneGap * 4 + 12)
+        .frame(height: Self.preferredHeight)
         .disabled(coordinator.isExporting)
         .allowsHitTesting(!coordinator.isExporting)
         .animation(.default, value: timeline.timelineStructureVersion)
