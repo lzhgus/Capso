@@ -407,7 +407,11 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         _ = hud.handleLocalKeyEvent(esc)
 
         try await waitUntil { capture.allInOneToolbarWindowForTesting != nil }
-        XCTAssertEqual(snapshotCalls, 1, "Cancelling Still-stage Self-Timer must capture a fresh live snapshot")
+        XCTAssertEqual(
+            snapshotCalls,
+            NSScreen.screens.count,
+            "Cancelling Still-stage Self-Timer must capture fresh live snapshots across connected displays"
+        )
         XCTAssertNil(capture.selfTimerHUDForTesting)
         XCTAssertEqual(arbiter.activeKind, .capture)
 

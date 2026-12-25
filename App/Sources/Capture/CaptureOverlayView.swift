@@ -83,6 +83,7 @@ final class CaptureOverlayView: NSView {
     // overlay that explicitly receives candidates uses this; every other area
     // capture gets an empty list and behaves exactly as before.
     private var windowSnapCandidates: [WindowInfo] = []
+    var windowSnapCandidatesForTesting: [WindowInfo] { windowSnapCandidates }
     private var snapPressWindow: WindowInfo?
     private var snapPressPoint: NSPoint = .zero
     private var snapDragExceeded = false

@@ -80,7 +80,7 @@ final class CaptureStageTests: XCTestCase {
             coordinator.longCaptureOverlay == nil && coordinator.captureStageController?.mode == .still
         }
 
-        XCTAssertEqual(snapshotCalls, 1)
+        XCTAssertEqual(snapshotCalls, NSScreen.screens.count)
         XCTAssertNil(coordinator.lastCaptureMetadata, "Returning to Still must enter editable staging, not save immediately")
         XCTAssertTrue(coordinator.isCaptureSelectionActive)
         XCTAssertEqual(coordinator.captureStageController?.selectionRect.width ?? 0, resized.width, accuracy: 1.0)
@@ -289,5 +289,39 @@ final class CaptureStageTests: XCTestCase {
         frameWindow.apply(.marchingAntsPassive(selectionRect: globalRect))
         XCTAssertTrue(frameWindow.ignoresMouseEvents)
         XCTAssertGreaterThan(frameWindow.strokeRectForTesting.width, 0)
+    }
+
+    func testStillChangeAreaRestoresWindowSnapCandidatesAndCoversAllScreens() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let coordinator = try makeCoordinator()
+        defer { coordinator.dismissAllInOneForTesting() }
+
+        let mockCandidate = WindowInfo(
+            id: 777_123,
+            title: "Mock Snappable Window",
+            appName: "MockApp",
+            frame: CGRect(x: 80, y: 80, width: 320, height: 220),
+            isOnScreen: true
+        )
+        coordinator.snapshotWindowSnapCandidates = { [mockCandidate] }
+
+        let displayImage = makeImage(width: Int(screen.frame.width), height: Int(screen.frame.height))
+        let toolbar = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
+            selectionRect: initialRect,
+            screen: screen,
+            frozenImage: displayImage
+        ))
+
+        toolbar.onArea?(initialRect)
+
+        let overlays = coordinator.overlayWindowsForTesting
+        XCTAssertEqual(overlays.count, NSScreen.screens.count)
+        for overlay in overlays {
+            XCTAssertTrue(
+                overlay.windowSnapCandidatesForTesting.contains(where: { $0.id == mockCandidate.id }),
+                "Replacement selection overlay must receive filtered window snap candidates after Change Area"
+            )
+            overlay.onCancelled?()
+        }
     }
 }

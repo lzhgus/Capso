@@ -66,6 +66,9 @@ final class CaptureCoordinator {
     @ObservationIgnored var captureLiveDisplaySnapshot: @MainActor (NSScreen) -> CGImage? = { screen in
         CaptureCoordinator.syncCaptureDisplay(screen.displayID)
     }
+    @ObservationIgnored var snapshotWindowSnapCandidates: @MainActor () -> [WindowInfo] = {
+        ContentEnumerator.windowsSnapshot()
+    }
     @ObservationIgnored var makeScrollCaptureController: (ScrollCaptureConfig) -> ScrollCaptureController = {
         ScrollCaptureController(config: $0)
     }
@@ -2016,6 +2019,7 @@ final class CaptureCoordinator {
 
     var selfTimerHUDForTesting: SelfTimerHUD? { selfTimerHUD }
     var allInOneToolbarWindowForTesting: CaptureAllInOneToolbarWindow? { allInOneToolbarWindow }
+    var overlayWindowsForTesting: [CaptureOverlayWindow] { overlayWindows }
 #endif
 
     private func cancelSelfTimerReturnTask() {
@@ -2090,8 +2094,8 @@ final class CaptureCoordinator {
                     self.releaseCaptureOverlayArbiterIfInactive()
                 }
             }
-            let freshSnapshot = await self.withQuickAccessHidden {
-                self.captureLiveDisplaySnapshot(screen)
+            let capturedScreens = await self.withQuickAccessHidden {
+                self.captureAllDisplaySnapshots(primaryScreen: screen)
             }
             guard !Task.isCancelled,
                   self.selfTimerReturnToken == returnToken,
@@ -2102,10 +2106,10 @@ final class CaptureCoordinator {
                   self.longCaptureOverlay == nil,
                   self.overlayWindows.isEmpty,
                   self.selfTimerHUD == nil else { return }
-            guard let freshSnapshot else { return }
+            guard let freshSnapshot = capturedScreens.first(where: { $0.0.displayID == screen.displayID })?.1 else { return }
             guard self.acquireCaptureOverlayArbiterSlot() else { return }
             self.withAtomicWindowSwap {
-                self.showFreezeWindows([(screen, freshSnapshot)], flush: false)
+                self.showFreezeWindows(capturedScreens, flush: false)
                 self.showAllInOneToolbar(
                     selectionRect: rect,
                     screen: screen,
@@ -2834,8 +2838,23 @@ final class CaptureCoordinator {
         closeLongCaptureOverlay(clearStage: false)
     }
 
+    /// Captures live snapshots for all connected displays (starting with `primaryScreen`)
+    /// so returning to Still staging keeps every display frozen for multi-monitor Change Area.
+    private func captureAllDisplaySnapshots(primaryScreen: NSScreen) -> [(NSScreen, CGImage)] {
+        var orderedScreens: [NSScreen] = [primaryScreen]
+        for candidate in NSScreen.screens where candidate.displayID != primaryScreen.displayID {
+            orderedScreens.append(candidate)
+        }
+        return orderedScreens.compactMap { candidate in
+            guard let snapshot = captureLiveDisplaySnapshot(candidate) else { return nil }
+            return (candidate, snapshot)
+        }
+    }
+
     /// Re-enters area selection on top of the existing frozen desktop frame(s) so
     /// transient menus and hover states stay intact when clicking Change Area.
+    /// Captures any unfrozen displays and restores window snap candidates so
+    /// multi-monitor reselection and click-to-snap window selection stay intact.
     private func reselectAreaOnCurrentFreeze(
         screen: NSScreen,
         frozenImage: CGImage,
@@ -2843,14 +2862,21 @@ final class CaptureCoordinator {
     ) {
         let outgoingToolbar = allInOneToolbarWindow
         let outgoingSecondaryDims = secondaryDimWindows
-        var frozenScreens: [(NSScreen, CGImage)] = NSScreen.screens.compactMap { candidate in
-            guard let image = activeFrozenImagesByDisplayID[candidate.displayID] else { return nil }
-            return (candidate, image)
+        var targetScreens = NSScreen.screens
+        if !targetScreens.contains(where: { $0.displayID == screen.displayID }) {
+            targetScreens.append(screen)
         }
-        if !frozenScreens.contains(where: { $0.0.displayID == screen.displayID }) {
-            frozenScreens.append((screen, frozenImage))
+        var frozenByDisplay = activeFrozenImagesByDisplayID
+        frozenByDisplay[screen.displayID] = frozenImage
+
+        var missingFrozenScreens: [(NSScreen, CGImage)] = []
+        for candidate in targetScreens where frozenByDisplay[candidate.displayID] == nil {
+            if let snapshot = captureLiveDisplaySnapshot(candidate) {
+                frozenByDisplay[candidate.displayID] = snapshot
+                missingFrozenScreens.append((candidate, snapshot))
+            }
         }
-        let frozenByDisplay = Dictionary(uniqueKeysWithValues: frozenScreens.map { ($0.0.displayID, $0.1) })
+        let resolvedFrozenByDisplay = frozenByDisplay
         pendingSourceApplication = metadata.sourceApplication
 
         withAtomicWindowSwap {
@@ -2860,20 +2886,24 @@ final class CaptureCoordinator {
                 freezeWindows: [],
                 flush: false
             )
+            if !missingFrozenScreens.isEmpty {
+                showFreezeWindows(missingFrozenScreens, flush: false)
+            }
             var newOverlays: [CaptureOverlayWindow] = []
-            for (frozenScreen, screenImage) in frozenScreens {
+            newOverlays.reserveCapacity(targetScreens.count)
+            for targetScreen in targetScreens {
                 let overlay = CaptureOverlayWindow(
-                    screen: frozenScreen,
+                    screen: targetScreen,
                     settings: settings,
                     handlesGlobalKeyEvents: newOverlays.isEmpty,
                     dimAreaSelection: settings.dimScreenWhileSelecting,
                     smartSelection: .screenshot
                 )
-                overlay.onAreaSelected = { [weak self] rect, targetScreen in
-                    let targetImage = frozenByDisplay[targetScreen.displayID]
+                overlay.onAreaSelected = { [weak self] rect, selectedScreen in
+                    let targetImage = resolvedFrozenByDisplay[selectedScreen.displayID]
                     self?.finishSmartSelection(
                         rect: rect,
-                        screen: targetScreen,
+                        screen: selectedScreen,
                         frozenImage: targetImage,
                         modifiers: NSEvent.modifierFlags
                     )
@@ -2890,9 +2920,21 @@ final class CaptureCoordinator {
                     self?.pendingSourceApplication = nil
                     self?.dismissOverlay()
                 }
-                enableMagnifier(on: overlay, screen: frozenScreen, frozenImage: screenImage)
-                overlay.activate(mode: .area, makeKey: false, flush: false)
+                if let screenImage = resolvedFrozenByDisplay[targetScreen.displayID] {
+                    enableMagnifier(on: overlay, screen: targetScreen, frozenImage: screenImage)
+                }
                 newOverlays.append(overlay)
+            }
+
+            let excludedIDs = Set(
+                (freezeWindows + newOverlays + quickAccessExclusionWindows)
+                    .map { CGWindowID($0.windowNumber) }
+            )
+            let snapCandidates = snapshotWindowSnapCandidates()
+                .filter { !excludedIDs.contains($0.id) }
+            for overlay in newOverlays {
+                overlay.setWindowSnapCandidates(snapCandidates, animated: false)
+                overlay.activate(mode: .area, makeKey: false, flush: false)
                 overlayWindows.append(overlay)
             }
             CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
@@ -2900,9 +2942,9 @@ final class CaptureCoordinator {
     }
 
     /// Switches from live `Scroll` or `Subtitles` staging back to editable `Still`
-    /// staging by capturing a fresh real-time desktop snapshot (all stage windows
-    /// have `sharingType = .none` and Quick Access is hidden) and atomically mounting
-    /// the frozen backdrop and All-in-One editor at the frozen pre-switch `selectionRect`.
+    /// staging by capturing fresh real-time desktop snapshots across connected displays
+    /// (all stage windows have `sharingType = .none` and Quick Access is hidden) and
+    /// atomically mounting the frozen backdrop and All-in-One editor at `selectionRect`.
     private func returnToStillStage(
         screen: NSScreen,
         metadata: CaptureMetadataSnapshot,
@@ -2922,8 +2964,8 @@ final class CaptureCoordinator {
                 }
             }
             guard let self, let stage, let replacingOverlay else { return }
-            let freshSnapshot = await self.withQuickAccessHidden {
-                self.captureLiveDisplaySnapshot(screen)
+            let capturedScreens = await self.withQuickAccessHidden {
+                self.captureAllDisplaySnapshots(primaryScreen: screen)
             }
             guard !Task.isCancelled,
                   stage.isCurrent(token: token),
@@ -2937,7 +2979,7 @@ final class CaptureCoordinator {
             didCommit = true
             self.settings.lastCaptureSelection = .area(rect: targetRect, screenID: screen.displayID)
 
-            guard let freshSnapshot else {
+            guard let freshSnapshot = capturedScreens.first(where: { $0.0.displayID == screen.displayID })?.1 else {
                 // Rare fallback if live display snapshot is unavailable.
                 self.teardownLongCaptureForStageSwitch(replacingSubtitleController: replacingSubtitleController)
                 self.closeCaptureStageIfUnused()
@@ -2947,7 +2989,7 @@ final class CaptureCoordinator {
 
             self.withAtomicWindowSwap {
                 self.teardownLongCaptureForStageSwitch(replacingSubtitleController: replacingSubtitleController)
-                self.showFreezeWindows([(screen, freshSnapshot)], flush: false)
+                self.showFreezeWindows(capturedScreens, flush: false)
                 self.showAllInOneToolbar(
                     selectionRect: targetRect,
                     screen: screen,
