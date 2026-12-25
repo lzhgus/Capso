@@ -28,6 +28,8 @@ final class QuickAccessPreviewWindow: NSPanel {
             backing: .buffered,
             defer: false
         )
+        // AppKit creates titled windows on the main screen, whatever the rect says.
+        setFrameOrigin(contentRect.origin)
 
         self.title = String(localized: "Preview")
         self.level = .normal

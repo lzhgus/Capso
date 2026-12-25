@@ -26,6 +26,8 @@ final class OCROverlayWindow: NSPanel {
             backing: .buffered,
             defer: false
         )
+        // AppKit creates titled windows on the main screen, whatever the rect says.
+        setFrameOrigin(origin)
 
         self.level = .floating
         self.title = "OCR — Text Recognition"
