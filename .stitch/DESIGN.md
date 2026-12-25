@@ -478,17 +478,16 @@ Compare the ready, recognizing, empty and failed states at the same dimensions. 
 
 Verify keyboard focus, ongoing work, errors and completed operations in the same shell. Compare camera-only, GIF and MP4 toolbars. Check the long settings panes at the native size. Keep the available primary action legible in a narrowed inspector.
 
-### Canvas index (grouped by flat Menu Bar entry)
+### Canvas index (grouped by 6 spatial product containers)
 
-| Menu Bar Entry | Screens (42 total, in chronological flow order) |
-| --- | --- |
-| **Menu Bar Entry (Flat 1-Level · 11 Items)** (1) | `/capture/menu` |
-| **Capture → Smart Screenshot (One Stage · Three Modes + OCR/Translate)** (10) | `/capture/selection`, `/capture/presets`, `/capture/timer`, `/capture/toolbar`, `/capture/scrolling`, `/capture/subtitles`, `/ocr/ready`, `/ocr/states`, `/translation/panel`, `/translation/states` |
-| **Capture Delivery → Quick Access & Floating Screenshots** (3) | `/results/quick-access`, `/results/gestures`, `/results/pin` |
-| **Record → Smart Recording & Camera Overlay** (5) | `/recording/setup`, `/recording/countdown`, `/recording/active`, `/recording/preview`, `/recording/camera` |
-| **Open & Edit → Image Studio** *(Clipboard / Open Image…)* (3) | `/editor/annotate`, `/editor/crop`, `/editor/beautify` |
-| **Open & Edit → Video Editor & Video Subtitles** *(Open Video / Project… · Stitch Video Subtitles…)* (8) | `/video/frame`, `/video/effects`, `/video/audio`, `/video/subtitles`, `/video/motion`, `/video/smart-cut`, `/video/export`, `/capture/subtitle-editor` |
-| **Workspace → Settings… (7-Tab + 3-Step Adaptive Cloud)** (10) | `/settings/general`, `/settings/permissions`, `/settings/screenshots`, `/settings/recording`, `/settings/delivery-cloud`, `/settings/text-translation`, `/settings/shortcuts`, `/settings/panels`, `/cloud/setup`, `/cloud/done` |
-| **Cross-Cutting → 3-Tier Feedback** (2) | `/feedback/status`, `/feedback/dialogs` |
+| Container Row | Spatial Container Group | Screens (42 total, left-to-right flow) |
+| --- | --- | --- |
+| **Row 0 · Entry & Tokens** (`y = 0`) | **Design System & Flat Menu Bar Entry** (1 screen + `DESIGN.md`) | `DESIGN.md`, `/capture/menu` |
+| **Row 1 · Container 1** (`y = 1520`) | **Smart Screenshot Stage** *(B1 Single-Row 44 px Leading-Anchored Dock)* (6) | `/capture/selection`, `/capture/presets`, `/capture/timer`, `/capture/toolbar`, `/capture/scrolling`, `/capture/subtitles` |
+| **Row 2 · Container 2** (`y = 2780`) | **Smart Recording Cockpit & Minimal PiP** *(Top-Center Dynamic Island)* (5) | `/recording/setup`, `/recording/countdown`, `/recording/active`, `/recording/preview`, `/recording/camera` |
+| **Row 3 · Container 3** (`y = 4040`) | **Image & Subtitle Studio** *(Unified `#1F1F1F` Dark Studio + 286 px Inspector)* (4) | `/editor/annotate`, `/editor/crop`, `/editor/beautify`, `/capture/subtitle-editor` |
+| **Row 4 · Container 4** (`y = 5300`) | **Video Recording Editor** *(310 px Single-Source Inspector + 294 px 5-Lane Timeline)* (7) | `/video/frame`, `/video/effects`, `/video/audio`, `/video/subtitles`, `/video/motion`, `/video/smart-cut`, `/video/export` |
+| **Row 5 · Container 5** (`y = 6560`) | **Post-Capture: Quick Access, Floating Pin, OCR & Translation** (7) | `/results/quick-access`, `/results/gestures`, `/results/pin`, `/ocr/ready`, `/ocr/states`, `/translation/panel`, `/translation/states` |
+| **Row 6 · Container 6** (`y = 7820`) | **Settings (7-Tab), Adaptive Cloud Share (3-Step) & 3-Tier Feedback** (12) | `/settings/general`, `/settings/permissions`, `/settings/screenshots`, `/settings/recording`, `/settings/delivery-cloud`, `/settings/text-translation`, `/settings/shortcuts`, `/settings/panels`, `/cloud/setup`, `/cloud/done`, `/feedback/status`, `/feedback/dialogs` |
 
-The unified Capso Stitch canvas contains **42 desktop boards** (consolidated from 76), arranged in 8 horizontal rows matching the exact flat Menu Bar structure from top (`y = 0`) to bottom (`y = 8820`). All 42 boards target self-contained desktop stages (`1440 × 900`, or `1560 × 975` for high-density video boards) with pure inline CSS + SVG and zero external dependencies.
+The unified Capso Stitch canvas contains **42 active desktop boards** + **`DESIGN.md`** (43 nodes total, pruned from 77 legacy boards), arranged into Row 0 (`DESIGN.md` + `/capture/menu`) and **6 horizontal product container rows** from top (`y = 0`) to bottom (`y = 7820`). All 42 boards are self-contained desktop stages (`1440 × 900` / `1024` canvas height, or `1560 × 975` for all 7 high-density Video Editor boards) with pure inline CSS + SVG and zero external dependencies.
