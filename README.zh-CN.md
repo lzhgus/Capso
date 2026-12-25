@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lzhgus/Capso/releases/latest"><strong>下载 &rarr;</strong></a> &nbsp;&bull;&nbsp;
+  <a href="https://dl.lzhgus.com/capso/latest?src=readme"><strong>下载 &rarr;</strong></a> &nbsp;&bull;&nbsp;
   <a href="https://x.com/lzhgus">关注 @lzhgus</a> &nbsp;&bull;&nbsp;
   <a href="#功能特性">功能</a> &nbsp;&bull;&nbsp;
   <a href="#从源码构建">源码构建</a>
@@ -32,7 +32,7 @@
 
 ## 下载
 
-从 [**GitHub Releases →**](https://github.com/lzhgus/Capso/releases/latest) 下载最新的签名公证版 DMG，开箱即用。
+从 [**GitHub Releases →**](https://dl.lzhgus.com/capso/latest?src=readme) 下载最新的签名公证版 DMG，开箱即用。
 
 或通过 Homebrew 安装：
 

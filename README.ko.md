@@ -22,7 +22,7 @@ Swift 6.0, SwiftUI, Metal로 만든 네이티브 CleanShot X 대안입니다. ma
 </p>
 
 <p align="center">
-  <a href="https://github.com/lzhgus/Capso/releases/latest"><strong>다운로드 &rarr;</strong></a> &nbsp;&bull;&nbsp;
+  <a href="https://dl.lzhgus.com/capso/latest?src=readme"><strong>다운로드 &rarr;</strong></a> &nbsp;&bull;&nbsp;
   <a href="https://x.com/lzhgus">@lzhgus 팔로우</a> &nbsp;&bull;&nbsp;
   <a href="#기능">기능</a> &nbsp;&bull;&nbsp;
   <a href="#소스에서-빌드하기">소스에서 빌드하기</a>
@@ -32,7 +32,7 @@ Swift 6.0, SwiftUI, Metal로 만든 네이티브 CleanShot X 대안입니다. ma
 
 ## 다운로드
 
-[**GitHub Releases →**](https://github.com/lzhgus/Capso/releases/latest) 에서 최신 서명 및 공증 완료 DMG를 내려받을 수 있습니다.
+[**GitHub Releases →**](https://dl.lzhgus.com/capso/latest?src=readme) 에서 최신 서명 및 공증 완료 DMG를 내려받을 수 있습니다.
 
 또는 Homebrew로 설치할 수 있습니다.
 

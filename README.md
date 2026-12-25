@@ -22,7 +22,7 @@ A native, feature-rich alternative to CleanShot X. Built with Swift 6.0, SwiftUI
 </p>
 
 <p align="center">
-  <a href="https://github.com/lzhgus/Capso/releases/latest"><strong>Download &rarr;</strong></a> &nbsp;&bull;&nbsp;
+  <a href="https://dl.lzhgus.com/capso/latest?src=readme"><strong>Download &rarr;</strong></a> &nbsp;&bull;&nbsp;
   <a href="https://x.com/lzhgus">Follow @lzhgus</a> &nbsp;&bull;&nbsp;
   <a href="#features">Features</a> &nbsp;&bull;&nbsp;
   <a href="#build-from-source">Build from Source</a>
@@ -32,7 +32,7 @@ A native, feature-rich alternative to CleanShot X. Built with Swift 6.0, SwiftUI
 
 ## Download
 
-Grab the latest signed, notarized DMG from [**GitHub Releases →**](https://github.com/lzhgus/Capso/releases/latest)
+Grab the latest signed, notarized DMG from [**GitHub Releases →**](https://dl.lzhgus.com/capso/latest?src=readme)
 
 Or install via Homebrew:
 
