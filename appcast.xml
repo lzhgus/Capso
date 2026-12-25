@@ -6,10 +6,10 @@
     <description>Open-source screenshot and screen recording for macOS</description>
     <language>en</language>
     <item>
-      <title>Version 1.4.4</title>
-      <pubDate>Thu, 24 Dec 2026 08:37:58 +0000</pubDate>
-      <sparkle:version>81</sparkle:version>
-      <sparkle:shortVersionString>1.4.4</sparkle:shortVersionString>
+      <title>Version 1.4.5</title>
+      <pubDate>Fri, 25 Dec 2026 02:25:21 +0000</pubDate>
+      <sparkle:version>82</sparkle:version>
+      <sparkle:shortVersionString>1.4.5</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <description>&lt;style&gt;
   :root { color-scheme: light dark; }
@@ -30,17 +30,23 @@
 &lt;/style&gt;
 &lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;feat(settings): use the native glass sidebar on macOS 26 by @bercedev in &lt;a href="https://github.com/lzhgus/Capso/pull/520"&gt;#520&lt;/a&gt;
+&lt;li&gt;fix: prepare OCR models in a helper process so the first recognition is fast by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/525"&gt;#525&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;feat: use a two-row toolbar in the annotation editor by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/523"&gt;#523&lt;/a&gt;
+&lt;li&gt;fix: limit OCR helper retries and lifetime by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/528"&gt;#528&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;fix: stop Capture Text from dropping characters by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/527"&gt;#527&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;fix: prepare the OCR models for all scripts in the background by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/529"&gt;#529&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;fix: open windows on the screen the screenshot came from by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/530"&gt;#530&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;fix: read small text in large screenshots by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/531"&gt;#531&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;chore: release 1.4.5 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/532"&gt;#532&lt;/a&gt;
 &lt;/li&gt;&lt;/ul&gt;
-&lt;h2&gt;New Contributors&lt;/h2&gt;
-&lt;ul&gt;
-&lt;li&gt;@bercedev made their first contribution in &lt;a href="https://github.com/lzhgus/Capso/pull/520"&gt;#520&lt;/a&gt;
-&lt;/li&gt;&lt;/ul&gt;
-&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.4.3...v1.4.4"&gt;https://github.com/lzhgus/Capso/compare/v1.4.3...v1.4.4&lt;/a&gt;&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.4.4...v1.4.5"&gt;https://github.com/lzhgus/Capso/compare/v1.4.4...v1.4.5&lt;/a&gt;&lt;/p&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://macward.lzhgus.com/"&gt;MacWard&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
-      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.4.4/Capso-1.4.4.dmg" type="application/octet-stream" sparkle:edSignature="3VTqIpQxaLw2dgefgaFQFaqs+SUr3xauS/T/0bLUeza79pOTRkauPvAX1Hk64FKEzfW3sMQFSmGlRkAlplGsCQ==" length="12304728" />
+      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.4.5/Capso-1.4.5.dmg" type="application/octet-stream" sparkle:edSignature="YqW1u2A3tFcfuz8mXD/gK2FbjsZYVd2RN7ehvKfUhnDEID7KYV1m0Skg2sNEm7fvvQhBmgN7HxQXgzSb0JNMBA==" length="12340159" />
     </item>
   </channel>
 </rss>
