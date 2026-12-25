@@ -189,7 +189,7 @@ spacing:
 
 Capso is organized around **four cohesive spatial containers** across a flat, single-level 11-item menu bar (zero submenus):
 
-1. **One Smart Screenshot Box · Five Modes (`Still | Scroll | Subtitles | OCR | Translate`)**: A single capture box handles static annotation, scrolling capture, live screen subtitles, OCR, and screenshot translation. Switching modes morphs the dark-glass bottom bar in place and slides out a unified `296–320 px` dark-glass right-hand dock (`rgba(24,28,36,0.90)`, `15 px` corners, `min-height: 380 px`, auto-flipping left when near the right screen edge). Both OCR and Translation docks include a `Pin` button to detach as standalone floating panels, and `Translate Text…` reuses the exact same panel component in `.compose` mode without a capture box.
+1. **One Smart Screenshot Box · Three Modes (`Still | Scroll | Subtitles`)**. The selection stays in place as the user switches modes. A single-row `44 px` dark-glass dock anchors to its leading edge. When live capture begins, a locked status pill replaces the mode switcher in the same space. Scroll and Subtitles share a Stitched Preview beside the selection. Both OCR and Translation docks include a `Pin` button to detach as standalone floating panels, and `Translate Text…` reuses the exact same panel component in `.compose` mode without a capture box.
 2. **Smart Recording Cockpit & Minimal PiP**: Setup, active/paused controls, inline yellow marker badges, fused amber mic warnings, and the docked teleprompter live in one top-center Dynamic Island cockpit directly under the webcam, paired with a minimal hover-pill camera PiP.
 3. **Unified Studio Workspaces (Image Studio & Video Editor)**: Single-row zero-scroll toolbars paired with persistent `286–310 px` right-hand inspectors (`Annotate | Crop | Beautify` for images; single-source `Frame | Effects | Audio | Subtitles | Motion` + timeline-header `Smart Cut…` + transport-exclusive export for video; local video subtitle stitching shares the same dark Studio chrome).
 4. **Settings (7-Tab) + Adaptive Cloud Share (3-Step) + 3-Tier Feedback**: Vertically resizable `720 × 560` translucent Settings with seven sidebar destinations, a native light/dark adaptive three-step Cloud Share sheet, and a strict Toast / Inline Recovery / Window-Attached Sheet feedback contract.
@@ -292,13 +292,20 @@ Keep Re-test the same size after success and failure. Use 12 px type with a 6 px
 
 ### Screenshot selection and magnifier
 
-Smart Screenshot unifies area dragging, single-window snap, `⇧`-click multi-window selection, `F` fullscreen capture, and in-place mode switching (`Still | Scroll | Subtitles | OCR | Translate | Record`) behind a single 38% exterior dim overlay. Keep the selected content clear, dim the outside, and place the dimension badge beside an inline active preset chip (`16:9 ▾`) that opens the shared grouped preset menu (`ASPECT RATIOS`, `FIXED SIZES`, `Manage Presets…`). Label selection size in points and output size in pixels. The menu bar is strictly **one level flat** (11 items, zero submenus) across four balanced groups: `Capture` (`Smart Screenshot ⇧⌘4`, `Translate Text…`), `Record` (`Smart Recording ⇧⌘5`, `Toggle Camera Overlay`), `Open & Edit` (`Edit Clipboard Image`, `Open Image…`, `Open Video / Project…`, `Stitch Video Subtitles…`), and `Workspace` (`Hide Desktop Icons`, `Settings… ⌘,`, `Quit Capso ⌘Q`).
+Smart Screenshot unifies area dragging, single-window snap, `⇧`-click multi-window selection, `F` fullscreen capture, and in-place mode switching (`Still | Scroll | Subtitles`) behind a single 38% exterior dim overlay. Keep the selected content clear, dim the outside, and place the dimension badge beside an inline active preset chip (`16:9 ▾`) that opens the shared grouped preset menu (`ASPECT RATIOS`, `FIXED SIZES`, `Manage Presets…`). Label selection size in points and output size in pixels. The menu bar is strictly **one level flat** (11 items, zero submenus) across four balanced groups: `Capture` (`Smart Screenshot ⇧⌘4`, `Translate Text…`), `Record` (`Smart Recording ⇧⌘5`, `Toggle Camera Overlay`), `Open & Edit` (`Edit Clipboard Image`, `Open Image…`, `Open Video / Project…`, `Stitch Video Subtitles…`), and `Workspace` (`Hide Desktop Icons`, `Settings… ⌘,`, `Quit Capso ⌘Q`).
 
 The magnifier uses 13 × 13 samples in 10 px cells with a black and white outline around the center. The panel has 7 px side insets, a coordinate row, a color swatch and the value. The third row shows the copy and format shortcuts while aiming. Omit that hint during a drag. Position the panel clear of the selection and dimension badge.
 
 ### Capture toolbar & unified right-hand dock
 
-Use a dark thin material surface (`rgba(24,28,36,0.88)`, `13 px` corners, `0.5 px` white edge at 22% opacity, soft drop shadow). Place the fixed 44 px toolbar directly below the selection. In default `Still` mode, show the eight grouped markup slots (30 × 30 px targets, 5 px corner triangle for grouped tools), Undo/Redo, explicit mode switches (`Scroll`, `Subtitles`, `OCR`, `Translate`, `Record`, `Studio`), and output actions (`Pin`, `Upload ⌘U`, `Save`, `Cancel`, blue `Copy`).
+Use the **B1 leading-anchored dock** for all three modes. Place one `44 px` row `10 px` below the selection, aligned with its leading edge. Keep a `12 px` screen margin and flip above the selection when space below runs out. Use dark thin material (`rgba(24,28,36,0.88)`), `13 px` continuous corners, a `0.5 px` white edge at 22% opacity and a soft drop shadow. Inset the row by `8 px` horizontally and `6 px` vertically.
+
+Keep the leading slot fixed at the measured width of the localized three-mode switcher. Follow it with a `1 px` divider. Only the controls to the right change width.
+
+- During `.staging`, place `Still | Scroll | Subtitles` in a recessed `30 px` well with `8.5 px` corners, black at 28% opacity and a `0.5 px` white edge at 12%. Use `2 px` insets and gaps, `26 px` chips, `9 px` horizontal padding and `11.5 px` labels. The selected chip has `6.5 px` corners, a `#0A84FF` fill and semibold white text.
+- During `.capturing`, lock mode switching and replace the chips in place with a centered `6 px` green `#30D158` dot, `Scrolling · N` or `Subtitles · N` in semibold tabular digits, and a closed lock. Keep the well and divider stationary as the count changes.
+
+In **Still**, show eight `30 × 30 px` markup slots with a `5 px` lower-right triangle on grouped tools. Follow them with a divider, Undo and Redo, a divider, the OCR icon, `⋯` More and the Studio pill, then a divider and `Cancel | Pin · Upload ⌘U · Save · Copy`. Separate Cancel from Pin with a rule and fill Copy with `#0A84FF`. More contains Translate, Self-Timer and Record Selection.
 
 | Slot | Initial tool | Other tool |
 | --- | --- | --- |
@@ -311,7 +318,7 @@ Use a dark thin material surface (`rgba(24,28,36,0.88)`, `13 px` corners, `0.5 p
 | 7 | Counter | |
 | 8 | Text | |
 
-Switching to `Scroll`, `Subtitles`, `OCR`, or `Translate` keeps the exact same selection box coordinates, morphs the bottom bar in place to `[Cancel] | [Still | Scroll | Subtitles | OCR | Translate] | [mode actions]`, and slides open a unified `296–320 px` dark-glass right-hand dock (`rgba(24,28,36,0.90)`, `15 px` corners, `min-height: 380 px` so short selections remain readable, flipping left when space is tight on the right). If unsaved annotations exist before switching to an unfrozen mode (`Scroll`/`Subtitles`), show a single-line inline confirmation; otherwise switch immediately. Both the HUD and full Studio share the exact same eight-slot order, `UnifiedColorControl` (with editable `#HEX` input), `UnifiedSizeControl`, and `Fill / Outline / Trace` text effect labels.
+Switching to Scroll or Subtitles preserves the selection coordinates. If the user has unsaved annotations, ask for confirmation inline before switching. Both the HUD and full Studio share the same eight-slot order, `UnifiedColorControl` (with editable `#HEX` input), `UnifiedSizeControl`, and `Fill / Outline / Trace` text effects.
 
 ### Upload to Cloud
 
@@ -326,16 +333,16 @@ Leave a 4 px gap between the main row and its 48 px options row. Use an 11 px co
 - Arrow and Line share three stroke patterns. Arrow has a separate menu for standard, filled, double and tapered heads. The full editor shows all four choices inline.
 - Shape tools offer a filled or hollow option. Freehand and Highlighter share a slot. Use three thickness buttons followed by the current value.
 - Pixelate, Blur and Solid share the redaction control. Expose block size for Pixelate and Blur, color for Solid, and Auto-Redact alongside the mode.
-- Text shows size controls, a palette and Fill, Box and Trace. Loupe offers 1.5×, 2×, 3× and 4×. Use 14 px swatches on the floating toolbar and 17 px in the editor.
+- Text shows size controls, a palette and Fill, Outline and Trace. Loupe offers 1.5×, 2×, 3× and 4×. Use 14 px swatches on the floating toolbar and 17 px in the editor.
 
 ### Timer, scrolling and subtitle capture
 
 The self-timer floats in a 112 × 116 px panel with 18 px corners and a 74 px progress ring. Hover reveals the top-right `×` cancellation affordance (aligned with the recording countdown).
 
-Scrolling Capture and Subtitle Capture share a unified Long Capture shell with an in-place top `[Scroll | Subtitles]` mode switcher (eliminating cancel-and-reselect friction) and a unified right-hand `286–296 px` Stitched Preview Inspector exposing direct `Copy`, `Save PNG`, and blue `Done` actions.
+Scroll and Subtitles share a right-hand **Stitched Preview**. In the 1440 × 900 reference, use a `296 px` wide panel with `15 px` corners and `rgba(24,28,36,0.90)` material. Align its top and bottom edges with the capture frame. Highlight the `photo.stack` toggle while the preview is visible. Place the output dimensions above three equal footer actions, `Annotate | Copy | Save PNG`. When the preview is hidden, move those actions into More. Keep the blue `Done` button exclusively in the bottom dock.
 
-- **Scroll mode** keeps a minimal zero-setup bottom bar (`Cancel`, `Pause / Resume`, `Done`) with an inline discard guard once stitched frames exist.
-- **Subtitles mode** adds a `[Live Screen | Local Video]` source switcher, keeps the cyan `#00D6FF` subtitle band directly draggable inline (eliminating the modal `adjusting` replacement subbar), and reuses the pixel-identical right-hand 296 px Stitched Strip Inspector (`Retake / Set 1st`, strip reorder/delete, and direct export) across both live screen capture and local video files.
+- **Scroll** shows Preview, Cancel and Done after the locked frame count. Scrolling the page adds frames automatically. Confirm discard inline if the user cancels with stitched frames.
+- **Subtitles** shows Preview with the strip count, `Manual | Auto`, Subtitle Strip (crop), `⋯` More, `+ Append Subtitle`, Cancel and Done. In Auto, Pause or Resume replaces Append Subtitle. Use Subtitle Strip to adjust the cyan `#00D6FF` band and More to retake the first frame. The preview stacks strips beneath the first frame and provides Move Up, Move Down and Delete for the selected strip.
 
 ### Quick Access, floating screenshots and translation
 

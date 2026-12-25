@@ -46,6 +46,10 @@ button:disabled { opacity: .34; }
 svg { display: block; flex: 0 0 auto; }
 
 .stage {
+  --frame-left: 183px;
+  --frame-top: 158px;
+  --frame-height: 503px;
+  --dock-top: calc(var(--frame-top) + var(--frame-height) + 10px);
   isolation: isolate;
   width: 1440px;
   height: 900px;
@@ -212,10 +216,10 @@ svg { display: block; flex: 0 0 auto; }
 
 .select-box {
   position: absolute;
-  left: 183px;
-  top: 158px;
+  left: var(--frame-left);
+  top: var(--frame-top);
   width: 1074px;
-  height: 503px;
+  height: var(--frame-height);
   box-shadow: 0 0 0 1px rgba(16, 25, 36, .68), 0 0 0 2000px rgba(7, 17, 37, .38), inset 0 0 0 1px rgba(255, 255, 255, .94);
   pointer-events: none;
 }
@@ -256,7 +260,7 @@ svg { display: block; flex: 0 0 auto; }
   margin: 0 2px;
 }
 
-.position { position: absolute; left: 50%; transform: translateX(-50%); top: 676px; }
+.position { position: absolute; left: var(--frame-left); top: var(--dock-top); }
 .bar-stack { position: relative; width: max-content; }
 .hud {
   background: var(--glass);
@@ -264,6 +268,7 @@ svg { display: block; flex: 0 0 auto; }
   backdrop-filter: blur(26px) saturate(150%);
   box-shadow: var(--edge), var(--shadow);
   border-radius: 13px;
+  corner-shape: squircle;
 }
 .toolbar {
   display: flex;
@@ -274,81 +279,92 @@ svg { display: block; flex: 0 0 auto; }
   width: max-content;
 }
 .tool { position: relative; width: 30px; height: 30px; border-radius: 7.5px; color: rgba(255, 255, 255, .92); }
-.tool.out { width: 30px; height: 30px; border-radius: 7.5px; }
+.tool.out { width: 32px; height: 32px; border-radius: 8px; }
 .grouped::after {
   content: "";
   position: absolute;
   bottom: 3px;
   right: 3px;
-  border: 2.5px solid transparent;
-  border-right-color: rgba(255, 255, 255, .48);
-  border-bottom-color: rgba(255, 255, 255, .48);
+  width: 5px;
+  height: 5px;
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  background: rgba(255, 255, 255, .45);
 }
 .tool.selected {
-  background: rgba(10, 132, 255, .46);
-  box-shadow: inset 0 0 0 1px rgba(10, 132, 255, .80);
+  anchor-name: --text-tool;
+  font: 600 13px/1 var(--font);
+  background: rgba(10, 132, 255, .45);
+  box-shadow: inset 0 0 0 1px rgba(10, 132, 255, .75);
   color: #fff;
-}
-.divider { height: 20px; width: 1px; background: rgba(255, 255, 255, .18); margin: 0 5px; flex: 0 0 auto; }
-
-.mode-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 9px;
-  background: rgba(255, 255, 255, .07);
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .10);
 }
 .mode-slot {
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 7px;
-  gap: 4px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: rgba(255, 255, 255, .88);
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 166px;
+  height: 30px;
+  padding: 2px;
+  border-radius: 8.5px;
+  background: rgba(0, 0, 0, .28);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .12);
+  font: 600 11.5px/1 var(--font);
 }
-.mode-slot.rec svg { color: #ff5c60; }
+.divider { width: 1px; height: 20px; background: rgba(255, 255, 255, .15); flex: none; }
+.toolbar .divider { margin: 0 3px; }
+.toolbar .row .divider { height: 18px; }
+.mode-slot button {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, .74);
+}
+.mode-slot button[aria-pressed="true"] {
+  color: #fff;
+  font-weight: 600;
+  background: var(--blue-dark);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22);
+}
 .studio-btn {
   height: 30px;
-  padding: 0 9px;
-  border-radius: 7.5px;
-  gap: 5px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: #fff;
-  background: rgba(255, 255, 255, .14);
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .24);
-  margin-left: 3px;
-}
-.upload-btn {
-  height: 30px;
-  padding: 0 7px;
+  padding: 0 8px;
   border-radius: 7.5px;
   gap: 4px;
-  color: rgba(255, 255, 255, .92);
+  font: 600 12px/1 var(--font);
+  background: rgba(255, 255, 255, .14);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22);
 }
+.upload-btn { position: relative; background: rgba(255, 255, 255, .17); }
 .upload-btn kbd {
-  font: 600 9.5px/1 ui-monospace, Menlo, monospace;
-  color: rgba(255, 255, 255, .64);
-  background: rgba(255, 255, 255, .10);
-  padding: 2px 4px;
-  border-radius: 4px;
+  position: absolute;
+  top: -5px;
+  right: -4px;
+  font: 700 9px/14px ui-monospace, Menlo, monospace;
+  background: rgba(0, 0, 0, .72);
+  color: #fff;
+  padding: 0 4px;
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22);
 }
 .label { height: 32px; border-radius: 8px; font-weight: 600; font-size: 12px; padding: 0 11px; }
-.primary { background: var(--blue-dark); color: #fff; margin-left: 2px; box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .2); }
+.primary { background: var(--blue-dark); color: #fff; margin-left: 3px; box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .2); }
 
 .subbar {
   position: absolute;
-  top: 50px;
-  left: var(--offset, 0px);
+  top: calc(100% + 4px);
+  left: 424px; /* Center of slot 8 in browsers without CSS anchor positioning. */
+  left: anchor(--text-tool center);
+  transform: translateX(-50%);
   width: max-content;
   display: flex;
   align-items: center;
   gap: 6px;
   border-radius: 11px;
-  height: 42px;
+  height: 48px;
   padding: 6px 9px;
   box-shadow: var(--edge), 0 8px 28px rgba(0, 0, 0, .42);
 }
@@ -356,7 +372,7 @@ svg { display: block; flex: 0 0 auto; }
   content: "";
   position: absolute;
   bottom: 100%;
-  left: calc(var(--caret, 200px) - 6px);
+  left: calc(50% - 6px);
   border: 6px solid transparent;
   border-top: 0;
   border-bottom-color: var(--glass);
@@ -398,7 +414,10 @@ svg { display: block; flex: 0 0 auto; }
     <b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span>
     <span class="flex"></span>
     <span class="center">
-      <img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC">
+      <svg width="18" height="18" viewBox="0 0 36 36" role="img" aria-label="Capso" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+        <path d="M23 3H10Q3 3 3 10v16q0 7 7 7h16q7 0 7-7V14q-4 1-4 6v4q0 4.5-5 4.5h-5q-3 0-4.5-3L9 21q-2-1.5-2-4v-5q0-5 5-5h5q5 0 6-4Zm3 0q7 0 7 7l-3 1q0-4-3-4h-2Z"/>
+        <circle cx="9" cy="27" r="2.1" fill="currentColor" stroke="none"/>
+      </svg>
     </span>
     <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
@@ -495,6 +514,12 @@ svg { display: block; flex: 0 0 auto; }
   <div class="position">
     <div class="bar-stack">
       <div class="toolbar hud" role="toolbar" aria-label="Smart Screenshot Still toolbar">
+        <div class="mode-slot" role="group" aria-label="Capture mode">
+          <button type="button" aria-pressed="true">Still</button>
+          <button type="button" aria-pressed="false">Scroll</button>
+          <button type="button" aria-pressed="false">Subtitles</button>
+        </div>
+        <span class="divider" aria-hidden="true"></span>
         <button type="button" title="Select (V)" class="tool"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"><path d="M5 3 20 13l-7 1 4 6-3 1-4-6-5 5z"/></svg></button>
         <button type="button" title="Rectangle / Ellipse (R)" class="tool grouped"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Z"/></svg></button>
         <button type="button" title="Arrow / Line (A)" class="tool grouped"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20 20 4M7 4h13v13"/></svg></button>
@@ -502,47 +527,29 @@ svg { display: block; flex: 0 0 auto; }
         <button type="button" title="Redact: Pixelate / Blur / Spotlight (B)" class="tool grouped"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3l20 18M7 6Q4 8 2 12q6 9 14 6m4-2 2-4Q16 3 10 5m-1 5a4 4 0 0 0 5 5"/></svg></button>
         <button type="button" title="Loupe (Z)" class="tool"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6.5 6.5M7 10h6m-3-3v6"/></svg></button>
         <button type="button" title="Counter (N)" class="tool"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0M10 7 8 17m8-10-2 10M7 10h11M6 14h11"/></svg></button>
-        <button type="button" title="Text (T)" class="tool selected" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M2 19 7 5h1l5 14M4 14h7m4-3q1-2 3-2 4 0 4 4v6m0-6q-8 0-7 4 1 4 7 0"/></svg></button>
+        <button type="button" title="Text (T)" aria-label="Text" class="tool selected" aria-pressed="true">Aa</button>
 
         <span class="divider" aria-hidden="true"></span>
         <button type="button" title="Undo (⌘Z)" class="tool"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m9 4-6 6 6 6m-5-6h11a5 5 0 0 1 0 10h-1"/></svg></button>
         <button type="button" title="Redo (⇧⌘Z)" class="tool" disabled><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m15 4 6 6-6 6m5-6H9a5 5 0 0 0 0 10h1"/></svg></button>
 
         <span class="divider" aria-hidden="true"></span>
-        <div class="mode-group" role="group" aria-label="In-box mode switches">
-          <button type="button" class="mode-slot" title="Switch box to Scrolling Capture">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16m-4-4 4 4 4-4M8 8l4-4 4 4"/></svg>
-            Scroll
-          </button>
-          <button type="button" class="mode-slot" title="Switch box to Subtitle Stitching">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 15h10M9 12h6"/></svg>
-            Subtitles
-          </button>
-          <button type="button" class="mode-slot" title="Recognize Text (OCR)">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V6q0-3 3-3h2m8 0h2q3 0 3 3v2M3 16v2q0 3 3 3h2m8 0h2q3 0 3-3v-2M7 9h10M7 12h10M7 15h7"/></svg>
-            OCR
-          </button>
-          <button type="button" class="mode-slot" title="Translate Text in Box">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h10M9 3v2m-3 0c0 4 2.5 7 6.5 9M11.5 5c-.8 3.6-3.2 6.8-7 9m9.5 6 4-10 4 10m-6.6-3h5.2"/></svg>
-            Translate
-          </button>
-          <button type="button" class="mode-slot rec" title="Record This Area">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5" fill="currentColor"/></svg>
-            Record
-          </button>
-        </div>
-
-        <button type="button" class="studio-btn" title="Open in Studio (Crop, Beautify, Presets) ⌘E">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>
+        <button type="button" class="tool" title="Capture Text (OCR)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V6q0-3 3-3h2m8 0h2q3 0 3 3v2M3 16v2q0 3 3 3h2m8 0h2q3 0 3-3v-2M7 9h10M7 12h10M7 15h7"/></svg></button>
+        <button type="button" class="tool" title="More actions" aria-haspopup="menu">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="13" cy="8" r="1.4"/></svg>
+        </button>
+        <button type="button" class="studio-btn" title="Open in Studio (⌘E)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 19H4q-2 0-2-2V6q0-2 2-2h15q2 0 2 2v6M2 9h19M6 6.5h.1M9 6.5h.1M18 14v8m-4-4h8"/></svg>
           Studio
         </button>
 
         <span class="divider" aria-hidden="true"></span>
         <div class="row" style="gap:2px">
-          <button type="button" title="Pin to Screen" class="tool out"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m9 4 1-1 11 11-1 1-3-1-5 4-1 3-8-8 3-1 4-5zm-2 13-5 5"/></svg></button>
-          <button type="button" title="Upload to Cloud (⌘U)" aria-keyshortcuts="Meta+U" class="upload-btn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17H6a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8h-1m-5 4V10m-4 4 4-4 4 4"/></svg><kbd>⌘U</kbd></button>
-          <button type="button" title="Save (⌘S)" class="tool out"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"/></svg></button>
           <button type="button" title="Cancel (Esc)" class="tool out"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
+          <span class="divider" aria-hidden="true"></span>
+          <button type="button" title="Pin to Screen" class="tool out"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m9 4 1-1 11 11-1 1-3-1-5 4-1 3-8-8 3-1 4-5zm-2 13-5 5"/></svg></button>
+          <button type="button" title="Upload to Cloud (⌘U)" aria-keyshortcuts="Meta+U" class="tool out upload-btn" aria-label="Upload to Cloud"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17H6a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8h-1m-5 4V10m-4 4 4-4 4 4"/></svg><kbd>⌘U</kbd></button>
+          <button type="button" title="Save (⌘S)" class="tool out"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"/></svg></button>
           <button type="button" class="label primary">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/></svg>
             Copy
@@ -550,7 +557,7 @@ svg { display: block; flex: 0 0 auto; }
         </div>
       </div>
 
-      <div class="subbar hud" role="toolbar" aria-label="Text tool options" style="--offset:40px;--caret:207px">
+      <div class="subbar hud" role="toolbar" aria-label="Text tool options">
         <button type="button" class="chip">A−</button>
         <span class="chip val mono">28pt</span>
         <button type="button" class="chip">A+</button>
