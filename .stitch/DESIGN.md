@@ -341,8 +341,8 @@ The self-timer floats in a 112 × 116 px panel with 18 px corners and a 74 px pr
 
 Scroll and Subtitles share a right-hand **Stitched Preview**. In the 1440 × 900 reference, use a `296 px` wide panel with `15 px` corners and `rgba(24,28,36,0.90)` material. Align its top and bottom edges with the capture frame. Highlight the `photo.stack` toggle while the preview is visible. Place the output dimensions above three equal footer actions, `Annotate | Copy | Save PNG`. When the preview is hidden, move those actions into More. Keep the blue `Done` button exclusively in the bottom dock.
 
-- **Scroll** shows Preview, Cancel and Done after the locked frame count. Scrolling the page adds frames automatically. Confirm discard inline if the user cancels with stitched frames.
-- **Subtitles** shows Preview with the strip count, `Manual | Auto`, Subtitle Strip (crop), `⋯` More, `+ Append Subtitle`, Cancel and Done. In Auto, Pause or Resume replaces Append Subtitle. Use Subtitle Strip to adjust the cyan `#00D6FF` band and More to retake the first frame. The preview stacks strips beneath the first frame and provides Move Up, Move Down and Delete for the selected strip.
+- **Scroll** shows Cancel, Preview and Done after the locked frame count. Scrolling the page adds frames automatically. Confirm discard inline if the user cancels with stitched frames.
+- **Subtitles** shows Cancel, Preview with the strip count, `Manual | Auto`, Subtitle Strip (crop), `⋯` More, `+ Append Subtitle` and Done. In Auto, Pause or Resume replaces Append Subtitle. Use Subtitle Strip to adjust the cyan `#00D6FF` band and More to retake the first frame. The preview stacks strips beneath the first frame and provides Move Up, Move Down and Delete for the selected strip.
 
 ### Quick Access, floating screenshots and translation
 
@@ -482,7 +482,7 @@ Verify keyboard focus, ongoing work, errors and completed operations in the same
 | Menu Bar Entry | Screens (42 total, in chronological flow order) |
 | --- | --- |
 | **Menu Bar Entry (Flat 1-Level · 11 Items)** (1) | `/capture/menu` |
-| **Capture → Smart Screenshot (One Box · Five Modes)** (10) | `/capture/selection`, `/capture/presets`, `/capture/timer`, `/capture/toolbar`, `/capture/scrolling`, `/capture/subtitles`, `/ocr/ready`, `/ocr/states`, `/translation/panel`, `/translation/states` |
+| **Capture → Smart Screenshot (One Stage · Three Modes + OCR/Translate)** (10) | `/capture/selection`, `/capture/presets`, `/capture/timer`, `/capture/toolbar`, `/capture/scrolling`, `/capture/subtitles`, `/ocr/ready`, `/ocr/states`, `/translation/panel`, `/translation/states` |
 | **Capture Delivery → Quick Access & Floating Screenshots** (3) | `/results/quick-access`, `/results/gestures`, `/results/pin` |
 | **Record → Smart Recording & Camera Overlay** (5) | `/recording/setup`, `/recording/countdown`, `/recording/active`, `/recording/preview`, `/recording/camera` |
 | **Open & Edit → Image Studio** *(Clipboard / Open Image…)* (3) | `/editor/annotate`, `/editor/crop`, `/editor/beautify` |

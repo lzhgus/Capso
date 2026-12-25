@@ -76,6 +76,62 @@ final class CaptureStageTests: XCTestCase {
         }
     }
 
+    func testStillScrollAndSubtitlesShareExactLeadingEdgeAndSingleRowHeight() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let selection = CGRect(
+            x: 180,
+            y: max(180, screen.visibleFrame.minY - screen.frame.minY + 120),
+            width: 520,
+            height: 280
+        )
+        let globalSelection = selection.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
+        let frozenDisplay = makeImage(width: Int(screen.frame.width), height: Int(screen.frame.height), shade: 0.3)
+
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: selection,
+            screen: screen,
+            presets: [.freeform],
+            activePreset: .freeform,
+            frozenImage: frozenDisplay
+        )
+        toolbar.onScrolling = { _ in }
+        toolbar.onSubtitles = { _ in }
+        defer { toolbar.close() }
+        toolbar.show()
+
+        let stillPanel = try XCTUnwrap(toolbar.annotationOverlay?.toolbarWindow)
+        let stillVisualMinX = stillPanel.frame.minX + CaptureAllInOneAnnotationOverlay.shadowPadding.width
+        let stillVisualHeight = stillPanel.frame.height - CaptureAllInOneAnnotationOverlay.shadowPadding.height * 2
+        let stillVisualMaxY = stillPanel.frame.maxY - CaptureAllInOneAnnotationOverlay.shadowPadding.height
+
+        let scrollOverlay = LongCaptureOverlay()
+        scrollOverlay.model.onSwitchMode = { _ in }
+        defer { scrollOverlay.close() }
+        scrollOverlay.show(selectionRect: selection, screen: screen)
+        let scrollReady = try XCTUnwrap(scrollOverlay.controlsFrameForTesting)
+
+        let cropped = makeImage(width: Int(selection.width), height: Int(selection.height), shade: 0.4)
+        let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in cropped }
+        let session = try await SubtitleSession(source: source, firstFrame: cropped)
+        let subtitlesOverlay = LongCaptureOverlay(subtitles: SubtitleCaptureController(session: session))
+        subtitlesOverlay.model.onSwitchMode = { _ in }
+        defer { subtitlesOverlay.close() }
+        subtitlesOverlay.show(selectionRect: selection, screen: screen)
+        let subtitlesReady = try XCTUnwrap(subtitlesOverlay.controlsFrameForTesting)
+        subtitlesOverlay.model.start()
+        let subtitlesCapturing = try XCTUnwrap(subtitlesOverlay.controlsFrameForTesting)
+
+        XCTAssertEqual(stillVisualMinX, globalSelection.minX, accuracy: 1.0)
+        XCTAssertEqual(scrollReady.minX, stillVisualMinX, accuracy: 1.0)
+        XCTAssertEqual(subtitlesReady.minX, stillVisualMinX, accuracy: 1.0)
+        XCTAssertEqual(subtitlesCapturing.minX, stillVisualMinX, accuracy: 1.0)
+        XCTAssertEqual(stillVisualHeight, 44, accuracy: 0.5)
+        XCTAssertEqual(scrollReady.height, 44, accuracy: 0.5)
+        XCTAssertEqual(subtitlesCapturing.height, 44, accuracy: 0.5)
+        XCTAssertEqual(scrollReady.maxY, stillVisualMaxY, accuracy: 1.0)
+        XCTAssertEqual(subtitlesCapturing.maxY, stillVisualMaxY, accuracy: 1.0)
+    }
+
     func testScrollToStillReturnsToEditableAllInOneWithFreshLiveSnapshot() async throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let coordinator = try makeCoordinator()
