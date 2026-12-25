@@ -24,6 +24,7 @@ A native, feature-rich alternative to CleanShot X. Built with Swift 6.0, SwiftUI
 <p align="center">
   <a href="https://github.com/lzhgus/Capso/releases/latest"><strong>Download &rarr;</strong></a> &nbsp;&bull;&nbsp;
   <a href="https://x.com/lzhgus">Follow @lzhgus</a> &nbsp;&bull;&nbsp;
+  <a href="https://www.awesomemacapp.com/app/capso">Website</a> &nbsp;&bull;&nbsp;
   <a href="#features">Features</a> &nbsp;&bull;&nbsp;
   <a href="#build-from-source">Build from Source</a>
 </p>
@@ -44,7 +45,7 @@ Or [build from source](#build-from-source).
 
 > Screen recording, camera, and microphone permissions are required. The app will prompt on first use.
 
-> **Also from the author:** [MacQuit](https://lzhgus.com/app/macquit) quits, force quits, and manages running Mac apps from the menu bar. [Shiguang 拾光](https://shiguang.lzhgus.com/) is a photo viewer that shrinks photos with no visible difference. [Daydreamer](https://lzhgus.com/app/daydreamer) is an open-source eye-care break reminder and screen softener. [MacWard](https://macward.lzhgus.com/) is an open-source app that shows what AI coding tools can do on your Mac. See all apps at [lzhgus.com](https://lzhgus.com/).
+> **Also from the author:** [MacQuit](https://www.awesomemacapp.com/app/macquit) quits, force quits, and manages running Mac apps from the menu bar. [Shiguang 拾光](https://shiguang.lzhgus.com/) is a photo viewer that shrinks photos with no visible difference. [Daydreamer](https://www.awesomemacapp.com/app/daydreamer) is an open-source eye-care break reminder and screen softener. [MacWard](https://macward.lzhgus.com/) is an open-source app that shows what AI coding tools can do on your Mac. See all apps at [Awesome Mac App](https://www.awesomemacapp.com/).
 
 ---
 
@@ -342,5 +343,5 @@ If Capso saves you time, a small tip keeps it growing — every bit funds more p
 </p>
 
 <p align="center">
-  <sub>More Mac apps by the author: <a href="https://lzhgus.com/app/macquit">MacQuit</a> · <a href="https://shiguang.lzhgus.com/">Shiguang 拾光</a> · <a href="https://lzhgus.com/app/daydreamer">Daydreamer</a> · <a href="https://macward.lzhgus.com/">MacWard</a> · <a href="https://lzhgus.com/">lzhgus.com</a></sub>
+  <sub>More Mac apps by the author: <a href="https://www.awesomemacapp.com/app/macquit">MacQuit</a> · <a href="https://shiguang.lzhgus.com/">Shiguang 拾光</a> · <a href="https://www.awesomemacapp.com/app/daydreamer">Daydreamer</a> · <a href="https://macward.lzhgus.com/">MacWard</a> · <a href="https://www.awesomemacapp.com/">Awesome Mac App</a></sub>
 </p>

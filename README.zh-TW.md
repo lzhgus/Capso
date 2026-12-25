@@ -24,6 +24,7 @@
 <p align="center">
   <a href="https://github.com/lzhgus/Capso/releases/latest"><strong>下載 &rarr;</strong></a> &nbsp;&bull;&nbsp;
   <a href="https://x.com/lzhgus">追蹤 @lzhgus</a> &nbsp;&bull;&nbsp;
+  <a href="https://www.awesomemacapp.com/app/capso">官方網站</a> &nbsp;&bull;&nbsp;
   <a href="#功能特色">功能</a> &nbsp;&bull;&nbsp;
   <a href="#從原始碼建置">從原始碼建置</a>
 </p>
@@ -44,7 +45,7 @@ brew install --cask capso
 
 > 首次使用時需要授予螢幕錄製、攝影機和麥克風權限，App 會自動顯示提示引導你完成。
 
-> **作者的其他 App：**[MacQuit](https://lzhgus.com/app/macquit)，在選單列結束、強制結束和管理執行中的 Mac App；[拾光 Shiguang](https://shiguang.lzhgus.com/zh/)，照片瀏覽與壓縮工具，大幅縮小照片檔案，畫質看不出差別；[Daydreamer](https://lzhgus.com/app/daydreamer)，開源的 macOS 護眼休息與專注工具，提醒你移開視線並柔化螢幕。[MacWard](https://macward.lzhgus.com/zh/) 是一款開源 App，讓你瞭解 AI 程式開發工具能在你的 Mac 上做什麼。所有 App 請見 [lzhgus.com](https://lzhgus.com/)。
+> **作者的其他 App：**[MacQuit](https://www.awesomemacapp.com/app/macquit)，在選單列結束、強制結束和管理執行中的 Mac App；[拾光 Shiguang](https://shiguang.lzhgus.com/zh/)，照片瀏覽與壓縮工具，大幅縮小照片檔案，畫質看不出差別；[Daydreamer](https://www.awesomemacapp.com/app/daydreamer)，開源的 macOS 護眼休息與專注工具，提醒你移開視線並柔化螢幕。[MacWard](https://macward.lzhgus.com/zh/) 是一款開源 App，讓你瞭解 AI 程式開發工具能在你的 Mac 上做什麼。所有 App 請見 [Awesome Mac App](https://www.awesomemacapp.com/)。
 
 ---
 
@@ -330,5 +331,5 @@ Capso 採用 [MIT 授權條款](LICENSE)。
 </p>
 
 <p align="center">
-  <sub>作者的其他 Mac App： <a href="https://lzhgus.com/app/macquit">MacQuit</a> · <a href="https://shiguang.lzhgus.com/zh/">拾光 Shiguang</a> · <a href="https://lzhgus.com/app/daydreamer">Daydreamer</a> · <a href="https://macward.lzhgus.com/zh/">MacWard</a> · <a href="https://lzhgus.com/">lzhgus.com</a></sub>
+  <sub>作者的其他 Mac App： <a href="https://www.awesomemacapp.com/app/macquit">MacQuit</a> · <a href="https://shiguang.lzhgus.com/zh/">拾光 Shiguang</a> · <a href="https://www.awesomemacapp.com/app/daydreamer">Daydreamer</a> · <a href="https://macward.lzhgus.com/zh/">MacWard</a> · <a href="https://www.awesomemacapp.com/">Awesome Mac App</a></sub>
 </p>
