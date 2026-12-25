@@ -182,13 +182,13 @@ public enum SensitiveDataDetector {
             // Language correction would "fix" keys and addresses into words.
             try await TextRecognizer.performRequest(
                 image: image, languages: languages, level: level, usesLanguageCorrection: false
-            ) { observations in
-                observations.flatMap { observation -> [SensitiveRegion] in
-                    guard let candidate = observation.topCandidates(1).first else { return [] }
-                    let lineBox = TextRecognizer.pixelRect(fromVision: observation.boundingBox, imageSize: imageSize)
+            ) { lines in
+                lines.flatMap { line -> [SensitiveRegion] in
+                    guard let candidate = line.observation.topCandidates(1).first else { return [] }
+                    let lineBox = line.box
                     return detectMatches(in: candidate.string).map { match in
                         let exactBox = (try? candidate.boundingBox(for: match.range)).map {
-                            TextRecognizer.pixelRect(fromVision: $0.boundingBox, imageSize: imageSize)
+                            line.pixelRect($0.boundingBox)
                         }
                         return region(
                             for: match,

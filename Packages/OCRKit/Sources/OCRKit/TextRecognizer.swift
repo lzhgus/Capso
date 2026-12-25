@@ -106,16 +106,15 @@ public enum TextRecognizer {
         level: RecognitionLevel,
         detectURLs: Bool
     ) async throws -> [TextRegion] {
-        let imageSize = CGSize(width: image.width, height: image.height)
-        return try await performRequest(image: image, languages: languages, level: level) { observations in
+        try await performRequest(image: image, languages: languages, level: level) { lines in
             let urlPattern = try? NSRegularExpression(
                 pattern: #"https?://[^\s]+"#,
                 options: .caseInsensitive
             )
 
             var regions: [TextRegion] = []
-            for observation in observations {
-                guard let candidate = observation.topCandidates(1).first else { continue }
+            for line in lines {
+                guard let candidate = line.observation.topCandidates(1).first else { continue }
 
                 let text = candidate.string
                 var isURL = false
@@ -126,7 +125,7 @@ public enum TextRecognizer {
 
                 regions.append(TextRegion(
                     text: text,
-                    boundingBox: pixelRect(fromVision: observation.boundingBox, imageSize: imageSize),
+                    boundingBox: line.box,
                     confidence: candidate.confidence,
                     isURL: isURL
                 ))
@@ -153,40 +152,27 @@ public enum TextRecognizer {
         )
     }
 
-    /// Runs one Vision text request and maps its observations.
+    /// Reads the image with Vision and maps the lines it finds.
     static func performRequest<Region: Sendable>(
         image: CGImage,
         languages: [String]?,
         level: RecognitionLevel,
         usesLanguageCorrection: Bool = true,
-        transform: @escaping @Sendable ([VNRecognizedTextObservation]) -> [Region]
+        transform: @escaping @Sendable ([RecognizedLine]) -> [Region]
     ) async throws -> [Region] {
         try await withCheckedThrowingContinuation { continuation in
-            let oneShot = OneShotContinuation(continuation)
-            nonisolated(unsafe) let request = VNRecognizeTextRequest { request, error in
-                if let error {
-                    oneShot.resume(throwing: error)
-                    return
-                }
-                oneShot.resume(returning: transform(request.results as? [VNRecognizedTextObservation] ?? []))
-            }
-
-            request.recognitionLevel = level == .fast
-                ? .fast : .accurate
-            if let languages {
-                request.recognitionLanguages = languages
-            }
-            request.automaticallyDetectsLanguage = languages == nil
-            request.usesLanguageCorrection = usesLanguageCorrection
-
-            nonisolated(unsafe) let handler = VNImageRequestHandler(cgImage: image, options: [:])
-            // perform blocks; keep it off the Swift concurrency thread pool.
+            // Vision blocks; keep it off the Swift concurrency thread pool.
             DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    try handler.perform([request])
-                } catch {
-                    oneShot.resume(throwing: error)
-                }
+                continuation.resume(with: Result {
+                    transform(try TiledTextRequest.perform(on: image) { request in
+                        request.recognitionLevel = level == .fast ? .fast : .accurate
+                        if let languages {
+                            request.recognitionLanguages = languages
+                        }
+                        request.automaticallyDetectsLanguage = languages == nil
+                        request.usesLanguageCorrection = usesLanguageCorrection
+                    })
+                })
             }
         }
     }
@@ -251,37 +237,5 @@ public enum TextRecognizer {
         )
         let separator = keepLineBreaks ? "\n" : " "
         return regions.map(\.text).joined(separator: separator)
-    }
-}
-
-final class OneShotContinuation<Value: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Value, Error>?
-
-    init(_ continuation: CheckedContinuation<Value, Error>) {
-        self.continuation = continuation
-    }
-
-    @discardableResult
-    func resume(returning value: Value) -> Bool {
-        guard let continuation = takeContinuation() else { return false }
-        continuation.resume(returning: value)
-        return true
-    }
-
-    @discardableResult
-    func resume(throwing error: Error) -> Bool {
-        guard let continuation = takeContinuation() else { return false }
-        continuation.resume(throwing: error)
-        return true
-    }
-
-    private func takeContinuation() -> CheckedContinuation<Value, Error>? {
-        lock.lock()
-        defer { lock.unlock() }
-
-        let continuation = continuation
-        self.continuation = nil
-        return continuation
     }
 }
