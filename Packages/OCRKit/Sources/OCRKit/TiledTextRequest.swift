@@ -9,6 +9,12 @@ struct RecognizedLine {
 
     var box: CGRect { pixelRect(observation.boundingBox) }
 
+    /// The box of a slanted line is taller than its text.
+    var textHeight: CGFloat {
+        let top = observation.topLeft, bottom = observation.bottomLeft
+        return hypot((top.x - bottom.x) * tile.width, (top.y - bottom.y) * tile.height)
+    }
+
     /// Converts a box Vision reported for this line to top-left image coordinates.
     func pixelRect(_ box: CGRect) -> CGRect {
         TextRecognizer.pixelRect(fromVision: box, imageSize: tile.size)
@@ -49,7 +55,7 @@ enum TiledTextRequest {
                     for line in try read(unread, tile: tile, configure: configure) {
                         let box = line.box
                         // A line cut between two words ends a space before the edge.
-                        let isCutAtRight = tile.maxX < bounds.maxX && box.maxX > tile.maxX - box.height
+                        let isCutAtRight = tile.maxX < bounds.maxX && box.maxX > tile.maxX - line.textHeight
                         let isCutAtBottom = tile.maxY < bounds.maxY && box.maxY > tile.maxY - 3
                         // Start the next tile at a line this one cuts, unless that hardly moves it.
                         if isCutAtRight, box.minX > tile.minX + tile.width / 3 {

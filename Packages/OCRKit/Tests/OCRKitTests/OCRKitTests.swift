@@ -50,8 +50,21 @@ final class OCRKitTests: XCTestCase {
         XCTAssertEqual(regions.map(\.matchedText), Array(repeating: "4111 1111 1111 1111", count: 50))
     }
 
+    func testReadsSlantedTextWhereTilesMeet() async throws {
+        for column in [700, 1500] {
+            let image = try makeTextImage(
+                size: CGSize(width: 3456, height: 2234), column: column, top: 900, rows: 8, degrees: 15
+            )
+            let regions = try await TextRecognizer.recognize(image: image, languages: ["en-US"])
+            XCTAssertEqual(
+                regions.map(\.text).sorted(), (0..<8).map { "Please confirm order \(1000 + $0) today" }, "\(column)"
+            )
+        }
+    }
+
     private func makeTextImage(
-        size: CGSize, column: Int, columnStep: Int = 0, rows: Int, text: (Int) -> String = { "Please confirm order \($0) today" }
+        size: CGSize, column: Int, columnStep: Int = 0, top: Int = 60, rows: Int, degrees: CGFloat = 0,
+        text: (Int) -> String = { "Please confirm order \($0) today" }
     ) throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
             data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
@@ -60,8 +73,10 @@ final class OCRKitTests: XCTestCase {
         context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
         context.fill(CGRect(origin: .zero, size: size))
         let font = CTFontCreateWithName("Helvetica" as CFString, 24, nil)
+        context.translateBy(x: CGFloat(column), y: size.height - CGFloat(top))
+        context.rotate(by: degrees * .pi / 180)
         for row in 0..<rows {
-            context.textPosition = CGPoint(x: CGFloat(column + row * columnStep), y: size.height - CGFloat(60 + row * 41))
+            context.textPosition = CGPoint(x: row * columnStep, y: -row * 41)
             CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(
                 string: text(1000 + row), attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]
             )), context)
