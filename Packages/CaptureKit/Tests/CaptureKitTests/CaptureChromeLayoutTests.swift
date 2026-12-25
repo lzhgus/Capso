@@ -192,4 +192,56 @@ struct CaptureChromeLayoutTests {
         )
         #expect(subbarLayout.caretXInSubbar == 87)
     }
+
+    @Test("Leading alignment pins main bar visual leading edge to selection minX across width changes")
+    func leadingAlignmentPinsMainBarToSelectionMinX() {
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let shadow = CGSize(width: 16, height: 18)
+        let selection = CGRect(x: 240, y: 260, width: 640, height: 360)
+
+        let stillPlacement = CaptureChromeLayout.unifiedToolbarPlacement(
+            selectionRect: selection,
+            visibleFrame: visible,
+            contentSize: CGSize(width: 780, height: 44),
+            shadowPadding: shadow,
+            expandedContentHeight: 96,
+            mainBarWidth: 780,
+            horizontalAlignment: .leading
+        )
+        let compactPlacement = CaptureChromeLayout.unifiedToolbarPlacement(
+            selectionRect: selection,
+            visibleFrame: visible,
+            contentSize: CGSize(width: 380, height: 44),
+            shadowPadding: shadow,
+            expandedContentHeight: 44,
+            mainBarWidth: 380,
+            horizontalAlignment: .leading
+        )
+
+        #expect(stillPlacement.edge == .below)
+        #expect(compactPlacement.edge == .below)
+        #expect(stillPlacement.panelFrame.minX + shadow.width == selection.minX)
+        #expect(compactPlacement.panelFrame.minX + shadow.width == selection.minX)
+    }
+
+    @Test("Leading alignment clamps against right visible edge when bar extends past screen")
+    func leadingAlignmentClampsAtRightEdge() {
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let shadow = CGSize(width: 16, height: 18)
+        let margin: CGFloat = 12
+        let selection = CGRect(x: 920, y: 260, width: 420, height: 300)
+
+        let placement = CaptureChromeLayout.unifiedToolbarPlacement(
+            selectionRect: selection,
+            visibleFrame: visible,
+            contentSize: CGSize(width: 760, height: 44),
+            shadowPadding: shadow,
+            margin: margin,
+            mainBarWidth: 760,
+            horizontalAlignment: .leading
+        )
+
+        #expect(placement.panelFrame.minX + shadow.width == visible.maxX - margin - 760)
+        #expect(placement.panelFrame.maxX - shadow.width == visible.maxX - margin)
+    }
 }

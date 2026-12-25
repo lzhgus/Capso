@@ -1,5 +1,10 @@
 import CoreGraphics
 
+public enum OverlayHorizontalAlignment: Sendable, Equatable {
+    case center
+    case leading
+}
+
 /// Placement for the floating controls and preview of both screen-based long captures.
 ///
 /// Coordinates are AppKit bottom-left. Bounds must be the screen's `visibleFrame`
@@ -8,6 +13,8 @@ public enum ScrollCaptureOverlayPlacement {
     public static let defaultControlsSize = CGSize(width: 300, height: 52)
     public static let defaultControlsGap: CGFloat = 10
     public static let defaultMargin: CGFloat = 8
+    /// Margin shared with `CaptureAllInOneAnnotationOverlay` for the unified leading-anchored stage dock.
+    public static let unifiedDockMargin: CGFloat = 12
     public static let defaultPreviewWidth: CGFloat = 180
     public static let defaultPreviewGap: CGFloat = 12
     public static let defaultMaxPreviewHeight: CGFloat = 400
@@ -19,7 +26,8 @@ public enum ScrollCaptureOverlayPlacement {
         controlsSize: CGSize = defaultControlsSize,
         preferTopInside: Bool = false,
         gap: CGFloat = defaultControlsGap,
-        margin: CGFloat = defaultMargin
+        margin: CGFloat = defaultMargin,
+        horizontalAlignment: OverlayHorizontalAlignment = .center
     ) -> CGRect {
         let selection = selectionRect.standardized
         let visible = visibleFrame.standardized
@@ -42,8 +50,14 @@ public enum ScrollCaptureOverlayPlacement {
             )
         }
 
+        let preferredX: CGFloat = switch horizontalAlignment {
+        case .center:
+            selection.midX - width / 2
+        case .leading:
+            selection.minX
+        }
         let x = OverlayPlacementMath.clampedOrigin(
-            value: selection.midX - width / 2,
+            value: preferredX,
             lowerBound: visible.minX + margin,
             upperBound: visible.maxX - width - margin
         )

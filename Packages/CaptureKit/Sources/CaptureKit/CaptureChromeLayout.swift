@@ -6,6 +6,11 @@ public enum CaptureToolbarEdge: Sendable, Equatable {
     case insideBottom
 }
 
+public enum CaptureToolbarHorizontalAlignment: Sendable, Equatable {
+    case center
+    case leading
+}
+
 public struct CaptureUnifiedToolbarPlacement: Sendable, Equatable {
     public let edge: CaptureToolbarEdge
     public let panelFrame: CGRect
@@ -67,7 +72,8 @@ public enum CaptureChromeLayout {
         mainBarWidth: CGFloat? = nil,
         preferredEdge: CaptureToolbarEdge? = nil,
         edgeHysteresis: CGFloat = 0,
-        lockEdge: Bool = false
+        lockEdge: Bool = false,
+        horizontalAlignment: CaptureToolbarHorizontalAlignment = .center
     ) -> CaptureUnifiedToolbarPlacement {
         let maxVisualWidth = max(1, visibleFrame.width - margin * 2)
         let maxVisualHeight = max(1, visibleFrame.height - margin * 2)
@@ -82,14 +88,31 @@ public enum CaptureChromeLayout {
 
         let resolvedMainWidth = min(ceil(mainBarWidth ?? visualWidth), visualWidth)
         let maxMainVisualX = max(minVisualX, visibleFrame.maxX - margin - resolvedMainWidth)
-        let mainVisualX = min(max(selectionRect.midX - resolvedMainWidth / 2, minVisualX), maxMainVisualX)
+        let rawMainVisualX: CGFloat = switch horizontalAlignment {
+        case .center:
+            selectionRect.midX - resolvedMainWidth / 2
+        case .leading:
+            selectionRect.minX
+        }
+        let mainVisualX = min(max(rawMainVisualX, minVisualX), maxMainVisualX)
 
         let panelVisualX: CGFloat
         if visualWidth > resolvedMainWidth {
-            let idealPanelVisualX = mainVisualX - (visualWidth - resolvedMainWidth) / 2
+            let idealPanelVisualX: CGFloat = switch horizontalAlignment {
+            case .center:
+                mainVisualX - (visualWidth - resolvedMainWidth) / 2
+            case .leading:
+                mainVisualX
+            }
             panelVisualX = min(max(idealPanelVisualX, minVisualX), maxVisualX)
         } else {
-            panelVisualX = min(max(selectionRect.midX - visualWidth / 2, minVisualX), maxVisualX)
+            let rawPanelVisualX: CGFloat = switch horizontalAlignment {
+            case .center:
+                selectionRect.midX - visualWidth / 2
+            case .leading:
+                selectionRect.minX
+            }
+            panelVisualX = min(max(rawPanelVisualX, minVisualX), maxVisualX)
         }
 
         let x = (panelVisualX - shadowPadding.width).rounded()
