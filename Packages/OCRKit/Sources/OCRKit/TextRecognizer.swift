@@ -195,13 +195,25 @@ public enum TextRecognizer {
     public static func prewarm() async -> Bool {
         // English first would make overlapping Chinese requests wait for both models.
         for sample in ["这是一行用于测试截图文字识别的中文", "The quick brown fox jumps over the lazy dog"] {
-            guard let image = makePrewarmImage(sample),
-                  let regions = try? await recognizeWithVision(
-                      image: image, languages: nil, level: .accurate, detectURLs: false
-                  ),
-                  regions.contains(where: { !$0.text.isEmpty }) else { return false }
+            guard await prewarm(sample) else { return false }
         }
         return true
+    }
+
+    /// Loads the models for Arabic and Thai, and for Devanagari. Anyone can need them,
+    /// because Vision sometimes takes an icon for one of these scripts.
+    public static func prewarmOtherScripts() async {
+        for sample in ["هذا سطر لاختبار التعرف على النص", "यह पाठ पहचान की जाँच के लिए एक पंक्ति है"] {
+            _ = await prewarm(sample)
+        }
+    }
+
+    private static func prewarm(_ sample: String) async -> Bool {
+        guard let image = makePrewarmImage(sample),
+              let regions = try? await recognizeWithVision(
+                  image: image, languages: nil, level: .accurate, detectURLs: false
+              ) else { return false }
+        return regions.contains { !$0.text.isEmpty }
     }
 
     private static func makePrewarmImage(_ text: String) -> CGImage? {

@@ -13,6 +13,7 @@ final class OCRPrewarmer {
     private let systemBuild: String
     private let now: () -> ContinuousClock.Instant
     private let helper: @MainActor () async -> Bool
+    private let otherScriptsHelper: @MainActor () async -> Void
     private let prewarm: @MainActor () async -> Bool
     private let sleep: @MainActor (Duration) async throws -> Void
     private var phase = Phase.idle
@@ -26,6 +27,9 @@ final class OCRPrewarmer {
         systemBuild: String = OCRPrewarmer.currentSystemBuild(),
         now: @escaping () -> ContinuousClock.Instant = { .now },
         helper: @escaping @MainActor () async -> Bool = { await OCRProcessFallback.prewarmInFreshProcess() },
+        otherScriptsHelper: @escaping @MainActor () async -> Void = {
+            await OCRProcessFallback.prewarmOtherScriptsInFreshProcess()
+        },
         prewarm: @escaping @MainActor () async -> Bool = TextRecognizer.prewarm,
         sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
@@ -33,6 +37,7 @@ final class OCRPrewarmer {
         self.systemBuild = systemBuild
         self.now = now
         self.helper = helper
+        self.otherScriptsHelper = otherScriptsHelper
         self.prewarm = prewarm
         self.sleep = sleep
     }
@@ -98,6 +103,8 @@ final class OCRPrewarmer {
         phase = .idle
         for waiter in waiters.values { waiter.finish() }
         waiters.removeAll()
+        // Rarely needed, so nothing waits for these.
+        if success { Task(priority: .utility) { await otherScriptsHelper() } }
         return success
     }
 
