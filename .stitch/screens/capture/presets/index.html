@@ -12,36 +12,22 @@
   --green: #30d158;
   --red: #ff3b30;
   --ink: #1f1f1f;
-  --muted: #727272;
-  --rule: #d8d8d8;
-  --glass: rgba(27, 31, 39, .86);
-  --frost: rgba(248, 249, 252, .91);
-  --edge: inset 0 0 0 .5px rgba(255, 255, 255, .24);
-  --shadow: 0 4px 18px rgba(0, 0, 0, .28);
+  --glass: rgba(24, 28, 36, .88);
+  --frost: rgba(248, 249, 252, .92);
+  --edge: inset 0 0 0 .5px rgba(255, 255, 255, .22);
+  --shadow: 0 8px 28px rgba(0, 0, 0, .42);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
-  font: 400 13px/1.24 var(--font);
-  color: var(--ink);
 }
 * { box-sizing: border-box; }
 body, h1, h2, h3, p, figure, ol, ul, li { margin: 0; padding: 0; }
-body { background: rgb(228, 231, 237); }
-.stage {
-  isolation: isolate;
-  width: 1440px;
-  height: 900px;
-  overflow: hidden;
-  position: relative;
-  margin: 0 auto;
-  background: rgb(214, 225, 232);
+body {
+  font: 400 13px/1.24 var(--font);
+  color: var(--ink);
+  background: rgb(228, 231, 237);
+  -webkit-font-smoothing: antialiased;
 }
-@media (min-width: 1440px) and (min-height: 901px) {
-  .stage { height: min(100vh, 1024px); }
-}
-@media (max-width: 1439px) {
-  .stage { zoom: calc(100vw / 1440px); }
-}
-button, input, select, kbd {
+button, kbd {
   appearance: none;
   border: 0;
   background: none;
@@ -53,70 +39,57 @@ button, input, select, kbd {
 }
 button {
   display: inline-flex;
-  gap: 6px;
+  gap: 5px;
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
   line-height: 1;
 }
 button:focus-visible { outline: 2px solid rgb(10, 132, 255); outline-offset: 2px; }
+button:disabled { opacity: .34; }
 svg { display: block; flex: 0 0 auto; }
+
+.stage {
+  --frame-left: 231px;
+  --frame-top: 152px;
+  --frame-width: 960px;
+  --frame-height: 540px;
+  --dock-top: calc(var(--frame-top) + var(--frame-height) + 10px);
+  isolation: isolate;
+  width: 1440px;
+  height: 900px;
+  overflow: hidden;
+  position: relative;
+  margin: 0 auto;
+  background: #d6e1e8;
+}
+@media (min-width: 1440px) and (min-height: 901px) {
+  .stage { height: min(100vh, 1024px); }
+}
+@media (max-width: 1439px) {
+  .stage { zoom: calc(100vw / 1440px); }
+}
 .row, .center, .lights { display: flex; align-items: center; }
 .center { justify-content: center; }
 .flex { flex: 1 1 0%; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-.lights { gap: 8px; }
-.lights i {
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  background: rgb(255, 92, 96);
-  box-shadow: rgba(0, 0, 0, 0.133) 0 0 0 0.5px inset;
-}
-.lights i + i { background: rgb(250, 200, 0); }
-.lights i:last-child { background: rgb(53, 199, 89); }
-
-.frost {
-  background: var(--frost);
-  backdrop-filter: blur(32px) saturate(145%);
-  box-shadow:
-    rgba(255, 255, 255, 0.58) 0 0 0 1px inset,
-    rgba(0, 0, 0, 0.14) 0 0 0 0.5px,
-    rgba(0, 0, 0, 0.22) 0 10px 35px;
-}
-.handles { position: absolute; inset: 0; pointer-events: none; }
-.handles i {
-  position: absolute;
-  width: 8px;
-  height: 8px;
-  transform: translate(-50%, -50%);
-  background: #ffffff;
-  box-shadow: rgba(10, 132, 255, 0.85) 0 0 0 1px, rgba(0, 0, 0, 0.4) 0 1px 3px;
-  border-radius: 50%;
-  top: 0;
-  left: 0;
-}
-.handles i:nth-child(2), .handles i:nth-child(6) { left: 50%; }
-.handles i:nth-child(3), .handles i:nth-child(4), .handles i:nth-child(5) { left: 100%; }
-.handles i:nth-child(4), .handles i:nth-child(8) { top: 50%; }
-.handles i:nth-child(5), .handles i:nth-child(6), .handles i:nth-child(7) { top: 100%; }
 
 .wallpaper {
   position: absolute;
   inset: 0;
   background:
-    radial-gradient(at 95% 22%, rgb(157, 189, 201) 0px, transparent 57%),
-    radial-gradient(at 36% 105%, rgb(142, 159, 192) 0px, transparent 56%),
-    linear-gradient(127deg, rgb(48, 68, 101), rgb(97, 124, 147) 52%, rgb(71, 88, 105));
+    radial-gradient(at 95% 22%, #9dbdc9 0, transparent 57%),
+    radial-gradient(at 36% 105%, #8e9fc0 0, transparent 56%),
+    linear-gradient(127deg, #304465, #617c93 52%, #475869);
 }
 .desktop-menu {
   position: absolute;
   left: 0;
   right: 0;
   top: 0;
-  background: rgba(244, 248, 253, 0.686);
-  color: rgb(23, 27, 34);
   height: 28px;
+  background: rgba(244, 248, 253, .72);
+  color: #171b22;
   display: flex;
   align-items: center;
   gap: 22px;
@@ -126,15 +99,26 @@ svg { display: block; flex: 0 0 auto; }
 }
 .desktop-menu svg { margin: 0 -4px; }
 
+.lights { gap: 8px; }
+.lights i {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ff5c60;
+  box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .14);
+}
+.lights i + i { background: #fac800; }
+.lights i:last-child { background: #35c759; }
+
 .browser {
   position: absolute;
   top: 105px;
   left: 182px;
   width: 1076px;
   height: 643px;
-  background: #ffffff;
-  border: 1px solid rgba(20, 39, 61, 0.18);
-  box-shadow: rgba(23, 33, 51, 0.33) 0 20px 65px, rgba(24, 36, 57, 0.165) 0 1px 3px;
+  background: #fff;
+  border: 1px solid rgba(20, 39, 61, .18);
+  box-shadow: 0 20px 65px rgba(23, 33, 51, .33), 0 1px 3px rgba(24, 36, 57, .17);
   border-radius: 16px;
   overflow: hidden;
 }
@@ -145,173 +129,164 @@ svg { display: block; flex: 0 0 auto; }
   gap: 12px;
   height: 52px;
   padding: 0 16px;
-  background: rgb(243, 244, 246);
-  border-bottom: 1px solid rgba(24, 38, 53, 0.13);
-  color: rgb(92, 101, 115);
+  background: #f3f4f6;
+  border-bottom: 1px solid rgba(24, 38, 53, .13);
+  color: #5c6573;
 }
 .browser-title .lights { margin-right: 15px; }
 .url {
   position: absolute;
   left: 26%;
   width: 48%;
+  height: 28px;
   justify-content: center;
+  gap: 6px;
   font-size: 12px;
   font-weight: 500;
-  background: rgb(229, 232, 235);
-  height: 28px;
-  gap: 6px;
+  background: #e5e8eb;
   border-radius: 8px;
-  color: rgb(69, 80, 99);
+  color: #455063;
 }
 
-.photo {
-  position: relative;
-  background: rgb(251, 250, 244);
-  overflow: hidden;
-  display: block;
-  isolation: isolate;
-  color: rgb(25, 55, 54);
-  container-type: inline-size;
-}
+.photo { position: relative; background: #fbfaf4; overflow: hidden; color: #193736; }
 .photo svg.art { display: block; width: 100%; height: auto; }
-.poster-copy {
-  position: absolute;
-  top: 15%;
-  left: 6.3%;
-  color: rgb(20, 56, 54);
-  width: 39%;
-}
+.poster-copy { position: absolute; top: 76px; left: 68px; color: #143836; width: 420px; }
 .poster-copy .tagline {
   display: flex;
   align-items: center;
-  gap: 1cqw;
-  font: 600 1.17cqw / 1.3 var(--mono);
-  letter-spacing: 0.08em;
-  color: rgb(26, 105, 99);
+  gap: 11px;
+  font: 600 12.5px/1.3 var(--mono);
+  letter-spacing: .08em;
+  color: #1a6963;
 }
-.poster-copy .tagline::before {
-  content: "";
-  height: 2px;
-  width: 3.1cqw;
-  background: currentColor;
-}
-.poster-copy h2 {
-  font: 600 6.5cqw / 1.08 Georgia, "Times New Roman", serif;
-  letter-spacing: -0.055em;
-  margin: 2.12cqw 0 1.8cqw;
-}
-.poster-copy p {
-  font-size: 1.56cqw;
-  line-height: 1.55;
-  font-weight: 500;
-  letter-spacing: -0.01em;
-}
+.poster-copy .tagline::before { content: ""; height: 2px; width: 33px; background: currentColor; }
+.poster-copy h2 { font: 600 70px/.99 Georgia, "Times New Roman", serif; letter-spacing: -.055em; margin: 28px 0 24px; }
+.poster-copy p { font-size: 17px; line-height: 1.55; font-weight: 500; letter-spacing: -.01em; }
 .poster-copy .detail {
-  border-top: 1px solid rgba(23, 66, 62, 0.25);
-  margin-top: 2.6cqw;
-  padding-top: 1.55cqw;
-  width: 29cqw;
-  font-size: 1.25cqw;
+  border-top: 1px solid rgba(23, 66, 62, .25);
+  margin-top: 28px;
+  padding-top: 16px;
+  width: 312px;
+  font-size: 13.5px;
   display: flex;
   align-items: center;
-  gap: 0.6cqw;
+  gap: 7px;
 }
-.detail svg { width: 1.5cqw; height: 1.5cqw; }
-
 .meta-strip {
   height: 86px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: #ffffff;
+  background: #fff;
   padding: 0 67px;
-  color: rgb(33, 74, 70);
+  color: #214a46;
   font-size: 14px;
 }
 .meta-strip strong { font-size: 19px; }
 .meta-strip div { display: flex; flex-direction: column; gap: 4px; }
-.meta-strip span { color: rgb(81, 117, 113); }
-.meta-strip b {
-  padding: 12px 20px;
-  background: rgb(22, 66, 62);
-  color: #ffffff;
-  border-radius: 30px;
-  font-size: 14px;
-}
+.meta-strip span { color: #517571; }
+.meta-strip b { padding: 12px 20px; background: #16423e; color: #fff; border-radius: 30px; font-size: 14px; }
 
 .select-box {
   position: absolute;
+  left: var(--frame-left);
+  top: var(--frame-top);
+  width: var(--frame-width);
+  height: var(--frame-height);
   box-shadow:
-    0 0 0 1px rgba(10, 132, 255, 0.88),
-    0 0 0 2000px rgba(10, 14, 22, 0.38),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.94);
+    0 0 0 1px rgba(16, 25, 36, .68),
+    0 0 0 2000px rgba(7, 17, 37, .38),
+    inset 0 0 0 1px rgba(255, 255, 255, .94);
+  z-index: 2;
   pointer-events: none;
 }
+.handles { position: absolute; inset: 0; pointer-events: none; }
+.handles i {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  transform: translate(-50%, -50%);
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .54), 0 1px 3px rgba(0, 0, 0, .4);
+  border-radius: 50%;
+  top: 0;
+  left: 0;
+}
+.handles i:nth-child(2), .handles i:nth-child(6) { left: 50%; }
+.handles i:nth-child(3), .handles i:nth-child(4), .handles i:nth-child(5) { left: 100%; }
+.handles i:nth-child(4), .handles i:nth-child(8) { top: 50%; }
+.handles i:nth-child(5), .handles i:nth-child(6), .handles i:nth-child(7) { top: 100%; }
+
 .hud-cluster {
   position: absolute;
-  bottom: calc(100% + 9px);
-  left: 0;
+  left: var(--frame-left);
+  top: calc(var(--frame-top) - 35px);
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  z-index: 5;
 }
 .measure {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   height: 26px;
   padding: 0 9px;
-  background: rgba(21, 25, 34, 0.90);
-  color: #ffffff;
-  font: 600 12px/1 var(--mono);
   border-radius: 6px;
+  background: var(--glass);
+  backdrop-filter: blur(20px);
+  color: #fff;
+  font: 600 12px/1 var(--mono);
   white-space: nowrap;
-  box-shadow: var(--edge), 0 4px 14px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--edge), 0 4px 14px rgba(0, 0, 0, .28);
 }
-.measure .unit { color: rgba(255, 255, 255, 0.58); font-weight: 500; }
+.measure .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+.measure .unit { color: rgba(255, 255, 255, .58); font-weight: 500; }
+.measure .sep { color: rgba(255, 255, 255, .36); }
+.measure .out-px { color: rgba(255, 255, 255, .72); font-size: 11px; font-weight: 500; }
+
+.preset-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
 .preset-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 26px;
-  padding: 0 8px;
+  padding: 0 9px;
   border-radius: 6px;
-  background: rgba(10, 132, 255, 0.92);
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 600;
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.34), 0 4px 14px rgba(10, 132, 255, 0.34);
+  background: var(--blue-dark);
+  color: #fff;
+  font: 600 12px/1 var(--font);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .34), 0 4px 16px rgba(10, 132, 255, .36);
 }
 
-.r-badge {
-  padding: 7px 11px;
-  font-weight: 600;
-  font-size: 12px;
-  color: #ffffff;
-  border-radius: 8px;
-  background: rgba(21, 25, 34, 0.88);
-  backdrop-filter: blur(20px);
-  box-shadow: var(--edge), 0 4px 14px rgba(0, 0, 0, 0.26);
+.frost {
+  background: var(--frost);
+  backdrop-filter: blur(32px) saturate(145%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, .58),
+    0 0 0 .5px rgba(0, 0, 0, .14),
+    0 12px 38px rgba(0, 0, 0, .28);
 }
-.r-badge span {
-  font-weight: 400;
-  color: rgba(255, 255, 255, 0.65);
-  margin-left: 10px;
-}
-
 .menu {
-  position: relative;
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
   width: 224px;
   border-radius: 12px;
   padding: 6px;
-  color: rgb(30, 35, 42);
+  color: #1e232a;
+  z-index: 6;
 }
 .menu .menu-head {
   font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  color: rgb(116, 120, 130);
-  margin: 5px 10px 3px;
+  letter-spacing: .06em;
+  color: #747882;
+  margin: 4px 10px 3px;
 }
 .menu button {
   display: flex;
@@ -326,102 +301,229 @@ svg { display: block; flex: 0 0 auto; }
 .menu button:not(.picked) { padding-left: 30px; }
 .menu button.picked {
   background: var(--blue);
-  color: #ffffff;
+  color: #fff;
   font-weight: 500;
 }
-.menu button.manage { padding-left: 10px; }
+.menu button.manage { padding-left: 10px; color: #2a2f38; }
 .menu hr {
   height: 1px;
   border: 0;
-  background: rgba(28, 44, 66, 0.11);
+  background: rgba(28, 44, 66, .11);
   margin: 5px 9px;
 }
 .menu .dim-meta {
   font-family: var(--mono);
   font-size: 11px;
-  color: rgba(60, 68, 82, 0.62);
+  color: rgba(60, 68, 82, .62);
 }
 
 .cursor {
   position: absolute;
-  z-index: 3;
-  color: rgb(17, 17, 17);
-  filter: drop-shadow(rgba(0, 0, 0, 0.333) 0 1px 2px);
+  left: 196px;
+  top: 128px;
+  z-index: 7;
+  color: #111;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .34));
+  pointer-events: none;
 }
-.cursor svg { stroke: #ffffff; }
+.cursor svg { stroke: #fff; }
+
+.hint-pill {
+  position: absolute;
+  left: calc(var(--frame-left) + var(--frame-width));
+  transform: translateX(-100%);
+  top: calc(var(--frame-top) - 35px);
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--glass);
+  color: rgba(255, 255, 255, .86);
+  padding: 0 9px;
+  font: 500 11px/1 var(--font);
+  border-radius: 6px;
+  white-space: nowrap;
+  backdrop-filter: blur(20px);
+  box-shadow: var(--edge), 0 4px 14px rgba(0, 0, 0, .26);
+  z-index: 4;
+}
+.hint-pill kbd {
+  font: 700 10px/1 var(--mono);
+  padding: 2px 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, .14);
+  color: #fff;
+  margin: 0 2px;
+}
+
+.position {
+  position: absolute;
+  left: var(--frame-left);
+  top: var(--dock-top);
+  z-index: 4;
+}
+.hud {
+  background: var(--glass);
+  color: #fff;
+  backdrop-filter: blur(26px) saturate(150%);
+  box-shadow: var(--edge), var(--shadow);
+  border-radius: 13px;
+  corner-shape: squircle;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 8px;
+  height: 44px;
+  width: max-content;
+}
+.mode-slot {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 166px;
+  height: 30px;
+  padding: 2px;
+  border-radius: 8.5px;
+  background: rgba(0, 0, 0, .28);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .12);
+  font: 600 11.5px/1 var(--font);
+}
+.mode-slot button {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, .74);
+}
+.mode-slot button[aria-pressed="true"] {
+  color: #fff;
+  font-weight: 600;
+  background: var(--blue-dark);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22);
+}
+.divider { width: 1px; height: 20px; background: rgba(255, 255, 255, .15); flex: none; }
+.toolbar .divider { margin: 0 3px; }
+.toolbar .row .divider { height: 18px; }
+.tool { position: relative; width: 30px; height: 30px; border-radius: 7.5px; color: rgba(255, 255, 255, .92); }
+.tool.out { width: 32px; height: 32px; border-radius: 8px; }
+.grouped::after {
+  content: "";
+  position: absolute;
+  bottom: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  background: rgba(255, 255, 255, .45);
+}
+.studio-btn {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7.5px;
+  gap: 4px;
+  font: 600 12px/1 var(--font);
+  background: rgba(255, 255, 255, .14);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22);
+}
+.upload-btn { position: relative; background: rgba(255, 255, 255, .17); }
+.upload-btn kbd {
+  position: absolute;
+  top: -5px;
+  right: -4px;
+  font: 700 9px/14px var(--mono);
+  background: rgba(0, 0, 0, .72);
+  color: #fff;
+  padding: 0 4px;
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22);
+}
+.label { height: 32px; border-radius: 8px; font-weight: 600; font-size: 12px; padding: 0 11px; }
+.primary { background: var(--blue-dark); color: #fff; margin-left: 3px; box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .2); }
 </style>
 </head>
 <body>
 <main class="stage" aria-label="Capso capture presets">
   <div class="wallpaper"></div>
+
   <div class="desktop-menu">
     <b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span>
     <span class="flex"></span>
     <span class="center">
-      <img width="18" height="18" alt="Capso" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAEF0lEQVR4nO2YXYhVVRTHf/fcmTs2ftSIkV+NFBMFgaLVlIpfQT1I6UNESuhDvQQxIqIUkVToQ0Tqgz6ICDKKbyJqYhNUFMiM9uCDmpPTSH6g0/Shk07NjDpzZcF/y5oz5565c70+5R8295x99t7rv9dae+21LjzAyJBxz9OAj4Fm4CqQH0G7DVwDFmit4+7bTb2/myTXE8i438+Aj4AeoAU4BfwB3JCwjBaPb6YC6AXmASuBOiAC2oANwGWgFpgrst8CbwDdwEBcO1m1wxK2DniY0tAK/KDnzcDFhDEvAf8BX6ct9LnIzHZ9lWrFYCFwXiZ+HMgBf6nvU6ABmO7GL5K815JM9iRwTpr5Uov1q6GFZgKTgVFufk7C62WiFpmrXd+2A3OA8dK49a0FNmmNX4Bfgdfju/tCthwlu5v5DM8DJ5yz2u7/1M47gUv6vgN4xa1na3gY+TGSk5cvWd9OrTUE5rhNes5p8Aydip8krKYIs2ViZKKYNR6RA7+lQ/CJd2jrCKgToTDRdrFLDmrmSEOklpeJ/Qn0pyejk2ubfEwa/73QonnZ1hPMA4v1XqUF461Y+LEdwDbgfeBKQgi5S+g9924qtd1OKEH4cKROO23uB15NMpnhlnueKPV2aXK5CAVLPArsiQ9II/SQbG12LhcGRCocHrs+Vmvj9UmE0siWA8H044BDwHzgAvB0oVhxv5GRlhoVLJ/RHVdRDCG7JLNlJJ0VGbvDlgJvAmcV2+76Z5owi8ajgbFlIhSEvqPL9oDke79NJXRGu3qqTJoKd6KlHd858w26uAsJsf6TwHXFpv7Y/VbqcY8UTtpcMIyKIWSs+5Qx2tFcIdX232OQrNQ9+Y/r6yuGUNDIVoX43cBRYIlLRUslFUyViDS/sEmRkqol2t1B4HtdjMEEpcCbftDGknKW+HsG+Ap4URmhpSRHpPqkOcMRiRSZA/JphLzHm6BwMgJ+VHo7S84+UKSjh43VKAh2FOIQJ1TlFjDmDTr+zYqsWZ0Qy5PWuxyookBqElqlxi3Uu53ggOpC92WfwngwwQuxWqtdF26k/DuvoqBYjFEZ1BTLr7YAfydNaFVuEvC2hHaLbK9yo4BV+r5H/lUjTQStRMrPpwDLFZ07VRAEraEgaRYYgs2qNiu12CTtKGhorxMU/GalCsiQbP2rGNOloNrj5n8jzXrnrtYYK0qHnJA6lSNrpEabYJXBMqm0UfmRj7oD8p/ndMWMl7BwcnqVoloB8Zsjk9Va61UlT9W4IdiUUCgGZCXct6oRxKJcLMd6WbKs6khEVuZq0sAPteNyo0ZXksnYJ41n0/5ssI8bgQ/cnw0/y1e6S0hrc0phrOJ9VvlQTjLMXAGJlYcn+ITq8eNy9vw9NnP0Y/KbWievHMUD/x/cAUK8EFFh8tn1AAAAAElFTkSuQmCC">
+      <svg width="18" height="18" viewBox="0 0 36 36" role="img" aria-label="Capso" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+        <path d="M23 3H10Q3 3 3 10v16q0 7 7 7h16q7 0 7-7V14q-4 1-4 6v4q0 4.5-5 4.5h-5q-3 0-4.5-3L9 21q-2-1.5-2-4v-5q0-5 5-5h5q5 0 6-4Zm3 0q7 0 7 7l-3 1q0-4-3-4h-2Z"/>
+        <circle cx="9" cy="27" r="2.1" fill="currentColor" stroke="none"/>
+      </svg>
     </span>
-    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"></path></svg>
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"></path></svg>
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h18v12H2Zm20 4v4M5 9h12v6H5Z"/></svg>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0m-10 4q3-3 6 0m-3 4h.1"/></svg>
     <span>Sat Jul 18 &nbsp; 9:00 AM</span>
   </div>
 
   <div class="browser">
     <div class="browser-title">
       <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
-      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM9 4v16"></path></svg>
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg>
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"></path></svg>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 4h18v16H3zM9 4v16"/></svg>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
       <div class="url row">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10h12v11H6ZM8 10V7a4 4 0 0 1 8 0v3M12 15v2"></path></svg>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 10h12v11H6ZM8 10V7a4 4 0 0 1 8 0v3M12 15v2"/></svg>
         example.org/walk
       </div>
       <div class="flex"></div>
-      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17H6a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8h-1m-5 4V10m-4 4 4-4 4 4"></path></svg>
-      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16M4 12h16"></path></svg>
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"></path></svg>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M7 17H6a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8h-1m-5 4V10m-4 4 4-4 4 4"/></svg>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/></svg>
     </div>
 
     <div class="photo">
-      <svg class="art" viewBox="0 0 1080 506" role="img" aria-label="A coastal hillside, evening sun and old buildings beside the water">
+      <svg class="art" viewBox="0 0 1080 506" role="img" aria-label="City Photo Walk poster">
         <defs>
-          <linearGradient id="walk-presets-sky" x2="0" y2="1"><stop stop-color="#7ac2c0"></stop><stop offset="1" stop-color="#ffdfac"></stop></linearGradient>
-          <linearGradient id="walk-presets-sea" x2=".2" y2="1"><stop stop-color="#62b7ae"></stop><stop offset="1" stop-color="#247575"></stop></linearGradient>
-          <clipPath id="walk-presets-arch"><path d="M420 506V300a311 311 0 0 1 622 0v206Z"></path></clipPath>
+          <linearGradient id="walk-presets-sky" x2="0" y2="1"><stop stop-color="#7ac2c0"/><stop offset="1" stop-color="#ffdfac"/></linearGradient>
+          <linearGradient id="walk-presets-sea" x2=".2" y2="1"><stop stop-color="#62b7ae"/><stop offset="1" stop-color="#247575"/></linearGradient>
+          <clipPath id="walk-presets-arch"><path d="M420 506V300a311 311 0 0 1 622 0v206Z"/></clipPath>
         </defs>
-        <path fill="#f8f4e9" d="M0 0h1080v506H0z"></path>
+        <path fill="#f8f4e9" d="M0 0h1080v506H0z"/>
         <g clip-path="url(#walk-presets-arch)">
-          <path fill="url(#walk-presets-sky)" d="M397 0h675v506H397z"></path>
-          <circle cx="785" cy="155" r="80" fill="#ffda85"></circle>
-          <path d="M500 152h140q-54-7-73-15t-67 15M832 103h210q-87-8-117-12t-93 12" fill="#fff2ca" opacity=".78"></path>
-          <path fill="#83b4a9" d="M390 244Q493 141 611 201T843 206L1044 133v276H390Z"></path>
-          <path fill="#387e79" d="M412 321Q500 302 596 267Q702 245 800 274L980 201l90-39v250H412Z"></path>
-          <path fill="#226360" d="M400 282q140 22 248 91l239-48 161-133v233H400Z"></path>
-          <path fill="url(#walk-presets-sea)" d="M390 373h690v134H390Z"></path>
-          <path fill="none" stroke="#f5d493" opacity=".5" stroke-width="2.1" d="M396 423h11M457 430h58M518 437h49M579 444h40M640 451h31M701 458h22M762 465h13M823 472h60M884 479h51M945 486h42M401 493h33M462 500h24M523 423h15M584 430h62M645 437h53M706 444h44M767 451h35M828 458h26M889 465h17M950 472h64M406 479h55M467 486h46M528 493h37M589 500h28M650 423h19M711 430h66M772 437h57M833 444h48M894 451h39M955 458h30"></path>
-          <path fill="#205b59" d="M1042 247 959 273l-88 57-178 41-74 18-9 21 432 23Z"></path>
-          <path fill="#ef9e66" d="M659 277h244v116H659Z"></path>
-          <path fill="#ffc98d" d="M659 277h122v116H659Z"></path>
-          <path fill="#a54835" d="M650 278l34-28h202l26 28Z"></path>
-          <path fill="#492d2d" d="M781 278h124v8H781z"></path>
-          <g fill="#52403b"><path fill="#ffd9a1" d="M674 293h15v31h-15zM674 340h15v30h-15z"></path><path fill="#ffd9a1" d="M713 293h15v31h-15zM713 340h15v30h-15z"></path><path fill="#ffd9a1" d="M752 293h15v31h-15zM752 340h15v30h-15z"></path><path fill="#ffd9a1" d="M791 293h15v31h-15zM791 340h15v30h-15z"></path><path fill="#ffd9a1" d="M830 293h15v31h-15zM830 340h15v30h-15z"></path><path fill="#ffd9a1" d="M869 293h15v31h-15zM869 340h15v30h-15z"></path></g>
-          <path fill="#954535" d="M720 393v-37a15 15 0 0 1 30 0v37z"></path>
-          <path fill="#f5c07c" d="M853 213h61v177h-61z"></path>
-          <path fill="#db774c" d="M891 213h23v177h-23z"></path>
-          <path fill="#993e2b" d="M845 214h77l-39-63Z"></path>
-          <path fill="#6b473b" d="M863 253v-16a10 10 0 0 1 20 0v16z"></path>
-          <circle fill="#ffeacc" cx="874" cy="281" r="9"></circle>
-          <path stroke="#735343" stroke-width="2" fill="none" d="M874 275v7h4"></path>
-          <path fill="#ffd399" d="M604 324h64v68h-64z"></path>
-          <path fill="#b4543c" d="M598 325h77l-38-25Z"></path>
-          <path fill="#71423b" d="M620 344h9v17h-9zm21 0h9v17h-9z"></path>
-          <path fill="#163e3e" d="M580 395q180-17 460 7v31l-478-29Z"></path>
-          <g fill="#163d39">
-            <path d="M955 416q-55-41 4-244 39 123 15 186 0-154 42-231 42 159 6 304Z"></path>
-            <path d="M613 394q-36-84 4-171 35 106 5 170zm26-5q-17-67 7-134 24 90 1 135Z"></path>
+          <path fill="url(#walk-presets-sky)" d="M397 0h675v506H397z"/>
+          <circle cx="785" cy="155" r="80" fill="#ffda85"/>
+          <path d="M500 152h140q-54-7-73-15t-67 15M832 103h210q-87-8-117-12t-93 12" fill="#fff2ca" opacity=".78"/>
+          <path fill="#83b4a9" d="M390 244Q493 141 611 201T843 206L1044 133v276H390Z"/>
+          <path fill="#387e79" d="M412 321Q500 302 596 267Q702 245 800 274L980 201l90-39v250H412Z"/>
+          <path fill="#226360" d="M400 282q140 22 248 91l239-48 161-133v233H400Z"/>
+          <path fill="url(#walk-presets-sea)" d="M390 373h690v134H390Z"/>
+          <path fill="none" stroke="#f5d493" opacity=".5" stroke-width="2.1" d="M396 423h11M457 430h58M518 437h49M579 444h40M640 451h31M701 458h22M762 465h13M823 472h60M884 479h51M945 486h42M523 423h15M584 430h62M645 437h53M706 444h44M767 451h35M828 458h26M889 465h17M950 472h64M650 423h19M711 430h66M772 437h57M833 444h48M894 451h39"/>
+          <path fill="#205b59" d="M1042 247 959 273l-88 57-178 41-74 18-9 21 432 23Z"/>
+          <path fill="#ef9e66" d="M659 277h244v116H659Z"/>
+          <path fill="#ffc98d" d="M659 277h122v116H659Z"/>
+          <path fill="#a54835" d="M650 278l34-28h202l26 28Z"/>
+          <path fill="#492d2d" d="M781 278h124v8H781z"/>
+          <g fill="#ffd9a1">
+            <path d="M674 293h15v31h-15zM674 340h15v30h-15zM713 293h15v31h-15zM713 340h15v30h-15zM752 293h15v31h-15zM752 340h15v30h-15zM791 293h15v31h-15zM791 340h15v30h-15zM830 293h15v31h-15zM830 340h15v30h-15zM869 293h15v31h-15zM869 340h15v30h-15z"/>
           </g>
-          <path fill="#fff3d3" d="M525 369v50h-33zM530 385v34h21z"></path>
-          <path fill="#9e4933" d="M490 422h67l-12 10h-45z"></path>
-          <path d="M662 120q8-2 14 5 4-10 15-11m-67 40q8-2 12 4 5-8 13-9m27-66q6-1 9 3 4-5 10-6" stroke="#235451" stroke-width="2.4" fill="none" stroke-linecap="round"></path>
+          <path fill="#954535" d="M720 393v-37a15 15 0 0 1 30 0v37z"/>
+          <path fill="#f5c07c" d="M853 213h61v177h-61z"/>
+          <path fill="#db774c" d="M891 213h23v177h-23z"/>
+          <path fill="#993e2b" d="M845 214h77l-39-63Z"/>
+          <path fill="#6b473b" d="M863 253v-16a10 10 0 0 1 20 0v16z"/>
+          <circle fill="#ffeacc" cx="874" cy="281" r="9"/>
+          <path stroke="#735343" stroke-width="2" fill="none" d="M874 275v7h4"/>
+          <path fill="#ffd399" d="M604 324h64v68h-64z"/>
+          <path fill="#b4543c" d="M598 325h77l-38-25Z"/>
+          <path fill="#71423b" d="M620 344h9v17h-9zm21 0h9v17h-9z"/>
+          <path fill="#163e3e" d="M580 395q180-17 460 7v31l-478-29Z"/>
+          <g fill="#163d39">
+            <path d="M955 416q-55-41 4-244 39 123 15 186 0-154 42-231 42 159 6 304Z"/>
+            <path d="M613 394q-36-84 4-171 35 106 5 170zm26-5q-17-67 7-134 24 90 1 135Z"/>
+          </g>
+          <path fill="#fff3d3" d="M525 369v50h-33zM530 385v34h21z"/>
+          <path fill="#9e4933" d="M490 422h67l-12 10h-45z"/>
+          <path d="M662 120q8-2 14 5 4-10 15-11m-67 40q8-2 12 4 5-8 13-9m27-66q6-1 9 3 4-5 10-6" stroke="#235451" stroke-width="2.4" fill="none" stroke-linecap="round"/>
         </g>
       </svg>
       <div class="poster-copy">
@@ -429,7 +531,7 @@ svg { display: block; flex: 0 0 auto; }
         <h2>City Photo<br>Walk</h2>
         <p>Saturday, July 18<br>9:30 AM – 11:00 AM</p>
         <div class="detail">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.83" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13m3-13a3 3 0 1 1-6 0 3 3 0 1 1 6 0"></path></svg>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13m3-13a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></svg>
           Meet at the north entrance.
         </div>
       </div>
@@ -441,48 +543,100 @@ svg { display: block; flex: 0 0 auto; }
     </div>
   </div>
 
-  <div class="select-box" style="left:231px;top:152px;width:960px;height:540px">
-    <div class="hud-cluster">
-      <span class="measure">960 × 540 <span class="unit">pt</span></span>
-      <span class="preset-chip">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"></rect></svg>
-        16:9
-        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
-      </span>
-    </div>
+  <div class="select-box" aria-label="Active 16:9 selection 960 by 540 points">
     <span class="handles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
   </div>
 
-  <div style="position:absolute;left:652px;top:55px">
-    <div class="r-badge">16:9<span>R to change</span></div>
-  </div>
+  <div class="hud-cluster">
+    <div class="measure">
+      <i class="dot"></i>
+      <span>960 × 540 <span class="unit">pt</span></span>
+      <span class="sep">·</span>
+      <span class="out-px">1920 × 1080 px</span>
+    </div>
+    <div class="preset-anchor">
+      <button type="button" class="preset-chip" aria-expanded="true" aria-haspopup="menu">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/></svg>
+        <span>16:9</span>
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
 
-  <div style="position:absolute;left:860px;top:270px;transform-origin:0 0;transform:scale(1.14)">
-    <div class="menu frost" role="menu" aria-label="Shared capture presets">
-      <div class="menu-head">ASPECT RATIOS</div>
-      <button type="button" role="menuitem">Freeform</button>
-      <button type="button" role="menuitem">1:1 (Square)</button>
-      <button type="button" role="menuitem">4:3</button>
-      <button type="button" role="menuitem" class="picked">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 12 6 6L21 5"></path></svg>
-        16:9
-      </button>
-      <button type="button" role="menuitem">3:2</button>
-      <hr>
-      <div class="menu-head">FIXED SIZES</div>
-      <button type="button" role="menuitem">512 × 512</button>
-      <button type="button" role="menuitem">1280 × 720<span class="flex"></span><span class="dim-meta">720p</span></button>
-      <button type="button" role="menuitem">1920 × 1080<span class="flex"></span><span class="dim-meta">1080p</span></button>
-      <hr>
-      <button type="button" role="menuitem" class="manage">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"></path></svg>
-        Manage Presets…
-      </button>
+      <div class="menu frost" role="menu" aria-label="Shared capture presets">
+        <div class="menu-head">ASPECT RATIOS</div>
+        <button type="button" role="menuitem">Freeform</button>
+        <button type="button" role="menuitem">1:1 (Square)</button>
+        <button type="button" role="menuitem">4:3</button>
+        <button type="button" role="menuitem" class="picked">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 12 6 6L21 5"/></svg>
+          16:9
+        </button>
+        <button type="button" role="menuitem">3:2</button>
+        <hr>
+        <div class="menu-head">FIXED SIZES</div>
+        <button type="button" role="menuitem">512 × 512</button>
+        <button type="button" role="menuitem">1280 × 720<span class="flex"></span><span class="dim-meta">720p</span></button>
+        <button type="button" role="menuitem">1920 × 1080<span class="flex"></span><span class="dim-meta">1080p</span></button>
+        <hr>
+        <button type="button" role="menuitem" class="manage">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+          Manage Presets…
+        </button>
+      </div>
+
+      <div class="cursor" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3 20 13l-7 1 4 6-3 1-4-6-5 5z"/></svg>
+      </div>
     </div>
   </div>
 
-  <div style="position:absolute;left:838px;top:253px" class="cursor" aria-hidden="true">
-    <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3 20 13l-7 1 4 6-3 1-4-6-5 5z"></path></svg>
+  <div class="hint-pill" role="status">
+    <span><kbd>R</kbd> Cycle preset · <kbd>Space</kbd> Mode · <kbd>Esc</kbd> Cancel</span>
+  </div>
+
+  <div class="position">
+    <div class="toolbar hud" role="toolbar" aria-label="Smart Screenshot Still toolbar">
+      <div class="mode-slot" role="group" aria-label="Capture mode">
+        <button type="button" aria-pressed="true">Still</button>
+        <button type="button" aria-pressed="false">Scroll</button>
+        <button type="button" aria-pressed="false">Subtitles</button>
+      </div>
+      <span class="divider" aria-hidden="true"></span>
+      <button type="button" title="Select (V)" class="tool"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"><path d="M5 3 20 13l-7 1 4 6-3 1-4-6-5 5z"/></svg></button>
+      <button type="button" title="Rectangle / Ellipse (R)" class="tool grouped"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Z"/></svg></button>
+      <button type="button" title="Arrow / Line (A)" class="tool grouped"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20 20 4M7 4h13v13"/></svg></button>
+      <button type="button" title="Freehand / Highlighter (P)" class="tool grouped"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m4 21 4-9 3-8q1-3 2 0l3 8 4 9M8 12h8m-6-5h4M8 21l2-5h4l2 5"/></svg></button>
+      <button type="button" title="Redact: Pixelate / Blur / Spotlight (B)" class="tool grouped"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3l20 18M7 6Q4 8 2 12q6 9 14 6m4-2 2-4Q16 3 10 5m-1 5a4 4 0 0 0 5 5"/></svg></button>
+      <button type="button" title="Loupe (Z)" class="tool"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6.5 6.5M7 10h6m-3-3v6"/></svg></button>
+      <button type="button" title="Counter (N)" class="tool"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0M10 7 8 17m8-10-2 10M7 10h11M6 14h11"/></svg></button>
+      <button type="button" title="Text (T)" aria-label="Text" class="tool">Aa</button>
+
+      <span class="divider" aria-hidden="true"></span>
+      <button type="button" title="Undo (⌘Z)" class="tool" disabled><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m9 4-6 6 6 6m-5-6h11a5 5 0 0 1 0 10h-1"/></svg></button>
+      <button type="button" title="Redo (⇧⌘Z)" class="tool" disabled><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m15 4 6 6-6 6m5-6H9a5 5 0 0 0 0 10h1"/></svg></button>
+
+      <span class="divider" aria-hidden="true"></span>
+      <button type="button" class="tool" title="Capture Text (OCR)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V6q0-3 3-3h2m8 0h2q3 0 3 3v2M3 16v2q0 3 3 3h2m8 0h2q3 0 3-3v-2M7 9h10M7 12h10M7 15h7"/></svg></button>
+      <button type="button" class="tool" title="More actions" aria-haspopup="menu">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="13" cy="8" r="1.4"/></svg>
+      </button>
+      <button type="button" class="studio-btn" title="Open in Studio (⌘E)">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 19H4q-2 0-2-2V6q0-2 2-2h15q2 0 2 2v6M2 9h19M6 6.5h.1M9 6.5h.1M18 14v8m-4-4h8"/></svg>
+        Studio
+      </button>
+
+      <span class="divider" aria-hidden="true"></span>
+      <div class="row" style="gap:2px">
+        <button type="button" title="Cancel (Esc)" class="tool out"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
+        <span class="divider" aria-hidden="true"></span>
+        <button type="button" title="Pin to Screen" class="tool out"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m9 4 1-1 11 11-1 1-3-1-5 4-1 3-8-8 3-1 4-5zm-2 13-5 5"/></svg></button>
+        <button type="button" title="Upload to Cloud (⌘U)" aria-keyshortcuts="Meta+U" class="tool out upload-btn" aria-label="Upload to Cloud"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17H6a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8h-1m-5 4V10m-4 4 4-4 4 4"/></svg><kbd>⌘U</kbd></button>
+        <button type="button" title="Save (⌘S)" class="tool out"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"/></svg></button>
+        <button type="button" class="label primary">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/></svg>
+          Copy
+        </button>
+      </div>
+    </div>
   </div>
 </main>
 </body>

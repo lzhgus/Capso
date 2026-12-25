@@ -16,6 +16,7 @@
   --edge: inset 0 0 0 .5px rgba(255, 255, 255, .22);
   --shadow: 0 8px 28px rgba(0, 0, 0, .42);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
 }
 * { box-sizing: border-box; }
 body, h1, h2, h3, p { margin: 0; padding: 0; }
@@ -67,7 +68,7 @@ svg { display: block; flex: 0 0 auto; }
 .row, .center, .lights, .palette { display: flex; align-items: center; }
 .center { justify-content: center; }
 .flex { flex: 1 1 0%; }
-.mono { font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
 .wallpaper {
   position: absolute;
@@ -227,7 +228,7 @@ svg { display: block; flex: 0 0 auto; }
   position: absolute;
   bottom: calc(100% + 9px);
   left: 0;
-  background: rgba(17, 20, 28, .88);
+  background: var(--glass);
   color: #fff;
   padding: 5px 9px;
   font: 600 12px/14px var(--font);
@@ -236,20 +237,22 @@ svg { display: block; flex: 0 0 auto; }
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .18);
+  backdrop-filter: blur(20px);
+  box-shadow: var(--edge), 0 4px 14px rgba(0, 0, 0, .28);
 }
 .measure .dot { width: 6px; height: 6px; border-radius: 50%; background: #30d158; }
 .hint-pill {
   position: absolute;
   bottom: calc(100% + 9px);
   right: 0;
-  background: rgba(17, 20, 28, .82);
-  color: rgba(255, 255, 255, .84);
+  background: var(--glass);
+  color: rgba(255, 255, 255, .86);
   padding: 5px 9px;
   font: 500 11px/14px var(--font);
   border-radius: 6px;
   white-space: nowrap;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .16);
+  backdrop-filter: blur(20px);
+  box-shadow: var(--edge), 0 4px 14px rgba(0, 0, 0, .26);
 }
 .hint-pill kbd {
   font: 700 10px/1 ui-monospace, Menlo, monospace;
@@ -432,6 +435,7 @@ svg { display: block; flex: 0 0 auto; }
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m9 5 7 7-7 7"/></svg>
       <div class="url row"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 10h12v11H6ZM8 10V7a4 4 0 0 1 8 0v3M12 15v2"/></svg>example.org/walk</div>
       <div class="flex"></div>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M7 17H6a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8h-1m-5 4V10m-4 4 4-4 4 4"/></svg>
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 4v16M4 12h16"/></svg>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/></svg>
     </div>
