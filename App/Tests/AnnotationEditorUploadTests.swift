@@ -234,6 +234,10 @@ final class AnnotationEditorUploadTests: XCTestCase {
             let saved = await history.replaceImage(for: entry, with: unsafe.renderedImage, pixelScale: 1,
                                                    edit: next, snapshot: unsafe.snapshot).value
             XCTAssertTrue(saved)
+            let folder = capture.imageURL.deletingLastPathComponent()
+            XCTAssertFalse(FileManager.default.fileExists(atPath: capture.imageURL.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("annotations.json").path))
+            XCTAssertNotNil(history.loadFullImage(for: entry))
             do {
                 _ = try await history.agentCapture(id: entry.id)
                 XCTFail("Uncovered original pixels were published")
@@ -256,12 +260,19 @@ final class AnnotationEditorUploadTests: XCTestCase {
             ))
             fixture.capture.recordEditorExport(export, from: source, sequence: sequence)
         }
-        try await waitUntil { try fixture.store.fetchAll().filter { $0.annotationFileName != nil }.count == 2 }
+        try await waitUntil {
+            let rows = try fixture.store.fetchAll()
+            return rows.count == 2 && rows.allSatisfy { $0.agentState != .editing }
+        }
         let rows = try fixture.store.fetchAll()
         let cropped = try XCTUnwrap(rows.first { $0.imageWidth == 80 })
         XCTAssertEqual(fixture.history.loadFullImage(for: cropped)?.width, 80)
         XCTAssertEqual(cropped.agentState, .annotated)
-        XCTAssertEqual(rows.first { $0.imageWidth == 100 }?.agentState, .unavailable)
+        let rejected = try XCTUnwrap(rows.first { $0.imageWidth == 100 })
+        XCTAssertEqual(rejected.agentState, .unavailable)
+        XCTAssertNil(rejected.annotationFileName)
+        let dir = fixture.store.entriesDirectory.appendingPathComponent(rejected.id.uuidString)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted(), ["capture.png", "thumbnail.jpg"])
     }
 
     func testDisabledAgentsDoNotAddExportsOrSidecars() async throws {

@@ -176,6 +176,110 @@ import Testing
         }
     }
 
+    private func expectUnavailable(_ store: HistoryStore, id: UUID, annotations: Bool, redactions: Bool) throws {
+        let row = try #require(store.fetchAll().first { $0.id == id })
+        #expect(row.agentState == .unavailable)
+        #expect(row.annotationFileName == nil)
+        #expect(row.annotationDigest == nil)
+        #expect(row.hasAnnotations == annotations)
+        #expect(row.hasRedactions == redactions)
+        let dir = store.entriesDirectory.appendingPathComponent(id.uuidString)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["capture.png"])
+        #expect(throws: AgentReadError.unavailable) { try store.agentCapture(id: id, enabledSince: start) }
+    }
+
+    @Test(arguments: [false, true])
+    func reeditingWithoutPriorMaskOrCropDiscardsAgentFiles(cropped: Bool) throws {
+        try withStore { store in
+            let row = entry()
+            let dir = try makeFolder(store, row)
+            try store.insert(row)
+            let first = HistoryEdit(entryID: row.id)
+            try store.beginEditing(first)
+            try store.prepareExport(first)
+            let source = try snapshot().annotatedImage
+            let crop = CGRect(x: 2, y: 0, width: 8, height: 10)
+            let initial = cropped ? AnnotationSnapshot(
+                annotatedImage: try #require(source.cropping(to: crop)), annotations: [], crop: crop,
+                canvasOffset: .zero, hiddenRegions: [CGRect(x: 0, y: 0, width: 2, height: 10)], masks: []
+            ) : try snapshot([mask])
+            try store.publish(initial, for: first)
+            let published = try #require(store.fetchAll().first)
+            #expect(published.annotationFileName == "annotations.json" && published.annotationDigest != nil)
+            #expect(try store.agentCapture(id: row.id, enabledSince: start).imageURL.lastPathComponent == "annotated.png")
+
+            let second = HistoryEdit(entryID: row.id)
+            try store.beginEditing(second)
+            try store.prepareExport(second)
+            let arrow = CaptureAnnotation(kind: .arrow, bounds: CGRect(x: 8, y: 8, width: 1, height: 1))
+            let export = AnnotationSnapshot(annotatedImage: source, annotations: [arrow], crop: nil,
+                                            canvasOffset: .zero, hiddenRegions: [], masks: [])
+            let userImage = try #require(ImageUtilities.pngData(from: source))
+            let original = dir.appendingPathComponent("capture.png")
+            try userImage.write(to: original)
+            try store.replaceSource(id: row.id, width: 10, height: 10, fileSize: Int64(userImage.count), cloudURL: nil)
+            try store.publish(export, for: second, flattened: true)
+            try expectUnavailable(store, id: row.id, annotations: true, redactions: false)
+            #expect(try Data(contentsOf: original) == userImage)
+
+            let reopened = try HistoryStore(directory: store.storageDirectory)
+            for masks in [[mask], []] {
+                let latest = try #require(reopened.fetchAll().first)
+                let edit = HistoryEdit(entryID: row.id, sourceRevision: latest.sourceRevision)
+                try reopened.beginEditing(edit)
+                try reopened.prepareExport(edit)
+                try reopened.publish(snapshot(masks), for: edit)
+                try expectUnavailable(reopened, id: row.id, annotations: !masks.isEmpty, redactions: !masks.isEmpty)
+            }
+        }
+    }
+
+    @Test func cleanupFailureCannotRollBackDenial() throws {
+        try withStore { store in
+            let row = entry()
+            let dir = try makeFolder(store, row)
+            try store.insert(row)
+            let edit = HistoryEdit(entryID: row.id)
+            try store.beginEditing(edit)
+            try store.prepareExport(edit)
+            try store.publish(snapshot([mask]), for: edit)
+            try store.prepareExport(edit)
+            // A directory cannot be unlinked as a file. Cleanup must still attempt the JSON.
+            let png = dir.appendingPathComponent("annotated.png")
+            try FileManager.default.removeItem(at: png)
+            try FileManager.default.createDirectory(at: png, withIntermediateDirectories: false)
+            #expect(throws: POSIXError.self) { try store.publish(snapshot(), for: edit) }
+            let reopened = try HistoryStore(directory: store.storageDirectory)
+            try reopened.closeUnchanged(edit)
+            #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("annotations.json").path))
+            let stored = try #require(reopened.fetchAll().first)
+            #expect(stored.agentState == .unavailable)
+            #expect(stored.annotationFileName == nil && stored.annotationDigest == nil)
+            #expect(throws: AgentReadError.unavailable) { try reopened.agentCapture(id: row.id, enabledSince: start) }
+        }
+    }
+
+    @Test func rejectedInsertSkipsBothAgentFiles() throws {
+        try withStore { store in
+            let sequence = HistoryExportSequence()
+            let first = entry()
+            try makeFolder(store, first)
+            try store.insert(first, exporting: snapshot([mask]), sequence: sequence)
+            let second = entry()
+            try makeFolder(store, second)
+            try store.insert(second, exporting: snapshot(), sequence: sequence)
+            try expectUnavailable(store, id: second.id, annotations: false, redactions: false)
+
+            let upload = entry()
+            let dir = try makeFolder(store, upload)
+            for name in ["annotated.png", "annotations.json"] {
+                try Data("old".utf8).write(to: dir.appendingPathComponent(name))
+            }
+            try store.insert(upload, exporting: snapshot([mask]), parent: HistoryEdit(entryID: second.id))
+            try expectUnavailable(store, id: upload.id, annotations: true, redactions: true)
+        }
+    }
+
     @Test func deletionClearAndRetentionRemoveBothFiles() throws {
         try withStore { store in
             for operation in 0..<3 {

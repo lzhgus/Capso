@@ -1,5 +1,6 @@
 import CoreGraphics
 import CryptoKit
+import Darwin
 import Foundation
 import GRDB
 import ImageIO
@@ -126,23 +127,57 @@ extension HistoryStore {
 
     /// Called after prepareExport, on the same serial task as any source replacement.
     public func publish(_ snapshot: AnnotationSnapshot, for edit: HistoryEdit, flattened: Bool = false) throws {
-        let png = try snapshot.agentPNG()
-        let json = try JSONEncoder().encode(AnnotationFile(version: 1, annotations: snapshot.annotations))
+        let previous = try dbQueue.read { db in
+            guard let entry = try HistoryEntry.fetchOne(db, id: edit.entryID) else { throw AgentReadError.notFound }
+            guard entry.editID == edit.id || entry.agentState == .unavailable else {
+                throw AgentReadError.unavailable
+            }
+            return entry
+        }
         let folder = entriesDirectory.appendingPathComponent(edit.entryID.uuidString, isDirectory: true)
-        let digest = Self.digest(png, json)
+        let imageURL = folder.appendingPathComponent("annotated.png")
+        let annotationsURL = folder.appendingPathComponent("annotations.json")
+        // Keep encoding and hashing off the database queue. A rejected export needs no agent copy.
+        let files: (png: Data, json: Data, digest: Data)?
+        if previous.agentState == .editing,
+           try Self.covers(previous.hiddenRegions.map { try JSONDecoder().decode([CGRect].self, from: $0) } ?? [],
+                           with: snapshot.hiddenRegions) {
+            let png = try snapshot.agentPNG()
+            let json = try JSONEncoder().encode(AnnotationFile(version: 1, annotations: snapshot.annotations))
+            files = (png, json, Self.digest(png, json))
+        } else {
+            files = nil
+        }
+        let hidden = try JSONEncoder().encode(flattened ? [] : snapshot.hiddenRegions)
         try changeEntry(edit.entryID) { entry in
-            guard entry.editID == edit.id else { throw AgentReadError.unavailable }
-            let old = try entry.hiddenRegions.map { try JSONDecoder().decode([CGRect].self, from: $0) } ?? []
-            let covered = Self.covers(old, with: snapshot.hiddenRegions)
-            try png.write(to: folder.appendingPathComponent("annotated.png"), options: .atomic)
-            try json.write(to: folder.appendingPathComponent("annotations.json"), options: .atomic)
-            entry.annotationFileName = "annotations.json"
-            entry.annotationDigest = digest
+            guard entry.editID == previous.editID, entry.agentState == previous.agentState,
+                  entry.hiddenRegions == previous.hiddenRegions, entry.sourceRevision == previous.sourceRevision
+            else { throw AgentReadError.unavailable }
             entry.hasAnnotations = !snapshot.annotations.isEmpty
             entry.hasRedactions = snapshot.annotations.contains { $0.kind == .redaction }
-            entry.hiddenRegions = try JSONEncoder().encode(flattened ? [] : snapshot.hiddenRegions)
+            entry.hiddenRegions = hidden
             entry.restoreState = nil
-            entry.agentState = entry.agentState == .editing && covered ? .annotated : .unavailable
+            if let files {
+                try files.png.write(to: imageURL, options: .atomic)
+                try files.json.write(to: annotationsURL, options: .atomic)
+                entry.annotationFileName = annotationsURL.lastPathComponent
+                entry.annotationDigest = files.digest
+                entry.agentState = .annotated
+            } else {
+                entry.annotationFileName = nil
+                entry.annotationDigest = nil
+                entry.agentState = .unavailable
+            }
+        }
+        // Commit the denial before unlinking either file, even if cleanup fails midway.
+        if files == nil {
+            var failure: POSIXError?
+            for url in [imageURL, annotationsURL] {
+                if unlink(url.path) != 0 && errno != ENOENT {
+                    failure = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            }
+            if let failure { throw failure }
         }
     }
 
