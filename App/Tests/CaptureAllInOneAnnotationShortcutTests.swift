@@ -474,6 +474,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
     func testCenterLockTogglesMidAnnotationDrag() throws {
         for shortcut in [SquareCenterLockShortcut.default, SquareCenterLockShortcut(keyCode: 0, displayCharacter: "A")] {
             try withCenterLockToolbar(tool: .rectangle, shortcut: shortcut) { toolbar, canvas in
+                canvas.isCenterLockKeyPressed = { _ in false }
                 let down = try mouse(.leftMouseDown, at: NSPoint(x: 100, y: 80), in: canvas)
                 let drag = try mouse(.leftMouseDragged, at: NSPoint(x: 140, y: 60), in: canvas)
                 let up = try mouse(.leftMouseUp, at: NSPoint(x: 140, y: 60), in: canvas)
@@ -502,6 +503,22 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
                 canvas.mouseUp(with: up)
                 XCTAssertEqual(canvas.document?.objects.count, 2)
             }
+        }
+    }
+
+    func testCenterLockAlreadyHeldAtMouseDown() throws {
+        let shortcut = SquareCenterLockShortcut(keyCode: 0, displayCharacter: "A")
+        try withCenterLockToolbar(tool: .rectangle, shortcut: shortcut) { _, canvas in
+            canvas.isCenterLockKeyPressed = { $0 == shortcut }
+            let end = NSPoint(x: 140, y: 60)
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: NSPoint(x: 100, y: 80), in: canvas))
+            let origin = try XCTUnwrap(canvas.previewDragStart)
+            canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: end, in: canvas))
+            let preview = try XCTUnwrap(canvas.previewDrag)
+            XCTAssertNotEqual(preview.start, origin)
+            XCTAssertEqual((preview.start.x + preview.end.x) / 2, origin.x, accuracy: 0.001)
+            XCTAssertEqual((preview.start.y + preview.end.y) / 2, origin.y, accuracy: 0.001)
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: end, in: canvas))
         }
     }
 

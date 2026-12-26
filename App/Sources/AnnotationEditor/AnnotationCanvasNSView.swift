@@ -180,6 +180,7 @@ final class AnnotationCanvasNSView: NSView {
     private var centerLockKeyHeld = false
     /// Extra key that, with Shift, grows a constrained creation from the click.
     var squareCenterLockShortcut = SquareCenterLockShortcut.default
+    var isCenterLockKeyPressed: (SquareCenterLockShortcut) -> Bool = { $0.isHardwareKeyPressed }
     private var isDragging = false
     private var dragObjectID: ObjectID?
     private enum CopyDrag { case pending, dragging }
@@ -969,7 +970,7 @@ final class AnnotationCanvasNSView: NSView {
         dragCurrent = point
         squareLock = event.modifierFlags.contains(.shift)
         centerLockKeyHeld = event.modifierFlags.intersection([.command, .option, .control]).isEmpty
-            && squareCenterLockShortcut.isHardwareKeyPressed
+            && isCenterLockKeyPressed(squareCenterLockShortcut)
         isDragging = true
         copyDrag = nil
         activeResizeHandle = nil
