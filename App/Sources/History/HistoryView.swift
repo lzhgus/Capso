@@ -479,6 +479,7 @@ struct HistoryView: View {
             .flatMap { first in ids.dropFirst(first).first { !selection.contains($0) } }
         selection = nextID.map { [$0] } ?? []
         anchorID = nextID
+        for entry in entries { coordinator.recordingExports.cancel(entry.id) }
         Task {
             for entry in entries {
                 if alsoDeleteCloud, entry.cloudURL != nil {

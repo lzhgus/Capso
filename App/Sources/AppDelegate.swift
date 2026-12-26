@@ -68,6 +68,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         captureCoordinator!.shareCoordinator = shareCoordinator
         historyCoordinator!.shareCoordinator = shareCoordinator
         recordingCoordinator!.historyCoordinator = historyCoordinator
+        historyCoordinator!.recordingExports.flushEdits = { [weak recordingCoordinator] url in
+            recordingCoordinator?.flushHistoryEdits(at: url) ?? true
+        }
         historyCoordinator!.onEditRecording = { [weak recordingCoordinator] source in
             recordingCoordinator?.openEditor(for: source)
         }

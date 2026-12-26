@@ -1,0 +1,506 @@
+import AppKit
+import ImageIO
+import AVFoundation
+import EditorKit
+import ExportKit
+import HistoryKit
+import SharedKit
+import ShareKit
+import XCTest
+@testable import Capso
+
+private actor StubDestination: ShareDestination {
+    let output: URL
+    private(set) var uploads = 0
+    private(set) var deleted: [String] = []
+    private(set) var file: URL?
+    private(set) var type: String?
+    private var deleteFails = false
+    private var onUpload: (@Sendable () throws -> Void)?
+
+    init(output: URL) { self.output = output }
+
+    func configure(deleteFails: Bool = false, onUpload: @escaping @Sendable () throws -> Void) {
+        self.deleteFails = deleteFails
+        self.onUpload = onUpload
+    }
+
+    nonisolated func publicURL(for key: String) -> URL { URL(string: "https://example.invalid/\(key)")! }
+    func upload(file: URL, key: String, contentType: String) async throws -> URL {
+        uploads += 1
+        self.file = file
+        type = contentType
+        try onUpload?()
+        try FileManager.default.copyItem(at: file, to: output)
+        return publicURL(for: key)
+    }
+    func delete(key: String) async throws {
+        deleted.append(key)
+        if deleteFails { throw ShareError.notConfigured }
+    }
+    func validateConfig() async throws {}
+}
+
+@MainActor
+final class HistoryRecordingExportTests: XCTestCase {
+    private struct Fixture {
+        let history: HistoryCoordinator
+        let entry: HistoryEntry
+        let manifest: URL
+        let output: URL
+        var project: RecordingProject
+
+        let stub: StubDestination
+        var backup: URL { manifest.deletingLastPathComponent().appendingPathComponent("project-unreadable.json") }
+        func file(_ name: String) -> URL { output.deletingLastPathComponent().appendingPathComponent(name) }
+
+        func save(format: String = "mp4") throws {
+            try CapsoProjectBundle.saveManifest(.init(
+                outputFormat: format, exportQualityRawValue: "maximum",
+                videoCodecRawValue: "h264", project: project
+            ), to: manifest)
+        }
+
+        @MainActor
+        func upload() async throws -> AVURLAsset {
+            try save()
+            _ = try await history.uploadEntry(entry)
+            return AVURLAsset(url: output)
+        }
+    }
+
+    private func fixture() async throws -> Fixture {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let store = try HistoryStore(directory: root)
+        let entry = HistoryEntry(captureMode: .recording, imageWidth: 160, imageHeight: 120,
+                                 thumbnailFileName: "thumbnail.jpg", fullImageFileName: "rec.mov", fileSize: 0)
+        let folder = store.entriesDirectory.appendingPathComponent(entry.id.uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let source = folder.appendingPathComponent(entry.fullImageFileName)
+        let video = try await DualAudioFixture.make(
+            audioTrackCount: 1, durationSeconds: 2, centerStripe: true,
+            color: { @Sendable t in t >= 1 ? (1, 0, 0) : (0, 0, 0) },
+            audio: { @Sendable _, t in Float(0.5 * sin(2 * Double.pi * 440 * t)) }
+        )
+        try FileManager.default.moveItem(at: video, to: source)
+        try store.insert(entry)
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let policy = NetworkPolicy(isOffline: false)
+        let history = HistoryCoordinator(settings: settings, store: store, networkPolicy: policy)
+        let output = root.appendingPathComponent("upload.mp4")
+        let stub = StubDestination(output: output)
+        history.shareCoordinator = ShareCoordinator(destination: stub, networkPolicy: policy)
+        let size = CGSize(width: 160, height: 120)
+        let project = RecordingProject(
+            sourceVideoURL: source, showsCursor: false, videoDuration: 2, videoSize: size,
+            recordingAreaSize: size, backgroundStyle: BackgroundStyle(enabled: false),
+            audioTracks: [AudioTrackMix(id: 0, label: "Audio")]
+        )
+        return Fixture(history: history, entry: entry, manifest: folder.appendingPathComponent("project.json"),
+                       output: output, project: project, stub: stub)
+    }
+
+    private func pixel(_ asset: AVURLAsset, at time: Double, x: Int) async throws -> NSColor {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let frame = try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
+        return try XCTUnwrap(NSBitmapImageRep(cgImage: frame).colorAt(x: x, y: 60)?.usingColorSpace(.sRGB))
+    }
+
+    func testUploadBlursStripeOnlyDuringEffect() async throws {
+        var f = try await fixture()
+        f.project.effectSegments = [.init(startTime: 0, endTime: 1, payload: .blur(.init()))]
+        let asset = try await f.upload()
+        let inside = try await pixel(asset, at: 0.5, x: 80)
+        let outside = try await pixel(asset, at: 1.5, x: 80)
+        XCTAssertLessThan(inside.blueComponent, 0.6)
+        XCTAssertGreaterThan(outside.blueComponent, 0.9)
+    }
+
+    func testUploadCutsRedSegment() async throws {
+        var f = try await fixture()
+        f.project.trimRegions = [.init(startTime: 1, endTime: 2)]
+        let asset = try await f.upload()
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(duration.seconds, 1, accuracy: 0.06)
+        let last = try await pixel(asset, at: duration.seconds - 0.1, x: 20)
+        XCTAssertLessThan(last.redComponent, 0.1)
+    }
+
+    func testUploadRemovesMutedTrack() async throws {
+        var f = try await fixture()
+        f.project.audioTracks[0].isMuted = true
+        let asset = try await f.upload()
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(tracks.count, 0)
+    }
+
+    private func fileOnBoard(_ board: NSPasteboard) throws -> URL {
+        let value = try XCTUnwrap(board.string(forType: .fileURL))
+        return try XCTUnwrap(URL(string: value))
+    }
+
+    private func rgba(_ image: CGImage) throws -> Data {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+            bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return Data(bytes: try XCTUnwrap(context.data), count: image.height * context.bytesPerRow)
+    }
+
+    private func assertSameVideo(_ actual: [Data], _ expected: [Data]) throws {
+        XCTAssertEqual(actual.count, expected.count)
+        for (a, b) in zip(actual, expected) {
+            XCTAssertEqual(a.count, b.count)
+            // Separate H.264 encodes can round the same pixel differently.
+            let differences = zip(a, b).lazy.map { abs(Int($0) - Int($1)) }
+            XCTAssertLessThanOrEqual(try XCTUnwrap(differences.max()), 8)
+        }
+    }
+
+    private func frames(_ file: URL) async throws -> [Data] {
+        let asset = AVURLAsset(url: file)
+        let duration = try await asset.load(.duration)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        var result: [Data] = []
+        for step in 0..<5 {
+            let time = CMTime(seconds: (Double(step) + 0.5) * duration.seconds / 5, preferredTimescale: 600)
+            let image = try await generator.image(at: time).image
+            result.append(try rgba(image))
+        }
+        return result
+    }
+
+    func testAllOutputsMatchEditorAtFiveFramesAndUseFreshClipboardFiles() async throws {
+        var f = try await fixture()
+        f.project.effectSegments = [
+            .init(startTime: 0, endTime: 0.7, payload: .blur(.init())),
+            .init(startTime: 1, endTime: 2, payload: .speed(.init(rate: 2)))
+        ]
+        f.project.trimRegions = [.init(startTime: 0.75, endTime: 1)]
+        f.project.audioTracks[0].isMuted = true
+        let editor = EditorCoordinator(project: f.project, outputFormat: .mp4)
+        let reference = try await editor.exportVideo(
+            format: .mp4, quality: .maximum, destination: f.file("editor.mp4")
+        )
+        let expected = try await frames(reference)
+        let duration = try await AVURLAsset(url: reference).load(.duration)
+        _ = try await f.upload()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        try await f.history.copyRecording(f.entry, pasteboard: board, directory: f.file("clipboard"))
+        let copy = try fileOnBoard(board)
+        try await f.history.saveRecording(f.entry, to: f.file("save.mp4"))
+        for file in [copy, f.output, f.file("save.mp4")] {
+            let actual = try await frames(file)
+            let asset = AVURLAsset(url: file)
+            let length = try await asset.load(.duration)
+            let audio = try await asset.loadTracks(withMediaType: .audio)
+            XCTAssertEqual(length.seconds, duration.seconds, accuracy: 0.001)
+            XCTAssertTrue(audio.isEmpty)
+            try assertSameVideo(actual, expected)
+        }
+        try await f.history.copyRecording(f.entry, pasteboard: board, directory: f.file("clipboard"))
+        XCTAssertNotEqual(try fileOnBoard(board), copy)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+    }
+
+    func testThreeStatesAndLegacyLink() async throws {
+        let f = try await fixture()
+        var legacy = f.entry
+        legacy.cloudURL = "https://example.invalid/old.mp4"
+        XCTAssertEqual(f.history.recordingState(legacy), .untouched)
+        XCTAssertFalse(f.history.hasOlderLink(legacy))
+        try Data().write(to: f.backup)
+        XCTAssertEqual(f.history.recordingState(legacy), .unreadable)
+        XCTAssertEqual(f.history.recordingExports.version(at: f.manifest), "unreadable")
+        XCTAssertTrue(f.history.hasOlderLink(legacy))
+        _ = try await f.upload()
+        XCTAssertEqual(f.history.recordingState(legacy), .edited)
+        XCTAssertTrue(f.history.hasOlderLink(legacy))
+        let updated = try XCTUnwrap(f.history.entries.first)
+        XCTAssertEqual(updated.cloudVersion, HistoryRecordingExport.digest(try Data(contentsOf: f.manifest)))
+        XCTAssertFalse(f.history.hasOlderLink(updated))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: f.backup.path))
+    }
+
+    func testEveryFailureStopsAllThreeOutputs() async throws {
+        enum Failure: CaseIterable { case invalid, newer, renamed, missing, flush, exporter }
+        for failure in Failure.allCases {
+            let f = try await fixture()
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            board.setString("untouched", forType: .string)
+            try f.save()
+            switch failure {
+            case .invalid: try Data("invalid".utf8).write(to: f.manifest)
+            case .newer: try Data(#"{"schemaVersion":9000}"#.utf8).write(to: f.manifest)
+            case .renamed: try FileManager.default.moveItem(at: f.manifest, to: f.backup)
+            case .missing: try FileManager.default.removeItem(at: f.project.sourceVideoURL)
+            case .flush: f.history.recordingExports.flushEdits = { _ in false }
+            case .exporter: try Data("invalid".utf8).write(to: f.project.sourceVideoURL)
+            }
+            let manifest = failure == .renamed ? f.backup : f.manifest
+            let before = try Data(contentsOf: manifest)
+            let actions: [@MainActor () async throws -> Void] = [
+                { _ = try await f.history.uploadEntry(f.entry) },
+                { try await f.history.copyRecording(f.entry, pasteboard: board, directory: f.file("clipboard")) },
+                { try await f.history.saveRecording(f.entry, to: f.file("save.mp4")) }
+            ]
+            for action in actions {
+                do {
+                    try await action()
+                    XCTFail("Delivered despite \(failure)")
+                } catch let error as RecordingDeliveryError {
+                    switch (failure, error) {
+                    case (.invalid, .unreadable), (.newer, .unreadable), (.renamed, .unreadable),
+                         (.missing, .missing), (.flush, .cannotSave), (.exporter, .exportFailed): break
+                    default: XCTFail("Unexpected error for \(failure): \(error)")
+                    }
+                }
+            }
+            XCTAssertEqual(board.string(forType: .string), "untouched")
+            XCTAssertEqual(try Data(contentsOf: manifest), before)
+            XCTAssertNil(f.history.recordingExports.phases[f.entry.id])
+            for url in [f.output, f.file("save.mp4"), f.file("clipboard")] {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+            }
+            let calls = await f.stub.uploads
+            XCTAssertEqual(calls, 0)
+        }
+    }
+
+    func testPendingEditorChangesAreFlushedAndInvalidateTheLink() async throws {
+        let f = try await fixture()
+        let editor = EditorCoordinator(project: f.project, outputFormat: .mp4, persistenceTarget: .historyManifest(f.manifest))
+        let manifest = f.manifest
+        f.history.recordingExports.flushEdits = { url in
+            XCTAssertEqual(url.standardizedFileURL.path, manifest.standardizedFileURL.path)
+            editor.endEditTransaction()
+            return editor.flushPendingProjectSave()
+        }
+        editor.setAudioTrackMuted(id: 0, isMuted: true)
+        _ = try await f.history.uploadEntry(f.entry)
+        let tracks = try await AVURLAsset(url: f.output).loadTracks(withMediaType: .audio)
+        XCTAssertTrue(tracks.isEmpty)
+        let updated = try XCTUnwrap(f.history.entries.first)
+        XCTAssertFalse(f.history.hasOlderLink(updated))
+        editor.setAudioTrackMuted(id: 0, isMuted: false)
+        XCTAssertTrue(editor.flushPendingProjectSave())
+        XCTAssertTrue(f.history.hasOlderLink(updated))
+    }
+
+    func testMidUploadChangeAndCloudDeletionFailureKeepOriginalSnapshotLink() async throws {
+        var f = try await fixture()
+        f.project.audioTracks[0].isMuted = true
+        try f.save()
+        let digest = HistoryRecordingExport.digest(try Data(contentsOf: f.manifest))
+        var previous = f.entry
+        previous.cloudURL = "https://example.invalid/old.mp4"
+        let changed = try await fixture()
+        try changed.save()
+        let data = try Data(contentsOf: changed.manifest)
+        let target = f.manifest
+        await f.stub.configure(deleteFails: true) { try data.write(to: target, options: .atomic) }
+        let link = try await f.history.uploadEntry(previous, deletePrevious: true)
+        let updated = try XCTUnwrap(f.history.entries.first)
+        XCTAssertEqual(updated.cloudURL, link.absoluteString)
+        XCTAssertEqual(updated.cloudVersion, digest)
+        XCTAssertTrue(f.history.hasOlderLink(updated))
+        let tracks = try await AVURLAsset(url: f.output).loadTracks(withMediaType: .audio)
+        XCTAssertTrue(tracks.isEmpty)
+        let deleted = await f.stub.deleted
+        XCTAssertEqual(deleted, ["old.mp4"])
+        XCTAssertNotNil(f.history.recordingExports.notices[f.entry.id])
+        let temporary = await f.stub.file
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(temporary).path))
+    }
+
+    func testFailedReplacementDoesNotDeleteOldFile() async throws {
+        let f = try await fixture()
+        try f.save()
+        var previous = f.entry
+        previous.cloudURL = "https://example.invalid/old.mp4"
+        f.history.setCloudURL(id: f.entry.id, url: try XCTUnwrap(previous.cloudURL))
+        await f.stub.configure { throw ShareError.notConfigured }
+        do {
+            _ = try await f.history.uploadEntry(previous, deletePrevious: true)
+            XCTFail("Unexpected success")
+        } catch ShareError.notConfigured {}
+        let deleted = await f.stub.deleted
+        XCTAssertTrue(deleted.isEmpty)
+        XCTAssertEqual(f.history.entries.first?.cloudURL, previous.cloudURL)
+    }
+
+    func testUntouchedAndAutomaticUploadsUseRawVersion() async throws {
+        let f = try await fixture()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        try await f.history.copyRecording(f.entry, pasteboard: board)
+        XCTAssertEqual(try fileOnBoard(board).standardizedFileURL.path, f.project.sourceVideoURL.standardizedFileURL.path)
+        try await f.history.saveRecording(f.entry, to: f.file("save.mp4"))
+        _ = try await f.history.uploadEntry(f.entry)
+        XCTAssertEqual(f.history.entries.first?.cloudVersion, "raw")
+        let exported = try await frames(f.file("save.mp4"))
+        let uploaded = try await frames(f.output)
+        try assertSameVideo(uploaded, exported)
+        try FileManager.default.removeItem(at: f.output)
+        _ = try await f.history.uploadRecording(url: f.project.sourceVideoURL, mode: .recording, entryID: f.entry.id)
+        let automatic = try await frames(f.output)
+        try assertSameVideo(automatic, exported)
+        XCTAssertEqual(f.history.entries.first?.cloudVersion, "raw")
+    }
+
+    func testSavedFormatAndReboundMediaOverrideOriginalPaths() async throws {
+        var f = try await fixture()
+        f.project.sourceVideoURL = f.file("wrong.mov")
+        f.project.cursorTelemetryURL = f.file("wrong.json")
+        f.project.cameraVideoURL = f.file("wrong-camera.mov")
+        f.project.trimRegions = [.init(startTime: 1, endTime: 2)]
+        try f.save(format: "gif")
+        let snapshot = try f.history.recordingSnapshot(f.entry, action: .upload)
+        XCTAssertNil(snapshot.project?.cursorTelemetryURL)
+        XCTAssertNil(snapshot.project?.cameraVideoURL)
+        XCTAssertEqual(snapshot.project?.sourceVideoURL.lastPathComponent, "rec.mov")
+        _ = try await f.history.uploadEntry(f.entry)
+        let type = await f.stub.type
+        XCTAssertEqual(type, "image/gif")
+        XCTAssertEqual(try Data(contentsOf: f.output).prefix(3), Data("GIF".utf8))
+    }
+
+    func testGIFMatchesEditorExactlyAtFiveFrames() async throws {
+        var f = try await fixture()
+        f.project.effectSegments = [
+            .init(startTime: 0, endTime: 0.7, payload: .blur(.init())),
+            .init(startTime: 1, endTime: 2, payload: .speed(.init(rate: 2)))
+        ]
+        f.project.trimRegions = [.init(startTime: 0.75, endTime: 1)]
+        f.project.audioTracks[0].isMuted = true
+        try f.save(format: "gif")
+        let editor = EditorCoordinator(project: f.project, outputFormat: .gif)
+        let reference = try await editor.exportVideo(
+            format: .gif, quality: .maximum, destination: f.file("reference.gif")
+        )
+        _ = try await f.history.uploadEntry(f.entry)
+        let expected = try XCTUnwrap(CGImageSourceCreateWithURL(reference as CFURL, nil))
+        let actual = try XCTUnwrap(CGImageSourceCreateWithURL(f.output as CFURL, nil))
+        let count = CGImageSourceGetCount(expected)
+        XCTAssertGreaterThanOrEqual(count, 5)
+        XCTAssertEqual(CGImageSourceGetCount(actual), count)
+        for i in 0..<5 {
+            let index = i * (count - 1) / 4
+            let a = try XCTUnwrap(CGImageSourceCreateImageAtIndex(actual, index, nil))
+            let b = try XCTUnwrap(CGImageSourceCreateImageAtIndex(expected, index, nil))
+            XCTAssertEqual(try rgba(a), try rgba(b))
+        }
+    }
+
+    func testCancelActiveAndQueuedExportsLeaveNoFilesOrLinks() async throws {
+        let f = try await fixture()
+        try f.save()
+        let exports = f.history.recordingExports
+        let snapshot = try f.history.recordingSnapshot(f.entry, action: .upload)
+        var started: [URL] = []
+        exports.renderFile = { _, url, progress in
+            started.append(url)
+            try Data("partial".utf8).write(to: url)
+            progress(0.42)
+            try await Task.sleep(for: .seconds(5))
+        }
+        let active = Task { try await f.history.uploadEntry(f.entry) }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while exports.phases[f.entry.id] != .exporting(0.42), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(exports.phases[f.entry.id], .exporting(0.42))
+        let id = UUID()
+        let queued = Task {
+            defer { exports.finish(id) }
+            return try await exports.render(snapshot, id: id)
+        }
+        while exports.phases[id] == nil, ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertEqual(exports.phases[id], .exporting(0))
+        exports.cancel(id)
+        do { _ = try await queued.value; XCTFail("Queued export completed") } catch is CancellationError {}
+        f.history.deleteEntry(f.entry)
+        do { _ = try await active.value; XCTFail("Deleted entry was uploaded") } catch is CancellationError {}
+        XCTAssertEqual(started.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(started.first).path))
+        XCTAssertTrue(exports.phases.isEmpty)
+        let uploads = await f.stub.uploads
+        XCTAssertEqual(uploads, 0)
+    }
+
+    func testEditDuringRenderKeepsSnapshotAndDeletesPreviousOnlyAfterSuccess() async throws {
+        var f = try await fixture()
+        f.project.audioTracks[0].isMuted = true
+        try f.save()
+        let initial = try Data(contentsOf: f.manifest)
+        var previous = f.entry
+        previous.cloudURL = "https://example.invalid/old.mp4"
+        f.history.setCloudURL(id: previous.id, url: try XCTUnwrap(previous.cloudURL))
+        f.project.audioTracks[0].isMuted = false
+        let changed = f.project
+        let manifest = f.manifest
+        let stub = f.stub
+        f.history.recordingExports.renderFile = { snapshot, url, progress in
+            try CapsoProjectBundle.saveManifest(.init(outputFormat: "mp4", project: changed), to: manifest)
+            let deleted = await stub.deleted
+            XCTAssertTrue(deleted.isEmpty)
+            try await snapshot.render(to: url, progress: progress)
+        }
+        _ = try await f.history.uploadEntry(previous, deletePrevious: true)
+        let updated = try XCTUnwrap(f.history.entries.first)
+        let tracks = try await AVURLAsset(url: f.output).loadTracks(withMediaType: .audio)
+        let deleted = await f.stub.deleted
+        XCTAssertEqual(deleted, ["old.mp4"])
+        XCTAssertTrue(tracks.isEmpty)
+        XCTAssertTrue(f.history.hasOlderLink(updated))
+        XCTAssertEqual(updated.cloudVersion, HistoryRecordingExport.digest(initial))
+        XCTAssertNotNil(f.history.recordingExports.notices[f.entry.id])
+    }
+
+    func testSavePanelUsesProjectFormatAndRechecksBeforeWriting() async throws {
+        let f = try await fixture()
+        try f.save(format: "gif")
+        var scheduled: (@MainActor () -> Void)?
+        f.history.savePanelPresentation = SavePanelPresentation(schedule: { scheduled = $0 }, chooseURL: { panel in
+            XCTAssertTrue(panel.nameFieldStringValue.hasSuffix(".gif"))
+            return f.file("save.gif")
+        })
+        f.history.saveToFile(f.entry)
+        try Data("invalid".utf8).write(to: f.manifest)
+        try XCTUnwrap(scheduled)()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while f.history.recordingExports.notices[f.entry.id] == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(f.history.recordingExports.notices[f.entry.id])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.file("save.gif").path))
+    }
+
+    func testFinalFlushFailureDoesNotPresentUploadedLinkAsCurrent() async throws {
+        let f = try await fixture()
+        var flushes = 0
+        f.history.recordingExports.flushEdits = { _ in
+            flushes += 1
+            return flushes == 1
+        }
+        _ = try await f.upload()
+        let updated = try XCTUnwrap(f.history.entries.first)
+        XCTAssertNotNil(updated.cloudURL)
+        XCTAssertEqual(updated.cloudVersion, HistoryRecordingExport.digest(try Data(contentsOf: f.manifest)))
+        XCTAssertTrue(f.history.hasOlderLink(updated))
+        XCTAssertNotNil(f.history.recordingExports.notices[f.entry.id])
+    }
+}

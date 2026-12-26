@@ -29,6 +29,7 @@ enum DualAudioFixture {
                      frameTimes: [Double]? = nil,
                      audioRange: ClosedRange<Double>? = nil,
                      audioRanges: [ClosedRange<Double>]? = nil,
+                     centerStripe: Bool = false,
                      color: @escaping (Double) -> (r: Double, g: Double, b: Double) = { _ in (0, 0, 0) },
                      audio: (Int, Double) -> Float = { _, _ in 0 }) async throws -> URL {
         precondition((0...2).contains(audioTrackCount))
@@ -87,7 +88,7 @@ enum DualAudioFixture {
         var lanes: [(input: AVAssetWriterInput, pending: ArraySlice<Append>)] = []
         lanes.append((videoInput, times.map { pts in
             {
-                let pb = try makePixelBuffer(width: width, height: height, color: color(pts.seconds))
+                let pb = try makePixelBuffer(width: width, height: height, centerStripe: centerStripe, color: color(pts.seconds))
                 return pbAdaptor.append(pb, withPresentationTime: pts)
             }
         }[...]))
@@ -124,7 +125,7 @@ enum DualAudioFixture {
     // MARK: - Helpers
 
     private static func makePixelBuffer(
-        width: Int, height: Int, color: (r: Double, g: Double, b: Double)
+        width: Int, height: Int, centerStripe: Bool, color: (r: Double, g: Double, b: Double)
     ) throws -> CVPixelBuffer {
         var pb: CVPixelBuffer?
         let status = CVPixelBufferCreate(
@@ -142,6 +143,9 @@ enum DualAudioFixture {
         let bgra = [color.b, color.g, color.r, 1].map { UInt8($0 * 255) }
         for row in 0..<height {
             memset_pattern4(base + row * bpr, bgra, width * 4)
+            if centerStripe && width >= 8 {
+                memset(base + row * bpr + (width / 2 - 4) * 4, 255, 8 * 4)
+            }
         }
         return pb
     }

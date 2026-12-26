@@ -333,6 +333,7 @@ final class EditorCoordinator {
             switch persistenceTarget {
             case .historyManifest(let url):
                 try CapsoProjectBundle.saveManifest(currentManifest(), to: url)
+                NotificationCenter.default.post(name: .historyRecordingProjectChanged, object: url)
             case .projectBundle(let url):
                 try CapsoProjectBundle.saveBundle(currentManifest(), to: url)
             }

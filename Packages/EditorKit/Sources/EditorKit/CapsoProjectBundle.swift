@@ -90,7 +90,19 @@ public enum CapsoProjectBundle {
         cursorTelemetryURL: URL?,
         cameraVideoURL: URL? = nil
     ) throws -> CapsoProjectManifest {
-        var manifest = try readManifest(at: manifestURL)
+        guard fileExists(manifestURL) else { throw CapsoProjectError.missingManifest }
+        return try loadManifest(
+            from: Data(contentsOf: manifestURL), rebindingVideoURL: videoURL,
+            cursorTelemetryURL: cursorTelemetryURL, cameraVideoURL: cameraVideoURL
+        )
+    }
+
+    /// Decode the exact bytes used to identify an exported snapshot.
+    public static func loadManifest(
+        from data: Data, rebindingVideoURL videoURL: URL,
+        cursorTelemetryURL: URL?, cameraVideoURL: URL? = nil
+    ) throws -> CapsoProjectManifest {
+        var manifest = try decodeManifest(data)
         manifest.project.sourceVideoURL = videoURL
         manifest.project.cursorTelemetryURL = cursorTelemetryURL
         manifest.project.cameraVideoURL = cameraVideoURL
@@ -99,7 +111,10 @@ public enum CapsoProjectBundle {
 
     private static func readManifest(at url: URL) throws -> CapsoProjectManifest {
         guard fileExists(url) else { throw CapsoProjectError.missingManifest }
-        let data = try Data(contentsOf: url)
+        return try decodeManifest(Data(contentsOf: url))
+    }
+
+    private static func decodeManifest(_ data: Data) throws -> CapsoProjectManifest {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         do {
