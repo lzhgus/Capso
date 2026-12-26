@@ -32,14 +32,39 @@ final class HistoryCoordinator {
 
     let settings: AppSettings
     private let store: HistoryStore?
-    private(set) var entries: [HistoryEntry] = []
+    @ObservationIgnored private var timeline: [HistoryEntry] = []
+    private(set) var allEntries: [HistoryEntry] = []
+    private(set) var filtered = HistoryFiltering.Result()
+    var entries: [HistoryEntry] { filtered.entries }
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    private(set) var searchText = ""
+    var filterState = HistoryFilterState() {
+        didSet {
+            guard oldValue != filterState else { return }
+            if oldValue.search != filterState.search {
+                searchTask?.cancel()
+                searchText = filterState.search
+            }
+            applyFilters()
+        }
+    }
+    private let now: () -> Date
+    private let currentCalendar: () -> Calendar
+    private var agentAccessEnabled: Bool
+    private(set) var referenceDate: Date
+    private(set) var calendar: Calendar
+    let sidebar: HistorySidebarVisibility
+    private(set) var showsGridFocusRing = false
+    @ObservationIgnored var pendingGridTab = false
+    @ObservationIgnored weak var browserWindow: NSWindow?
+    var returnToCollectionID: UUID?
     private(set) var collections: [HistoryCollectionSummary] = []
     private(set) var activeCollectionID: UUID?
     private(set) var activeCollectionEntries: [HistoryEntry] = []
     private(set) var pdfImportProgress: PDFImportProgress?
     private(set) var pdfImportError: String?
     private(set) var totalSize: Int64 = 0
-    var currentFilter: HistoryFilter = .all
+    private(set) var currentFilter: HistoryFilter = .all
     /// Cloud sharing coordinator — set by AppDelegate after creation.
     /// Non-nil only when cloud sharing is configured.
     var shareCoordinator: ShareCoordinator?
@@ -70,10 +95,24 @@ final class HistoryCoordinator {
     /// Inserts with agent access, edits and replacements commit in request order.
     private var imageReplacement: Task<Bool, Never>?
 
-    init(settings: AppSettings, store: HistoryStore? = nil, networkPolicy: NetworkPolicy = .process) {
+    init(
+        settings: AppSettings, store: HistoryStore? = nil, networkPolicy: NetworkPolicy = .process,
+        now: @escaping () -> Date = { Date() }, calendar: @escaping () -> Calendar = { .current },
+        sidebarDefaults: UserDefaults = .standard
+    ) {
+        self.now = now
+        self.currentCalendar = calendar
+        self.agentAccessEnabled = settings.aiAgentsEnabled
+        self.referenceDate = now()
+        self.calendar = calendar()
+        self.sidebar = HistorySidebarVisibility(defaults: sidebarDefaults)
         self.settings = settings
         self.networkPolicy = networkPolicy
         self.store = store ?? (try? HistoryStore())
+        for name in [Notification.Name.NSCalendarDayChanged, .NSSystemTimeZoneDidChange,
+                     NSLocale.currentLocaleDidChangeNotification, .NSSystemClockDidChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(clockChanged), name: name, object: nil)
+        }
     }
 
     var activeCollection: HistoryCollectionSummary? {
@@ -83,7 +122,26 @@ final class HistoryCoordinator {
 
     // MARK: - Window
 
+    func gridFocusChanged(isFocused: Bool, hasSelection: Bool) {
+        showsGridFocusRing = isFocused && !hasSelection && pendingGridTab
+        // A delayed focus loss can arrive after the next Tab keyDown.
+        if isFocused { pendingGridTab = false }
+    }
+
+    func resetGridFocusRing() {
+        pendingGridTab = false
+        showsGridFocusRing = false
+    }
+
+    func prepareToShowHistory() {
+        guard browserWindow?.isVisible != true, browserWindow?.isMiniaturized != true else { return }
+        clearFilters()
+        sidebar.overlay = false
+        if historyWindow != nil { loadEntries() }
+    }
+
     func showWindow() {
+        prepareToShowHistory()
         if let historyWindow {
             historyWindow.show()
             return
@@ -95,6 +153,7 @@ final class HistoryCoordinator {
 
     func toggleWindow() {
         if let historyWindow {
+            prepareToShowHistory()
             historyWindow.toggle()
             return
         }
@@ -113,8 +172,9 @@ final class HistoryCoordinator {
         guard let store else { return }
         persistHeldCloudURLs(using: store)
         do {
-            entries = try store.fetchAll(filter: currentFilter)
+            timeline = try store.fetchAll()
             collections = try store.fetchCollectionSummaries()
+            refreshCategory()
             if let activeCollectionID {
                 if collections.contains(where: { $0.id == activeCollectionID }) {
                     activeCollectionEntries = try store.fetchCollectionEntries(collectionID: activeCollectionID)
@@ -131,9 +191,93 @@ final class HistoryCoordinator {
         }
     }
 
+    func updateSearch(_ text: String) {
+        searchTask?.cancel()
+        searchText = text
+        guard !text.isEmpty else {
+            filterState.search = ""
+            return
+        }
+        searchTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            self?.filterState.search = text
+        }
+    }
+
+    func clearFilters() {
+        searchTask?.cancel()
+        searchText = ""
+        filterState = HistoryFilterState()
+    }
+
+    /// Return focus to the grid only when Escape was pressed in an empty field.
+    func escapeSearch() -> Bool {
+        guard !searchText.isEmpty else { return true }
+        updateSearch("")
+        return false
+    }
+
     func setFilter(_ filter: HistoryFilter) {
         currentFilter = filter
-        loadEntries()
+        sidebar.overlay = false
+        refreshCategory()
+    }
+
+    private func refreshCategory() {
+        switch currentFilter {
+        case .all: allEntries = timeline
+        case .screenshots: allEntries = timeline.filter(isScreenshot)
+        case .recordings: allEntries = timeline.filter(\.isRecording)
+        case .collections: allEntries = []
+        }
+        applyFilters()
+    }
+
+    @objc private nonisolated func clockChanged() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { applyFilters() }
+        } else {
+            Task { @MainActor in self.applyFilters() }
+        }
+    }
+
+    private func applyFilters() {
+        refreshAgentAccess()
+        referenceDate = now()
+        calendar = currentCalendar()
+        filtered = HistoryFiltering.apply(
+            timeline, state: filterState, calendar: calendar, now: referenceDate,
+            category: currentFilter, collectionCount: collections.count
+        )
+    }
+
+    var sidebarEnabled: Bool { currentFilter != .collections }
+
+    var showsCollectionsSection: Bool {
+        currentFilter == .collections || (currentFilter == .all && !filterState.isActive && !collections.isEmpty)
+    }
+
+    var showsNoMatches: Bool {
+        currentFilter != .collections && filterState.isActive && entries.isEmpty
+            && (!timeline.isEmpty || !collections.isEmpty)
+    }
+
+    func refreshAgentAccess() {
+        if settings.aiAgentsEnabled != agentAccessEnabled {
+            agentAccessEnabled = settings.aiAgentsEnabled
+        }
+    }
+
+    var showsAnnotationFilters: Bool {
+        agentAccessEnabled || filtered.hasAnnotationHistory
+    }
+
+    var showsAnnotationNote: Bool {
+        currentFilter != .collections && filterState.requiresAnnotationHistory
+    }
+
+    func visibleSelection(_ ids: Set<UUID>) -> [HistoryEntry] {
+        entries.filter { ids.contains($0.id) }
     }
 
     /// Returns all regular screenshots in history (used by the "Add Screenshots to Deck" picker).
@@ -145,6 +289,7 @@ final class HistoryCoordinator {
     // MARK: - PDF Collections
 
     func openCollection(_ id: UUID) {
+        returnToCollectionID = id
         activeCollectionID = id
         loadEntries()
     }
@@ -939,6 +1084,20 @@ final class HistoryCoordinator {
         }
     }
 
+    struct ClearSummary: Equatable {
+        let screenshots: Int
+        let recordings: Int
+        let collections: Int
+        let filtered: Bool
+    }
+
+    var clearSummary: ClearSummary {
+        // The timeline excludes PDF pages and includes every category before filtering.
+        let recordings = timeline.count(where: \.isRecording)
+        return ClearSummary(screenshots: timeline.count - recordings, recordings: recordings,
+                            collections: collections.count, filtered: currentFilter != .all || filterState.isActive)
+    }
+
     func clearAll() {
         guard let store else { return }
         do {
@@ -1620,8 +1779,7 @@ final class HistoryCoordinator {
     }
 
     func entryCount(for filter: HistoryFilter) -> Int {
-        guard let store else { return 0 }
-        return (try? store.count(filter: filter)) ?? 0
+        filtered.count(for: filter)
     }
 }
 
