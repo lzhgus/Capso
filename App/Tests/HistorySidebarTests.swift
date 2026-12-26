@@ -80,6 +80,56 @@ final class HistorySidebarTests: XCTestCase {
         return Fixture(store: store, history: history, defaults: defaults, clock: clock)
     }
 
+    func testClearHistoryDefaultsToCancelAndCountsTheEntireLibrary() throws {
+        let f = try fixture()
+        let h = f.history
+        try f.add(agent: "Atlas")
+        try f.add(1, mode: .window)
+        try f.add(2, mode: .fullscreen)
+        try f.add(3, mode: .recording)
+        try f.add(4, mode: .gif)
+        try f.add(5, mode: .pdfPage)
+        try f.store.createCollection(HistoryCollection(title: "Review"))
+        h.loadEntries()
+        XCTAssertEqual(h.clearSummary, .init(screenshots: 3, recordings: 2, collections: 1, filtered: false))
+        let unfiltered = HistoryView.clearHistoryAlert(h.clearSummary)
+        let warning = String(localized: "This includes items not currently shown.")
+        XCTAssertFalse(unfiltered.informativeText.contains(warning))
+        h.filterState.source = .agent("Atlas")
+        XCTAssertEqual(h.entries.count, 1)
+        XCTAssertEqual(h.clearSummary, .init(screenshots: 3, recordings: 2, collections: 1, filtered: true))
+        let alert = HistoryView.clearHistoryAlert(h.clearSummary)
+        XCTAssertTrue(alert.informativeText.contains(warning))
+        XCTAssertTrue(alert.informativeText.hasPrefix(unfiltered.informativeText))
+        XCTAssertTrue(alert.window.defaultButtonCell === alert.buttons.first?.cell)
+        XCTAssertEqual(alert.buttons.first?.title, String(localized: "Cancel"))
+        XCTAssertEqual(alert.buttons.first?.keyEquivalent, "\r")
+        XCTAssertEqual(alert.buttons.last?.keyEquivalent, "")
+        XCTAssertEqual(alert.buttons.last?.hasDestructiveAction, true)
+        XCTAssertFalse(alert.window.isVisible)
+        h.filterState = HistoryFilterState()
+        h.setFilter(.collections)
+        XCTAssertTrue(h.clearSummary.filtered)
+        XCTAssertEqual(try f.store.fetchAll().count, 5)
+    }
+
+    func testSelectedSourceRemainsVisibleWithZeroCaptures() throws {
+        let f = try fixture()
+        let agent = try f.add(agent: "Atlas")
+        let h = f.history
+        h.loadEntries()
+        h.filterState.source = .agent("Atlas")
+        h.deleteEntry(agent)
+        let row = try XCTUnwrap(h.sidebarSources.last)
+        XCTAssertEqual(row, .source(.agent("Atlas")))
+        XCTAssertTrue(row.selected(in: h.filterState))
+        XCTAssertEqual(row.count(in: h.filtered), 0)
+        h.filterState.source = .me
+        XCTAssertTrue(h.sidebarSources.contains(.source(.me)))
+        h.filterState.source = .all
+        XCTAssertTrue(h.sidebarSources.isEmpty)
+    }
+
     func testSourceAndAnnotationVisibilityDependOnEntireTimeline() throws {
         let f = try fixture()
         let h = f.history

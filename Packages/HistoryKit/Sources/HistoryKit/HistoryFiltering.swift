@@ -40,6 +40,10 @@ public enum HistoryFiltering {
         var result = Result()
         result.collections = collectionCount
         var agents: [String: Int] = [:]
+        if case .agent(let name) = state.source {
+            agents[name] = 0
+            result.sources[state.source] = 0
+        }
         var times = Time.presets
         if case .custom = state.time { times.append(state.time) }
         let ranges = times.map { $0.bounds(calendar: calendar, now: now) }

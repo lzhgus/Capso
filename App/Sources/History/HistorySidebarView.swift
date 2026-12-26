@@ -118,7 +118,7 @@ extension HistoryCoordinator {
     }
 
     var sidebarSources: [HistorySidebarFilter] {
-        guard !filtered.agents.isEmpty else { return [] }
+        guard !filtered.agents.isEmpty || filterState.source != .all else { return [] }
         return [.source(.all), .source(.me)] + filtered.agents.map { .source(.agent($0)) }
     }
 

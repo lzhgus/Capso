@@ -153,6 +153,23 @@ struct HistoryFilteringTests {
         }
     }
 
+    @Test func selectedAgentSurvivesDeletionOfItsLastCapture() {
+        let now = date(2026, 2, 3)
+        var state = State()
+        state.source = .agent("Atlas")
+        for rows in [[], [row(now)], [row(now, agent: "Orbit")]] {
+            let result = HistoryFiltering.apply(rows, state: state, calendar: calendar(), now: now)
+            #expect(result.entries.isEmpty)
+            #expect(result.agents.last == "Atlas")
+            #expect(result.sources[state.source] == 0)
+        }
+        let restored = HistoryFiltering.apply([row(now, agent: "Atlas")], state: state, calendar: calendar(), now: now)
+        #expect(restored.agents == ["Atlas"])
+        #expect(restored.sources[state.source] == 1)
+        state.source = .all
+        #expect(HistoryFiltering.apply([], state: state, calendar: calendar(), now: now).agents.isEmpty)
+    }
+
     @Test func selectedStatusesCountTheIntersection() {
         let now = date(2026, 2, 3)
         let rows = [row(now, flags: .linked), row(now, flags: .redacted)]

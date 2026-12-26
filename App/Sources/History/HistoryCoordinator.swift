@@ -1050,6 +1050,20 @@ final class HistoryCoordinator {
         }
     }
 
+    struct ClearSummary: Equatable {
+        let screenshots: Int
+        let recordings: Int
+        let collections: Int
+        let filtered: Bool
+    }
+
+    var clearSummary: ClearSummary {
+        // The timeline excludes PDF pages and includes every category before filtering.
+        let recordings = timeline.count(where: \.isRecording)
+        return ClearSummary(screenshots: timeline.count - recordings, recordings: recordings,
+                            collections: collections.count, filtered: currentFilter != .all || filterState.isActive)
+    }
+
     func clearAll() {
         guard let store else { return }
         do {

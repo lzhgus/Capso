@@ -433,7 +433,7 @@ struct HistoryView: View {
         .help("Import a PDF file into Screenshot History")
 
         Button {
-            coordinator.clearAll()
+            confirmClearHistory()
         } label: {
             Image(systemName: "trash")
                 .font(.system(size: 12))
@@ -674,6 +674,39 @@ struct HistoryView: View {
             selection = [next]
         }
         anchorID = next
+    }
+
+    static func clearHistoryAlert(_ summary: HistoryCoordinator.ClearSummary) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = String(localized: "Delete all history from this Mac?")
+        var message = String(localized: "Screenshots: \(summary.screenshots) · Recordings: \(summary.recordings) · PDF collections: \(summary.collections)")
+        if summary.filtered {
+            message += "\n" + String(localized: "This includes items not currently shown.")
+        }
+        alert.informativeText = message
+        let cancel = alert.addButton(withTitle: String(localized: "Cancel"))
+        let clear = alert.addButton(withTitle: String(localized: "Clear History"))
+        clear.hasDestructiveAction = true
+        clear.keyEquivalent = ""
+        cancel.keyEquivalent = "\r"
+        alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
+        return alert
+    }
+
+    private func confirmClearHistory() {
+        guard let window = coordinator.browserWindow else { return }
+        let summary = coordinator.clearSummary
+        Self.clearHistoryAlert(summary).beginSheetModal(for: window) { response in
+            guard response == .alertSecondButtonReturn else { return }
+            // A capture or import may have finished while the sheet was open.
+            coordinator.loadEntries()
+            guard coordinator.clearSummary == summary else {
+                confirmClearHistory()
+                return
+            }
+            coordinator.clearAll()
+        }
     }
 
     private func confirmDelete(_ entries: [HistoryEntry]) {
