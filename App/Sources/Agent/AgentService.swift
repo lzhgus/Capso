@@ -7,31 +7,66 @@ import SharedKit
 @MainActor
 final class AgentService {
     let approvals: ApprovalCenter
-    private let listener: AgentListener
+    let runtime: AgentRuntime
+    let history: HistoryCoordinator
+    static let approvalsChanged = Notification.Name("agentApprovalsChanged")
     private var observation: NSKeyValueObservation?
 
-    init(history: HistoryCoordinator, bundleID: String,
-         busy: @escaping @MainActor @Sendable () -> Bool) throws {
-        let endpoint = try AgentEndpoint(bundleID: bundleID)
-        let approvals = ApprovalCenter(store: KeychainApprovalStore(bundleID: bundleID),
-                                       shouldDefer: { busy() || NSApp.modalWindow != nil }) { name, identity in
+    init(history: HistoryCoordinator, bundleID: String, defaults: UserDefaults = .standard,
+         support: URL? = nil, approvalStore: (any ApprovalStore)? = nil,
+         busy: @escaping @MainActor @Sendable () -> Bool) {
+        self.history = history
+        let approvals = ApprovalCenter(
+            store: approvalStore ?? KeychainApprovalStore(bundleID: bundleID),
+            shouldDefer: { busy() || NSApp.modalWindow != nil },
+            didChange: {
+                Task { @MainActor in NotificationCenter.default.post(name: Self.approvalsChanged, object: nil) }
+            }
+        ) { name, identity in
             await ConsentPanel(name: name, identity: identity).ask()
         }
         self.approvals = approvals
-        let tools = CaptureTools(source: Self.source(history: history))
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1"
-        listener = try AgentListener(endpoint: endpoint, approvals: approvals, tools: tools, version: version,
+        runtime = AgentRuntime {
+            let endpoint = try AgentEndpoint(bundleID: bundleID, support: support)
+            let tools = CaptureTools(source: Self.source(history: history, defaults: defaults))
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1"
+            return try AgentListener(endpoint: endpoint, approvals: approvals, tools: tools, version: version,
                                      windows: Self.windowSource(history: history, bundleID: bundleID, busy: busy))
-        observation = UserDefaults.standard.observe(\.agentHistoryStart, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor in
-                if !history.settings.aiAgentsEnabled { self?.stop() }
-            }
         }
+        observation = defaults.observe(\.agentHistoryStart, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.runtime.update(enabled: history.settings.aiAgentsEnabled) }
+        }
+        runtime.update(enabled: history.settings.aiAgentsEnabled)
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        history.settings.aiAgentsEnabled = enabled
+        runtime.update(enabled: history.settings.aiAgentsEnabled)
     }
 
     func stop() {
         observation?.invalidate()
-        listener.stop()
+        observation = nil
+        runtime.update(enabled: false)
+    }
+
+    func emptyHistory() async -> (start: Date, hidden: Int)? {
+        guard history.recordsAnnotations, let start = history.settings.agentHistoryStart else { return nil }
+        var hidden = 0
+        for entry in history.availableScreenshots() where [.area, .fullscreen, .window].contains(entry.captureMode) {
+            if Task.isCancelled { return nil }
+            if entry.createdAt < start.addingTimeInterval(-0.001) {
+                hidden += 1
+                continue
+            }
+            do {
+                _ = try await history.agentCapture(id: entry.id)
+                return nil
+            } catch .beforeActivation {
+                hidden += 1
+            } catch { continue }
+        }
+        return (start, hidden)
     }
 
     static func source(history: HistoryCoordinator, defaults: UserDefaults = .standard) -> CaptureSource {

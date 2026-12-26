@@ -177,6 +177,13 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertEqual(actions, ["-1", "1", "submit", ""])
     }
 
+    func testAgentSearch() {
+        XCTAssertEqual(labels("MCP Codex"), ["Codex"])
+        XCTAssertEqual(labels("AI Agents credentials"), ["Hide Credentials"])
+        XCTAssertEqual(labels("agent signer"), ["Approved Agents"])
+        XCTAssertTrue(labels("copy configuration").contains("Other Clients"))
+    }
+
     func testUpdatesRequireManager() {
         XCTAssertEqual(labels("check frequency"), ["Check Frequency"])
         XCTAssertTrue(SettingsSearch.matches("check frequency", includeUpdates: false).isEmpty)
@@ -210,7 +217,8 @@ final class SettingsSearchTests: XCTestCase {
             "GeneralSettingsView": .general, "UpdatesSettingsSection": .general, "MoreAppsSection": .general,
             "PermissionSettingsView": .permissions, "ScreenshotSettingsView": .screenshots,
             "RecordingSettingsView": .recording, "QuickAccessSettingsView": .quickAccess,
-            "CloudShareSettingsView": .cloudShare, "ExportSettingsView": .export,
+            "CloudShareSettingsView": .cloudShare, "AgentSettingsView": .agents,
+            "ExportSettingsView": .export,
             "OCRSettingsView": .ocr, "ShortcutSettingsView": .shortcuts,
         ]
         // Conditional rows and the fixed Contextual Shortcuts group use their parent's destination.

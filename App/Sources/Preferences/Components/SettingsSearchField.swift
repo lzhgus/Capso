@@ -129,7 +129,7 @@ struct SettingsSearchResults: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(name)
                     .font(.system(size: 13))
-                Text(verbatim: "\(tab) › \(group)")
+                Text(verbatim: group.isEmpty ? tab : "\(tab) › \(group)")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }

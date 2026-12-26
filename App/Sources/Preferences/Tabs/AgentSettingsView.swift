@@ -1,0 +1,267 @@
+import AgentKit
+import AppKit
+import SwiftUI
+
+struct AgentSettingsView: View {
+    @Bindable var viewModel: PreferencesViewModel
+    let service: AgentService
+    @AppStorage("agentHideCredentials") private var hideCredentials = true
+    @State private var approvals: [Approval] = []
+    @State private var approvalFailed = false
+    @Environment(\.controlActiveState) private var activity
+    @State private var emptyHistory: (start: Date, hidden: Int)?
+    private let connections = AgentConnections(bundle: .main)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Text("AI Agents").font(.system(size: 20, weight: .bold))
+            access
+            clients
+            approved
+            privacy
+        }
+        .controlSize(.small)
+        .toggleStyle(.switch)
+        .task { await reloadApprovals() }
+        .onReceive(NotificationCenter.default.publisher(for: AgentService.approvalsChanged)) { _ in
+            Task { await reloadApprovals() }
+        }
+    }
+
+    private var access: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SettingCard {
+                SettingRow(label: "Allow AI agents to use Capso",
+                           sublabel: "Read screenshots and annotations, and capture visible windows") {
+                    Toggle("Allow AI agents to use Capso", isOn: Binding(
+                        get: { service.runtime.enabled }, set: { service.setEnabled($0) }
+                    )).labelsHidden()
+                }
+            }
+            Text("Agents can only see screenshots taken after you turn this on. They may read the original before you save redactions. Content is sent to the agent’s service provider.")
+                .fixedSize(horizontal: false, vertical: true)
+            if let failure = service.runtime.failure {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text("Can’t start the local connection. Check folder permissions and close any other copy of Capso.")
+                        if !(failure is AgentFailure) { Text(verbatim: failure.localizedDescription) }
+                    }
+                    Button("Retry") { service.runtime.retry() }
+                }
+            }
+            if !viewModel.historyEnabled {
+                HStack {
+                    Text("Agents need screenshot history, which is off.")
+                    Button("Enable History") { viewModel.historyEnabled = true }
+                }
+            } else if service.runtime.enabled && service.runtime.failure == nil {
+                VStack(alignment: .leading) {
+                    if let info = emptyHistory {
+                        Text("Enabled on \(info.start.formatted()). Earlier screenshots hidden: \(info.hidden). Take a new screenshot.")
+                    }
+                }
+                .task(id: activity) {
+                    guard activity == .key else { return }
+                    emptyHistory = nil
+                    let info = await service.emptyHistory()
+                    if !Task.isCancelled { emptyHistory = info }
+                }
+            }
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
+    }
+
+    private var clients: some View {
+        SettingGroup(title: "Connections") {
+            SettingCard {
+                SettingRow(label: "Claude Code") { control(.claude, "Claude Code") }
+                SettingRow(label: "Codex", showDivider: true) { control(.codex, "Codex") }
+                SettingRow(label: "Cursor (MCP)", showDivider: true) { control(.cursor, "Cursor") }
+                SettingRow(label: "Other Clients", showDivider: true) {
+                    CopyAgentText(title: "Copy Configuration", value: connections.configuration)
+                }
+            }
+            .disabled(!connections.installed || !service.runtime.enabled || service.runtime.failure != nil)
+            if !connections.installed {
+                Text("Move Capso to Applications and reopen it before connecting.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func control(_ client: AgentClient, _ name: String) -> some View {
+        ClientControl(client: client, name: name, connections: connections,
+                      enabled: service.runtime.enabled && service.runtime.failure == nil && connections.installed)
+    }
+
+    private var approved: some View {
+        SettingGroup(title: "Approved Agents") {
+            SettingCard {
+                if approvals.isEmpty && !approvalFailed {
+                    Text("No approved agents").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                }
+                ForEach(approvals, id: \.signer) { approval in
+                    if approval.signer != approvals.first?.signer { Divider() }
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: approval.name).font(.system(size: 13))
+                            let signer = approval.signer.team + " · " + approval.signer.identifier
+                            Text("Signer: \(signer) · Last used: \(approval.lastUsed.formatted())")
+                                .font(.system(size: 11)).foregroundStyle(.tertiary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button("Remove") {
+                            Task {
+                                do {
+                                    try await service.approvals.remove(approval.signer)
+                                } catch { approvalFailed = true }
+                            }
+                        }
+                        .accessibilityLabel(Text("Remove") + Text(verbatim: " " + approval.name))
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                }
+                if approvalFailed {
+                    HStack {
+                        Text("Couldn’t update approved agents.")
+                        Button("Retry") { Task { await reloadApprovals() } }
+                    }.padding(14)
+                }
+            }
+        }
+    }
+
+    private var privacy: some View {
+        SettingGroup(title: "Privacy") {
+            SettingCard {
+                SettingRow(label: "Hide Credentials",
+                           sublabel: "Try to hide credentials in images and text. Some may be missed.") {
+                    Toggle("Hide Credentials", isOn: $hideCredentials).labelsHidden()
+                }
+            }
+        }
+    }
+
+    private func reloadApprovals() async {
+        do {
+            approvals = try await service.approvals.approvals().sorted { $0.lastUsed > $1.lastUsed }
+            approvalFailed = false
+        } catch { approvalFailed = true }
+    }
+}
+
+private struct ClientControl: View {
+    let client: AgentClient
+    let name: String
+    let connections: AgentConnections
+    let enabled: Bool
+    @Environment(\.controlActiveState) private var activity
+    @State private var status: ConnectionState?
+    @State private var updating = false
+    @State private var failure: LocalizedStringKey?
+    @State private var refresh = 0
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            if updating || (enabled && status == nil) {
+                ProgressView().accessibilityLabel(Text(verbatim: name))
+            } else if !enabled {
+                Button("Connect") {}.disabled(true)
+            } else {
+                switch status {
+                case .connected:
+                    Label {
+                        Text("Connected")
+                    } icon: {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    }
+                case .missingCommand:
+                    CopyAgentText(title: "Copy Command", value: connections.copyCommand(client))
+                case .unknown:
+                    HStack {
+                        Text("Status unknown").foregroundStyle(.secondary)
+                        if client == .cursor {
+                            connectButton
+                        } else {
+                            Button("Retry") { refresh += 1 }
+                        }
+                    }
+                default: connectButton
+                }
+            }
+            if let failure {
+                Text(failure).font(.system(size: 11)).foregroundStyle(.secondary)
+                    .frame(maxWidth: 210, alignment: .trailing).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(verbatim: name))
+        .task(id: refresh) {
+            guard enabled, !updating else { return }
+            status = nil
+            let result = await connections.status(client)
+            if !Task.isCancelled && !updating { status = result }
+        }
+        .onChange(of: enabled) { _, _ in
+            status = nil
+            failure = nil
+            refresh += 1
+        }
+        .onChange(of: activity) { _, state in
+            if state == .key && enabled && !updating { refresh += 1 }
+        }
+    }
+
+    private var connectButton: some View {
+        let title: LocalizedStringKey = if case .reconnect = status { "Reconnect" } else { "Connect" }
+        return Button(title) {
+            failure = nil
+            if client == .cursor {
+                guard let url = connections.cursorURL, NSWorkspace.shared.open(url) else {
+                    failure = "Couldn’t connect. Try again."
+                    return
+                }
+            } else if let status {
+                updating = true
+                Task {
+                    do {
+                        try await connections.connect(client, expected: status)
+                    } catch ConnectionError.customConfiguration {
+                        failure = "Custom settings were kept. Update the connection in the client."
+                    } catch ConnectionError.recoveryFailed {
+                        failure = "Check the previous connection in the client. It may need to be restored."
+                    } catch { failure = "Couldn’t connect. Try again." }
+                    updating = false
+                    refresh += 1
+                }
+            }
+        }
+        .accessibilityLabel(Text(title) + Text(verbatim: " " + name))
+    }
+}
+
+private struct CopyAgentText: View {
+    let title: LocalizedStringKey
+    let value: String?
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            guard let value else { return }
+            NSPasteboard.general.clearContents()
+            copied = NSPasteboard.general.setString(value, forType: .string)
+        } label: {
+            if copied { Image(systemName: "checkmark") }
+            Text(title)
+        }
+        .disabled(value == nil)
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            copied = false
+        }
+    }
+}

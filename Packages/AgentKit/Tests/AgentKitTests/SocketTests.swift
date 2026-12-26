@@ -16,6 +16,37 @@ private func transact(_ stream: LineChannel, _ message: JSON) throws -> JSON {
 }
 
 @Suite struct SocketTests {
+    @MainActor @Test func toggleDisconnectsAndRestartsAfterFailure() throws {
+        try withEndpoint { endpoint in
+            var starts = 0
+            let runtime = AgentRuntime {
+                starts += 1
+                return try AgentListener(endpoint: endpoint) { stream in
+                    try? stream.send(Data("ok".utf8))
+                    _ = try? stream.next()
+                }
+            }
+            runtime.update(enabled: false)
+            #expect(starts == 0)
+            #expect(!FileManager.default.fileExists(atPath: endpoint.path))
+            let blocker = try AgentListener(endpoint: endpoint) { _ in }
+            runtime.update(enabled: true)
+            #expect((runtime.failure as? POSIXError)?.code == .EAGAIN)
+            blocker.stop()
+            runtime.retry()
+            for iteration in 1...3 {
+                runtime.update(enabled: true)
+                #expect(starts == iteration + 1)
+                #expect(runtime.failure == nil)
+                let client = try endpoint.connect()
+                #expect(try client.next() == Data("ok".utf8))
+                runtime.update(enabled: false)
+                #expect(try client.next() == nil)
+                #expect(throws: (any Error).self) { try endpoint.connect() }
+            }
+        }
+    }
+
     @Test func twoClientsAndSeparateBundles() throws {
         try withEndpoint { endpoint in
             let count = Mutex(0)

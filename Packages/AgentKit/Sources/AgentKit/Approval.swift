@@ -74,6 +74,7 @@ public enum ApprovalChoice: Sendable { case allow, session, deny }
 public actor ApprovalCenter {
     public typealias Prompt = @MainActor @Sendable (String, AgentIdentity) async -> ApprovalChoice
     private let store: any ApprovalStore
+    private let didChange: @Sendable () -> Void
     private let prompt: Prompt
     private let timeout: Duration
     private let shouldDefer: @MainActor @Sendable () -> Bool
@@ -93,10 +94,12 @@ public actor ApprovalCenter {
 
     public init(store: any ApprovalStore, timeout: Duration = .seconds(45),
                 shouldDefer: @escaping @MainActor @Sendable () -> Bool = { false },
+                didChange: @escaping @Sendable () -> Void = {},
                 prompt: @escaping Prompt) {
         self.store = store
         self.timeout = timeout
         self.shouldDefer = shouldDefer
+        self.didChange = didChange
         self.prompt = prompt
     }
 
@@ -104,6 +107,7 @@ public actor ApprovalCenter {
 
     public func remove(_ signer: Signer) throws {
         try store.save(store.load().filter { $0.signer != signer })
+        didChange()
         sessions = sessions.filter { $0.value.identity.signer != signer }
         for item in pending where item.identity.signer == signer {
             finish(item.id, .deny)
@@ -188,6 +192,7 @@ public actor ApprovalCenter {
             if let index = saved.firstIndex(where: { $0.signer == signer }) {
                 saved[index] = Approval(signer: signer, name: saved[index].name, lastUsed: Date())
                 try store.save(saved)
+                didChange()
                 let approved = Self.cleanLabel(saved[index].name)
                 guard !approved.isEmpty else { throw AgentFailure.denied }
                 return approved
@@ -204,6 +209,7 @@ public actor ApprovalCenter {
                 var saved = try store.load().filter { $0.signer != signer }
                 saved.append(Approval(signer: signer, name: name, lastUsed: Date()))
                 try store.save(saved)
+                didChange()
             }
         case .allow, .session:
             sessions[session] = (identity, name)

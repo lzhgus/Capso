@@ -13,7 +13,7 @@ public struct AgentEndpoint: Sendable {
         directory = root.appendingPathComponent(bundleID, isDirectory: true)
             .appendingPathComponent("agents", isDirectory: true)
         guard path.utf8.count < MemoryLayout.size(ofValue: sockaddr_un().sun_path) else {
-            throw AgentFailure.unavailable
+            throw POSIXError(.ENAMETOOLONG)
         }
     }
 
@@ -40,29 +40,31 @@ public struct AgentEndpoint: Sendable {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let lock = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard lock >= 0 else { throw AgentFailure.unavailable }
-        var state = stat()
-        guard fstat(lock, &state) == 0, state.st_uid == geteuid(), fchmod(lock, 0o700) == 0,
-              flock(lock, LOCK_EX | LOCK_NB) == 0 else {
-            close(lock)
-            throw AgentFailure.unavailable
-        }
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        func systemError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard lock >= 0 else { throw systemError() }
+        var fd: Int32 = -1
         do {
-            guard fd >= 0, fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 else { throw AgentFailure.unavailable }
+            var state = stat()
+            guard fstat(lock, &state) == 0 else { throw systemError() }
+            guard state.st_uid == geteuid() else { throw POSIXError(.EACCES) }
+            guard fchmod(lock, 0o700) == 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw systemError() }
+            fd = socket(AF_UNIX, SOCK_STREAM, 0)
+            guard fd >= 0, fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 else { throw systemError() }
             if lstat(path, &state) == 0 {
-                guard state.st_mode & S_IFMT == S_IFSOCK, state.st_uid == geteuid(), unlink(path) == 0 else {
-                    throw AgentFailure.unavailable
+                guard state.st_mode & S_IFMT == S_IFSOCK, state.st_uid == geteuid() else {
+                    throw POSIXError(.EEXIST)
                 }
+                guard unlink(path) == 0 else { throw systemError() }
             }
             try socketAddress { Darwin.bind(fd, $0, $1) }
             guard chmod(path, 0o600) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0, Darwin.listen(fd, 16) == 0 else {
+                let error = systemError()
                 unlink(path)
-                throw AgentFailure.unavailable
+                throw error
             }
             return (fd, lock)
         } catch {
-            close(fd)
+            if fd >= 0 { close(fd) }
             close(lock)
             throw error
         }

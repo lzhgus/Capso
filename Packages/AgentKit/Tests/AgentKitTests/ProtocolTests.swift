@@ -64,7 +64,8 @@ extension AgentSession {
 
     @Test func signedApprovalRemovalAndParentExit() async throws {
         let store = MemoryApprovals()
-        let center = ApprovalCenter(store: store) { name, identity in
+        let changes = Mutex(0)
+        let center = ApprovalCenter(store: store, didChange: { changes.withLock { $0 += 1 } }) { name, identity in
             #expect(name == "Tester")
             #expect(identity == signed)
             return .allow
@@ -75,6 +76,8 @@ extension AgentSession {
         let second = ApprovalCenter(store: store) { _, _ in .deny }
         try await second.check(session: UUID(), name: "Different label", identity: signed, isCurrent: { true })
         try await center.remove(try #require(signed.signer))
+        #expect(changes.withLock { $0 } == 2)
+        #expect(try await center.approvals().isEmpty)
         #expect(try await !center.stillApproved(session: id, identity: signed))
         await #expect(throws: AgentFailure.denied) {
             try await second.check(session: id, name: "Tester", identity: signed, isCurrent: { true })

@@ -9,6 +9,44 @@ import XCTest
 
 @MainActor
 final class AgentServiceTests: XCTestCase {
+    func testSettingsToggleRestartsListenerWithNewHistoryEpoch() async throws {
+        let suite = "agent-settings-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let settings = AppSettings(defaults: defaults)
+        let history = HistoryCoordinator(settings: settings, store: try HistoryStore(directory: root))
+        let endpoint = try AgentEndpoint(bundleID: "test.app", support: root)
+        let service = AgentService(history: history, bundleID: "test.app", defaults: defaults,
+                                   support: root, approvalStore: SessionOnlyStore()) { false }
+        defer { service.stop() }
+        XCTAssertFalse(service.runtime.enabled)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: endpoint.path))
+        service.setEnabled(true)
+        XCTAssertNil(service.runtime.failure)
+        let first = try XCTUnwrap(settings.agentHistoryStart)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: endpoint.path))
+        let empty = await service.emptyHistory()
+        XCTAssertEqual(empty?.start, first)
+        XCTAssertEqual(empty?.hidden, 0)
+        service.setEnabled(false)
+        XCTAssertNil(settings.agentHistoryStart)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: endpoint.path))
+        service.setEnabled(true)
+        XCTAssertGreaterThan(try XCTUnwrap(settings.agentHistoryStart), first)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: endpoint.path))
+        defaults.removeObject(forKey: "agentHistoryStart")
+        for _ in 0..<100 where service.runtime.enabled { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(service.runtime.enabled)
+        settings.aiAgentsEnabled = true
+        for _ in 0..<100 where !service.runtime.enabled { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(service.runtime.enabled)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: endpoint.path))
+    }
+
     func testToolsRespectHistoryDecisions() async throws {
         let suite = "agent-tests-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

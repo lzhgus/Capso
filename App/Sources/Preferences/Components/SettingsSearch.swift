@@ -151,6 +151,15 @@ enum SettingsSearch {
               ],
               targetsGroup: true),
 
+        .init(.agents, "", "Allow AI agents to use Capso",
+              "Read screenshots and annotations, and capture visible windows", keywords: ["MCP"]),
+        .init(.agents, "Connections", "Claude Code", keywords: ["MCP", "Connect"]),
+        .init(.agents, "Connections", "Codex", keywords: ["MCP", "Connect"]),
+        .init(.agents, "Connections", "Cursor (MCP)", keywords: ["MCP", "Connect"]),
+        .init(.agents, "Connections", "Other Clients", keywords: ["MCP", "Copy Configuration"]),
+        .init(.agents, "Approved Agents", "Approved Agents", keywords: ["Remove", "Signer"], targetsGroup: true),
+        .init(.agents, "Privacy", "Hide Credentials", "Try to hide credentials in images and text. Some may be missed."),
+
         .init(.export, "Quality", "Export Quality", "Applies to video and GIF exports", targetsGroup: true),
         .init(.export, "Quality", "Video Codec", "HEVC creates smaller files; H.264 is most compatible"),
         .init(.export, "Quality", "Screenshot Format",
