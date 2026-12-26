@@ -19,7 +19,9 @@ public final class CursorTelemetry: @unchecked Sendable {
 
     private let recordingRect: CGRect
     private let lock = NSLock()
-    /// Events stamped with the host time they happened at, in seconds.
+    private let reportsOnly: Bool
+    private var reportOrigin: TimeInterval?
+    /// Host seconds for monitored input, video seconds for reports.
     private var events: [CursorEvent] = []
     /// Stamped like `events`. Empty unless the user shows keystrokes.
     private var keystrokes: [KeystrokeEvent] = []
@@ -107,7 +109,9 @@ public final class CursorTelemetry: @unchecked Sendable {
     /// - Parameter recordingRect: The region being recorded, in global display coordinates
     ///   (flipped or un-flipped — must match the coordinate system of the CGEvent location
     ///   values that will be reported by the event tap on the target display).
-    public init(recordingRect: CGRect) {
+    /// - Parameter reportsOnly: Accept only explicit reports, without sampling any local input.
+    public init(recordingRect: CGRect, reportsOnly: Bool = false) {
+        self.reportsOnly = reportsOnly
         self.recordingRect = recordingRect
     }
 
@@ -144,6 +148,22 @@ public final class CursorTelemetry: @unchecked Sendable {
         return (clampedX, clampedY)
     }
 
+    /// Coordinates are fractions of the recorded window, measured from its top left.
+    /// Store the pair together in video time so reports before the first frame survive at zero.
+    @discardableResult
+    public func report(x: Double, y: Double, type: CursorEventType,
+                       at hostTime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval? {
+        guard (0...1).contains(x), (0...1).contains(y), hostTime.isFinite,
+              type == .leftClick || type == .rightClick || type == .keyDown else { return nil }
+        return lock.withLock {
+            guard reportsOnly, isStarted, !isStopping else { return nil }
+            let time = max(0, hostTime - (reportOrigin ?? hostTime))
+            events.append(CursorEvent(timestamp: time, x: x, y: y, type: .move))
+            events.append(CursorEvent(timestamp: time, x: x, y: y, type: type))
+            return time
+        }
+    }
+
     // MARK: - Manual event injection (primarily for testing)
 
     /// Appends an event directly. Use this for testing or synthetic event injection.
@@ -158,6 +178,7 @@ public final class CursorTelemetry: @unchecked Sendable {
     func addEvent(timestamp: TimeInterval, globalPoint: CGPoint, type: CursorEventType, source: EventSource?) {
         let (nx, ny) = normalize(globalPoint: globalPoint)
         lock.withLock {
+            guard !reportsOnly else { return }
             let shape = type != .keyDown && currentShape != lastRecordedShape ? currentShape : nil
             let event = CursorEvent(timestamp: timestamp, x: nx, y: ny, type: type, shape: shape)
             let isDuplicate = source.map { isMirrored(event, from: $0) } ?? false
@@ -188,7 +209,7 @@ public final class CursorTelemetry: @unchecked Sendable {
 
     /// Records a key press happening now. Ignored unless telemetry is running and not paused.
     public func recordKeystroke(label: String, isCommand: Bool) {
-        guard lock.withLock({ isStarted && !isStopping }) else { return }
+        guard lock.withLock({ isStarted && !isStopping && !reportsOnly }) else { return }
         addKeystroke(timestamp: ProcessInfo.processInfo.systemUptime, label: label, isCommand: isCommand)
     }
 
@@ -239,10 +260,15 @@ public final class CursorTelemetry: @unchecked Sendable {
 
     // MARK: - Recording clock
 
-    /// Moves the zero point to the first video frame. Earlier events are left out of the export,
+    /// Moves the zero point to the first video frame. Earlier reports stay at zero.
+    /// Earlier monitored events are left out of the export,
     /// except that a recording with a start sample opens at the last position known by then.
     public func alignOrigin(toHostTime hostTime: TimeInterval) {
         lock.withLock {
+            if reportsOnly {
+                reportOrigin = hostTime
+                return
+            }
             origin = hostTime
             lastSavedEventCount = -1
             guard hasStartSample,
@@ -295,6 +321,11 @@ public final class CursorTelemetry: @unchecked Sendable {
             isStarted = true
             isStopping = false
             hasStartSample = false
+            reportOrigin = nil
+        }
+        if reportsOnly {
+            if let incrementalSaveURL { startIncrementalSave(to: incrementalSaveURL) }
+            return
         }
 
         #if DEBUG

@@ -1,4 +1,5 @@
 import HistoryKit
+import RecordingKit
 import SharedKit
 import XCTest
 @testable import Capso
@@ -33,9 +34,31 @@ final class HistoryRecordingSizeTests: XCTestCase {
         history.loadEntries()
         let entry = try XCTUnwrap(history.entries.first { $0.id == id })
         XCTAssertEqual(entry.captureMode, mode)
+        XCTAssertNil(entry.agentName)
+        XCTAssertNil(entry.sourceWindowTitle)
         XCTAssertEqual(entry.imageWidth, width)
         XCTAssertEqual(entry.imageHeight, height)
         XCTAssertEqual(HistoryItemView(entry: entry, coordinator: history).dimensionString, "\(width) × \(height)")
+    }
+
+    func testAgentRecordingUsesRecordedWindowEvenWithoutBundleID() async throws {
+        let history = try makeHistory()
+        let movie = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 0.1)
+        defer { try? FileManager.default.removeItem(at: movie) }
+        let source = AgentRecordingSource(agentName: "Atlas", appName: "Canvas",
+                                          bundleID: nil, windowTitle: "Drawing")
+        let id = history.saveRecording(url: movie, mode: .recording, agentSource: source)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while history.entries.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        history.loadEntries()
+        let entry = try XCTUnwrap(history.entries.first { $0.id == id })
+        XCTAssertEqual(entry.agentName, source.agentName)
+        XCTAssertEqual(entry.sourceAppName, source.appName)
+        XCTAssertNil(entry.sourceAppBundleID)
+        XCTAssertEqual(entry.sourceWindowTitle, source.windowTitle)
+        XCTAssertEqual(entry.agentState, .unavailable)
     }
 
     func testVideoUsesPixelsInsteadOfPointsOrThumbnailSize() async throws {

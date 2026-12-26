@@ -43,8 +43,10 @@ final class RecordingCoordinator {
     var historyCoordinator: HistoryCoordinator?
     var desktopIconsCover: DesktopIconsCover?
 
+    private var agentRecording: AgentWindowRecording?
+
     var isRecording: Bool {
-        recorder.state != .idle
+        agentRecording != nil || recorder.state != .idle
     }
 
     var blocksAgentCapture: Bool {
@@ -122,6 +124,28 @@ final class RecordingCoordinator {
     }
 
     // MARK: - Public API
+
+    /// Reserve the recording slot across startup and finalization. The caller receives
+    /// both explicit stops and interruptions through the same completion.
+    func startAgentRecording(
+        windowID: CGWindowID, size: CGSize, source: AgentRecordingSource,
+        driver: any WindowRecordingDriver = ScreenRecorder(),
+        onFinish: @escaping (AgentWindowRecording.Outcome) -> Void
+    ) async throws -> AgentWindowRecording {
+        guard !blocksAgentCapture else { throw RecordingError.alreadyRecording }
+        let session = AgentWindowRecording(size: size, driver: driver)
+        agentRecording = session
+        do {
+            try await session.start(windowID: windowID, source: source) { [weak self] outcome in
+                self?.agentRecording = nil
+                onFinish(outcome)
+            }
+            return session
+        } catch {
+            agentRecording = nil
+            throw error
+        }
+    }
 
     /// Opening the setup UI would take the camera and selection away from a recording in progress.
     private var canStartNewRecording: Bool {
@@ -1064,7 +1088,8 @@ final class RecordingCoordinator {
                 // History copies these in the background, so they can't be deleted here.
                 cursorTelemetryURL: interrupted.cursorTelemetryURL.map(ScreenRecorder.moveToTemporaryDirectory),
                 cameraVideoURL: cameraVideoURL.map(ScreenRecorder.moveToTemporaryDirectory),
-                info: info
+                info: info,
+                agentSource: interrupted.agentSource
             )
             CaptureCoordinator.postNotification(
                 title: String(localized: "Recording recovered"),
@@ -1671,7 +1696,8 @@ final class RecordingCoordinator {
         entryID: UUID,
         cursorTelemetryURL: URL? = nil,
         cameraVideoURL: URL? = nil,
-        info: HistoryRecordingInfo? = nil
+        info: HistoryRecordingInfo? = nil,
+        agentSource: AgentRecordingSource? = nil
     ) {
         guard let historyCoordinator else { return }
         let mode: HistoryCaptureMode = format == .gif ? .gif : .recording
@@ -1681,7 +1707,8 @@ final class RecordingCoordinator {
             entryID: entryID,
             cursorTelemetryURL: cursorTelemetryURL,
             cameraVideoURL: cameraVideoURL,
-            info: info
+            info: info,
+            agentSource: agentSource
         )
     }
 

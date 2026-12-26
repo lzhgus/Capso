@@ -24,7 +24,23 @@ public enum RecordingTarget: Sendable, Equatable {
     case window(windowID: CGWindowID)
 }
 
+/// Attribution captured at start, also kept with the crash recovery marker.
+public struct AgentRecordingSource: Codable, Equatable, Sendable {
+    public let agentName: String
+    public let appName: String
+    public let bundleID: String?
+    public let windowTitle: String
+
+    public init(agentName: String, appName: String, bundleID: String?, windowTitle: String) {
+        self.agentName = agentName
+        self.appName = appName
+        self.bundleID = bundleID
+        self.windowTitle = windowTitle
+    }
+}
+
 public struct RecordingConfig: Sendable {
+    public var agentSource: AgentRecordingSource?
     public let target: RecordingTarget
     public var format: RecordingFormat
     public var fps: Int
