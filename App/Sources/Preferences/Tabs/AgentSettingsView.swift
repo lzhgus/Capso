@@ -32,7 +32,7 @@ struct AgentSettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             SettingCard {
                 SettingRow(label: "Allow AI agents to use Capso",
-                           sublabel: "Read screenshots and annotations, and capture visible windows") {
+                           sublabel: "Read screenshots and annotations, and capture windows open on the current desktop") {
                     Toggle("Allow AI agents to use Capso", isOn: Binding(
                         get: { service.runtime.enabled }, set: { service.setEnabled($0) }
                     )).labelsHidden()

@@ -152,7 +152,7 @@ enum SettingsSearch {
               targetsGroup: true),
 
         .init(.agents, "", "Allow AI agents to use Capso",
-              "Read screenshots and annotations, and capture visible windows", keywords: ["MCP"]),
+              "Read screenshots and annotations, and capture windows open on the current desktop", keywords: ["MCP"]),
         .init(.agents, "Connections", "Claude Code", keywords: ["MCP", "Connect"]),
         .init(.agents, "Connections", "Codex", keywords: ["MCP", "Connect"]),
         .init(.agents, "Connections", "Cursor (MCP)", keywords: ["MCP", "Connect"]),

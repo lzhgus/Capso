@@ -246,7 +246,7 @@ final class ConsentPanel: NSPanel, NSWindowDelegate {
             return field
         }
         let heading = label(title, font: .boldSystemFont(ofSize: 15))
-        let details = label(String(localized: "It can read new screenshots and annotations, list visible windows and capture them. Content is sent to the agent’s service provider.", bundle: bundle),
+        let details = label(String(localized: "It can read new screenshots and annotations, list windows open on the current desktop and capture them. Content is sent to the agent’s service provider.", bundle: bundle),
                             font: .systemFont(ofSize: 13))
         let signer = label(signature, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
         let note = label(String(localized: "Other programs on your Mac may also control this agent.", bundle: bundle),

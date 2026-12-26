@@ -38600,72 +38600,72 @@
         }
       }
     },
-    "It can read new screenshots and annotations, list visible windows and capture them. Content is sent to the agent’s service provider." : {
+    "It can read new screenshots and annotations, list windows open on the current desktop and capture them. Content is sent to the agent’s service provider." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Agent kann neue Bildschirmfotos und Anmerkungen lesen sowie sichtbare Fenster auflisten und aufnehmen. Die Inhalte werden an den Anbieter des Agenten gesendet."
+            "value" : "Der Agent kann neue Bildschirmfotos und Anmerkungen lesen sowie auf dem aktuellen Schreibtisch geöffnete Fenster auflisten und aufnehmen. Die Inhalte werden an den Anbieter des Agenten gesendet."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Puede leer capturas nuevas y anotaciones, listar las ventanas visibles y capturarlas. El contenido se envía al proveedor del agente."
+            "value" : "Puede leer capturas nuevas y anotaciones, listar las ventanas abiertas en el escritorio actual y capturarlas. El contenido se envía al proveedor del agente."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Il peut lire les nouvelles captures et les annotations, lister les fenêtres visibles et les capturer. Le contenu est envoyé au fournisseur de l’agent."
+            "value" : "Il peut lire les nouvelles captures et les annotations, lister les fenêtres ouvertes sur le bureau actuel et les capturer. Le contenu est envoyé au fournisseur de l’agent."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Può leggere nuove schermate e annotazioni, elencare le finestre visibili e acquisirle. Il contenuto viene inviato al fornitore dell’agente."
+            "value" : "Può leggere nuove schermate e annotazioni, elencare le finestre aperte sulla scrivania attuale e acquisirle. Il contenuto viene inviato al fornitore dell’agente."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新しいスクリーンショットと注釈を読み取り、表示中のウインドウを一覧表示して撮影できます。内容はエージェントのサービス提供元に送信されます。"
+            "value" : "新しいスクリーンショットと注釈を読み取り、現在のデスクトップで開いているウインドウを一覧表示して撮影できます。内容はエージェントのサービス提供元に送信されます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "새 스크린샷과 주석을 읽고 화면에 보이는 윈도우를 나열하고 캡처할 수 있습니다. 내용은 에이전트 서비스 제공업체에 전송됩니다."
+            "value" : "새 스크린샷과 주석을 읽고 현재 데스크탑에 열려 있는 윈도우를 나열하고 캡처할 수 있습니다. 내용은 에이전트 서비스 제공업체에 전송됩니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pode ler novas capturas de tela e anotações, listar as janelas visíveis e capturá-las. O conteúdo é enviado ao provedor do agente."
+            "value" : "Pode ler novas capturas de tela e anotações, listar as janelas abertas na mesa atual e capturá-las. O conteúdo é enviado ao provedor do agente."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Агент сможет читать новые снимки и аннотации, получать список видимых окон и делать их снимки. Содержимое отправляется поставщику услуг агента."
+            "value" : "Агент сможет читать новые снимки и аннотации, получать список окон, открытых на текущем рабочем столе, и делать их снимки. Содержимое отправляется поставщику услуг агента."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Yeni ekran görüntülerini ve açıklamaları okuyabilir, görünür pencereleri listeleyebilir ve yakalayabilir. İçerik ajanın hizmet sağlayıcısına gönderilir."
+            "value" : "Yeni ekran görüntülerini ve açıklamaları okuyabilir, geçerli masaüstünde açık olan pencereleri listeleyebilir ve yakalayabilir. İçerik ajanın hizmet sağlayıcısına gönderilir."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "它可以读取你的新截图和标注，列出并截取屏幕上可见的窗口。读取到的内容会发给它的 AI 服务商。"
+            "value" : "它可以读取你的新截图和标注，列出并截取当前桌面上打开的窗口。读取到的内容会发给它的 AI 服务商。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "它可以讀取你的新截圖和標註，列出並擷取螢幕上可見的視窗。讀取的內容會傳送給它的 AI 服務供應商。"
+            "value" : "它可以讀取你的新截圖和標註，列出並擷取目前桌面上開啟的視窗。讀取的內容會傳送給它的 AI 服務供應商。"
           }
         }
       }
@@ -49378,72 +49378,72 @@
         }
       }
     },
-    "Read screenshots and annotations, and capture visible windows" : {
+    "Read screenshots and annotations, and capture windows open on the current desktop" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bildschirmfotos und Anmerkungen lesen und sichtbare Fenster aufnehmen"
+            "value" : "Bildschirmfotos und Anmerkungen lesen und auf dem aktuellen Schreibtisch geöffnete Fenster aufnehmen"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Leer capturas y anotaciones y capturar ventanas visibles"
+            "value" : "Leer capturas y anotaciones y capturar ventanas abiertas en el escritorio actual"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Lire les captures et les annotations et capturer les fenêtres visibles"
+            "value" : "Lire les captures et les annotations et capturer les fenêtres ouvertes sur le bureau actuel"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Leggere schermate e annotazioni e acquisire finestre visibili"
+            "value" : "Leggere schermate e annotazioni e acquisire finestre aperte sulla scrivania attuale"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "スクリーンショットと注釈を読み取り、表示中のウインドウを撮影します"
+            "value" : "スクリーンショットと注釈を読み取り、現在のデスクトップで開いているウインドウを撮影します"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "스크린샷과 주석을 읽고 화면에 보이는 윈도우를 캡처합니다"
+            "value" : "스크린샷과 주석을 읽고 현재 데스크탑에 열려 있는 윈도우를 캡처합니다"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ler capturas de tela e anotações e capturar janelas visíveis"
+            "value" : "Ler capturas de tela e anotações e capturar janelas abertas na mesa atual"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Читать снимки экрана и аннотации, делать снимки видимых окон"
+            "value" : "Читать снимки экрана и аннотации, делать снимки окон, открытых на текущем рабочем столе"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ekran görüntülerini ve açıklamaları okuyabilir, görünür pencereleri yakalayabilir"
+            "value" : "Ekran görüntülerini ve açıklamaları okuyabilir, geçerli masaüstünde açık olan pencereleri yakalayabilir"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "读取截图和标注，截取屏幕上可见的窗口"
+            "value" : "读取截图和标注，截取当前桌面上打开的窗口"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "讀取截圖和標註，擷取螢幕上可見的視窗"
+            "value" : "讀取截圖和標註，擷取目前桌面上開啟的視窗"
           }
         }
       }
