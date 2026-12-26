@@ -68,6 +68,7 @@ enum JSON: Sendable, Equatable, Codable, ExpressibleByStringLiteral, Expressible
 public enum AgentFailure: Error, Equatable, Sendable {
     case disabled, historyDisabled, unavailable, editing, old, unsupported, notFound, changed
     case screenPermission, captureBusy, windowUnavailable, captureFailed, saveFailed
+    case captureLimit(retryAfter: Int)
     case recognition, invalidArguments, parentExited, denied, timeout, storage, disconnected
 
     var message: String {
@@ -83,6 +84,8 @@ public enum AgentFailure: Error, Equatable, Sendable {
         case .screenPermission: "Enable Screen Recording for Capso in System Settings > Privacy & Security, then retry."
         case .captureBusy: "Capso is busy with a selection or recording. Wait until it finishes and retry."
         case .windowUnavailable: "No matching eligible window, or its owner changed. Use list_windows and choose a visible window."
+        case .captureLimit(let seconds):
+            "This connection is limited to 20 capture_window calls per minute. Retry in \(seconds) \(seconds == 1 ? "second" : "seconds")."
         case .captureFailed: "Could not capture the window. Check that it is visible and try list_windows again."
         case .saveFailed: "The window capture could not be saved. Check history and available storage, then retry."
         case .recognition: "Text recognition failed. Retry or take a new screenshot."

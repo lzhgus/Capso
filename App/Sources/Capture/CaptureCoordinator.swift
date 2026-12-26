@@ -1,4 +1,5 @@
 // App/Sources/Capture/CaptureCoordinator.swift
+import AgentKit
 import AppKit
 import Combine
 import CoreImage
@@ -1915,11 +1916,27 @@ final class CaptureCoordinator {
         shutterSound?.play()
     }
 
-    static func announceAgentCapture(agent: String, app: String, playSound: Bool) {
+    private static var agentToast: ToastWindow?
+
+    @discardableResult
+    static func announceAgentCapture(
+        agent: String, app: String, playSound: Bool,
+        notify: (UNNotificationRequest) -> Void = { UNUserNotificationCenter.current().add($0, withCompletionHandler: nil) }
+    ) -> ToastWindow {
+        let app = String(ApprovalCenter.cleanLabel(app).prefix(48))
+        let message = String(localized: "\(agent) captured \(app)")
+        let toast = ToastWindow(message: message, icon: "camera.fill", iconColor: .controlAccentColor)
+        agentToast?.orderOut(nil)
+        agentToast = toast
+        toast.show(withoutActivation: true)
         if playSound { playShutterSound() }
-        postNotification(title: String(localized: "Screenshot taken by another app"),
-                         body: String(localized: "\(agent) used Capso to capture a window of \(app)."),
-                         requestPermission: false)
+
+        let content = UNMutableNotificationContent()
+        content.title = String(localized: "Screenshot taken by another app")
+        content.body = String(localized: "\(agent) used Capso to capture a window of \(app).")
+        content.interruptionLevel = .passive
+        notify(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        return toast
     }
 
     /// The real camera-shutter sound macOS itself plays for Cmd+Shift+3/4.
@@ -2837,7 +2854,7 @@ final class CaptureCoordinator {
     }
 
     /// Background agent requests must not open a system authorization dialog.
-    static func postNotification(title: String, body: String, requestPermission: Bool = true) {
+    static func postNotification(title: String, body: String) {
         @Sendable func deliver() {
             let content = UNMutableNotificationContent()
             content.title = title
@@ -2845,7 +2862,6 @@ final class CaptureCoordinator {
             let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
             UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
         }
-        guard requestPermission else { deliver(); return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
             if granted { deliver() }
         }

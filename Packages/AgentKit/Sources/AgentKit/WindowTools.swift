@@ -38,9 +38,14 @@ public struct AgentWindow: Sendable {
               size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
               !Self.protectedOwners.isEmpty else { return false }
         let bundle = owner.bundleID.lowercased()
-        guard bundle != "com.awesomemacapps.capso", !bundle.hasPrefix("com.awesomemacapps.capso.") else { return false }
+        guard bundle != "com.apple.localauthentication.uiagent",
+              bundle != "com.awesomemacapps.capso", !bundle.hasPrefix("com.awesomemacapps.capso.") else { return false }
         for label in [bundle, app] {
-            let normalized = label.lowercased().filter { $0.isLetter || $0.isNumber }
+            let lower = label.lowercased()
+            // Short labels must be standalone words or identifier components.
+            let words = lower.split { !$0.isLetter && !$0.isNumber }
+            if words.contains("otp") || words.contains("2fa") { return false }
+            let normalized = lower.filter { $0.isLetter || $0.isNumber }
             if normalized.isEmpty || normalized == "capso" || normalized == "capsodev"
                 || Self.protectedOwners.contains(where: normalized.contains) { return false }
         }
@@ -61,6 +66,7 @@ public struct WindowSource: Sendable {
     public typealias Capture = @Sendable (UInt32, String, CapturePolicy, @escaping Validate) async throws -> UUID
 
     let bundleID: String
+    let now: @Sendable () -> ContinuousClock.Instant
     let permitted: @Sendable () -> Bool
     let credentialProvider: @Sendable (Int32) -> Bool
     let busy: @MainActor @Sendable () -> Bool
@@ -69,10 +75,12 @@ public struct WindowSource: Sendable {
 
     public init(bundleID: String, permitted: @escaping @Sendable () -> Bool,
                 busy: @escaping @MainActor @Sendable () -> Bool,
+                now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
                 credentialProvider: @escaping @Sendable (Int32) -> Bool = WindowSource.isCredentialProvider,
                 windows: @escaping @Sendable () async throws -> [AgentWindow],
                 capture: @escaping Capture) {
         self.bundleID = bundleID
+        self.now = now
         self.permitted = permitted
         self.busy = busy
         self.credentialProvider = credentialProvider
@@ -134,12 +142,25 @@ actor WindowTools {
     let source: WindowSource
     private var owners: [UInt32: AgentWindow.Owner] = [:]
 
+    private var captureTimes: [ContinuousClock.Instant] = []
+
+    private func reserveCapture() throws {
+        let now = source.now()
+        captureTimes.removeAll { $0.duration(to: now) >= .seconds(60) }
+        if captureTimes.count >= 20, let first = captureTimes.first {
+            let elapsed = first.duration(to: now).components.seconds
+            throw AgentFailure.captureLimit(retryAfter: 60 - Int(elapsed))
+        }
+        captureTimes.append(now)
+    }
+
     init(source: WindowSource) { self.source = source }
 
     func call(_ request: WindowRequest, agent: String, captures: CaptureTools,
               authorize: @escaping @Sendable () async throws -> Void) async throws -> JSON {
         let policy = try await captures.policy()
         try await source.preflight()
+        if case .capture = request { try reserveCapture() }
         let windows: [AgentWindow]
         do {
             let candidates = try await source.windows().filter { $0.eligible(ownBundleID: source.bundleID) }
@@ -190,7 +211,15 @@ actor WindowTools {
             guard try await captures.policy() == policy else { throw AgentFailure.changed }
             let args: [String: JSON] = ["id": .string(captureID.uuidString)]
             guard image else { return try CaptureTools.content(.object(args)) }
-            return try await captures.call("get_capture_image", arguments: args)
+            do {
+                return try await captures.call("get_capture_image", arguments: args)
+            } catch AgentFailure.editing {
+                guard try await captures.policy() == policy else { throw AgentFailure.changed }
+                return try CaptureTools.content([
+                    "id": .string(captureID.uuidString),
+                    "message": "Saved. No image returned during editing. Retry get_capture_image with this id."
+                ])
+            }
         }
     }
 }

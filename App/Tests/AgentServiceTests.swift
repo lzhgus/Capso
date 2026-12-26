@@ -2,6 +2,7 @@ import AppKit
 import CaptureKit
 import HistoryKit
 import SharedKit
+import UserNotifications
 import XCTest
 @testable import AgentKit
 @testable import Capso
@@ -90,12 +91,41 @@ final class AgentServiceTests: XCTestCase {
         await refused(active, .old)
     }
 
-    func testAgentWindowIsCommittedAndReadableInItsOriginalEpoch() async throws {
+    func testSilentCaptureShowsNonactivatingToastWhenNotificationsAreDenied() async throws {
+        let key = NSApp.keyWindow
+        var deliveries = 0
+        let toast = CaptureCoordinator.announceAgentCapture(
+            agent: "Orbit", app: "Can\nvas\u{202e}" + String(repeating: "X", count: 200), playSound: false
+        ) { request in
+            // Discard the request just as a disabled notification center would.
+            deliveries += 1
+            XCTAssertEqual(request.content.interruptionLevel, .passive)
+            XCTAssertTrue(request.content.body.contains("Orbit"))
+            XCTAssertTrue(request.content.body.contains("Canvas"))
+            XCTAssertFalse(request.content.body.contains("\u{202e}"))
+            XCTAssertFalse(request.content.body.contains(String(repeating: "X", count: 43)))
+        }
+        defer { toast.orderOut(nil) }
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(deliveries, 1)
+        XCTAssertTrue(toast.isVisible)
+        XCTAssertGreaterThan(toast.alphaValue, 0)
+        XCTAssertTrue(toast.ignoresMouseEvents)
+        XCTAssertFalse(toast.isKeyWindow)
+        XCTAssertTrue(NSApp.keyWindow === key)
+        let next = CaptureCoordinator.announceAgentCapture(agent: "Orbit", app: "Canvas", playSound: false) { _ in }
+        defer { next.orderOut(nil) }
+        XCTAssertFalse(toast.isVisible)
+        XCTAssertTrue(next.isVisible)
+        XCTAssertFalse(next.isKeyWindow)
+    }
+
+    private func windowFixture() async throws -> (HistoryCoordinator, HistoryStore, CapturePolicy, CaptureResult) {
         let suite = "agent-window-tests-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
-        defer {
-            defaults.removePersistentDomain(forName: suite)
+        addTeardownBlock {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: root)
         }
         let store = try HistoryStore(directory: root)
@@ -110,6 +140,28 @@ final class AgentServiceTests: XCTestCase {
         let result = CaptureResult(image: try XCTUnwrap(context.makeImage()), mode: .window,
                                    captureRect: CGRect(x: 0, y: 0, width: 32, height: 16), windowName: "Title",
                                    appName: "Editor", appBundleIdentifier: "test.editor", displayID: 1, pixelScale: 1)
+        return (history, store, policy, result)
+    }
+
+    func testAgentWindowSaveDoesNotWaitForLaterCaptures() async throws {
+        let (history, store, policy, result) = try await windowFixture()
+        // Both inserts enter the main actor queue before either can finish.
+        let saves = ["First", "Second"].map { name in
+            Task { try await AgentService.saveWindow(result, agent: name, policy: policy, history: history) }
+        }
+        var returned = Set<UUID>()
+        for save in saves {
+            do { returned.insert(try await save.value) }
+            catch { XCTFail("Save reported \(error)") }
+        }
+        let stored = try store.fetchAll()
+        XCTAssertEqual(stored.count, 2)
+        XCTAssertEqual(returned, Set(stored.map(\.id)))
+    }
+
+    func testAgentWindowIsCommittedAndReadableInItsOriginalEpoch() async throws {
+        let (history, store, policy, result) = try await windowFixture()
+        let settings = history.settings
         let id = try await AgentService.saveWindow(result, agent: "Client", policy: policy, history: history)
         let row = try XCTUnwrap(store.fetchAll().first)
         XCTAssertEqual(row.id, id)

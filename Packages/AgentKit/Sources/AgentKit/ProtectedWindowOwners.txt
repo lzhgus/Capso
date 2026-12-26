@@ -1,7 +1,9 @@
 agilebits
 authenticationservicesagent
 authorizationhost
+authenticator
 authpass
+authy
 bitwarden
 buttercup
 credentialmanager

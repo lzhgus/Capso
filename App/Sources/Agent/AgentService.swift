@@ -89,8 +89,9 @@ final class AgentService {
                 throw CGPreflightScreenCaptureAccess() ? AgentFailure.captureFailed : .screenPermission
             }
 
+            // The capture filter includes only the target window, even if a previous toast is still visible.
             CaptureCoordinator.announceAgentCapture(
-                agent: agent, app: ApprovalCenter.cleanLabel(result.appName ?? ""),
+                agent: agent, app: result.appName ?? result.appBundleIdentifier ?? "",
                 playSound: history.settings.playShutterSound
             )
             return try await Self.saveWindow(result, agent: agent, policy: policy, history: history)
@@ -101,16 +102,8 @@ final class AgentService {
                            history: HistoryCoordinator) async throws -> UUID {
         guard history.settings.agentHistoryStart == policy.enabledSince else { throw AgentFailure.disabled }
         guard history.recordsAnnotations else { throw AgentFailure.historyDisabled }
-        let entryID = history.saveCapture(result: result, agentName: agent)
-        // Wait for the serial history insert even when no image was requested.
-        do { _ = try await history.agentCapture(id: entryID) }
-        catch {
-            switch error {
-            case .disabled: throw AgentFailure.disabled
-            case .historyDisabled: throw AgentFailure.historyDisabled
-            case .editing: throw AgentFailure.editing
-            default: throw AgentFailure.saveFailed
-            }
+        guard let entryID = await history.saveAgentWindow(result, agentName: agent) else {
+            throw AgentFailure.saveFailed
         }
         return entryID
     }

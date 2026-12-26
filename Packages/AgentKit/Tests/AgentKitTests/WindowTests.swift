@@ -12,6 +12,7 @@ private func window(_ id: UInt32 = 7, app: String = "Editor", title: String = "P
 }
 
 private final class WindowFixture: Sendable {
+    let clock = Mutex(ContinuousClock.now)
     let entries = Mutex([window()])
     let replacement = Mutex<AgentWindow?>(nil)
     let permitted = Mutex(true)
@@ -19,6 +20,7 @@ private final class WindowFixture: Sendable {
     let history = Mutex(true)
     let hidden = Mutex(true)
     let denyRead = Mutex(false)
+    let editing = Mutex(false)
     let failOCR = Mutex(false)
     let revokeBeforeCapture = Mutex(false)
     let events = Mutex([String]())
@@ -28,7 +30,8 @@ private final class WindowFixture: Sendable {
     func client(_ name: String = "Tester", remember: Bool = false) async throws -> AgentSession {
         let bytes = try png()
         let source = WindowSource(bundleID: "local.host", permitted: { self.permitted.withLock { $0 } },
-                                  busy: { self.busy.withLock { $0 } }, credentialProvider: { $0 == 53 }, windows: {
+                                  busy: { self.busy.withLock { $0 } }, now: { self.clock.withLock { $0 } },
+                                  credentialProvider: { $0 == 53 }, windows: {
             self.events.withLock { $0.append("enumerate") }
             return self.entries.withLock { $0 }
         }, capture: { id, agent, _, validate in
@@ -47,6 +50,7 @@ private final class WindowFixture: Sendable {
              CaptureInfo(id: self.id, date: start.addingTimeInterval(1), mode: "window", app: nil, title: nil)]
         }, read: { id in
             self.events.withLock { $0.append("read") }
+            if self.editing.withLock({ $0 }) { throw AgentFailure.editing }
             guard id == self.id, !self.denyRead.withLock({ $0 }) else { throw AgentFailure.unavailable }
             return AuthorizedImage(bytes: bytes, annotations: [])
         }, recognize: { _ in
@@ -117,6 +121,52 @@ private func checkFailure(_ result: JSON, _ failure: AgentFailure) throws {
         }
         try checkFailure(await client.run("capture_window", ["app": "Editor"]), .windowUnavailable)
         #expect(!fixture.events.withLock { $0.contains { $0.hasPrefix("save") } })
+    }
+
+    @Test func authenticationToolsAreExcludedByNameOrBundleSegment() async throws {
+        let fixture = WindowFixture()
+        let excluded = [
+            window(1, app: "Authenticator"), window(2, bundle: "test.authy.desktop"),
+            window(3, app: "My OTP Helper"), window(4, bundle: "test.2FA.viewer"),
+            window(5, bundle: "com.apple.LocalAuthentication.UIAgent"),
+            window(6, bundle: "test.otp"), window(7, app: "2FA — Codes")
+        ]
+        let allowed = [window(8, app: "Hotplate"), window(9, bundle: "test.2fast"),
+                       window(10, app: "Footprints"), window(11, bundle: "test.notepad")]
+        fixture.entries.withLock { $0 = excluded + allowed }
+        let client = try await fixture.client()
+        let list = try body(await client.run("list_windows"))
+        guard case .array(let rows) = list["windows"] else { Issue.record("Missing windows"); return }
+        #expect(rows.compactMap { $0["id"] } == [8, 9, 10, 11])
+        for item in excluded {
+            try checkFailure(await client.run("capture_window", ["window_id": .integer(Int(item.id))]), .windowUnavailable)
+        }
+        for item in allowed {
+            let reply = try await client.run("capture_window", ["window_id": .integer(Int(item.id)), "include_image": false])
+            #expect(try body(reply)["id"] == .string(fixture.id.uuidString))
+        }
+    }
+
+    @Test func captureLimitUsesASlidingMinutePerConnection() async throws {
+        let fixture = WindowFixture()
+        let client = try await fixture.client()
+        let args: [String: JSON] = ["window_id": 7, "include_image": false]
+        func capture(_ client: AgentSession) async throws {
+            let reply = try await client.run("capture_window", args)
+            #expect(try body(reply)["id"] == .string(fixture.id.uuidString))
+        }
+        try await capture(client)
+        fixture.clock.withLock { $0 = $0.advanced(by: .seconds(10)) }
+        for _ in 1..<20 { try await capture(client) }
+        try checkFailure(await client.run("capture_window", args), .captureLimit(retryAfter: 50))
+        #expect(fixture.events.withLock { $0.filter { $0 == "enumerate" }.count } == 20)
+        #expect(try body(await client.run("list_windows"))["windows"] != nil)
+        try await capture(fixture.client())
+        fixture.clock.withLock { $0 = $0.advanced(by: .milliseconds(49_999)) }
+        try checkFailure(await client.run("capture_window", args), .captureLimit(retryAfter: 1))
+        fixture.clock.withLock { $0 = $0.advanced(by: .milliseconds(1)) }
+        try await capture(client)
+        try checkFailure(await client.run("capture_window", args), .captureLimit(retryAfter: 10))
     }
 
     @Test func visibleMetadataAndAmbiguousAppAreUntrustedAndRedacted() async throws {
@@ -210,6 +260,17 @@ private func checkFailure(_ result: JSON, _ failure: AgentFailure) throws {
         fixture.revokeBeforeCapture.withLock { $0 = true }
         try checkFailure(await client.run("capture_window", ["app": "Editor"]), .denied)
         #expect(fixture.events.withLock { $0 } == ["approve Tester", "enumerate"])
+    }
+
+    @Test func editDuringControlledReadReturnsSavedIDWithoutImage() async throws {
+        let fixture = WindowFixture()
+        fixture.editing.withLock { $0 = true }
+        let client = try await fixture.client()
+        let reply = try await client.run("capture_window", ["window_id": 7])
+        #expect(reply["isError"] == false)
+        #expect(try body(reply)["id"] == .string(fixture.id.uuidString))
+        #expect(try output(reply).count == 1)
+        #expect(fixture.events.withLock { $0 } == ["approve Tester", "enumerate", "save 7 Tester", "read"])
     }
 
     @Test func noRawFallbackOnFailedReadOrOCR() async throws {
