@@ -28,39 +28,31 @@
     .footer { color: #a1a1a6; }
   }
 &lt;/style&gt;
-&lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
+&lt;h2&gt;What&amp;#x27;s New&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;docs: link the README to awesomemacapp.com by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/535"&gt;#535&lt;/a&gt;
+&lt;li&gt;&lt;strong&gt;Let AI agents see your screenshots, if you choose to.&lt;/strong&gt; Agents such as Claude Code and Codex can read your screenshots and annotations, and capture a window when you ask. This is off by default, and every agent needs your approval first. Turn it on in Settings → AI Agents.
+&lt;ul&gt;
+&lt;li&gt;Capso shares screenshots only with agents on your Mac. An agent may send what it reads to its own AI service.
 &lt;/li&gt;
-&lt;li&gt;Route Capso downloads and Sparkle checks through dl.lzhgus.com by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/534"&gt;#534&lt;/a&gt;
+&lt;li&gt;After you redact a screenshot, agents only get the redacted version.
 &lt;/li&gt;
-&lt;li&gt;chore: keep each build&amp;#x27;s capture history in its own folder by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/536"&gt;#536&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;feat: keep annotated captures in history for local agents by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/537"&gt;#537&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;test: isolate annotation center lock from physical key state by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/538"&gt;#538&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;feat: let approved local agents read screenshots over MCP by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/539"&gt;#539&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;fix: rotate the image and the crop box in the same direction by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/541"&gt;#541&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;fix: apply recording edits when sharing, copying or saving from history by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/540"&gt;#540&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;fix: show the real size of recordings in history by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/542"&gt;#542&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;feat: let approved local agents capture a window over MCP by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/543"&gt;#543&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;feat: add AI Agents settings and client connections by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/544"&gt;#544&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;feat: add filtering logic for screenshot history by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/545"&gt;#545&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;feat: redesign the history window with filters and search by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/546"&gt;#546&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;Keep Homebrew cask downloads on the analytics proxy by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/547"&gt;#547&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;chore: release 1.5.0 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/548"&gt;#548&lt;/a&gt;
+&lt;li&gt;Cursor can be connected too, but we have not tested it yet.
 &lt;/li&gt;&lt;/ul&gt;
-&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.4.5...v1.5.0"&gt;https://github.com/lzhgus/Capso/compare/v1.4.5...v1.5.0&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;A new history window.&lt;/strong&gt; Filter by source, date, status and app, or search app names and window titles. Previews are larger when there are only a few items, and Clear History now asks first.
+&lt;/li&gt;&lt;/ul&gt;
+&lt;h2&gt;Fixes&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;Sharing, copying or saving an edited recording from history now keeps your edits, such as blurred areas.
+&lt;/li&gt;
+&lt;li&gt;Rotating an image while cropping now turns the crop box the same way.
+&lt;/li&gt;
+&lt;li&gt;Recordings show their real size in history.
+&lt;/li&gt;&lt;/ul&gt;
+&lt;h2&gt;Also Changed&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;Update checks and download links now go through &lt;code&gt;dl.lzhgus.com&lt;/code&gt;, which counts them anonymously.
+&lt;/li&gt;&lt;/ul&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://macward.lzhgus.com/"&gt;MacWard&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
       <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.5.0/Capso-1.5.0.dmg" type="application/octet-stream" sparkle:edSignature="C4XeZWhvjNQ/XJak63WCHgYGh5JaGodxqqkMtXinpJ7p1TI4i5kQVgjNwUblGOOVSfglCQ9Drnuh2vwVAB3tAQ==" length="13514090" />
     </item>
