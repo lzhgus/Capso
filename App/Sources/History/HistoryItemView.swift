@@ -152,7 +152,20 @@ struct HistoryItemView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
 
-                    Spacer()
+                    if let agent = entry.agentName {
+                        Text(verbatim: agent)
+                            .font(.system(size: 9, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.purple, in: RoundedRectangle(cornerRadius: 4))
+                            .help(agent)
+                            .accessibilityLabel(String(localized: "Captured by \(agent)"))
+                    }
+
+                    Spacer(minLength: 0)
 
                     // Persistent cloud indicator when URL is saved
                     if entry.cloudURL != nil {

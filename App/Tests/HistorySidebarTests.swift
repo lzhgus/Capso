@@ -1,0 +1,241 @@
+import AppKit
+import HistoryKit
+import PDFKit
+import SharedKit
+import SwiftUI
+import XCTest
+@testable import Capso
+
+@MainActor
+final class HistorySidebarTests: XCTestCase {
+    private final class Clock {
+        var calendar: Calendar
+        var now: Date
+
+        init() {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+            self.calendar = calendar
+            now = calendar.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 23, minute: 59))!
+        }
+    }
+
+    private struct Fixture {
+        let store: HistoryStore
+        let history: HistoryCoordinator
+        let defaults: UserDefaults
+        let clock: Clock
+
+        @discardableResult
+        func add(
+            _ minutesAgo: Int = 0, agent: String? = nil, linked: Bool = false,
+            marked: Bool = false, mode: HistoryCaptureMode = .area, name: String = "Canvas"
+        ) throws -> HistoryEntry {
+            let date = clock.calendar.date(byAdding: .minute, value: -minutesAgo, to: clock.now)!
+            let row = HistoryEntry(
+                createdAt: date, captureMode: mode, imageWidth: 1440, imageHeight: 900,
+                sourceAppName: name, thumbnailFileName: "thumbnail.png", fullImageFileName: "capture.png",
+                fileSize: 125000, cloudURL: linked ? "https://example.invalid/capture" : nil,
+                agentName: agent, agentHistoryStart: date
+            )
+            let folder = store.entriesDirectory.appendingPathComponent(row.id.uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let context = try XCTUnwrap(CGContext(
+                data: nil, width: 64, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.9, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 64, height: 40))
+            let image = try XCTUnwrap(context.makeImage())
+            let data = try XCTUnwrap(ImageUtilities.pngData(from: image))
+            try data.write(to: folder.appendingPathComponent(row.fullImageFileName))
+            try data.write(to: folder.appendingPathComponent(row.thumbnailFileName))
+            if marked {
+                let rect = CGRect(x: 2, y: 3, width: 10, height: 8)
+                try store.insert(row, exporting: AnnotationSnapshot(
+                    annotatedImage: image, annotations: [.init(kind: .redaction, bounds: rect)],
+                    crop: nil, canvasOffset: .zero, hiddenRegions: [rect], masks: [rect]
+                ))
+            } else {
+                try store.insert(row)
+            }
+            return row
+        }
+    }
+
+    private func fixture() throws -> Fixture {
+        let suite = UUID().uuidString
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let clock = Clock()
+        let store = try HistoryStore(directory: directory)
+        let history = HistoryCoordinator(
+            settings: AppSettings(defaults: defaults), store: store, now: { clock.now },
+            calendar: { clock.calendar }, sidebarDefaults: defaults
+        )
+        return Fixture(store: store, history: history, defaults: defaults, clock: clock)
+    }
+
+    func testSourceAndAnnotationVisibilityDependOnEntireTimeline() throws {
+        let f = try fixture()
+        let h = f.history
+        try f.add()
+        h.loadEntries()
+        XCTAssertTrue(h.sidebarSources.isEmpty)
+        XCTAssertEqual(h.sidebarStatuses, [.status(.linked)])
+        h.settings.aiAgentsEnabled = true
+        h.refreshAgentAccess()
+        XCTAssertEqual(h.sidebarStatuses.count, 3)
+        h.settings.aiAgentsEnabled = false
+        h.refreshAgentAccess()
+        try f.add(1, agent: "Atlas", marked: true)
+        h.loadEntries()
+        h.setFilter(.recordings)
+        XCTAssertEqual(h.sidebarSources, [.source(.all), .source(.me), .source(.agent("Atlas"))])
+        XCTAssertEqual(h.sidebarStatuses.count, 3)
+        XCTAssertEqual(h.sidebarSources.last?.count(in: h.filtered), 0)
+        h.filterState.status = .redacted
+        XCTAssertTrue(h.showsAnnotationNote)
+        XCTAssertTrue(h.showsNoMatches)
+        h.setFilter(.screenshots)
+        XCTAssertEqual(h.entries.count, 1)
+        XCTAssertEqual(h.entryCount(for: .recordings), 0)
+        XCTAssertEqual(h.entryCount(for: .all), 1)
+        h.filterState.status = .annotated
+        XCTAssertTrue(h.showsAnnotationNote)
+        h.filterState.status = .linked
+        XCTAssertFalse(h.showsAnnotationNote)
+    }
+
+    func testChipsRemoveOnlyTheirOwnConditionAndClearRestoresTimeline() throws {
+        let f = try fixture()
+        let h = f.history
+        h.loadEntries()
+        XCTAssertFalse(h.showsNoMatches)
+        try f.add(1, agent: "Atlas", linked: true)
+        try f.add(2, marked: true)
+        h.loadEntries()
+        let rows: [HistorySidebarFilter] = [.source(.agent("Atlas")), .time(.today), .status(.redacted), .status(.linked)]
+        for row in rows { row.select(in: &h.filterState) }
+        XCTAssertTrue(h.showsNoMatches)
+        XCTAssertTrue(h.entries.isEmpty)
+        XCTAssertFalse(h.showsFilterChips(at: 760))
+        h.sidebar.toggle(at: 760)
+        XCTAssertTrue(h.showsFilterChips(at: 760))
+        XCTAssertEqual(HistorySidebarFilter.active(in: h.filterState), rows)
+        for row in rows {
+            var state = h.filterState
+            row.remove(from: &state)
+            XCTAssertEqual(HistorySidebarFilter.active(in: state), rows.filter { $0 != row })
+        }
+        HistorySidebarFilter.status(.redacted).remove(from: &h.filterState)
+        XCTAssertEqual(h.entries.count, 1)
+        h.filterState = HistoryFilterState()
+        XCTAssertFalse(h.showsNoMatches)
+        XCTAssertFalse(h.showsFilterChips(at: 760))
+        XCTAssertEqual(h.entries, h.allEntries)
+    }
+
+    func testNarrowModeAndReopeningKeepOnlySidebarPreferenceAndCategory() throws {
+        let f = try fixture()
+        let h = f.history
+        let sidebar = h.sidebar
+        XCTAssertTrue(sidebar.inline(at: 640))
+        XCTAssertFalse(sidebar.inline(at: 639))
+        sidebar.toggle(at: 480)
+        XCTAssertTrue(sidebar.overlay)
+        XCTAssertFalse(sidebar.collapsed)
+        XCTAssertTrue(HistorySidebarVisibility(defaults: f.defaults).inline(at: 760))
+        sidebar.toggle(at: 480)
+        XCTAssertFalse(sidebar.overlay)
+        sidebar.toggle(at: 760)
+        h.setFilter(.screenshots)
+        h.filterState.time = .lastSevenDays
+        XCTAssertTrue(h.showsFilterChips(at: 480))
+        h.prepareToShowHistory()
+        XCTAssertFalse(h.filterState.isActive)
+        XCTAssertEqual(h.currentFilter, .screenshots)
+        XCTAssertTrue(HistorySidebarVisibility(defaults: f.defaults).collapsed)
+    }
+
+    func testPDFCollectionsAreIndependentAndRestoreFilters() throws {
+        let f = try fixture()
+        let h = f.history
+        let collection = HistoryCollection(title: "Review")
+        try f.store.createCollection(collection)
+        try f.add(1, agent: "Atlas")
+        h.loadEntries()
+        XCTAssertTrue(h.showsCollectionsSection)
+        h.filterState.time = .yesterday
+        XCTAssertFalse(h.showsCollectionsSection)
+        XCTAssertTrue(h.showsNoMatches)
+        h.setFilter(.collections)
+        XCTAssertFalse(h.sidebarEnabled)
+        XCTAssertEqual(h.entryCount(for: .collections), 1)
+        XCTAssertFalse(h.showsFilterChips(at: 480))
+        XCTAssertFalse(h.showsNoMatches)
+        XCTAssertTrue(h.showsCollectionsSection)
+        h.openCollection(collection.id)
+        XCTAssertEqual(h.activeCollection?.id, collection.id)
+        h.closeCollection()
+        XCTAssertEqual(h.returnToCollectionID, collection.id)
+        h.setFilter(.all)
+        XCTAssertTrue(h.sidebarEnabled)
+        XCTAssertEqual(h.filterState.time, .yesterday)
+        XCTAssertTrue(h.entries.isEmpty)
+    }
+
+    func testDayTimezoneAndLocaleNotificationsRefreshResultsAndHeadings() throws {
+        let f = try fixture()
+        let h = f.history
+        try f.add(1)
+        h.loadEntries()
+        let view = HistoryView(coordinator: h)
+        h.filterState.time = .today
+        XCTAssertEqual(view.groupedEntries.first?.0, String(localized: "Today"))
+        f.clock.now = f.clock.calendar.date(byAdding: .minute, value: 2, to: f.clock.now)!
+        NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
+        XCTAssertTrue(h.entries.isEmpty)
+        XCTAssertEqual(h.filtered.times[.yesterday], 1)
+        h.filterState.time = .yesterday
+        XCTAssertEqual(view.groupedEntries.first?.0, String(localized: "Yesterday"))
+        f.clock.calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        NotificationCenter.default.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        XCTAssertTrue(h.entries.isEmpty)
+        XCTAssertEqual(h.filtered.times[.today], 1)
+        f.clock.calendar.locale = Locale(identifier: "fr_FR")
+        NotificationCenter.default.post(name: NSLocale.currentLocaleDidChangeNotification, object: nil)
+        XCTAssertEqual(h.calendar.locale?.identifier, "fr_FR")
+    }
+
+    func testOnlyVisibleSelectionFeedsGridActions() throws {
+        let f = try fixture()
+        let h = f.history
+        let first = try f.add(1, linked: true)
+        let hidden = try f.add(2)
+        let last = try f.add(3, linked: true)
+        h.loadEntries()
+        h.filterState.status = .linked
+        let selected = h.visibleSelection([first.id, hidden.id, last.id])
+        XCTAssertEqual(selected.map(\.id), [first.id, last.id])
+        let previews = selected.compactMap { h.fullImageURL(for: $0) }
+        XCTAssertEqual(previews, [h.fullImageURL(for: first), h.fullImageURL(for: last)].compactMap { $0 })
+        let pdf = f.store.storageDirectory.appendingPathComponent("review.pdf")
+        XCTAssertTrue(HistoryCoordinator.writePDF(pages: previews, to: pdf))
+        XCTAssertEqual(PDFDocument(url: pdf)?.pageCount, 2)
+        let deck = HistoryCollection(title: "Selected")
+        try f.store.createCollection(deck)
+        h.addEntries(selected, toCollection: deck.id)
+        XCTAssertEqual(try f.store.fetchCollectionEntries(collectionID: deck.id).map(\.id), [first.id, last.id])
+        let dragURL = try XCTUnwrap(h.dragFileURL(for: first))
+        XCTAssertTrue(FileManager.default.isReadableFile(atPath: dragURL.path))
+        for entry in selected { h.deleteEntry(entry) }
+        XCTAssertEqual(try f.store.fetchAll().map(\.id), [hidden.id])
+        XCTAssertTrue(h.entries.isEmpty)
+        XCTAssertTrue(h.showsNoMatches)
+    }
+}

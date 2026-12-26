@@ -13,26 +13,33 @@ struct HistoryView: View {
     @State private var isDropTargeted = false
     @FocusState private var isGridFocused: Bool
 
-    private var groupedEntries: [(String, [HistoryEntry])] {
-        let calendar = Calendar.current
-        let now = Date()
+    var groupedEntries: [(String, [HistoryEntry])] {
+        let calendar = coordinator.calendar
+        let now = coordinator.referenceDate
+        let today = calendar.startOfDay(for: now)
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
+        let weekday = DateFormatter()
+        let date = DateFormatter()
+        for formatter in [weekday, date] {
+            formatter.locale = calendar.locale ?? .current
+            formatter.calendar = calendar
+            formatter.timeZone = calendar.timeZone
+        }
+        weekday.dateFormat = "EEEE"
+        date.setLocalizedDateFormatFromTemplate("yMMMd")
         var groups: [String: [HistoryEntry]] = [:]
         var order: [String] = []
 
         for entry in coordinator.entries {
             let key: String
-            if calendar.isDateInToday(entry.createdAt) {
+            if calendar.isDate(entry.createdAt, inSameDayAs: today) {
                 key = String(localized: "Today")
-            } else if calendar.isDateInYesterday(entry.createdAt) {
+            } else if calendar.isDate(entry.createdAt, inSameDayAs: yesterday) {
                 key = String(localized: "Yesterday")
             } else if let daysAgo = calendar.dateComponents([.day], from: entry.createdAt, to: now).day, daysAgo < 7 {
-                let formatter = DateFormatter()
-                formatter.dateFormat = "EEEE"
-                key = formatter.string(from: entry.createdAt)
+                key = weekday.string(from: entry.createdAt)
             } else {
-                let formatter = DateFormatter()
-                formatter.dateFormat = "MMM d, yyyy"
-                key = formatter.string(from: entry.createdAt)
+                key = date.string(from: entry.createdAt)
             }
 
             if groups[key] == nil {
@@ -47,23 +54,12 @@ struct HistoryView: View {
         }
     }
 
-    private var showsCollectionsSection: Bool {
-        switch coordinator.currentFilter {
-        case .all:
-            !coordinator.collections.isEmpty
-        case .collections:
-            true
-        case .screenshots, .recordings:
-            false
-        }
-    }
-
     private var isContentEmpty: Bool {
         switch coordinator.currentFilter {
         case .collections:
             coordinator.collections.isEmpty
         case .all:
-            coordinator.entries.isEmpty && coordinator.collections.isEmpty
+            coordinator.entries.isEmpty && !coordinator.showsCollectionsSection
         case .screenshots, .recordings:
             coordinator.entries.isEmpty
         }
@@ -85,69 +81,86 @@ struct HistoryView: View {
                 mainBrowserView
             }
         }
+        .background(HistoryWindowReader(coordinator: coordinator))
         .onAppear { coordinator.loadEntries() }
+        .onChange(of: coordinator.entries.map(\.id)) { _, ids in
+            selection.formIntersection(ids)
+            if let anchorID, !ids.contains(anchorID) { self.anchorID = nil }
+        }
+        .onChange(of: coordinator.filterState) { _, _ in
+            guard let window = coordinator.browserWindow, window.isVisible else { return }
+            NSAccessibility.post(
+                element: window, notification: .announcementRequested,
+                userInfo: [.announcement: String(localized: "Found \(coordinator.entries.count) items"),
+                           .priority: NSAccessibilityPriorityLevel.medium.rawValue]
+            )
+        }
     }
 
     private var mainBrowserView: some View {
-        VStack(spacing: 0) {
-            filterBar
-            Divider()
-
-            if let progress = coordinator.pdfImportProgress {
-                pdfImportProgressBanner(progress)
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let sidebar = coordinator.sidebar
+            let inline = sidebar.inline(at: width)
+            let floating = !inline && sidebar.overlay && width < 640
+            VStack(spacing: 0) {
+                filterBar(width: width)
                 Divider()
-            }
-
-            if let error = coordinator.pdfImportError {
-                pdfImportErrorBanner(error)
-                Divider()
-            }
-
-            if isContentEmpty {
-                emptyState
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 16) {
-                            if showsCollectionsSection, !coordinator.collections.isEmpty {
-                                collectionsSection
-                            }
-
-                            if coordinator.currentFilter != .collections {
-                                ForEach(groupedEntries, id: \.0) { section, entries in
-                                    sectionView(title: section, count: entries.count, entries: entries)
-                                }
-                            }
+                if coordinator.showsFilterChips(at: width) {
+                    HistoryFilterChips(coordinator: coordinator)
+                    Divider()
+                }
+                HStack(spacing: 0) {
+                    if inline {
+                        HistorySidebarView(coordinator: coordinator)
+                            .disabled(!coordinator.sidebarEnabled)
+                            .opacity(coordinator.sidebarEnabled ? 1 : 0.45)
+                        Divider()
+                    }
+                    VStack(spacing: 0) {
+                        if coordinator.showsAnnotationNote && !coordinator.showsNoMatches {
+                            HistoryAnnotationNote()
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 7)
+                            Divider()
                         }
-                        .padding(16)
-                        .background(GeometryReader { geo in
-                            Color.clear.onAppear { updateColumns(geo.size.width) }
-                                .onChange(of: geo.size.width) { _, width in updateColumns(width) }
-                        })
+                        if let progress = coordinator.pdfImportProgress {
+                            pdfImportProgressBanner(progress)
+                            Divider()
+                        }
+
+                        if let error = coordinator.pdfImportError {
+                            pdfImportErrorBanner(error)
+                            Divider()
+                        }
+
+                        browserContent
                     }
-                    .focusable()
-                    .focused($isGridFocused)
-                    .focusEffectDisabled()
-                    .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
-                        moveSelection(press.key, extending: press.modifiers.contains(.shift))
-                        if let anchorID { proxy.scrollTo(anchorID) }
-                        return .handled
-                    }
-                    .onKeyPress(.space) {
-                        onQuickLook(selectedEntries.compactMap { coordinator.fullImageURL(for: $0) })
-                        return .handled
-                    }
-                    // The Mac backspace key sends U+007F, not `.delete` (U+0008).
-                    .onKeyPress(keys: [.delete, .deleteForward, KeyEquivalent("\u{7F}")]) { _ in
-                        guard !selection.isEmpty else { return .ignored }
-                        confirmDelete(selectedEntries)
-                        return .handled
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .disabled(floating)
+                }
+                .overlay(alignment: .leading) {
+                    if floating {
+                        ZStack(alignment: .leading) {
+                            Color.black.opacity(0.1)
+                                .onTapGesture { sidebar.overlay = false }
+                            HistorySidebarView(coordinator: coordinator)
+                                .background(.regularMaterial)
+                                .shadow(color: .black.opacity(0.12), radius: 6)
+                                .onExitCommand { sidebar.overlay = false }
+                        }
                     }
                 }
+                Divider()
+                statusBar
+                    .contentShape(Rectangle())
+                    .onTapGesture { sidebar.overlay = false }
             }
-
-            Divider()
-            statusBar
+            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+                coordinator.refreshAgentAccess()
+            }
+            .onChange(of: width >= 640) { _, _ in sidebar.overlay = false }
         }
         .overlay {
             if isDropTargeted {
@@ -161,21 +174,89 @@ struct HistoryView: View {
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handlePDFDrop)
     }
 
+    @ViewBuilder
+    private var browserContent: some View {
+        if coordinator.showsNoMatches {
+            HistoryNoMatchesView(coordinator: coordinator)
+        } else if isContentEmpty {
+            emptyState
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        if coordinator.showsCollectionsSection, !coordinator.collections.isEmpty {
+                            collectionsSection
+                        }
+
+                        if coordinator.currentFilter != .collections {
+                            ForEach(groupedEntries, id: \.0) { section, entries in
+                                sectionView(title: section, count: entries.count, entries: entries)
+                            }
+                        }
+                    }
+                    .padding(16)
+                    .background(GeometryReader { geo in
+                        Color.clear.onAppear { updateColumns(geo.size.width) }
+                            .onChange(of: geo.size.width) { _, width in updateColumns(width) }
+                    })
+                }
+                .task {
+                    guard let id = coordinator.returnToCollectionID else { return }
+                    coordinator.returnToCollectionID = nil
+                    if coordinator.showsCollectionsSection {
+                        await Task.yield()
+                        proxy.scrollTo(id, anchor: .center)
+                    }
+                }
+                .focusable()
+                .focused($isGridFocused)
+                .focusEffectDisabled()
+                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
+                    moveSelection(press.key, extending: press.modifiers.contains(.shift))
+                    if let anchorID { proxy.scrollTo(anchorID) }
+                    return .handled
+                }
+                .onKeyPress(.space) {
+                    onQuickLook(selectedEntries.compactMap { coordinator.fullImageURL(for: $0) })
+                    return .handled
+                }
+                // The Mac backspace key sends U+007F, not `.delete` (U+0008).
+                .onKeyPress(keys: [.delete, .deleteForward, KeyEquivalent("\u{7F}")]) { _ in
+                    guard !selection.isEmpty else { return .ignored }
+                    confirmDelete(selectedEntries)
+                    return .handled
+                }
+            }
+        }
+    }
+
     // MARK: - Filter Bar
 
-    private var filterBar: some View {
-        HStack(spacing: 8) {
+    private func filterBar(width: CGFloat) -> some View {
+        let compact = width < 640
+        let expanded = coordinator.sidebar.inline(at: width) || coordinator.sidebar.overlay
+        let label = expanded ? String(localized: "Hide Sidebar") : String(localized: "Show Sidebar")
+        return HStack(spacing: compact ? 5 : 8) {
+            Button { coordinator.sidebar.toggle(at: width) } label: {
+                Image(systemName: "sidebar.leading")
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.borderless)
+            .keyboardShortcut("s", modifiers: [.control, .command])
+            .help(label)
+            .accessibilityLabel(label)
+            .disabled(!coordinator.sidebarEnabled)
             HStack(spacing: 1) {
-                filterButton("All", filter: .all, count: coordinator.entryCount(for: .all))
-                filterButton("Screenshots", filter: .screenshots, count: coordinator.entryCount(for: .screenshots))
-                filterButton("Recordings", filter: .recordings, count: coordinator.entryCount(for: .recordings))
-                filterButton("PDFs", filter: .collections, count: coordinator.entryCount(for: .collections))
+                filterButton(compact: compact, "All", filter: .all, count: coordinator.entryCount(for: .all))
+                filterButton(compact: compact, "Screenshots", filter: .screenshots, count: coordinator.entryCount(for: .screenshots))
+                filterButton(compact: compact, "Recordings", filter: .recordings, count: coordinator.entryCount(for: .recordings))
+                filterButton(compact: compact, "PDFs", filter: .collections, count: coordinator.entryCount(for: .collections))
             }
             .padding(2)
             .background(.quaternary.opacity(0.5))
             .clipShape(RoundedRectangle(cornerRadius: 6))
 
-            Spacer()
+            Spacer(minLength: 0)
 
             if !selectedScreenshots.isEmpty {
                 Button {
@@ -212,11 +293,12 @@ struct HistoryView: View {
             .foregroundStyle(.secondary)
             .help("Clear History")
         }
-        .padding(.horizontal, 16)
+        .labelStyle(HistoryActionLabelStyle(iconOnly: compact))
+        .padding(.horizontal, compact ? 8 : 16)
         .padding(.vertical, 8)
     }
 
-    private func filterButton(_ title: LocalizedStringKey, filter: HistoryFilter, count: Int) -> some View {
+    private func filterButton(compact: Bool, _ title: LocalizedStringKey, filter: HistoryFilter, count: Int) -> some View {
         Button {
             coordinator.setFilter(filter)
         } label: {
@@ -224,15 +306,16 @@ struct HistoryView: View {
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
                 Text("\(count)")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
                     .foregroundStyle(coordinator.currentFilter == filter ? .secondary : .tertiary)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, compact ? 5 : 12)
             .padding(.vertical, 5)
             .background(coordinator.currentFilter == filter ? .white.opacity(0.1) : .clear)
             .clipShape(RoundedRectangle(cornerRadius: 5))
         }
         .buttonStyle(.plain)
+        .lineLimit(1)
         .foregroundStyle(coordinator.currentFilter == filter ? .primary : .secondary)
     }
 
@@ -310,6 +393,7 @@ struct HistoryView: View {
                         summary: summary,
                         coordinator: coordinator
                     )
+                    .id(summary.id)
                 }
             }
         }
@@ -409,7 +493,7 @@ struct HistoryView: View {
     // MARK: - Selection
 
     private var selectedEntries: [HistoryEntry] {
-        coordinator.entries.filter { selection.contains($0.id) }
+        coordinator.visibleSelection(selection)
     }
 
     private func updateColumns(_ width: CGFloat) {
@@ -538,17 +622,23 @@ struct HistoryView: View {
             let itemCount = coordinator.currentFilter == .collections
                 ? coordinator.collections.count
                 : coordinator.entries.count + (coordinator.currentFilter == .all ? coordinator.collections.count : 0)
-            Text("\(itemCount) items")
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
+            if coordinator.filterState.isActive && coordinator.currentFilter != .collections {
+                Text("Found \(coordinator.entries.count) items · \(coordinator.allEntries.count) total")
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("\(itemCount) items")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
 
-            Circle()
-                .fill(.tertiary)
-                .frame(width: 2.5, height: 2.5)
+                Circle()
+                    .fill(.tertiary)
+                    .frame(width: 2.5, height: 2.5)
 
-            Text(formattedSize(coordinator.totalSize))
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
+                Text(formattedSize(coordinator.totalSize))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
 
             Spacer()
 
@@ -758,4 +848,36 @@ private struct HistoryCollectionCard: View {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         coordinator.deleteCollection(summary.id)
     }
+}
+
+private struct HistoryActionLabelStyle: LabelStyle {
+    let iconOnly: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon
+            if !iconOnly { configuration.title }
+        }
+    }
+}
+
+/// Track the existing host without changing the window's Quick Look or activation behavior.
+private struct HistoryWindowReader: NSViewRepresentable {
+    let coordinator: HistoryCoordinator
+
+    final class Probe: NSView {
+        weak var history: HistoryCoordinator?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            history?.browserWindow = window
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe {
+        let view = Probe()
+        view.history = coordinator
+        return view
+    }
+
+    func updateNSView(_ view: Probe, context: Context) {}
 }
