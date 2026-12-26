@@ -46,8 +46,9 @@ struct HistoryItemView: View {
         return formatter.localizedString(for: entry.createdAt, relativeTo: Date())
     }
 
-    private var dimensionString: String {
-        "\(entry.imageWidth) × \(entry.imageHeight)"
+    var dimensionString: String? {
+        if entry.isRecording && (entry.imageWidth <= 0 || entry.imageHeight <= 0) { return nil }
+        return "\(entry.imageWidth) × \(entry.imageHeight)"
     }
 
     private var displayName: String {
@@ -166,10 +167,12 @@ struct HistoryItemView: View {
 
                 HStack(spacing: 4) {
                     Text(timeString)
-                    Circle()
-                        .fill(.tertiary)
-                        .frame(width: 2, height: 2)
-                    Text(dimensionString)
+                    if let dimensionString {
+                        Circle()
+                            .fill(.tertiary)
+                            .frame(width: 2, height: 2)
+                        Text(dimensionString)
+                    }
                 }
                 .font(.system(size: 10.5))
                 .foregroundStyle(.tertiary)
