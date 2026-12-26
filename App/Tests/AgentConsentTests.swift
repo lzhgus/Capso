@@ -50,7 +50,7 @@ final class AgentConsentTests: XCTestCase {
             XCTAssertTrue(panel.title.contains("reported-name"))
             let stack = try XCTUnwrap(panel.contentView as? NSStackView)
             let labels = stack.arrangedSubviews.compactMap { ($0 as? NSTextField)?.stringValue }
-            XCTAssertTrue(labels.contains(signer == nil ? "未验证签名" : "已验证签名：TEAM"))
+            XCTAssertTrue(labels.contains(signer == nil ? "未验证签名" : "开发签名：TEAM"))
             let buttons = try XCTUnwrap(stack.arrangedSubviews.last as? NSStackView)
             XCTAssertEqual(buttons.arrangedSubviews.count, signer == nil ? 2 : 3)
             XCTAssertEqual(panel.defaultButtonCell?.title, "拒绝")

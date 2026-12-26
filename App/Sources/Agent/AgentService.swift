@@ -215,8 +215,11 @@ final class ConsentPanel: NSPanel, NSWindowDelegate {
             title = String(localized: "Allow the agent calling itself “\(label)” to use Capso?", bundle: bundle)
         }
         self.title = title
-        let signature = identity.signer.map {
-            String(localized: "Verified signature: \($0.displayName)", bundle: bundle)
+        let signature = identity.signer.map { signer in
+            if let name = signer.developerName {
+                return String(localized: "Verified signature: \(name)", bundle: bundle)
+            }
+            return String(localized: "Development signature: \(signer.team)", bundle: bundle)
         } ?? String(localized: "Unverified signature", bundle: bundle)
         let icon = NSImageView(image: NSApp.applicationIconImage)
         icon.imageScaling = .scaleProportionallyUpOrDown

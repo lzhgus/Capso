@@ -4,6 +4,8 @@ import SharedKit
 public struct Signer: Codable, Hashable, Sendable {
     public let team: String
     public let identifier: String
+    // Names cached before we checked the certificate extensions must not be displayed.
+    private enum CodingKeys: String, CodingKey { case team, identifier, developerName = "developerIDName" }
     public let developerName: String?
 
     public init(team: String, identifier: String, developerName: String? = nil) {

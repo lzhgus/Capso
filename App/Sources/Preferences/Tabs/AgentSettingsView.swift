@@ -10,7 +10,7 @@ struct AgentSettingsView: View {
     @State private var approvalFailed = false
     @Environment(\.controlActiveState) private var activity
     @State private var emptyHistory: (start: Date, hidden: Int)?
-    private let connections = AgentConnections(bundle: .main)
+    var connections = AgentConnections(bundle: .main)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -115,9 +115,15 @@ struct AgentSettingsView: View {
                             }.font(.system(size: 13))
                             TimelineView(.everyMinute) { _ in
                                 let when = approval.lastUsed.formatted(.relative(presentation: .numeric))
-                                Text("Signer: \(approval.signer.displayName) · Used \(when)")
-                                    .font(.system(size: 11)).foregroundStyle(.tertiary)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                Group {
+                                    if let name = approval.signer.developerName {
+                                        Text("Signer: \(name) · Used \(when)")
+                                    } else {
+                                        Text("Development signature: \(approval.signer.team) · Used \(when)")
+                                    }
+                                }
+                                .font(.system(size: 11)).foregroundStyle(.tertiary)
+                                .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         Spacer()
@@ -139,6 +145,9 @@ struct AgentSettingsView: View {
                     }.padding(14)
                 }
             }
+            Text("“Only This Session” ends when the agent disconnects. To revoke access now, turn off the switch above.")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -181,23 +190,33 @@ private struct ClientControl: View {
             } else {
                 switch status {
                 case .connected:
-                    Label {
-                        Text("Connected")
-                    } icon: {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    }
-                case .missingCommand:
-                    CopyAgentText(title: "Copy Command", value: connections.copyCommand(client))
-                case .unknown:
                     HStack {
-                        Text("Status unknown").foregroundStyle(.secondary)
-                        if client == .cursor {
-                            connectButton
-                        } else {
-                            Button("Retry") { refresh += 1 }
+                        if client != .cursor {
+                            CopyAgentText(title: "Copy Command", value: connections.copyCommand(client))
+                        }
+                        Label {
+                            Text("Connected")
+                        } icon: {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                         }
                     }
-                default: connectButton
+                case .custom:
+                    Text("Custom settings were kept. Update the connection in the client.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .frame(maxWidth: 220, alignment: .trailing).fixedSize(horizontal: false, vertical: true)
+                default:
+                    if status == .unknown { Text("Status unknown").foregroundStyle(.secondary) }
+                    HStack {
+                        if client != .cursor {
+                            CopyAgentText(title: "Copy Command", value: connections.copyCommand(client))
+                        }
+                        connectButton
+                    }
+                    if client != .cursor {
+                        Text("Opens Terminal to run a command.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                            .frame(maxWidth: 220, alignment: .trailing).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             if let failure {
@@ -226,25 +245,29 @@ private struct ClientControl: View {
     private var connectButton: some View {
         let title: LocalizedStringKey = if case .reconnect = status { "Reconnect" } else { "Connect" }
         return Button(title) {
+            guard let status else { return }
             failure = nil
-            if client == .cursor {
-                guard let url = connections.cursorURL, NSWorkspace.shared.open(url) else {
-                    failure = "Couldn’t connect. Try again."
-                    return
-                }
-            } else if let status {
-                updating = true
-                Task {
-                    do {
-                        try await connections.connect(client, expected: status)
-                    } catch ConnectionError.customConfiguration {
-                        failure = "Custom settings were kept. Update the connection in the client."
-                    } catch ConnectionError.recoveryFailed {
-                        failure = "Check the previous connection in the client. It may need to be restored."
-                    } catch { failure = "Couldn’t connect. Try again." }
-                    updating = false
-                    refresh += 1
-                }
+            updating = true
+            Task {
+                do {
+                    let url = try await connections.prepare(client, expected: status)
+                    if client == .cursor {
+                        guard NSWorkspace.shared.open(url) else { throw ConnectionError.failed }
+                    } else {
+                        do {
+                            let terminal = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+                            _ = try await NSWorkspace.shared.open([url], withApplicationAt: terminal,
+                                                                  configuration: .init())
+                        } catch {
+                            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                            throw error
+                        }
+                    }
+                } catch ConnectionError.customConfiguration {
+                    failure = "Custom settings were kept. Update the connection in the client."
+                } catch { failure = "Couldn’t connect. Try again." }
+                updating = false
+                refresh += 1
             }
         }
         .accessibilityLabel(Text(title) + Text(verbatim: " " + name))

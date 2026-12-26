@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Synchronization
 import Testing
 @testable import AgentKit
@@ -69,13 +70,25 @@ extension AgentSession {
         #expect(!ToolCatalog.validate("capture_window", [:]))
     }
 
+    @Test func developmentCertificateCannotSupplyVerifiedName() throws {
+        var requirement: SecRequirement?
+        #expect(SecRequirementCreateWithString(PeerIdentity.developerIDRequirement as CFString,
+                                              SecCSFlags(), &requirement) == errSecSuccess)
+        let spoof = "Developer ID Application: Trusted Company (TEAM)"
+        #expect(PeerIdentity.developerName(from: spoof, team: "TEAM", developerID: false) == nil)
+        let legacy = Data(#"{"team":"TEAM","identifier":"local.app","developerName":"Trusted Company"}"#.utf8)
+        let signer = try JSONDecoder().decode(Signer.self, from: legacy)
+        #expect(signer.developerName == nil)
+        #expect(signer.displayName == "TEAM")
+    }
+
     @Test func verifiedNamesRequireBothIdentifiersAndKeepOldApprovalKeys() throws {
         let team = "Q6L2SF6YDW"
         let identifier = "com.anthropic.claude-code"
         let subject = "Developer ID Application: Anthropic PBC (Q6L2SF6YDW)"
-        let developer = PeerIdentity.developerName(from: subject, team: team)
+        let developer = PeerIdentity.developerName(from: subject, team: team, developerID: true)
         #expect(developer == "Anthropic PBC")
-        #expect(PeerIdentity.developerName(from: "unrecognized", team: team) == nil)
+        #expect(PeerIdentity.developerName(from: "unrecognized", team: team, developerID: true) == nil)
         let signer = Signer(team: team, identifier: identifier, developerName: developer)
         #expect(signer.knownClient == "Claude Code")
         #expect(Signer(team: "other", identifier: identifier).knownClient == nil)

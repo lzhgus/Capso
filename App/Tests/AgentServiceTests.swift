@@ -2,6 +2,7 @@ import AppKit
 import CaptureKit
 import HistoryKit
 import SharedKit
+import SwiftUI
 import UserNotifications
 import XCTest
 @testable import AgentKit
@@ -9,6 +10,40 @@ import XCTest
 
 @MainActor
 final class AgentServiceTests: XCTestCase {
+    func testShowingSettingsDoesNotLaunchChildProcesses() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let settings = AppSettings(defaults: defaults)
+        let history = HistoryCoordinator(settings: settings, store: try HistoryStore(directory: root))
+        let service = AgentService(history: history, bundleID: "test.app", defaults: defaults,
+                                   support: root, approvalStore: SessionOnlyStore(), onEnable: {}) { false }
+        defer { service.stop() }
+        service.setEnabled(true)
+        XCTAssertNil(service.runtime.failure)
+        let model = PreferencesViewModel(settings: settings, permissionManager: PermissionManager())
+        let clients = AgentConnections(bundleID: "test.app", executable: "/Applications/Capso.app/Contents/MacOS/Capso",
+                                       home: root, temporaryDirectory: root)
+        let content = AgentSettingsView(viewModel: model, service: service, connections: clients)
+            .defaultAppStorage(defaults)
+        var before = rusage()
+        XCTAssertEqual(getrusage(RUSAGE_CHILDREN, &before), 0)
+        let view = NSHostingView(rootView: content)
+        view.frame = NSRect(x: 0, y: 0, width: 460, height: 850)
+        view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+        var after = rusage()
+        XCTAssertEqual(getrusage(RUSAGE_CHILDREN, &after), 0)
+        XCTAssertEqual(before.ru_utime.tv_usec, after.ru_utime.tv_usec)
+        XCTAssertEqual(before.ru_stime.tv_usec, after.ru_stime.tv_usec)
+        XCTAssertEqual(before.ru_minflt, after.ru_minflt)
+        XCTAssertNil(view.window)
+    }
+
     func testSettingsToggleRestartsListenerWithNewHistoryEpoch() async throws {
         let suite = "agent-settings-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
