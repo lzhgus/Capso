@@ -411,6 +411,121 @@ final class HistorySidebarTests: XCTestCase {
         XCTAssertEqual(h.filterState.time, .custom(.init(start, calendar: calendar), .init(day, calendar: calendar)))
     }
 
+    private func withGridWindow(_ body: (HistoryCoordinator, NSWindow) async throws -> Void) async throws {
+        let f = try fixture()
+        try f.add()
+        try f.add(1, linked: true, mode: .recording)
+        let h = f.history
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.accessory)
+        defer { NSApp.setActivationPolicy(policy) }
+        let history = HistoryWindow(coordinator: h)
+        history.show()
+        defer { h.browserWindow?.close() }
+        try await Task.sleep(for: .milliseconds(250))
+        let window = try XCTUnwrap(h.browserWindow)
+        XCTAssertFalse(h.showsGridFocusRing)
+        try await body(h, window)
+    }
+
+    private func gridKey(_ window: NSWindow, _ text: String, _ code: UInt16,
+                         _ flags: NSEvent.ModifierFlags = []) async throws {
+        // Use the test app's queue so the real focus change has a current keyboard event.
+        NSApp.postEvent(try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+            isARepeat: false, keyCode: code
+        )), atStart: false)
+        try await Task.sleep(for: .milliseconds(80))
+    }
+
+    private func tabIntoGrid(_ h: HistoryCoordinator, _ window: NSWindow) async throws {
+        // The number of toolbar stops depends on the user's keyboard navigation setting.
+        for _ in 0..<24 {
+            try await gridKey(window, "\t", 48)
+            if h.showsGridFocusRing { return }
+        }
+        XCTFail("Tab did not reveal the grid focus ring")
+    }
+
+    private func click(_ window: NSWindow, at point: NSPoint) async throws {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSApp.postEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            )), atStart: false)
+        }
+        try await Task.sleep(for: .milliseconds(120))
+    }
+
+    func testGridRingRequiresTabEntry() async throws {
+        try await withGridWindow { h, window in
+            try await tabIntoGrid(h, window)
+            try await gridKey(window, "\t", 48)
+            XCTAssertFalse(h.showsGridFocusRing)
+            try await gridKey(window, "\u{19}", 48, .shift)
+            XCTAssertTrue(h.showsGridFocusRing)
+            try await gridKey(window, "\u{19}", 48, .shift)
+            XCTAssertFalse(h.showsGridFocusRing)
+        }
+    }
+
+    func testBlankGridClickNeverStartsOrKeepsRing() async throws {
+        try await withGridWindow { h, window in
+            let blank = NSPoint(x: 500, y: 80)
+            try await click(window, at: blank)
+            XCTAssertFalse(h.showsGridFocusRing)
+            try await tabIntoGrid(h, window)
+            try await click(window, at: blank)
+            XCTAssertFalse(h.showsGridFocusRing)
+        }
+    }
+
+    func testSelectionAndFilteringCannotRestoreGridRing() async throws {
+        try await withGridWindow { h, window in
+            try await tabIntoGrid(h, window)
+            try await gridKey(window, "\u{f701}", 125)
+            XCTAssertFalse(h.showsGridFocusRing)
+            h.setFilter(.recordings)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(h.entries.map(\.captureMode), [.recording])
+            XCTAssertFalse(h.showsGridFocusRing)
+            h.setFilter(.all)
+            try await Task.sleep(for: .milliseconds(100))
+            try await tabIntoGrid(h, window)
+            h.filterState.status = .linked
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(h.entries.count, 1)
+            XCTAssertFalse(h.showsGridFocusRing)
+        }
+    }
+
+    func testSwitchingToRecordingsAfterMouseSelectionLeavesGridRingHidden() async throws {
+        try await withGridWindow { h, window in
+            // Select the first screenshot, then exclude it from the grid.
+            try await click(window, at: NSPoint(x: 320, y: 440))
+            XCTAssertFalse(h.showsGridFocusRing)
+            h.setFilter(.recordings)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(h.entries.map(\.captureMode), [.recording])
+            XCTAssertFalse(h.showsGridFocusRing)
+        }
+    }
+
+    func testDismissingNarrowSearchDoesNotShowGridRing() async throws {
+        try await withGridWindow { h, window in
+            window.setContentSize(NSSize(width: 490, height: 610))
+            try await Task.sleep(for: .milliseconds(150))
+            try await gridKey(window, "f", 3, .command)
+            try await Task.sleep(for: .milliseconds(300))
+            let popover = try XCTUnwrap(window.childWindows?.first(where: \.isVisible))
+            try await click(window, at: NSPoint(x: 65, y: 590))
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertFalse(popover.isVisible)
+            XCTAssertFalse(h.showsGridFocusRing)
+        }
+    }
+
     func testFindThenEscapeTwiceReturnsKeyboardControlToGrid() async throws {
         final class TestWindow: NSWindow {
             override var isKeyWindow: Bool { true }
@@ -450,6 +565,7 @@ final class HistorySidebarTests: XCTestCase {
         editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertFalse(window.firstResponder is NSTextView)
+        XCTAssertFalse(h.showsGridFocusRing)
         // Focusing the grid alone must not select or preview the first capture.
         window.sendEvent(try key(" ", 49))
         try await Task.sleep(for: .milliseconds(50))

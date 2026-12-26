@@ -54,6 +54,7 @@ final class HistoryCoordinator {
     private(set) var referenceDate: Date
     private(set) var calendar: Calendar
     let sidebar: HistorySidebarVisibility
+    var showsGridFocusRing = false
     @ObservationIgnored weak var browserWindow: NSWindow?
     var returnToCollectionID: UUID?
     private(set) var collections: [HistoryCollectionSummary] = []

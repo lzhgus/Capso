@@ -118,7 +118,10 @@ struct HistoryView: View {
             selection.formIntersection(ids)
             if let anchorID, !ids.contains(anchorID) { self.anchorID = nil }
         }
+        .onChange(of: coordinator.currentFilter) { _, _ in coordinator.showsGridFocusRing = false }
+        .onChange(of: showSearch) { _, _ in coordinator.showsGridFocusRing = false }
         .onChange(of: coordinator.filterState) { _, _ in
+            coordinator.showsGridFocusRing = false
             guard let window = coordinator.browserWindow, window.isVisible else { return }
             NSAccessibility.post(
                 element: window, notification: .announcementRequested,
@@ -242,9 +245,21 @@ struct HistoryView: View {
                     }
                     .focusable()
                     .focused($isGridFocused)
+                    .onChange(of: isGridFocused) { _, focused in
+                        // Only Tab traversal can start a ring. Clearing selection must never restore it.
+                        guard focused, selection.isEmpty, let window = coordinator.browserWindow,
+                              let event = window.currentEvent, event.window === window, event.type == .keyDown else {
+                            coordinator.showsGridFocusRing = false
+                            return
+                        }
+                        coordinator.showsGridFocusRing = event.keyCode == 48
+                            && event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+                    }
+                    .onChange(of: selection.isEmpty) { _, _ in coordinator.showsGridFocusRing = false }
+                    .onDisappear { coordinator.showsGridFocusRing = false }
                     .focusEffectDisabled()
                     .overlay {
-                        if isGridFocused && selection.isEmpty {
+                        if isGridFocused && selection.isEmpty && coordinator.showsGridFocusRing {
                             RoundedRectangle(cornerRadius: 8)
                                 .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3)
                                 .padding(3)

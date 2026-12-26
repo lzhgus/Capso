@@ -28,6 +28,7 @@ final class HistoryWindow {
             backing: .buffered,
             defer: false
         )
+        window.history = coordinator
         window.identifier = DockPresenceController.windowIdentifier
         window.title = String(localized: "Screenshot History")
         window.minSize = NSSize(width: 480, height: 400)
@@ -79,7 +80,23 @@ final class HistoryWindow {
 
 /// Hosts Quick Look for the history grid: Space previews the selected captures.
 private final class HistoryNSWindow: NSWindow, QLPreviewPanelDataSource {
+    weak var history: HistoryCoordinator?
     private var previewURLs: [URL] = []
+
+    override func sendEvent(_ event: NSEvent) {
+        // A click in empty space can leave the grid as first responder.
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            history?.showsGridFocusRing = false
+        default: break
+        }
+        super.sendEvent(event)
+    }
+
+    override func resignKey() {
+        history?.showsGridFocusRing = false
+        super.resignKey()
+    }
 
     func toggleQuickLook(for urls: [URL]) {
         guard let panel = QLPreviewPanel.shared() else { return }
