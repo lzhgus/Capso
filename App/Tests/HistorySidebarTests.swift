@@ -495,21 +495,14 @@ final class HistorySidebarTests: XCTestCase {
             for width in [730, 940] {
                 window.setContentSize(NSSize(width: width, height: 710))
                 try await Task.sleep(for: .milliseconds(150))
-                try await tabIntoGrid(h, window)
-
-                // nextKeyView includes toolbar stops that Tab skips when keyboard navigation is off.
-                let grid = try XCTUnwrap(window.firstResponder as? NSView)
-                var visited: Set<ObjectIdentifier> = []
-                var next = grid.nextKeyView
-                while let view = next, view !== grid, visited.insert(ObjectIdentifier(view)).inserted {
-                    next = view.nextKeyView
-                }
-                XCTAssertFalse(visited.isEmpty)
-                XCTAssertIdentical(next, grid, "Key view loop did not return to the grid at width \(width)")
-
-                try await click(window, at: NSPoint(x: 500, y: 80))
+                let blank = NSPoint(x: 500, y: 80)
+                try await click(window, at: blank)
                 XCTAssertFalse(h.showsGridFocusRing)
+                // Follow actual Tab traversal. The raw nextKeyView chain can close while Tab still loops.
+                let grid = try XCTUnwrap(window.firstResponder as? NSView)
+                XCTAssertFalse(grid is NSHostingView<HistoryView>)
                 try await tabIntoGrid(h, window)
+                XCTAssertIdentical(window.firstResponder, grid, "Tab should return to the grid at width \(width)")
             }
         }
     }
@@ -588,6 +581,83 @@ final class HistorySidebarTests: XCTestCase {
             XCTAssertEqual(h.entries.map(\.captureMode), [.recording])
             XCTAssertFalse(h.showsGridFocusRing)
         }
+    }
+
+    private func checkSearchInput(width: CGFloat, clickIcon: Bool = false) async throws {
+        try await withGridWindow { h, window in
+            window.setContentSize(NSSize(width: width, height: 710))
+            try await Task.sleep(for: .milliseconds(150))
+            try await click(window, at: NSPoint(x: 500, y: 80))
+            let grid = try XCTUnwrap(window.firstResponder)
+            if clickIcon {
+                @MainActor func findButton(_ view: NSView) -> NSButton? {
+                    if let button = view as? NSButton, button.keyEquivalent == "f",
+                       button.keyEquivalentModifierMask.contains(.command) { return button }
+                    for child in view.subviews {
+                        if let result = findButton(child) { return result }
+                    }
+                    return nil
+                }
+                let button = try XCTUnwrap(findButton(try XCTUnwrap(window.contentView)))
+                let frame = button.convert(button.bounds, to: nil)
+                try await click(window, at: NSPoint(x: frame.midX, y: frame.midY))
+            } else {
+                try await gridKey(window, "f", 3, .command)
+            }
+            try await Task.sleep(for: .milliseconds(350))
+            let popup = window.childWindows?.first(where: \.isVisible)
+            XCTAssertEqual(popup != nil, width == 730)
+            XCTAssertTrue(window.firstResponder is NSTextView)
+            try await gridKey(window, "c", 8)
+            XCTAssertEqual(h.searchText, "c")
+            try await gridKey(window, "\u{1b}", 53)
+            XCTAssertTrue(h.searchText.isEmpty)
+            if let popup { XCTAssertTrue(popup.isVisible) }
+            try await gridKey(window, "\u{1b}", 53)
+            try await Task.sleep(for: .milliseconds(250))
+            XCTAssertFalse(popup?.isVisible == true)
+            XCTAssertIdentical(window.firstResponder, grid)
+            XCTAssertFalse(h.showsGridFocusRing)
+        }
+    }
+
+    func testNarrowFindAcceptsTypingImmediately() async throws {
+        try await checkSearchInput(width: 730)
+    }
+
+    func testNarrowSearchButtonAcceptsTypingImmediately() async throws {
+        try await checkSearchInput(width: 730, clickIcon: true)
+    }
+
+    func testWideFindAcceptsTypingImmediately() async throws {
+        try await checkSearchInput(width: 940)
+    }
+
+    private func checkClearHistoryCancellation(_ key: String, code: UInt16) async throws {
+        try await withGridWindow { h, window in
+            let alert = HistoryView.clearHistoryAlert(h.clearSummary)
+            var response: NSApplication.ModalResponse?
+            alert.beginSheetModal(for: window) { response = $0 }
+            defer {
+                if window.attachedSheet === alert.window { window.endSheet(alert.window) }
+            }
+            try await Task.sleep(for: .milliseconds(350))
+            XCTAssertIdentical(window.attachedSheet, alert.window)
+            try await gridKey(alert.window, key, code)
+            for _ in 0..<30 where response == nil {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertEqual(response, .alertFirstButtonReturn)
+            XCTAssertNil(window.attachedSheet)
+        }
+    }
+
+    func testClearHistoryEscapeCancels() async throws {
+        try await checkClearHistoryCancellation("\u{1b}", code: 53)
+    }
+
+    func testClearHistoryReturnCancels() async throws {
+        try await checkClearHistoryCancellation("\r", code: 36)
     }
 
     func testDismissingNarrowSearchDoesNotShowGridRing() async throws {

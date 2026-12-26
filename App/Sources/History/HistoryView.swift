@@ -338,13 +338,12 @@ struct HistoryView: View {
                     .disabled(!coordinator.sidebarEnabled)
                 Spacer(minLength: 0)
                 if style == .full {
-                    searchBox
+                    searchBox(inPopover: false)
                         .frame(width: 190)
                         .disabled(!coordinator.sidebarEnabled)
                 } else {
                     Button {
                         showSearch = true
-                        searchFocused = true
                     } label: {
                         Image(systemName: coordinator.searchText.isEmpty ? "magnifyingglass" : "magnifyingglass.circle.fill")
                             .frame(width: 22, height: 22)
@@ -355,8 +354,7 @@ struct HistoryView: View {
                     .accessibilityLabel("Search apps and titles")
                     .disabled(!coordinator.sidebarEnabled)
                     .popover(isPresented: $showSearch) {
-                        searchBox.frame(width: 228).padding(10)
-                            .onAppear { searchFocused = true }
+                        searchBox(inPopover: true).frame(width: 228).padding(10)
                     }
                 }
                 pdfActions
@@ -393,11 +391,18 @@ struct HistoryView: View {
         .accessibilityLabel(label)
     }
 
-    private var searchBox: some View {
+    private func searchBox(inPopover: Bool) -> some View {
         HStack(spacing: 5) {
-            Button { searchFocused = true } label: { Image(systemName: "magnifyingglass") }
-                .keyboardShortcut("f", modifiers: .command)
-                .accessibilityLabel("Search apps and titles")
+            if inPopover {
+                // AppKit chooses the first focusable control when opening the popover.
+                Image(systemName: "magnifyingglass")
+                    .accessibilityHidden(true)
+                    .onTapGesture { searchFocused = true }
+            } else {
+                Button { searchFocused = true } label: { Image(systemName: "magnifyingglass") }
+                    .keyboardShortcut("f", modifiers: .command)
+                    .accessibilityLabel("Search apps and titles")
+            }
             TextField("Search apps and titles", text: Binding(
                 get: { coordinator.searchText }, set: { coordinator.updateSearch($0) }
             ))
@@ -714,7 +719,22 @@ struct HistoryView: View {
         clear.keyEquivalent = ""
         cancel.keyEquivalent = "\r"
         alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
+        let escape = ClearHistoryEscapeHandler()
+        escape.cancelButton = cancel
+        alert.window.contentView?.addSubview(escape)
         return alert
+    }
+
+    // The default button uses Return as its only key equivalent. Handle Escape in this sheet alone.
+    private final class ClearHistoryEscapeHandler: NSView {
+        weak var cancelButton: NSButton?
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard event.keyCode == 53, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+                  let cancelButton else { return super.performKeyEquivalent(with: event) }
+            cancelButton.performClick(nil)
+            return true
+        }
     }
 
     private func confirmClearHistory() {
