@@ -46,8 +46,8 @@ public enum HistoryFiltering {
         let ranges = times.map { $0.bounds(calendar: calendar, now: now) }
         let range = state.time.bounds(calendar: calendar, now: now)
         var timeCounts = Array(repeating: 0, count: ranges.count)
-        let toggled = Status.options.map { state.status.symmetricDifference($0).rawValue }
-        var statusCounts = Array(repeating: 0, count: toggled.count)
+        let required = Status.options.map { state.status.union($0).rawValue }
+        var statusCounts = Array(repeating: 0, count: required.count)
         let words = state.search.split(whereSeparator: \.isWhitespace).map(String.init)
         let locale = calendar.locale ?? Locale.current
         var remainingByApp: [String: [String]] = [:]
@@ -109,8 +109,8 @@ public enum HistoryFiltering {
                 if let app { result.apps[app, default: 0] += 1 }
             }
             if sourceOK && timeOK && appOK {
-                // Each checkbox predicts the result of toggling just that bit.
-                for i in toggled.indices where flags & toggled[i] == toggled[i] { statusCounts[i] += 1 }
+                // Count matches with the condition applied, even when it is already selected.
+                for i in required.indices where flags & required[i] == required[i] { statusCounts[i] += 1 }
             }
         }
         result.times = Dictionary(uniqueKeysWithValues: zip(times, timeCounts))

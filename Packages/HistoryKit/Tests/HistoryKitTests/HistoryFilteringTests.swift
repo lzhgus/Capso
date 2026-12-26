@@ -136,7 +136,18 @@ struct HistoryFilteringTests {
         }
     }
 
-    @Test func everyCounterPredictsTheNextClick() {
+    @Test func selectedStatusesCountTheIntersection() {
+        let now = date(2026, 2, 3)
+        let rows = [row(now, flags: .linked), row(now, flags: .redacted)]
+        var state = State()
+        state.status = [.linked, .redacted]
+        let result = HistoryFiltering.apply(rows, state: state, calendar: calendar(), now: now)
+        #expect(result.entries.isEmpty)
+        #expect(result.statuses[.linked] == 0)
+        #expect(result.statuses[.redacted] == 0)
+    }
+
+    @Test func everyCounterReflectsTheAppliedCondition() {
         let now = date(2026, 2, 3)
         var rows: [HistoryEntry] = []
         for i in 0..<120 {
@@ -173,7 +184,7 @@ struct HistoryFilteringTests {
                     #expect(result.times[time] == count(category) { $0.time = time })
                 }
                 for flag in State.Status.options {
-                    #expect(result.statuses[flag] == count(category) { $0.status.formSymmetricDifference(flag) })
+                    #expect(result.statuses[flag] == count(category) { $0.status.insert(flag) })
                 }
                 for app in result.appNames {
                     #expect(result.apps[app, default: 0] == count(category) { $0.app = app })
