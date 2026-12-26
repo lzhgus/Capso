@@ -22,7 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var translationCoordinator: TranslationCoordinator?
     private(set) var historyCoordinator: HistoryCoordinator?
     private(set) var shareCoordinator: ShareCoordinator?
-    private var agentService: AgentService?
+    private(set) var agentService: AgentService?
     private var preferencesWindow: PreferencesWindow?
     private var dockPresenceController: DockPresenceController?
     private var automationURLRequestBuffer = AutomationURLRequestBuffer()
@@ -110,14 +110,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         performPendingPDFFileOpen()
         performPendingProjectFileOpen()
         historyCoordinator?.runCleanup()
-        if settings.aiAgentsEnabled, let historyCoordinator, let id = Bundle.main.bundleIdentifier {
-            do {
-                agentService = try AgentService(history: historyCoordinator, bundleID: id) { [weak self] in
-                    guard let self, let captureCoordinator, let recordingCoordinator else { return true }
-                    return captureCoordinator.blocksAgentCapture || recordingCoordinator.blocksAgentCapture
-                }
-            } catch {
-                NSLog("Could not start the local agent listener.")
+        if let historyCoordinator, let id = Bundle.main.bundleIdentifier {
+            agentService = AgentService(history: historyCoordinator, bundleID: id, onEnable: {
+                ocrPrewarmer.prewarmForInteraction(forAgents: true)
+            }) { [weak self] in
+                guard let self, let captureCoordinator, let recordingCoordinator else { return true }
+                return captureCoordinator.blocksAgentCapture || recordingCoordinator.blocksAgentCapture
             }
         }
 

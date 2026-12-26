@@ -7,31 +7,76 @@ import SharedKit
 @MainActor
 final class AgentService {
     let approvals: ApprovalCenter
-    private let listener: AgentListener
+    let runtime: AgentRuntime
+    let history: HistoryCoordinator
+    static let approvalsChanged = Notification.Name("agentApprovalsChanged")
+    private let onEnable: @MainActor () -> Void
     private var observation: NSKeyValueObservation?
 
-    init(history: HistoryCoordinator, bundleID: String,
-         busy: @escaping @MainActor @Sendable () -> Bool) throws {
-        let endpoint = try AgentEndpoint(bundleID: bundleID)
-        let approvals = ApprovalCenter(store: KeychainApprovalStore(bundleID: bundleID),
-                                       shouldDefer: { busy() || NSApp.modalWindow != nil }) { name, identity in
+    init(history: HistoryCoordinator, bundleID: String, defaults: UserDefaults = .standard,
+         support: URL? = nil, approvalStore: (any ApprovalStore)? = nil,
+         onEnable: @escaping @MainActor () -> Void,
+         busy: @escaping @MainActor @Sendable () -> Bool) {
+        self.history = history
+        self.onEnable = onEnable
+        let approvals = ApprovalCenter(
+            store: approvalStore ?? KeychainApprovalStore(bundleID: bundleID),
+            shouldDefer: { busy() || NSApp.modalWindow != nil },
+            didChange: {
+                Task { @MainActor in NotificationCenter.default.post(name: Self.approvalsChanged, object: nil) }
+            }
+        ) { name, identity in
             await ConsentPanel(name: name, identity: identity).ask()
         }
         self.approvals = approvals
-        let tools = CaptureTools(source: Self.source(history: history))
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1"
-        listener = try AgentListener(endpoint: endpoint, approvals: approvals, tools: tools, version: version,
+        runtime = AgentRuntime {
+            let endpoint = try AgentEndpoint(bundleID: bundleID, support: support)
+            let tools = CaptureTools(source: Self.source(history: history, defaults: defaults))
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1"
+            return try AgentListener(endpoint: endpoint, approvals: approvals, tools: tools, version: version,
                                      windows: Self.windowSource(history: history, bundleID: bundleID, busy: busy))
-        observation = UserDefaults.standard.observe(\.agentHistoryStart, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor in
-                if !history.settings.aiAgentsEnabled { self?.stop() }
-            }
         }
+        observation = defaults.observe(\.agentHistoryStart, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.applySetting() }
+        }
+        runtime.update(enabled: history.settings.aiAgentsEnabled)
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        history.settings.aiAgentsEnabled = enabled
+        applySetting()
+    }
+
+    private func applySetting() {
+        let enabled = history.settings.aiAgentsEnabled
+        guard runtime.enabled != enabled else { return }
+        if enabled { onEnable() }
+        runtime.update(enabled: enabled)
     }
 
     func stop() {
         observation?.invalidate()
-        listener.stop()
+        observation = nil
+        runtime.update(enabled: false)
+    }
+
+    func emptyHistory() async -> (start: Date, hidden: Int)? {
+        guard history.recordsAnnotations, let start = history.settings.agentHistoryStart else { return nil }
+        var hidden = 0
+        for entry in history.availableScreenshots() where [.area, .fullscreen, .window].contains(entry.captureMode) {
+            if Task.isCancelled { return nil }
+            if entry.createdAt < start.addingTimeInterval(-0.001) {
+                hidden += 1
+                continue
+            }
+            do {
+                _ = try await history.agentCapture(id: entry.id)
+                return nil
+            } catch .beforeActivation {
+                hidden += 1
+            } catch { continue }
+        }
+        return (start, hidden)
     }
 
     static func source(history: HistoryCoordinator, defaults: UserDefaults = .standard) -> CaptureSource {
@@ -150,42 +195,78 @@ private extension UserDefaults {
 }
 
 @MainActor
-private final class ConsentPanel: NSPanel, NSWindowDelegate {
+final class ConsentPanel: NSPanel, NSWindowDelegate {
     private var answer: CheckedContinuation<ApprovalChoice, Never>?
 
-    init(name: String, identity: AgentIdentity) {
-        super.init(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    init(name: String, identity: AgentIdentity, bundle: Bundle = .main) {
+        super.init(contentRect: .zero, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
+        titleVisibility = .hidden
+        titlebarAppearsTransparent = true
+        isMovableByWindowBackground = true
         delegate = self
-        let signer = identity.signer.map { "\($0.team) / \($0.identifier)" } ?? String(localized: "No verified signer")
-        let canRemember = identity.persistentSigner != nil
-        let title = String(localized: "Allow this agent to read screenshots and capture windows?")
-        let message = String(localized: "Reported client name: \(name)\nDirect parent: \(ApprovalCenter.cleanLabel(identity.executable))\nSigner: \(ApprovalCenter.cleanLabel(signer))\n\nThis agent can list and capture visible windows. App names, window titles, screenshots and recognized text will be sent to its service provider. Other programs on your Mac may also control this agent.")
 
-        let heading = NSTextField(wrappingLabelWithString: title)
-        heading.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
-        let details = NSTextField(wrappingLabelWithString: message)
-        let deny = NSButton(title: String(localized: "Deny"), target: self, action: #selector(reject))
-        let session = NSButton(title: String(localized: "Only This Session"), target: self, action: #selector(once))
-        let buttons = NSStackView(views: [deny, session])
-        if canRemember {
-            buttons.addArrangedSubview(NSButton(title: String(localized: "Allow"), target: self, action: #selector(allow)))
+        let title: String
+        if let known = identity.signer?.knownClient {
+            title = String(localized: "Allow “\(known)” to use Capso?", bundle: bundle)
+        } else {
+            let label = ApprovalCenter.cleanLabel(name)
+            title = String(localized: "Allow the agent calling itself “\(label)” to use Capso?", bundle: bundle)
+        }
+        self.title = title
+        let signature = identity.signer.map { signer in
+            if let name = signer.developerName {
+                return String(localized: "Verified signature: \(name)", bundle: bundle)
+            }
+            return String(localized: "Development signature: \(signer.team)", bundle: bundle)
+        } ?? String(localized: "Unverified signature", bundle: bundle)
+        let icon = NSImageView(image: NSApp.applicationIconImage)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.setAccessibilityLabel("Capso")
+        icon.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 52).isActive = true
+
+        let deny = NSButton(title: String(localized: "Deny", bundle: bundle), target: self, action: #selector(reject))
+        let session = NSButton(title: String(localized: "Only This Session", bundle: bundle), target: self, action: #selector(once))
+        var choices = [deny, session]
+        if identity.persistentSigner != nil {
+            choices.append(NSButton(title: String(localized: "Allow", bundle: bundle), target: self, action: #selector(allow)))
         }
         deny.keyEquivalent = "\r"
+        let buttons = NSStackView(views: choices)
+        buttons.spacing = 8
+        buttons.distribution = .fillEqually
+        let width = max(336, buttons.fittingSize.width)
+        buttons.widthAnchor.constraint(equalToConstant: width).isActive = true
 
-        let stack = NSStackView(views: [heading, details, buttons])
+        func label(_ text: String, font: NSFont, color: NSColor = .labelColor) -> NSTextField {
+            let field = NSTextField(wrappingLabelWithString: text)
+            field.font = font
+            field.textColor = color
+            field.preferredMaxLayoutWidth = width
+            field.widthAnchor.constraint(equalToConstant: width).isActive = true
+            return field
+        }
+        let heading = label(title, font: .boldSystemFont(ofSize: 15))
+        let details = label(String(localized: "It can read new screenshots and annotations, list windows open on the current desktop and capture them. Content is sent to the agent’s service provider.", bundle: bundle),
+                            font: .systemFont(ofSize: 13))
+        let signer = label(signature, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
+        let note = label(String(localized: "Other programs on your Mac may also control this agent.", bundle: bundle),
+                         font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
+        let stack = NSStackView(views: [icon, heading, details, signer, note, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 16
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
-        let width = max(390, buttons.fittingSize.width)
-        for label in [heading, details] {
-            label.preferredMaxLayoutWidth = width
-            label.widthAnchor.constraint(equalToConstant: width).isActive = true
-        }
+        stack.spacing = 9
+        stack.setCustomSpacing(5, after: signer)
+        stack.setCustomSpacing(16, after: note)
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 22, bottom: 20, right: 22)
         contentView = stack
         setContentSize(stack.fittingSize)
+        // This programmatic panel has no automatic key-view loop.
+        for (index, button) in choices.enumerated() {
+            button.nextKeyView = choices[(index + 1) % choices.count]
+        }
         defaultButtonCell = deny.cell as? NSButtonCell
         initialFirstResponder = deny
     }

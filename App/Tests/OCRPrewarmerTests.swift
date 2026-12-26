@@ -13,6 +13,51 @@ final class OCRPrewarmerTests: XCTestCase {
         return AppSettings(defaults: UserDefaults(suiteName: suite)!)
     }
 
+    func testAgentOnlyLaunchWarmsLocallyEvenOnPreviouslyWarmedBuild() async {
+        for cold in [false, true] {
+            let settings = makeSettings()
+            settings.aiAgentsEnabled = true
+            if !cold { settings.ocrPrewarmSystemBuild = "current" }
+            var calls: [String] = []
+            let warmer = OCRPrewarmer(settings: settings, systemBuild: "current", helper: {
+                calls.append("helper")
+                return true
+            }, otherScriptsHelper: {}, prewarm: {
+                XCTFail("Expected the agent OCR configuration")
+                return false
+            }, agentPrewarm: {
+                calls.append("agent")
+                return true
+            })
+            await warmer.prewarmAtLaunch()?.value
+            XCTAssertEqual(calls, cold ? ["helper", "agent"] : ["agent"])
+            XCTAssertNil(warmer.prewarmForInteraction(forAgents: true))
+        }
+    }
+
+    func testEnableDuringHelperReusesItAndHonorsDisable() async throws {
+        for keepEnabled in [false, true] {
+            let settings = makeSettings()
+            settings.ocrOnboardingShown = true
+            var helpers = 0
+            var runs = 0
+            let warmer = OCRPrewarmer(settings: settings, systemBuild: "current", helper: {
+                helpers += 1
+                return true
+            }, otherScriptsHelper: {}, agentPrewarm: {
+                runs += 1
+                return true
+            })
+            let launch = try XCTUnwrap(warmer.prewarmAtLaunch())
+            settings.aiAgentsEnabled = true
+            XCTAssertNil(warmer.prewarmForInteraction(forAgents: true))
+            settings.aiAgentsEnabled = keepEnabled
+            await launch.value
+            XCTAssertEqual(helpers, 1)
+            XCTAssertEqual(runs, keepEnabled ? 1 : 0)
+        }
+    }
+
     func testLaunchRequiresPriorUseAndNewBuildAndOnlyRunsHelper() async {
         let settings = makeSettings()
         var calls = 0

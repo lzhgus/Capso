@@ -9,6 +9,7 @@ enum PreferencesTab: String, CaseIterable, Sendable {
     case recording
     case quickAccess
     case cloudShare
+    case agents
     case export
     case ocr
     case shortcuts
@@ -21,6 +22,7 @@ enum PreferencesTab: String, CaseIterable, Sendable {
         case .recording: "Recording"
         case .quickAccess: "Quick Access"
         case .cloudShare: "Cloud Share"
+        case .agents: "AI Agents"
         case .export: "Export"
         case .ocr: "Text & Translation"
         case .shortcuts: "Shortcuts"
@@ -35,6 +37,7 @@ enum PreferencesTab: String, CaseIterable, Sendable {
         case .recording: "record.circle"
         case .quickAccess: "bolt"
         case .cloudShare: "icloud"
+        case .agents: "sparkles"
         case .export: "folder"
         case .ocr: "text.viewfinder"
         case .shortcuts: "keyboard"
@@ -289,6 +292,10 @@ struct PreferencesView: View {
                     QuickAccessSettingsView(viewModel: viewModel)
                 case .cloudShare:
                     CloudShareSettingsView(viewModel: viewModel)
+                case .agents:
+                    if let service = AppDelegate.shared?.agentService {
+                        AgentSettingsView(viewModel: viewModel, service: service)
+                    }
                 case .export:
                     ExportSettingsView(viewModel: viewModel)
                 case .ocr:

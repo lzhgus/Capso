@@ -272,6 +272,44 @@ final class AnnotationEditorUploadTests: XCTestCase {
         XCTAssertEqual(try fixture.store.count(), 0)
     }
 
+    func testUploadsFromDeletedQuickAccessEntryStayPrivate() async throws {
+        let fixture = try Fixture(destination: StubDestination(fails: false))
+        defer { fixture.tearDown() }
+        fixture.history.settings.aiAgentsEnabled = true
+        let entry = try await savedEntry(in: fixture)
+        try fixture.store.delete(id: entry.id)
+        let editor = try openPreviewEditor(fixture, entry: entry)
+        defer { editor.close() }
+        try await waitUntil { editor.isVisible }
+        let view = try XCTUnwrap((editor.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+        editor.document.addObject(PixelateObject(rect: CGRect(x: 5, y: 5, width: 20, height: 20)))
+        for count in 1...2 {
+            if count == 2 { editor.document.undo() }
+            let export = try XCTUnwrap(AnnotationRenderer.export(
+                sourceImage: view.initialSourceImage, objects: editor.document.objects,
+                includeAnnotations: view.includeAnnotations
+            ))
+            let uploaded = await view.onUpload(export)
+            XCTAssertTrue(uploaded)
+            try await waitUntil { try fixture.store.fetchAll().filter { $0.cloudURL != nil }.count == count }
+        }
+        let rows = try fixture.store.fetchAll()
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.filter(\.hasRedactions).count, 1)
+        for row in rows {
+            XCTAssertNotEqual(row.id, entry.id)
+            XCTAssertEqual(row.agentState, .unavailable)
+            XCTAssertNil(row.annotationFileName)
+            XCTAssertNotNil(fixture.history.loadFullImage(for: row))
+            do {
+                _ = try await fixture.history.agentCapture(id: row.id)
+                XCTFail("Upload lost the deleted source's privacy restrictions")
+            } catch {
+                XCTAssertEqual(error, .unavailable)
+            }
+        }
+    }
+
     func testQuickAccessRefusesEditorWhenEditingMarkerWriteFails() async throws {
         let fixture = try Fixture(destination: StubDestination(fails: false))
         defer { fixture.tearDown() }

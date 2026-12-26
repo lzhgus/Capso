@@ -2288,15 +2288,16 @@ final class CaptureCoordinator {
 
         inlineAnnotationWindow?.close()
         inlineAnnotationWindow = nil
-        var edit: HistoryEdit?
-        if let entryID {
-            // Quick Access owns the bitmap even if its history entry was deleted.
-            edit = historyCoordinator?.beginAnnotationEdit(id: entryID, onMissing: { edit = nil })
+        // Keep the parent ticket for upload validation even if Quick Access
+        // outlives its row. A missing source cannot authorize a new agent copy.
+        var sourceDeleted = false
+        let edit = entryID.flatMap { id in
+            historyCoordinator?.beginAnnotationEdit(id: id, onMissing: { sourceDeleted = true })
         }
         let includeAnnotations = isCapture && (edit != nil || historyCoordinator?.recordsAnnotations == true)
         let sequence = includeAnnotations && edit == nil ? HistoryExportSequence() : nil
         let record: (AnnotationExport) -> Void = { [weak self] export in
-            guard isCapture, entryID == nil || edit != nil else { return }
+            guard isCapture, !sourceDeleted else { return }
             self?.recordEditorExport(export, from: result, edit: edit, sequence: sequence)
         }
         let window = AnnotationEditorWindow(
@@ -2310,7 +2311,9 @@ final class CaptureCoordinator {
             screenshotFilenameTemplate: settings.screenshotFilenameTemplate,
             includeAnnotations: includeAnnotations,
             onExternalExport: record,
-            onCloseUnchanged: { [weak self] in self?.historyCoordinator?.closeUnchanged(edit) },
+            onCloseUnchanged: { [weak self] in
+                if !sourceDeleted { self?.historyCoordinator?.closeUnchanged(edit) }
+            },
             onSave: { [weak self] export in
                 let rendered = export.renderedImage
                 guard let self else { return false }
@@ -2362,7 +2365,8 @@ final class CaptureCoordinator {
                 guard let self else { return false }
                 return await self.uploadEditedImage(
                     rendered.renderedImage, from: result, editor: self.annotationWindow,
-                    snapshot: rendered.snapshot, edit: edit, isCapture: isCapture, sequence: sequence
+                    snapshot: rendered.snapshot, edit: edit, sourceDeleted: sourceDeleted,
+                    isCapture: isCapture, sequence: sequence
                 )
             },
             onClose: { [weak self] in
@@ -2803,8 +2807,8 @@ final class CaptureCoordinator {
     /// one: a link to it must not end up on the original.
     func uploadEditedImage(
         _ image: CGImage, from result: CaptureResult, editor: NSWindow?,
-        snapshot: AnnotationSnapshot? = nil, edit: HistoryEdit? = nil, isCapture: Bool = true,
-        sequence: HistoryExportSequence? = nil
+        snapshot: AnnotationSnapshot? = nil, edit: HistoryEdit? = nil, sourceDeleted: Bool = false,
+        isCapture: Bool = true, sequence: HistoryExportSequence? = nil
     ) async -> Bool {
         guard let url = await EditedImageUpload.uploadFromEditor(
             image,
@@ -2816,7 +2820,7 @@ final class CaptureCoordinator {
         ) else { return false }
 
         if let historyCoordinator {
-            if let edit {
+            if let edit, !sourceDeleted {
                 historyCoordinator.recordExport(AnnotationExport(renderedImage: image, snapshot: snapshot), for: edit)
             }
             let entryID = historyCoordinator.saveCapture(

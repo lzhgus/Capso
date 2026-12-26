@@ -167,20 +167,26 @@ enum WindowRequest {
     case list(String?)
     case capture(id: UInt32?, app: String?, image: Bool)
 
-    init?(_ name: String, _ args: [String: JSON]) {
+    init(_ name: String, _ args: [String: JSON]) throws {
         let app = args["app"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if args["app"] != nil && (app?.isEmpty ?? true) { return nil }
+        if args["app"] != nil && (app?.isEmpty ?? true) {
+            throw ArgumentError("app must be a nonempty string.")
+        }
         if name == "list_windows" {
-            guard args.keys.allSatisfy({ $0 == "app" }) else { return nil }
             self = .list(app)
             return
         }
-        guard name == "capture_window", args.keys.allSatisfy({ ["app", "window_id", "include_image"].contains($0) }),
-              (args["window_id"] != nil) != (app != nil),
-              case .bool(let image) = args["include_image"] ?? true else { return nil }
+        guard (args["window_id"] != nil) != (app != nil) else {
+            throw ArgumentError("Provide exactly one of window_id or app.")
+        }
+        guard case .bool(let image) = args["include_image"] ?? true else {
+            throw ArgumentError("include_image must be true or false.")
+        }
         var id: UInt32?
         if let value = args["window_id"] {
-            guard case .integer(let n) = value, let number = UInt32(exactly: n), number > 0 else { return nil }
+            guard case .integer(let n) = value, let number = UInt32(exactly: n), number > 0 else {
+                throw ArgumentError("window_id must be an integer from 1 to 4294967295.")
+            }
             id = number
         }
         self = .capture(id: id, app: app, image: image)

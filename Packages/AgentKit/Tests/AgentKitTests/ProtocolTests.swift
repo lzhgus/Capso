@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Synchronization
 import Testing
 @testable import AgentKit
@@ -25,6 +26,13 @@ let listing: JSON = ["jsonrpc": "2.0", "id": "list", "method": "tools/call",
 func session(_ center: ApprovalCenter, source: CaptureSource = emptySource) -> AgentSession {
     AgentSession(identity: signed, isCurrent: { true }, approvals: center,
                  tools: CaptureTools(source: source), version: "1")
+}
+
+extension ToolCatalog {
+    static func validate(_ name: String, _ arguments: [String: JSON]) -> Bool {
+        do { _ = try parse(name, arguments); return true }
+        catch { return false }
+    }
 }
 
 extension AgentSession {
@@ -62,9 +70,76 @@ extension AgentSession {
         #expect(!ToolCatalog.validate("capture_window", [:]))
     }
 
+    @Test func developmentCertificateCannotSupplyVerifiedName() throws {
+        var requirement: SecRequirement?
+        #expect(SecRequirementCreateWithString(PeerIdentity.developerIDRequirement as CFString,
+                                              SecCSFlags(), &requirement) == errSecSuccess)
+        let spoof = "Developer ID Application: Trusted Company (TEAM)"
+        #expect(PeerIdentity.developerName(from: spoof, team: "TEAM", developerID: false) == nil)
+        let legacy = Data(#"{"team":"TEAM","identifier":"local.app","developerName":"Trusted Company"}"#.utf8)
+        let signer = try JSONDecoder().decode(Signer.self, from: legacy)
+        #expect(signer.developerName == nil)
+        #expect(signer.displayName == "TEAM")
+    }
+
+    @Test func verifiedNamesRequireBothIdentifiersAndKeepOldApprovalKeys() throws {
+        let team = "Q6L2SF6YDW"
+        let identifier = "com.anthropic.claude-code"
+        let subject = "Developer ID Application: Anthropic PBC (Q6L2SF6YDW)"
+        let developer = PeerIdentity.developerName(from: subject, team: team, developerID: true)
+        #expect(developer == "Anthropic PBC")
+        #expect(PeerIdentity.developerName(from: "unrecognized", team: team, developerID: true) == nil)
+        let signer = Signer(team: team, identifier: identifier, developerName: developer)
+        #expect(signer.knownClient == "Claude Code")
+        #expect(Signer(team: "other", identifier: identifier).knownClient == nil)
+        #expect(Signer(team: team, identifier: "codex").knownClient == nil)
+        let old = try JSONDecoder().decode(Approval.self, from: Data(
+            #"{"name":"raw","signer":{"team":"Q6L2SF6YDW","identifier":"com.anthropic.claude-code"},"lastUsed":0}"#.utf8
+        ))
+        #expect(old.displayName == "Claude Code")
+        #expect(old.signer.displayName == team)
+        #expect(Set([old.signer, signer]).count == 1)
+    }
+
+    @Test func fieldErrorsPrecedeApprovalAndNeverEchoUserData() async throws {
+        let client = session(ApprovalCenter(store: MemoryApprovals()) { _, _ in
+            Issue.record("Invalid requests must not prompt")
+            return .deny
+        })
+        _ = try await client.response(handshake())
+        _ = try await client.response(ready)
+        let invalid: [(String, [String: JSON], [String])] = [
+            ("capture_window", [:], ["window_id", "app"]),
+            ("capture_window", ["app": "PRIVATE", "window_id": 1], ["window_id", "app"]),
+            ("capture_window", ["window_id": -1], ["window_id"]),
+            ("capture_window", ["app": "PRIVATE", "include_image": 1], ["include_image"]),
+            ("list_windows", ["app": true], ["app"]),
+            ("list_captures", ["limit": 75], ["limit", "50"]),
+            ("list_captures", ["query": 5], ["query"]),
+            ("read_capture", ["id": "PRIVATE"], ["id", "latest"]),
+            ("get_capture_image", ["id": "latest", "max_edge": 0], ["max_edge"]),
+            ("get_capture_image", ["id": "latest", "region": ["x": -1, "y": 0, "width": 1, "height": 1]],
+             ["region", "0 to 1"]),
+            ("get_capture_image", ["id": "latest", "region": ["x": 1, "y": 0, "width": 1, "height": 1]],
+             ["region", "width"]),
+            ("list_captures", ["PRIVATE": 12], ["limit", "query"]),
+            ("PRIVATE", [:], ["name"])
+        ]
+        for (tool, args, fields) in invalid {
+            let request: JSON = ["jsonrpc": "2.0", "method": "tools/call", "id": 2,
+                                 "params": ["name": .string(tool), "arguments": .object(args)]]
+            let response = try await client.response(request)
+            #expect(response?["error"]?["code"] == -32602)
+            let message = try #require(response?["error"]?["message"]?.string)
+            #expect(fields.allSatisfy { message.contains($0) })
+            #expect(!message.contains("PRIVATE"))
+        }
+    }
+
     @Test func signedApprovalRemovalAndParentExit() async throws {
         let store = MemoryApprovals()
-        let center = ApprovalCenter(store: store) { name, identity in
+        let changes = Mutex(0)
+        let center = ApprovalCenter(store: store, didChange: { changes.withLock { $0 += 1 } }) { name, identity in
             #expect(name == "Tester")
             #expect(identity == signed)
             return .allow
@@ -75,8 +150,10 @@ extension AgentSession {
         let second = ApprovalCenter(store: store) { _, _ in .deny }
         try await second.check(session: UUID(), name: "Different label", identity: signed, isCurrent: { true })
         try await center.remove(try #require(signed.signer))
+        #expect(changes.withLock { $0 } == 2)
+        #expect(try await center.approvals().isEmpty)
         #expect(try await !center.stillApproved(session: id, identity: signed))
-        await #expect(throws: AgentFailure.denied) {
+        await #expect(throws: AgentFailure.userDenied) {
             try await second.check(session: id, name: "Tester", identity: signed, isCurrent: { true })
         }
         await #expect(throws: AgentFailure.parentExited) {
@@ -124,7 +201,7 @@ extension ProtocolTests {
         let deny = ApprovalCenter(store: store) { _, _ in .deny }
         for signer in [Signer(team: "OTHER", identifier: "app.client"), Signer(team: "TEST", identifier: "other")] {
             let identity = AgentIdentity(executable: "client", signer: signer, parentPID: 42)
-            await #expect(throws: AgentFailure.denied) {
+            await #expect(throws: AgentFailure.userDenied) {
                 try await deny.check(session: UUID(), name: "Tester", identity: identity, isCurrent: { true })
             }
         }

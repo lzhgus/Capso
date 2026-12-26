@@ -72,6 +72,34 @@ enum PeerIdentity {
               let fields = details as? [String: Any],
               let team = fields[kSecCodeInfoTeamIdentifier as String] as? String,
               let identifier = fields[kSecCodeInfoIdentifier as String] as? String else { return nil }
+        let chain = fields[kSecCodeInfoCertificates as String] as? [SecCertificate]
+        var commonName: CFString?
+        if let leaf = chain?.first, SecCertificateCopyCommonName(leaf, &commonName) == errSecSuccess,
+           let commonName {
+            return Signer(team: team, identifier: identifier,
+                          developerName: developerName(from: commonName as String, team: team,
+                                                       developerID: isDeveloperID(code)))
+        }
         return Signer(team: team, identifier: identifier)
+    }
+
+    static let developerIDRequirement = "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+        + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+
+    private static func isDeveloperID(_ code: SecCode) -> Bool {
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(developerIDRequirement as CFString, flags, &requirement) == errSecSuccess,
+              let requirement else { return false }
+        return SecCodeCheckValidity(code, flags, requirement) == errSecSuccess
+    }
+
+    static func developerName(from commonName: String, team: String, developerID: Bool) -> String? {
+        let prefix = "Developer ID Application: "
+        guard developerID, commonName.hasPrefix(prefix) else { return nil }
+        var name = String(commonName.dropFirst(prefix.count))
+        let suffix = " (\(team))"
+        if name.hasSuffix(suffix) { name.removeLast(suffix.count) }
+        name = ApprovalCenter.cleanLabel(name)
+        return name.isEmpty ? nil : name
     }
 }

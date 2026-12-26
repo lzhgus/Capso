@@ -8,6 +8,11 @@ final class OCRKitTests: XCTestCase {
         XCTAssertTrue(success)
     }
 
+    func testPrewarmRecognizesBothScriptsWithoutLanguageCorrection() async {
+        let success = await TextRecognizer.prewarm(usesLanguageCorrection: false)
+        XCTAssertTrue(success)
+    }
+
     // MARK: - Large images
 
     func testReadsSmallTextInLargeImages() async throws {

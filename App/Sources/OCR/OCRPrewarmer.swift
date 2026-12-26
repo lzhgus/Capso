@@ -15,6 +15,9 @@ final class OCRPrewarmer {
     private let helper: @MainActor () async -> Bool
     private let otherScriptsHelper: @MainActor () async -> Void
     private let prewarm: @MainActor () async -> Bool
+    private let agentPrewarm: @MainActor () async -> Bool
+    private var pendingAgentWarmup = false
+    private var lastAgentSuccess: ContinuousClock.Instant?
     private let sleep: @MainActor (Duration) async throws -> Void
     private var phase = Phase.idle
     private var launchScheduled = false
@@ -30,7 +33,10 @@ final class OCRPrewarmer {
         otherScriptsHelper: @escaping @MainActor () async -> Void = {
             await OCRProcessFallback.prewarmOtherScriptsInFreshProcess()
         },
-        prewarm: @escaping @MainActor () async -> Bool = TextRecognizer.prewarm,
+        prewarm: @escaping @MainActor () async -> Bool = { await TextRecognizer.prewarm() },
+        agentPrewarm: @escaping @MainActor () async -> Bool = {
+            await TextRecognizer.prewarm(usesLanguageCorrection: false)
+        },
         sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.settings = settings
@@ -39,20 +45,28 @@ final class OCRPrewarmer {
         self.helper = helper
         self.otherScriptsHelper = otherScriptsHelper
         self.prewarm = prewarm
+        self.agentPrewarm = agentPrewarm
         self.sleep = sleep
     }
 
     @discardableResult
     func prewarmAtLaunch() -> Task<Void, Never>? {
+        let agents = settings.aiAgentsEnabled
+        if settings.ocrPrewarmSystemBuild == systemBuild {
+            return agents ? prewarmForInteraction(forAgents: true) : nil
+        }
         guard !launchScheduled, phase == .idle,
-              settings.ocrOnboardingShown || settings.translationOnboardingShown,
-              settings.ocrPrewarmSystemBuild != systemBuild else { return nil }
+              agents || settings.ocrOnboardingShown || settings.translationOnboardingShown else { return nil }
+        pendingAgentWarmup = agents
         launchScheduled = true
         phase = .helper
         return Task(priority: .utility) {
             defer { launchScheduled = false }
             while true {
-                if await runHelper() { return }
+                if await runHelper() {
+                    await warmAgentIfNeeded()
+                    return
+                }
                 guard canRunHelper else { return }
                 do {
                     try await sleep(.seconds(60))
@@ -66,9 +80,12 @@ final class OCRPrewarmer {
     }
 
     @discardableResult
-    func prewarmForInteraction() -> Task<Void, Never>? {
+    func prewarmForInteraction(forAgents: Bool = false) -> Task<Void, Never>? {
+        let last = forAgents ? lastAgentSuccess : lastSuccess
+        if let last, now() - last < .seconds(60) { return nil }
+        // An ordinary OCR request may already be warming up when the switch changes.
+        if forAgents { pendingAgentWarmup = true }
         guard phase == .idle else { return nil }
-        if let lastSuccess, now() - lastSuccess < .seconds(60) { return nil }
 
         let isCold = settings.ocrPrewarmSystemBuild != systemBuild
         guard !isCold || canRunHelper else { return nil }
@@ -78,9 +95,20 @@ final class OCRPrewarmer {
                 guard await runHelper() else { return }
                 phase = .local
             }
-            defer { phase = .idle }
-            if await prewarm() { lastSuccess = now() }
+            if !forAgents, await prewarm() { lastSuccess = now() }
+            await warmAgentIfNeeded()
+            phase = .idle
         }
+    }
+
+    private func warmAgentIfNeeded() async {
+        guard pendingAgentWarmup else { return }
+        phase = .local
+        defer {
+            pendingAgentWarmup = false
+            phase = .idle
+        }
+        if settings.aiAgentsEnabled, await agentPrewarm() { lastAgentSuccess = now() }
     }
 
     func waitForHelper() async throws {
