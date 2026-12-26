@@ -21,6 +21,14 @@ final class HistoryGridLayoutTests: XCTestCase {
         XCTAssertEqual(HistoryGridLayout(width: 200, largestDay: 5).columns, 1)
     }
 
+    func testZeroAndNarrowWidthsAlwaysFitOneNonnegativeColumn() {
+        for width: CGFloat in [0, 1, 12, 31, 32, 33, 40, 80, 160] {
+            let layout = HistoryGridLayout(width: width, largestDay: 20, collections: 4)
+            XCTAssertEqual(layout.columns, 1)
+            XCTAssertEqual(layout.cardWidth, max(0, width - 2 * HistoryGridLayout.inset))
+        }
+    }
+
     func testCollectionsAndDaysUseTheSameLargestGroup() {
         let morePDFs = HistoryGridLayout(width: 940, largestDay: 1, collections: 4)
         let moreCaptures = HistoryGridLayout(width: 940, largestDay: 4, collections: 1)

@@ -165,6 +165,8 @@ struct HistorySidebarView: View {
                 if active, cursor == nil { cursor = rows.first }
             }
             .onKeyPress(keys: [.upArrow, .downArrow, .return, .space]) { press in
+                // The popover shares the sidebar's key responder chain.
+                guard !showDates else { return .ignored }
                 let options = rows
                 let index = cursor.flatMap { options.firstIndex(of: $0) } ?? 0
                 if press.key == .return || press.key == .space {

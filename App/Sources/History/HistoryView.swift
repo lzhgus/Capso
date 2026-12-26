@@ -243,6 +243,15 @@ struct HistoryView: View {
                     .focusable()
                     .focused($isGridFocused)
                     .focusEffectDisabled()
+                    .overlay {
+                        if isGridFocused && selection.isEmpty {
+                            RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3)
+                                .padding(3)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
                     .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
                         moveSelection(press.key, extending: press.modifiers.contains(.shift), layout: layout)
                         if let anchorID { proxy.scrollTo(anchorID) }

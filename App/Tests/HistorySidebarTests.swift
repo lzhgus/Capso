@@ -354,6 +354,63 @@ final class HistorySidebarTests: XCTestCase {
         XCTAssertTrue(h.showsNoMatches)
     }
 
+    func testCalendarReturnSelectsTheFocusedDayInPopover() async throws {
+        let f = try fixture()
+        let h = f.history
+        h.loadEntries()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 400),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let policy = NSApp.activationPolicy()
+        defer {
+            window.close()
+            NSApp.setActivationPolicy(policy)
+        }
+        NSApp.setActivationPolicy(.accessory)
+        let host = NSHostingView(rootView: HistorySidebarView(coordinator: h)
+            .frame(height: 400).environment(\.layoutDirection, .leftToRight))
+        window.contentView = host
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        try await Task.sleep(for: .milliseconds(250))
+
+        // With no sources the dates row is the fifth time option, spaced 28 pt apart.
+        let point = NSPoint(x: host.bounds.midX, y: host.bounds.height - (44 + 4 * 28))
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            )))
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        let popover = try XCTUnwrap(window.childWindows?.first(where: \.isVisible))
+
+        // Send through the parent key window so the sidebar participates in key routing.
+        func press(_ text: String, _ code: UInt16) async throws {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                    with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: text,
+                    charactersIgnoringModifiers: text, isARepeat: false, keyCode: code
+                )))
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+
+        let calendar = h.calendar
+        let yesterday = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: h.referenceDate))
+        let day = calendar.startOfDay(for: yesterday)
+        try await press("\u{f702}", 123)
+        try await press("\r", 36)
+        XCTAssertEqual(h.filterState.time, .custom(.init(day, calendar: calendar), .init(day, calendar: calendar)))
+        XCTAssertTrue(popover.isVisible)
+        try await press("\u{f702}", 123)
+        try await press("\r", 36)
+        let start = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: day))
+        XCTAssertEqual(h.filterState.time, .custom(.init(start, calendar: calendar), .init(day, calendar: calendar)))
+    }
+
     func testFindThenEscapeTwiceReturnsKeyboardControlToGrid() async throws {
         final class TestWindow: NSWindow {
             override var isKeyWindow: Bool { true }
@@ -393,6 +450,10 @@ final class HistorySidebarTests: XCTestCase {
         editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertFalse(window.firstResponder is NSTextView)
+        // Focusing the grid alone must not select or preview the first capture.
+        window.sendEvent(try key(" ", 49))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(preview.isEmpty)
         // The first Down selects item one. The next moves one enlarged row to item three.
         for event in try [key("\u{f701}", 125), key("\u{f701}", 125), key(" ", 49)] {
             window.sendEvent(event)
