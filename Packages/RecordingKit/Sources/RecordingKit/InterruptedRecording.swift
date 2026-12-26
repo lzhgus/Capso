@@ -5,6 +5,7 @@ import Foundation
 public struct InterruptedRecording: Sendable, Equatable {
     /// What the editor needs besides the video. Missing for recordings made by older versions.
     struct Details: Codable, Sendable, Equatable {
+        var agentSource: AgentRecordingSource?
         var videoPath: String
         var cursorTelemetryPath: String?
         var cameraVideoPath: String?
@@ -13,6 +14,7 @@ public struct InterruptedRecording: Sendable, Equatable {
         var recordingAreaHeight: Double
     }
 
+    public let agentSource: AgentRecordingSource?
     public let videoURL: URL
     public let cursorTelemetryURL: URL?
     /// The separately recorded camera video, if there is one.
@@ -29,9 +31,11 @@ public struct InterruptedRecording: Sendable, Equatable {
         cameraVideoURL: URL? = nil,
         showsCursor: Bool = true,
         recordingAreaSize: CGSize = .zero,
+        agentSource: AgentRecordingSource? = nil,
         defaults: UserDefaults = .standard
     ) {
         let details = Details(
+            agentSource: agentSource,
             videoPath: url.path,
             cursorTelemetryPath: cursorTelemetryURL?.path,
             cameraVideoPath: cameraVideoURL?.path,
@@ -59,6 +63,7 @@ public struct InterruptedRecording: Sendable, Equatable {
 
         guard FileManager.default.fileExists(atPath: path) else { return nil }
         return InterruptedRecording(
+            agentSource: details?.agentSource,
             videoURL: URL(fileURLWithPath: path),
             cursorTelemetryURL: details?.cursorTelemetryPath.flatMap(existingFile),
             cameraVideoURL: details?.cameraVideoPath.flatMap(existingFile),

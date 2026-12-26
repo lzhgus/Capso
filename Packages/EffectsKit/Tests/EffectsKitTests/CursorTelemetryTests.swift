@@ -267,6 +267,60 @@ struct CursorTelemetryDuplicateTests {
     }
 }
 
+@Suite("Reported cursor positions")
+struct ReportedCursorTests {
+    private let telemetry = CursorTelemetry(recordingRect: CGRect(x: -500, y: 80, width: 480, height: 270), reportsOnly: true)
+
+    @Test func reportsOnly() throws {
+        telemetry.makeEventTap = { _, _ in
+            Issue.record("Unexpected event tap")
+            return nil
+        }
+        telemetry.start()
+        #expect(!telemetry.isSamplingShape)
+        telemetry.addEvent(timestamp: 12, globalPoint: .zero, type: .leftClick)
+        telemetry.recordKeystroke(label: "a", isCommand: false)
+        #expect(telemetry.exportData().events.isEmpty)
+        #expect(telemetry.report(x: 0, y: 1, type: .leftClick, at: 10) == 0)
+        telemetry.alignOrigin(toHostTime: 12)
+        #expect(telemetry.report(x: 1, y: 0, type: .rightClick, at: 12.25) == 0.25)
+        #expect(telemetry.report(x: 0.25, y: 0.75, type: .keyDown, at: 14) == 2)
+        telemetry.stop()
+        #expect(telemetry.report(x: 0, y: 0, type: .leftClick) == nil)
+        let data = telemetry.exportData()
+        #expect(data.keystrokes == nil)
+        #expect(data.events.map(\.type) == [.move, .leftClick, .move, .rightClick, .move, .keyDown])
+        #expect(data.events.map(\.timestamp) == [0, 0, 0.25, 0.25, 2, 2])
+        #expect(data.events.map(\.x) == [0, 0, 1, 1, 0.25, 0.25])
+        #expect(data.events.map(\.y) == [1, 1, 0, 0, 0.75, 0.75])
+    }
+
+    @Test func incrementalReportsMatchTheFinalTimeline() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        telemetry.start()
+        defer { telemetry.stop() }
+        telemetry.report(x: 0.5, y: 0.2, type: .leftClick, at: 20)
+        telemetry.alignOrigin(toHostTime: 21)
+        telemetry.report(x: 0.2, y: 0.9, type: .rightClick, at: 22)
+        telemetry.saveIfChanged(to: url)
+        let restored = try CursorTelemetry.load(from: url)
+        #expect(restored.events.map(\.timestamp) == [0, 0, 1, 1])
+    }
+
+    @Test func rejectsInvalidReports() {
+        #expect(telemetry.report(x: 0, y: 0, type: .leftClick) == nil)
+        telemetry.start()
+        defer { telemetry.stop() }
+        for x in [-0.1, 1.1, Double.nan, .infinity] {
+            #expect(telemetry.report(x: x, y: 0, type: .leftClick) == nil)
+            #expect(telemetry.report(x: 0, y: x, type: .leftClick) == nil)
+        }
+        #expect(telemetry.report(x: 0, y: 0, type: .move) == nil)
+        #expect(telemetry.exportData().events.isEmpty)
+    }
+}
+
 @Suite("CursorTelemetry recording clock")
 struct CursorTelemetryClockTests {
     private let center = CGPoint(x: 50, y: 50)

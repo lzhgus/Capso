@@ -176,7 +176,8 @@ public final class ScreenRecorder {
                 cursorTelemetryURL: config.cursorTelemetryURL,
                 cameraVideoURL: config.cameraVideoURL,
                 showsCursor: config.showsCursorInEditor ?? config.showCursor,
-                recordingAreaSize: streamSetup.sourceSize
+                recordingAreaSize: streamSetup.sourceSize,
+                agentSource: config.agentSource
             )
             audioMonitor.start(
                 expectMicrophone: config.captureMicrophone,

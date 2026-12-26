@@ -9,6 +9,7 @@ import CaptureKit
 import EditorKit
 import ExportKit
 import HistoryKit
+import struct RecordingKit.AgentRecordingSource
 import ShareKit
 import SharedKit
 
@@ -963,7 +964,8 @@ final class HistoryCoordinator {
         entryID: UUID = UUID(),
         cursorTelemetryURL: URL? = nil,
         cameraVideoURL: URL? = nil,
-        info: HistoryRecordingInfo? = nil
+        info: HistoryRecordingInfo? = nil,
+        agentSource: AgentRecordingSource? = nil
     ) -> UUID {
         guard settings.historyEnabled, let store else { return entryID }
 
@@ -998,16 +1000,19 @@ final class HistoryCoordinator {
                     try thumbData.write(to: thumbURL)
                 }
 
+                let frontmost = agentSource == nil ? NSWorkspace.shared.frontmostApplication : nil
                 let entry = HistoryEntry(
                     id: entryID,
                     captureMode: mode,
                     imageWidth: Int(exactly: preview.size.width.rounded()) ?? 0,
                     imageHeight: Int(exactly: preview.size.height.rounded()) ?? 0,
-                    sourceAppName: NSWorkspace.shared.frontmostApplication?.localizedName,
-                    sourceAppBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+                    sourceAppName: agentSource?.appName ?? frontmost?.localizedName,
+                    sourceAppBundleID: agentSource?.bundleID ?? frontmost?.bundleIdentifier,
+                    sourceWindowTitle: agentSource?.windowTitle,
                     thumbnailFileName: thumbName,
                     fullImageFileName: fileName,
-                    fileSize: fileSize
+                    fileSize: fileSize,
+                    agentName: agentSource?.agentName
                 )
 
                 try store.insert(entry)

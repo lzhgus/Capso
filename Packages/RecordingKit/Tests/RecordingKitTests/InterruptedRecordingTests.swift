@@ -57,6 +57,19 @@ struct InterruptedRecordingTests {
         #expect(defaults.string(forKey: InterruptedRecording.key) == nil)
     }
 
+    @Test func recoversAgentSourceOnce() throws {
+        let defaults = makeDefaults()
+        let video = try makeFile()
+        defer { try? FileManager.default.removeItem(at: video) }
+        let source = AgentRecordingSource(agentName: "Atlas", appName: "Canvas",
+                                          bundleID: "test.canvas", windowTitle: "Drawing")
+        InterruptedRecording.mark(video, agentSource: source, defaults: defaults)
+        #expect(InterruptedRecording.take(defaults: defaults)?.agentSource == source)
+        #expect(InterruptedRecording.take(defaults: defaults) == nil)
+        InterruptedRecording.mark(video, defaults: defaults)
+        #expect(InterruptedRecording.take(defaults: defaults)?.agentSource == nil)
+    }
+
     @Test("Cursor data and recording details come back with the video")
     func detailsAreRestored() throws {
         let defaults = makeDefaults()
@@ -119,6 +132,7 @@ struct InterruptedRecordingTests {
 
         let taken = try #require(InterruptedRecording.take(defaults: defaults))
         #expect(taken.showsCursor == false)
+        #expect(taken.agentSource == nil)
         #expect(taken.cameraVideoURL == nil)
     }
 
