@@ -93,21 +93,28 @@ final class AgentServiceTests: XCTestCase {
         let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let endpoint = try AgentEndpoint(bundleID: "test.app", support: root)
-        let verified = expectation(description: "Server checked connecting process")
+        @Sendable func verifyPeer(_ channel: LineChannel, line: UInt = #line) {
+            XCTAssertEqual(try PeerIdentity.verify(channel.fd), getpid(), line: line)
+        }
+
+        let clientVerified = XCTestExpectation(description: "Client checked server")
+        let serverFinished = expectation(description: "Server finished peer verification")
         let server = try AgentListener(endpoint: endpoint) { channel in
-            do {
-                let pid = try PeerIdentity.verify(channel.fd)
-                XCTAssertEqual(pid, getpid())
-                try channel.send(Data("ok".utf8))
-            } catch {
-                XCTFail("Peer verification failed: \(error)")
-            }
-            verified.fulfill()
+            verifyPeer(channel)
+            // Peer credentials are only available while both endpoints are open.
+            let result = await XCTWaiter.fulfillment(of: [clientVerified], timeout: 3)
+            XCTAssertEqual(result, .completed, "Client verification timed out")
+            channel.stop()
+            serverFinished.fulfill()
         }
         defer { server.stop() }
         let client = try endpoint.connect()
-        XCTAssertEqual(try PeerIdentity.verify(client.fd), getpid())
-        await fulfillment(of: [verified], timeout: 3)
+        defer { client.stop() }
+        Task.detached {
+            verifyPeer(client)
+            clientVerified.fulfill()
+        }
+        await fulfillment(of: [serverFinished], timeout: 5)
     }
 }
 
