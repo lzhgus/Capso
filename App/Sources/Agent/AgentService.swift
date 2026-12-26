@@ -24,12 +24,8 @@ final class AgentService {
          busy: @escaping @MainActor @Sendable () -> Bool) {
         self.history = history
         self.onEnable = onEnable
-        #if DEBUG && AGENT_RECORDING_TOOLS
         let directory = try? AgentEndpoint(bundleID: bundleID, support: support).directory
         let recordings = coordinator?.recordingTools(history: history, exportDirectory: directory?.appendingPathComponent("exports"))
-        #else
-        let recordings: RecordingTools? = nil
-        #endif
         self.recordings = recordings
         if let recordings {
             coordinator?.agentTools = recordings

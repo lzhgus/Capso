@@ -103,7 +103,10 @@ private final class Recorder {
                                   approvals: approvals, tools: captures, version: "1", windows: source,
                                   recordings: enabled ? tools : nil)
         let hello = try await client.response(handshake())
-        #expect(hello?["result"]?["instructions"]?.string?.contains("recording") == false)
+        let instructions = try #require(hello?["result"]?["instructions"]?.string)
+        for tool in ["start_recording", "mark_click", "finish_recording"] {
+            #expect(instructions.contains(tool) == enabled)
+        }
         _ = try await client.response(ready)
         return client
     }
@@ -137,13 +140,9 @@ private func refused(_ result: JSON, _ failure: RecordingFailure) throws {
 
 @MainActor
 @Suite struct RecordingTests {
-    @Test func hiddenByDefaultAndAlwaysInRelease() async throws {
+    @Test func hiddenWithoutRecordingHost() async throws {
         let recorder = Recorder()
-        #if DEBUG
         let client = try await recorder.client(enabled: false)
-        #else
-        let client = try await recorder.client()
-        #endif
         let names = try await client.listed().compactMap { $0["name"]?.string }
         #expect(names == ["list_captures", "read_capture", "get_capture_image", "list_windows", "capture_window"])
         for name in ["start_recording", "mark_click", "finish_recording"] {
@@ -222,13 +221,13 @@ private func refused(_ result: JSON, _ failure: RecordingFailure) throws {
         #expect(times.last! < 10)
     }
 
-    #if DEBUG
     @Test func schemaAndValidationBeforeConsent() async throws {
         let r = Recorder()
         defer { r.cleanup() }
         let client = try await r.client()
         let list = try await client.listed()
         #expect(list.count == 8)
+        #expect(list.suffix(3).compactMap { $0["name"]?.string } == ["start_recording", "mark_click", "finish_recording"])
         for tool in list.suffix(3) { #expect(tool["annotations"]?["readOnlyHint"] == false) }
         let invalid: [JSON] = [[:], ["app": "X", "window_id": 1], ["window_id": -1], ["app": " "],
                                ["app": "X", "max_seconds": 0], ["app": "X", "max_seconds": 301],
@@ -632,5 +631,4 @@ private func refused(_ result: JSON, _ failure: RecordingFailure) throws {
         try refused(await client.finish(), .save)
         #expect(r.frames.withLock { $0.isEmpty })
     }
-    #endif
 }
