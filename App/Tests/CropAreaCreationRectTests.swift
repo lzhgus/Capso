@@ -9,7 +9,23 @@ final class CropAreaCreationRectTests: XCTestCase {
     private let bounds = CGSize(width: 1000, height: 800)
 
     func testRotatedRedactionMapsBackToActualSourcePixels() throws {
-        let size = CGSize(width: 13, height: 9)
+        try checkRedaction(after: [.left], expected: CGRect(x: 5, y: 9, width: 2, height: 3))
+    }
+
+    func testRepeatedRotationsMapRedactionsBackToSource() throws {
+        try checkRedaction(after: [.left, .left], expected: CGRect(x: 9, y: 2, width: 3, height: 2))
+        try checkRedaction(after: [.left, .left, .left], expected: CGRect(x: 2, y: 1, width: 2, height: 3))
+        try checkRedaction(after: [.left, .left, .left, .left], expected: CGRect(x: 1, y: 5, width: 3, height: 2))
+    }
+
+    func testRotationAndFlipMapRedactionsBackToSourceInEitherOrder() throws {
+        try checkRedaction(after: [.left, .flip], expected: CGRect(x: 2, y: 9, width: 2, height: 3))
+        try checkRedaction(after: [.flip, .left], expected: CGRect(x: 5, y: 1, width: 2, height: 3))
+    }
+
+    private enum Operation { case left, flip }
+
+    private func checkRedaction(after operations: [Operation], expected: CGRect) throws {
         let context = try XCTUnwrap(CGContext(
             data: nil, width: 13, height: 9, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
@@ -17,7 +33,19 @@ final class CropAreaCreationRectTests: XCTestCase {
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(CGRect(x: 1, y: 2, width: 3, height: 2))
         let source = try XCTUnwrap(context.makeImage())
-        let rotated = try XCTUnwrap(ImageTransforms.rotate90CCW(source))
+        var image = source
+        var transform = CGAffineTransform.identity
+        for operation in operations {
+            let size = CGSize(width: image.width, height: image.height)
+            switch operation {
+            case .left:
+                image = try XCTUnwrap(ImageTransforms.rotate90CCW(image))
+                transform = CropEditorView.rotatedSourceTransform(transform, in: size)
+            case .flip:
+                image = try XCTUnwrap(ImageTransforms.flipHorizontal(image))
+                transform = CropEditorView.flippedSourceTransform(transform, in: size)
+            }
+        }
 
         func opaqueBounds(_ image: CGImage) throws -> CGRect {
             let bitmap = NSBitmapImageRep(cgImage: image)
@@ -31,13 +59,15 @@ final class CropAreaCreationRectTests: XCTestCase {
             return bounds
         }
 
-        let mask = PixelateObject(rect: try opaqueBounds(rotated))
+        let actual = try opaqueBounds(image)
+        XCTAssertEqual(actual, expected, String(describing: operations))
         let export = try XCTUnwrap(AnnotationRenderer.export(
-            sourceImage: rotated, objects: [mask],
-            sourceTransform: CropEditorView.rotatedSourceTransform(.identity, in: size),
-            includeAnnotations: true
+            sourceImage: image, objects: [PixelateObject(rect: actual)],
+            sourceTransform: transform, includeAnnotations: true
         ))
-        XCTAssertEqual(export.snapshot?.hiddenRegions, [try opaqueBounds(source)])
+        let snapshot = try XCTUnwrap(export.snapshot)
+        XCTAssertEqual(snapshot.masks, [expected], String(describing: operations))
+        XCTAssertEqual(snapshot.hiddenRegions, [try opaqueBounds(source)], String(describing: operations))
     }
 
     func testDragDownRightProducesRectFromStart() {

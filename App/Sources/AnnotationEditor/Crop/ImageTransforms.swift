@@ -18,10 +18,9 @@ enum ImageTransforms {
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else { return nil }
 
-        // CCW rotation: translate to new-origin, rotate +90° (CGContext is
-        // counter-clockwise positive), draw at original size.
-        ctx.translateBy(x: 0, y: CGFloat(w))
-        ctx.rotate(by: -.pi / 2)
+        // After a left turn the image spans -h...0 on the context's x-axis.
+        ctx.translateBy(x: CGFloat(h), y: 0)
+        ctx.rotate(by: .pi / 2)
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         return ctx.makeImage()
     }

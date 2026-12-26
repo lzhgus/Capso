@@ -362,7 +362,11 @@ struct CropEditorView: View {
 
     // Follow the actual bitmap pixels in top-left coordinates.
     static func rotatedSourceTransform(_ transform: CGAffineTransform, in size: CGSize) -> CGAffineTransform {
-        transform.concatenating(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: size.height, ty: 0))
+        transform.concatenating(CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: size.width))
+    }
+
+    static func flippedSourceTransform(_ transform: CGAffineTransform, in size: CGSize) -> CGAffineTransform {
+        transform.concatenating(CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: size.width, ty: 0))
     }
 
     private func rotateCCW() {
@@ -382,9 +386,7 @@ struct CropEditorView: View {
     private func flipHorizontal() {
         guard let newImage = ImageTransforms.flipHorizontal(displayImage) else { return }
         displayImage = newImage
-        sourceTransform = sourceTransform.concatenating(
-            CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: imageSize.width, ty: 0)
-        )
+        sourceTransform = Self.flippedSourceTransform(sourceTransform, in: imageSize)
         cropRect = RectTransforms.flipHorizontal(cropRect, in: imageSize)
         didTransformImage = true
         selectedCustom = nil
