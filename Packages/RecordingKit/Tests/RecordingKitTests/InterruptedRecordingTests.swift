@@ -62,6 +62,24 @@ struct InterruptedRecordingTests {
         #expect(try fm.contentsOfDirectory(atPath: folder.path).isEmpty)
     }
 
+    @Test func pendingInsertKeepsEntryIDAcrossRelaunches() throws {
+        let defaults = makeDefaults()
+        let file = try makeFile()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let source = AgentRecordingSource(agentName: "Tester", appName: "Editor", bundleID: "test.app", windowTitle: "")
+        InterruptedRecording.mark(file, agentSource: source, defaults: defaults)
+        InterruptedRecording.awaitHistoryInsert(defaults: defaults)
+        let id = UUID()
+        InterruptedRecording.associate(file, with: id, defaults: defaults)
+        for _ in 0..<2 {
+            let pending = try #require(InterruptedRecording.prepareAgentRecovery(defaults: defaults).first)
+            #expect(pending.entryID == id)
+            #expect(pending.agentSource == source)
+        }
+        InterruptedRecording.forget(file, defaults: defaults)
+        #expect(InterruptedRecording.prepareAgentRecovery(defaults: defaults).isEmpty)
+    }
+
     @Test("Nothing to recover when no recording was marked")
     func emptyByDefault() {
         #expect(InterruptedRecording.take(defaults: makeDefaults()) == nil)

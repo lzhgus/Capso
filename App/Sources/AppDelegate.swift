@@ -36,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let recordings = agentService?.recordings, recordings.isBusy else { return .terminateNow }
         Task {
-            await recordings.stopAndWait(.quit)
+            await recordings.stopAndWait(.quit, timeout: .seconds(10))
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

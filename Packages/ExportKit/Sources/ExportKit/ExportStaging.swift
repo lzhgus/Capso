@@ -1,4 +1,5 @@
 import Foundation
+import SharedKit
 
 /// Exports into a hidden sibling folder and only moves the file into place once
 /// complete, so a failed or cancelled export leaves an existing destination untouched.
@@ -7,6 +8,8 @@ import Foundation
 /// next to their output and can leave them behind.
 enum ExportStaging {
     static func write(to destination: URL, _ body: (URL) async throws -> Void) async throws {
+        let foreground = ForegroundMedia.backgroundExport ? nil : ForegroundMedia()
+        defer { withExtendedLifetime(foreground) {} }
         let fileManager = FileManager.default
         let folder = destination.deletingLastPathComponent()
             .appendingPathComponent(".capso-export-\(UUID().uuidString)", isDirectory: true)

@@ -1,6 +1,7 @@
 // Packages/RecordingKit/Sources/RecordingKit/ScreenRecorder.swift
 
 import Foundation
+import SharedKit
 import AVFoundation
 import CoreMedia
 import CoreVideo
@@ -130,6 +131,7 @@ public final class ScreenRecorder {
     private let writer = RecordingWriter()
     private var elapsedTimer: Timer?
     private var recordingStartTime: Date?
+    @ObservationIgnored private var foreground: ForegroundMedia?
     private var outputFileURL: URL?
     var recordingConfig: RecordingConfig?
     private var recordingSourceSize: CGSize?
@@ -144,6 +146,7 @@ public final class ScreenRecorder {
         capsoLog("startRecording target=\(config.target)")
         guard state == .idle else { throw RecordingError.alreadyRecording }
 
+        if config.agentSource == nil { foreground = ForegroundMedia() }
         state = .preparing
         error = nil
         elapsedTime = 0
@@ -486,6 +489,7 @@ public final class ScreenRecorder {
         streamInterrupted = false
         lastDiskSpaceCheck = 0; diskSpaceLowReported = false
         writer.reset(); stopElapsedTimer()
+        foreground = nil
         InterruptedRecording.clear()
     }
 }

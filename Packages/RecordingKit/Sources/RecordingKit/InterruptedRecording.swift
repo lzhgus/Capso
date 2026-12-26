@@ -5,6 +5,7 @@ import Foundation
 public struct InterruptedRecording: Sendable, Equatable {
     /// What the editor needs besides the video. Missing for recordings made by older versions.
     struct Details: Codable, Sendable, Equatable {
+        var entryID: UUID?
         var agentSource: AgentRecordingSource?
         var videoPath: String
         var cursorTelemetryPath: String?
@@ -14,6 +15,7 @@ public struct InterruptedRecording: Sendable, Equatable {
         var recordingAreaHeight: Double
     }
 
+    public let entryID: UUID?
     public let agentSource: AgentRecordingSource?
     public let videoURL: URL
     public let cursorTelemetryURL: URL?
@@ -33,6 +35,16 @@ public struct InterruptedRecording: Sendable, Equatable {
         pending[path] = data
         defaults.set(pending, forKey: pendingKey)
         clear(defaults: defaults)
+    }
+
+    /// Bind the retry marker before the database insert, including on a recovery attempt.
+    public static func associate(_ url: URL, with entryID: UUID, defaults: UserDefaults = .standard) {
+        guard var pending = defaults.dictionary(forKey: pendingKey), let data = pending[url.path] as? Data,
+              var details = try? JSONDecoder().decode(Details.self, from: data) else { return }
+        details.entryID = entryID
+        guard let updated = try? JSONEncoder().encode(details) else { return }
+        pending[url.path] = updated
+        defaults.set(pending, forKey: pendingKey)
     }
 
     public static func forget(_ url: URL, defaults: UserDefaults = .standard) {
@@ -99,6 +111,7 @@ public struct InterruptedRecording: Sendable, Equatable {
         let details = data.flatMap { try? JSONDecoder().decode(Details.self, from: $0) }
             .flatMap { $0.videoPath == path ? $0 : nil }
         return InterruptedRecording(
+            entryID: details?.entryID,
             agentSource: details?.agentSource,
             videoURL: URL(fileURLWithPath: path),
             cursorTelemetryURL: details?.cursorTelemetryPath.flatMap(existingFile),

@@ -2,11 +2,13 @@ import AgentKit
 import AppKit
 import CaptureKit
 import HistoryKit
+import OCRKit
 import SharedKit
 
 @MainActor
 final class AgentService {
     let recordings: RecordingTools?
+    private var mediaObserver: NSObjectProtocol?
     private var historyObservation: NSKeyValueObservation?
     let approvals: ApprovalCenter
     let runtime: AgentRuntime
@@ -23,14 +25,19 @@ final class AgentService {
         self.history = history
         self.onEnable = onEnable
         #if DEBUG && AGENT_RECORDING_TOOLS
-        let recordings = coordinator?.recordingTools(history: history)
+        let directory = try? AgentEndpoint(bundleID: bundleID, support: support).directory
+        let recordings = coordinator?.recordingTools(history: history, exportDirectory: directory?.appendingPathComponent("exports"))
         #else
         let recordings: RecordingTools? = nil
         #endif
         self.recordings = recordings
         if let recordings {
             coordinator?.agentTools = recordings
-            history.onRecordingRevoked = { [weak recordings] in recordings?.revoke(entry: $0) }
+            if !history.settings.aiAgentsEnabled { recordings.interrupt(.disabled) }
+            history.onRecordingRevoked = { [weak recordings] in recordings?.revoke(entry: $0, deleted: $1) }
+            mediaObserver = NotificationCenter.default.addObserver(forName: ForegroundMedia.changed, object: nil, queue: nil) {
+                [weak recordings] _ in Task { @MainActor in recordings?.foregroundChanged() }
+            }
             historyObservation = defaults.observe(\.historyEnabled, options: [.new]) { _, change in
                 if change.newValue == false { Task { @MainActor in recordings.interrupt(.historyOff) } }
             }
@@ -73,7 +80,8 @@ final class AgentService {
     }
 
     func stop() {
-        recordings?.interrupt(.disabled)
+        recordings?.interrupt(.quit)
+        if let mediaObserver { NotificationCenter.default.removeObserver(mediaObserver) }
         historyObservation?.invalidate()
         observation?.invalidate()
         observation = nil
@@ -128,6 +136,10 @@ final class AgentService {
             }
             guard let data = try? Data(contentsOf: capture.imageURL) else { throw AgentFailure.unavailable }
             return AuthorizedImage(bytes: data, annotations: capture.annotations)
+        }, recognizeFrame: { image in
+            try await TextRecognizer.recognize(image: image, detectURLs: false, usesLanguageCorrection: false).map {
+                RecognizedLine(text: $0.text, bounds: $0.boundingBox)
+            }
         }, recognize: { image in
             try await OCRProcessFallback.recognize(image: image, detectURLs: false, usesLanguageCorrection: false).map {
                 RecognizedLine(text: $0.text, bounds: $0.boundingBox)

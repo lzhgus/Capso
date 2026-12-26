@@ -3,13 +3,15 @@ import AppKit
 import AVFoundation
 import CaptureKit
 import EffectsKit
+import EditorKit
+import ExportKit
 import RecordingKit
 @preconcurrency import ScreenCaptureKit
 import SharedKit
 
 extension RecordingCoordinator {
-    func recordingTools(history: HistoryCoordinator) -> RecordingTools {
-        RecordingTools(inspect: { id in
+    func recordingTools(history: HistoryCoordinator, exportDirectory: URL?) -> RecordingTools {
+        RecordingTools(exportDirectory: exportDirectory, inspect: { id in
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
             guard let window = content.windows.first(where: { $0.windowID == id }) else { return nil }
             let target = AgentWindow(WindowInfo(from: window))
@@ -81,12 +83,18 @@ extension RecordingCoordinator {
                            source: AgentRecordingSource, history: HistoryCoordinator,
                            defaults: UserDefaults = .standard,
                            notify: @MainActor (String, String) -> Void = CaptureCoordinator.postNotification) async throws -> SavedRecording? {
+        if case .failure(RecordingError.noFramesCaptured) = outcome.recording {
+            if reason == .discarded { return nil }
+            notify(String(localized: "Couldn't save recording"), String(localized: "No video frames were recorded."))
+            throw RecordingFailure.noFrames
+        }
         let result = try outcome.recording.get()
         if reason == .discarded {
             InterruptedRecording.forget(result.fileURL, defaults: defaults)
             try Self.discardRecording(video: result.fileURL, cursor: outcome.cursorURL)
             return nil
         }
+        InterruptedRecording.associate(result.fileURL, with: id, defaults: defaults)
         let info = HistoryRecordingInfo(showsCursor: true, recordingAreaWidth: result.size.width,
                                         recordingAreaHeight: result.size.height)
         guard reason != .historyOff, history.settings.historyEnabled,
@@ -117,8 +125,21 @@ extension RecordingCoordinator {
                    String(localized: "\(source.agentName) disconnected. The recording is in History."))
         }
         let duration = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? result.duration
+        let hasCursor = outcome.cursorURL != nil
         return SavedRecording(id: id, duration: duration, available: {
-            FileManager.default.fileExists(atPath: url.path)
+            history.recordsAnnotations && FileManager.default.fileExists(atPath: url.path)
+                && (try? history.containsRecording(id)) == true
+        }, export: { destination, progress in
+            let folder = url.deletingLastPathComponent()
+            let manifest = try CapsoProjectBundle.loadManifest(
+                from: folder.appendingPathComponent(HistoryRecordingSource.projectFileName),
+                rebindingVideoURL: url, cursorTelemetryURL: hasCursor
+                    ? folder.appendingPathComponent(HistoryRecordingSource.cursorFileName) : nil
+            )
+            _ = try await RecordingProjectExporter(project: manifest.project).export(
+                format: .mp4, quality: .maximum, codec: .h264, destination: destination,
+                progress: progress, status: { _ in }
+            )
         }) { time in
             await Self.recordingFrame(url, at: time)
         }

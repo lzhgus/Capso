@@ -1086,21 +1086,40 @@ final class RecordingCoordinator {
         var output = destination
         var suffix = 2
         for recording in pending {
+            let url = recording.videoURL
+            func finishRecovery() {
+                InterruptedRecording.forget(url, defaults: defaults)
+                try? Self.discardRecording(video: url, cursor: recording.cursorTelemetryURL)
+            }
+            if let id = recording.entryID, let historyCoordinator {
+                if (try? historyCoordinator.containsRecording(id)) == true { finishRecovery(); continue }
+            }
+            guard let duration = try? await AVURLAsset(url: url).load(.duration).seconds,
+                  duration.isFinite, duration > 0 else {
+                finishRecovery()
+                continue
+            }
+            if let historyCoordinator, historyCoordinator.settings.historyEnabled, let source = recording.agentSource {
+                let id = UUID()
+                InterruptedRecording.associate(url, with: id, defaults: defaults)
+                let size = recording.recordingAreaSize ?? .zero
+                let info = HistoryRecordingInfo(showsCursor: true, recordingAreaWidth: size.width,
+                                                recordingAreaHeight: size.height)
+                if await historyCoordinator.saveAgentRecording(id: id, url: url, cursor: recording.cursorTelemetryURL,
+                                                               info: info, source: source) != nil {
+                    finishRecovery()
+                    notify(String(localized: "Recording recovered"), String(localized: "The recording was recovered in History."))
+                    continue
+                }
+            }
             while fm.fileExists(atPath: output.path) {
                 output = base.deletingLastPathComponent()
                     .appendingPathComponent("\(base.lastPathComponent) \(suffix).\(destination.pathExtension)")
                 suffix += 1
             }
-            guard let saved = await exportRecording(recording.videoURL, format: .video,
-                                                     destinationOverride: output, deleteSourceOnSuccess: false) else { continue }
-            InterruptedRecording.forget(recording.videoURL, defaults: defaults)
-            try? fm.removeItem(at: recording.videoURL)
-            let info = recording.recordingAreaSize.map {
-                HistoryRecordingInfo(showsCursor: true, recordingAreaWidth: $0.width, recordingAreaHeight: $0.height)
-            }
-            saveRecordingToHistory(url: saved, format: .video, entryID: UUID(),
-                                   cursorTelemetryURL: recording.cursorTelemetryURL.map(ScreenRecorder.moveToTemporaryDirectory),
-                                   info: info, agentSource: recording.agentSource)
+            guard let saved = await exportRecording(url, format: .video, destinationOverride: output,
+                                                     deleteSourceOnSuccess: false) else { continue }
+            finishRecovery()
             notify(String(localized: "Recording recovered"), String(localized: "The recording was recovered and saved to \(saved.path)."))
         }
     }

@@ -44,15 +44,18 @@ public struct CaptureSource: Sendable {
     let policy: @Sendable () async throws -> CapturePolicy
     let candidates: @Sendable () async -> [CaptureInfo]
     let read: @Sendable (UUID) async throws -> AuthorizedImage
+    let recognizeFrame: @Sendable (CGImage) async throws -> [RecognizedLine]
     let recognize: @Sendable (CGImage) async throws -> [RecognizedLine]
 
     public init(policy: @escaping @Sendable () async throws -> CapturePolicy,
                 candidates: @escaping @Sendable () async -> [CaptureInfo],
                 read: @escaping @Sendable (UUID) async throws -> AuthorizedImage,
+                recognizeFrame: (@Sendable (CGImage) async throws -> [RecognizedLine])? = nil,
                 recognize: @escaping @Sendable (CGImage) async throws -> [RecognizedLine]) {
         self.policy = policy
         self.candidates = candidates
         self.read = read
+        self.recognizeFrame = recognizeFrame ?? recognize
         self.recognize = recognize
     }
 }
@@ -128,10 +131,10 @@ public actor CaptureTools {
         }
     }
 
-    private func recognize(_ snapshot: Snapshot, config: CapturePolicy) async throws -> Recognition {
-        if let cached = cache[snapshot.version] { return cached }
+    private func recognize(_ snapshot: Snapshot, config: CapturePolicy, frame: Bool = false) async throws -> Recognition {
+        if !frame, let cached = cache[snapshot.version] { return cached }
         let lines: [RecognizedLine]
-        do { lines = try await source.recognize(snapshot.image) }
+        do { lines = try await (frame ? source.recognizeFrame : source.recognize)(snapshot.image) }
         catch { throw AgentFailure.recognition }
         let full = CGRect(origin: .zero, size: snapshot.geometry.size)
         guard lines.allSatisfy({ !$0.bounds.isInfinite && !$0.bounds.intersection(full).isEmpty }) else {
@@ -139,6 +142,7 @@ public actor CaptureTools {
         }
         guard try await policy() == config else { throw AgentFailure.changed }
         let recognition = Recognition(lines, annotations: snapshot.annotations, hide: config.hideCredentials)
+        if frame { return recognition }
         if cache.count >= 32, let key = cache.keys.first { cache[key] = nil }
         cache[snapshot.version] = recognition
         return recognition
@@ -263,15 +267,16 @@ public actor CaptureTools {
         return try Self.content(.object(result), image: data)
     }
 
-    func recordingFrame(_ data: Data, config: CapturePolicy) async throws -> JSON {
+    /// Frames must stay in memory. Reuse the image mask and renderer but never
+    /// cache the recognized text or invoke a file-based retry.
+    func recordingFrame(_ data: Data, config: CapturePolicy, keyFrame: Bool) async throws -> (image: JSON?, sensitive: Bool) {
         let snapshot = try Snapshot(id: UUID(), authorized: AuthorizedImage(bytes: data, annotations: []),
                                     hide: config.hideCredentials)
-        defer { cache[snapshot.version] = nil }
-        let result = try await output("get_capture_image", arguments: ["max_edge": 1024],
-                                      snapshot: snapshot, config: config)
-        guard case .array(let blocks) = result["content"], let image = blocks.last,
-              image["type"] == "image" else { throw AgentFailure.recognition }
-        return image
+        let masks = config.hideCredentials ? try await recognize(snapshot, config: config, frame: true).masks : []
+        guard keyFrame else { return (nil, !masks.isEmpty) }
+        let region = try snapshot.geometry.crop(nil)
+        let (png, _) = try snapshot.geometry.render(snapshot.image, region: region, maxEdge: 1024, masks: masks)
+        return (["type": "image", "mimeType": "image/png", "data": .string(png.base64EncodedString())], !masks.isEmpty)
     }
 
     private static func positive(_ value: JSON?, fallback: Int, maximum: Int) throws -> Int {

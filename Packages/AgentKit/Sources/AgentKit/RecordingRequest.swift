@@ -76,6 +76,7 @@ public enum RecordingFailure: String, Error, Sendable {
     case saved = "Only an active recording can be discarded. Ask the user to delete saved recordings from History."
     case discard = "Could not remove all recording files. Ask the user to check local storage."
     case saving = "Still processing. Retry finish_recording with the same recording_id."
+    case noFrames = "No video frames were recorded. Choose a visible window and try again."
     case save = "Could not save the recording to History. Ask the user to check storage and reopen Capso for recovery."
     case rate = "At most 10 marks per second. Wait a second before calling mark_click again."
     case marks = "Reached 2000 marks. Call finish_recording."
