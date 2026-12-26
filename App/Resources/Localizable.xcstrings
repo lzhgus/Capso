@@ -1636,6 +1636,76 @@
         }
       }
     },
+    "Allow this agent to read screenshots?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diesem Agenten erlauben, Bildschirmfotos zu lesen?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Permitir que este agente lea capturas de pantalla?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autoriser cet agent à lire les captures d’écran ?"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consentire a questo agente di leggere le istantanee dello schermo?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このエージェントにスクリーンショットの読み取りを許可しますか？"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 에이전트가 스크린샷을 읽도록 허용할까요?"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permitir que este agente leia capturas de tela?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешить этому агенту читать снимки экрана?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu ajanın ekran görüntülerini okumasına izin verilsin mi?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许此智能体读取截图吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允許此代理程式讀取截圖嗎？"
+          }
+        }
+      }
+    },
     "Already balanced" : {
       "localizations" : {
         "de" : {
@@ -2896,6 +2966,76 @@
         }
       }
     },
+    "Deny" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ablehnen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Denegar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refuser"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nega"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拒否"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "거부"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Negar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отклонить"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reddet"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拒绝"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拒絕"
+          }
+        }
+      }
+    },
     "Dim Screen While Selecting" : {
       "localizations" : {
         "de" : {
@@ -3818,6 +3958,76 @@
         }
       }
     },
+    "Reported client name: %@\nDirect parent: %@\nSigner: %@\n\nScreenshots and recognized text will be sent to the agent’s service provider. Other programs on your Mac may also control this agent." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Angegebener Clientname: %@\nDirekter Elternprozess: %@\nSigniert von: %@\n\nBildschirmfotos und erkannter Text werden an den Dienstanbieter des Agenten gesendet. Andere Programme auf deinem Mac können diesen Agenten ebenfalls steuern."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nombre declarado por el cliente: %@\nProceso padre directo: %@\nFirmante: %@\n\nLas capturas y el texto reconocido se enviarán al proveedor de servicios del agente. Otros programas del Mac también podrían controlar este agente."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nom déclaré par le client : %@\nProcessus parent direct : %@\nSignataire : %@\n\nLes captures d’écran et le texte reconnu seront envoyés au fournisseur de services de l’agent. D’autres programmes sur votre Mac peuvent aussi contrôler cet agent."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nome dichiarato dal client: %@\nProcesso padre diretto: %@\nFirmatario: %@\n\nLe istantanee e il testo riconosciuto verranno inviati al fornitore di servizi dell’agente. Anche altri programmi sul Mac potrebbero controllare questo agente."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "クライアントの申告名：%@\n直接の親プロセス：%@\n署名者：%@\n\nスクリーンショットと認識されたテキストは、エージェントのサービス提供元に送信されます。Mac 上のほかのプログラムもこのエージェントを操作できる場合があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "클라이언트가 제공한 이름: %@\n직접 상위 프로세스: %@\n서명자: %@\n\n스크린샷과 인식된 텍스트는 에이전트의 서비스 제공업체에 전송됩니다. Mac의 다른 프로그램도 이 에이전트를 제어할 수 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nome informado pelo cliente: %@\nProcesso pai direto: %@\nSignatário: %@\n\nAs capturas de tela e o texto reconhecido serão enviados ao provedor de serviços do agente. Outros programas no Mac também podem controlar este agente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Имя, указанное клиентом: %@\nНепосредственный родительский процесс: %@\nПодписант: %@\n\nСнимки экрана и распознанный текст будут отправлены поставщику услуг агента. Другие программы на Mac также могут управлять этим агентом."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İstemcinin bildirdiği ad: %@\nDoğrudan üst süreç: %@\nİmzalayan: %@\n\nEkran görüntüleri ve tanınan metin ajanın hizmet sağlayıcısına gönderilecek. Mac’inizdeki diğer programlar da bu ajanı kontrol edebilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "客户端自报名称：%@\n直接父进程：%@\n签名者：%@\n\n截图和识别出的文字会发送给此智能体的服务提供商。Mac 上的其他程序也可能控制此智能体。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用戶端自報名稱：%@\n直接父程序：%@\n簽署者：%@\n\n截圖和辨識出的文字會傳送給此代理程式的服務供應商。Mac 上的其他程式也可能控制此代理程式。"
+          }
+        }
+      }
+    },
     "Reset All" : {
       "localizations" : {
         "de" : {
@@ -4314,6 +4524,76 @@
         }
       }
     },
+    "No verified signer" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kein verifizierter Unterzeichner"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin firmante verificado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun signataire vérifié"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nessun firmatario verificato"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "確認済みの署名者なし"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "확인된 서명자 없음"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhum signatário verificado"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подписант не подтверждён"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Doğrulanmış imzalayan yok"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能验证签名者"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法驗證簽署者"
+          }
+        }
+      }
+    },
     "Normalize Audio" : {
       "localizations" : {
         "de" : {
@@ -4520,6 +4800,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "海洋"
+          }
+        }
+      }
+    },
+    "Only This Session" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur diese Sitzung"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo esta sesión"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette session uniquement"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo questa sessione"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今回のセッションのみ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이번 세션만"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apenas nesta sessão"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Только на этот сеанс"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yalnızca Bu Oturum"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅本次会话"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅限此次連線"
           }
         }
       }

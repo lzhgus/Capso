@@ -43,6 +43,8 @@ packages:
     path: Packages/EffectsKit
   EditorKit:
     path: Packages/EditorKit
+  AgentKit:
+    path: Packages/AgentKit
   HistoryKit:
     path: Packages/HistoryKit
   ShareKit:
@@ -90,6 +92,7 @@ targets:
       - package: ExportKit
       - package: EffectsKit
       - package: EditorKit
+      - package: AgentKit
       - package: HistoryKit
       - package: ShareKit
       - package: KeyboardShortcuts
@@ -111,6 +114,7 @@ targets:
       - path: Packages/ExportKit/Tests/ExportKitTests/DualAudioFixture.swift
     dependencies:
       - target: Capso
+      - package: AgentKit
       - package: SharedKit
       - package: AnnotationKit
     settings:

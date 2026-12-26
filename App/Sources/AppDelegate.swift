@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var translationCoordinator: TranslationCoordinator?
     private(set) var historyCoordinator: HistoryCoordinator?
     private(set) var shareCoordinator: ShareCoordinator?
+    private var agentService: AgentService?
     private var preferencesWindow: PreferencesWindow?
     private var dockPresenceController: DockPresenceController?
     private var automationURLRequestBuffer = AutomationURLRequestBuffer()
@@ -31,6 +32,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let networkPolicy: NetworkPolicy = .process
     /// Sparkle update coordinator used by preferences and manual update checks.
     let updateManager = UpdateManager(isOffline: NetworkPolicy.process.isOffline)
+
+    func applicationWillTerminate(_ notification: Notification) {
+        agentService?.stop()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A hosted unit-test bundle only needs the AppKit run loop. Avoid
@@ -102,6 +107,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         performPendingPDFFileOpen()
         performPendingProjectFileOpen()
         historyCoordinator?.runCleanup()
+        if settings.aiAgentsEnabled, let historyCoordinator, let id = Bundle.main.bundleIdentifier {
+            do {
+                agentService = try AgentService(history: historyCoordinator, bundleID: id)
+            } catch {
+                NSLog("Could not start the local agent listener.")
+            }
+        }
 
         NotificationCenter.default.addObserver(
             forName: .openScreenshotSettings,
