@@ -23,11 +23,14 @@ final class HistoryWindow {
         }
 
         let window = HistoryNSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 760, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 940, height: 600),
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
+        window.history = coordinator
+        // Switching between inline search and its compact button changes the key view loop.
+        window.autorecalculatesKeyViewLoop = true
         window.identifier = DockPresenceController.windowIdentifier
         window.title = String(localized: "Screenshot History")
         window.minSize = NSSize(width: 480, height: 400)
@@ -79,7 +82,26 @@ final class HistoryWindow {
 
 /// Hosts Quick Look for the history grid: Space previews the selected captures.
 private final class HistoryNSWindow: NSWindow, QLPreviewPanelDataSource {
+    weak var history: HistoryCoordinator?
     private var previewURLs: [URL] = []
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .keyDown:
+            // SwiftUI can deliver the focus change after keyUp or flagsChanged.
+            history?.pendingGridTab = event.keyCode == 48
+                && event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            history?.resetGridFocusRing()
+        default: break
+        }
+        super.sendEvent(event)
+    }
+
+    override func resignKey() {
+        history?.resetGridFocusRing()
+        super.resignKey()
+    }
 
     func toggleQuickLook(for urls: [URL]) {
         guard let panel = QLPreviewPanel.shared() else { return }
