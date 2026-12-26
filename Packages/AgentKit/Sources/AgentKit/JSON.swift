@@ -74,7 +74,7 @@ public enum AgentFailure: Error, Equatable, Sendable {
         case .disabled: "Enable AI Agents in Capso and reconnect."
         case .historyDisabled: "History is off. Enable history in Capso and try again."
         case .unavailable: "Capture unavailable or incomplete. Take a new screenshot."
-        case .editing: "Capture is being edited. Export the edits or take a new screenshot."
+        case .editing: "Capture has an unfinished edit. Export from the editor if it is still open, or take a new screenshot."
         case .old: "This capture predates activation. Take a new screenshot."
         case .unsupported: "Only area, fullscreen and window screenshots are available. Take a new screenshot."
         case .notFound: "Capture not found. Use list_captures to choose a capture."
