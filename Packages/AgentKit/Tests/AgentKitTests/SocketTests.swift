@@ -1,0 +1,149 @@
+import Darwin
+import Foundation
+import Synchronization
+import Testing
+@testable import AgentKit
+
+private func withEndpoint(_ body: (AgentEndpoint) throws -> Void) throws {
+    let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try body(AgentEndpoint(bundleID: "test.app", support: root))
+}
+
+private func transact(_ stream: LineChannel, _ message: JSON) throws -> JSON {
+    try stream.send(message.data())
+    return try JSONDecoder().decode(JSON.self, from: #require(try stream.next()))
+}
+
+@Suite struct SocketTests {
+    @Test func twoClientsAndSeparateBundles() throws {
+        try withEndpoint { endpoint in
+            let count = Mutex(0)
+            let center = ApprovalCenter(store: MemoryApprovals()) { _, _ in
+                count.withLock { $0 += 1 }
+                return .session
+            }
+            let server = try AgentListener(endpoint: endpoint) { stream in await stream.serve(session(center)) }
+            defer { server.stop() }
+            let other = try AgentEndpoint(bundleID: "test.app.dev",
+                                          support: endpoint.directory.deletingLastPathComponent().deletingLastPathComponent())
+            let dev = try AgentListener(endpoint: other) { stream in await stream.serve(session(center)) }
+            defer { dev.stop() }
+            #expect(endpoint.path != other.path)
+            for (path, mode) in [(endpoint.directory.path, 0o700), (endpoint.path, 0o600)] {
+                let attributes = try FileManager.default.attributesOfItem(atPath: path)
+                #expect(attributes[.posixPermissions] as? Int == mode)
+            }
+            #expect(throws: (any Error).self) { try AgentListener(endpoint: endpoint) { _ in } }
+            let first = try endpoint.connect()
+            let second = try endpoint.connect()
+            for stream in [first, second] {
+                #expect(try transact(stream, handshake())["id"] == 1)
+                try stream.send(ready.data())
+            }
+            try first.send(listing.data())
+            try second.send(listing.data())
+            for stream in [second, first] {
+                let data = try #require(try stream.next())
+                #expect(try JSONDecoder().decode(JSON.self, from: data)["result"]?["isError"] == false)
+            }
+            #expect(count.withLock { $0 } == 2)
+            server.stop()
+            #expect(!FileManager.default.fileExists(atPath: endpoint.path))
+            #expect(try transact(other.connect(), handshake())["id"] == 1)
+        }
+    }
+
+    @Test func launchRestartAndNoReplayOfInterruptedRequest() throws {
+        try withEndpoint { endpoint in
+            let servers = Mutex<[AgentListener]>([])
+            defer { servers.withLock { $0.forEach { $0.stop() } } }
+            let calls = Mutex<[String]>([])
+            let bridge = AgentBridge(endpoint: endpoint, launch: {
+                let first = servers.withLock { $0.isEmpty }
+                let server = try! AgentListener(endpoint: endpoint) { stream in
+                    do {
+                        while let line = try stream.next() {
+                            let request = try JSONDecoder().decode(JSON.self, from: line)
+                            let method = request["method"]?.string ?? ""
+                            calls.withLock { $0.append(method) }
+                            if method == "tools/call" && first { stream.stop(); return }
+                            if let id = request["id"] {
+                                let reply: JSON = ["jsonrpc": "2.0", "id": id, "result": [:]]
+                                try stream.send(reply.data())
+                            }
+                        }
+                    } catch { stream.stop() }
+                }
+                servers.withLock { $0.append(server) }
+            }, verify: { _ in })
+            _ = try bridge.forward(handshake().data())
+            #expect(try bridge.forward(ready.data()) == nil)
+            let failure = try #require(try bridge.forward(listing.data()))
+            let response = try JSONDecoder().decode(JSON.self, from: failure)
+            #expect(response["error"]?["code"] == -32000)
+            #expect(response["id"] == "list")
+            servers.withLock { $0.first?.stop() }
+            let ping: JSON = ["jsonrpc": "2.0", "method": "ping", "id": "new"]
+            let reply = try #require(try bridge.forward(ping.data()))
+            #expect(try JSONDecoder().decode(JSON.self, from: reply)["id"] == "new")
+            #expect(calls.withLock { $0 } == ["initialize", "notifications/initialized", "tools/call",
+                                              "initialize", "notifications/initialized", "ping"])
+            #expect(servers.withLock { $0.count } == 2)
+            servers.withLock { $0.last?.stop() }
+            let next = try #require(try bridge.forward(ping.data()))
+            #expect(try JSONDecoder().decode(JSON.self, from: next)["id"] == "new")
+            #expect(servers.withLock { $0.count } == 3)
+            #expect(calls.withLock { Array($0.suffix(3)) } == ["initialize", "notifications/initialized", "ping"])
+        }
+    }
+}
+
+extension SocketTests {
+    @Test func rejectedServerReceivesNoHandshake() throws {
+        try withEndpoint { endpoint in
+            let closed = DispatchSemaphore(value: 0)
+            let server = try AgentListener(endpoint: endpoint) { stream in
+                defer { closed.signal() }
+                let line = try? stream.next()
+                #expect(line == nil)
+            }
+            defer { server.stop() }
+            let bridge = AgentBridge(endpoint: endpoint, launch: { Issue.record("Unexpected launch") },
+                                     verify: { _ in throw AgentFailure.denied })
+            let reply = try #require(try bridge.forward(handshake().data()))
+            #expect(try JSONDecoder().decode(JSON.self, from: reply)["error"]?["code"] == -32000)
+            #expect(closed.wait(timeout: .now() + 2) == .success)
+        }
+    }
+}
+
+extension SocketTests {
+    @Test func disconnectDuringConsentDismissesPrompt() throws {
+        try withEndpoint { endpoint in
+            let displayed = DispatchSemaphore(value: 0)
+            let dismissed = DispatchSemaphore(value: 0)
+            let store = MemoryApprovals()
+            let center = ApprovalCenter(store: store, timeout: .seconds(5)) { _, _ in
+                displayed.signal()
+                defer { dismissed.signal() }
+                try? await Task.sleep(for: .seconds(6))
+                return .allow
+            }
+            let server = try AgentListener(endpoint: endpoint) { stream in
+                let client = AgentSession(identity: signed, connected: { stream.connected }, isCurrent: { true },
+                                          approvals: center, tools: CaptureTools(source: emptySource), version: "1")
+                await stream.serve(client)
+            }
+            defer { server.stop() }
+            let client = try endpoint.connect()
+            _ = try transact(client, handshake())
+            try client.send(ready.data())
+            try client.send(listing.data())
+            try #require(displayed.wait(timeout: .now() + 2) == .success)
+            client.stop()
+            #expect(dismissed.wait(timeout: .now() + 2) == .success)
+            #expect(store.load().isEmpty)
+        }
+    }
+}

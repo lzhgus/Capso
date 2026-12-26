@@ -12,10 +12,10 @@ final class OCRProcessFallbackTests: XCTestCase {
     func testSuccessfulRecognitionDoesNotLaunchHelper() async throws {
         let regions = try await OCRProcessFallback.recognize(
             image: makeImage(), languages: nil, level: .accurate, detectURLs: false,
-            run: { _, _, _, _ in
+            run: { _, _, _, _, _ in
                 [TextRegion(text: "recognized", boundingBox: .zero, confidence: 1)]
             },
-            retry: { _, _, _, _ in
+            retry: { _, _, _, _, _ in
                 XCTFail("Successful OCR must not launch a helper")
                 return []
             }
@@ -26,8 +26,13 @@ final class OCRProcessFallbackTests: XCTestCase {
     func testEngineFailureRetriesWithTheRequestedOptionsAndPreservesRegions() async throws {
         let regions = try await OCRProcessFallback.recognize(
             image: makeImage(), languages: nil, level: .accurate, detectURLs: true,
-            run: { _, _, _, _ in throw Self.engineError },
-            retry: { image, languages, level, detectURLs in
+            usesLanguageCorrection: false,
+            run: { _, _, _, _, correction in
+                XCTAssertFalse(correction)
+                throw Self.engineError
+            },
+            retry: { image, languages, level, detectURLs, correction in
+                XCTAssertFalse(correction)
                 XCTAssertEqual(image.width, 8)
                 XCTAssertNil(languages)
                 XCTAssertEqual(level, .accurate)
@@ -49,8 +54,8 @@ final class OCRProcessFallbackTests: XCTestCase {
         do {
             _ = try await OCRProcessFallback.recognize(
                 image: makeImage(), languages: nil, level: .fast, detectURLs: false,
-                run: { _, _, _, _ in throw NSError(domain: "OtherOCRFailure", code: 42) },
-                retry: { _, _, _, _ in
+                run: { _, _, _, _, _ in throw NSError(domain: "OtherOCRFailure", code: 42) },
+                retry: { _, _, _, _, _ in
                     XCTFail("Unrelated failures must not launch a helper")
                     return []
                 }
@@ -66,8 +71,8 @@ final class OCRProcessFallbackTests: XCTestCase {
         do {
             _ = try await OCRProcessFallback.recognize(
                 image: makeImage(), languages: nil, level: .accurate, detectURLs: false,
-                run: { _, _, _, _ in throw Self.engineError },
-                retry: { _, _, _, _ in throw NSError(domain: "HelperFailure", code: 2) }
+                run: { _, _, _, _, _ in throw Self.engineError },
+                retry: { _, _, _, _, _ in throw NSError(domain: "HelperFailure", code: 2) }
             )
             XCTFail("Expected helper failure")
         } catch {
@@ -121,7 +126,8 @@ final class OCRProcessFallbackTests: XCTestCase {
         context.fill(CGRect(x: 0, y: 0, width: 640, height: 160))
         let regions = try await OCRProcessFallback.recognize(
             image: XCTUnwrap(context.makeImage()), languages: nil, level: .accurate, detectURLs: false,
-            run: { _, _, _, _ in throw Self.engineError }
+            usesLanguageCorrection: false,
+            run: { _, _, _, _, _ in throw Self.engineError }
         )
         XCTAssertTrue(regions.isEmpty)
     }
