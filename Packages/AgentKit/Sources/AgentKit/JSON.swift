@@ -67,11 +67,13 @@ enum JSON: Sendable, Equatable, Codable, ExpressibleByStringLiteral, Expressible
 
 public enum AgentFailure: Error, Equatable, Sendable {
     case disabled, historyDisabled, unavailable, editing, old, unsupported, notFound, changed
+    case screenPermission, captureBusy, windowUnavailable, windowChanged, captureFailed, saveFailed
+    case captureLimit(retryAfter: Int)
     case recognition, invalidArguments, parentExited, denied, timeout, storage, disconnected
 
     var message: String {
         switch self {
-        case .disabled: "Enable AI Agents in Capso and reconnect."
+        case .disabled: "AI Agents is turned off in Capso settings. Enable it and reconnect."
         case .historyDisabled: "History is off. Enable history in Capso and try again."
         case .unavailable: "Capture unavailable or incomplete. Take a new screenshot."
         case .editing: "Capture has an unfinished edit. Export from the editor if it is still open, or take a new screenshot."
@@ -79,13 +81,21 @@ public enum AgentFailure: Error, Equatable, Sendable {
         case .unsupported: "Only area, fullscreen and window screenshots are available. Take a new screenshot."
         case .notFound: "Capture not found. Use list_captures to choose a capture."
         case .changed: "The capture changed. Read it again."
+        case .screenPermission: "Enable Screen Recording for Capso in System Settings > Privacy & Security, then retry."
+        case .captureBusy: "Capso is busy with a selection or recording. Wait until it finishes and retry."
+        case .windowChanged: "The window changed. Use list_windows to select a visible window again."
+        case .windowUnavailable: "No matching eligible window, or its owner changed. Use list_windows and choose a visible window."
+        case .captureLimit(let seconds):
+            "This connection is limited to 20 capture_window calls per minute. Retry in \(seconds) \(seconds == 1 ? "second" : "seconds")."
+        case .captureFailed: "Could not capture the window. Check that it is visible and try list_windows again."
+        case .saveFailed: "The window capture could not be saved. Check history and available storage, then retry."
         case .recognition: "Text recognition failed. Retry or take a new screenshot."
         case .invalidArguments: "Invalid tool arguments. Check the input schema in tools/list."
         case .parentExited: "The client process exited. Reconnect from the client."
         case .denied: "Access denied. Request approval in Capso again."
         case .timeout: "Approve the request in Capso, then retry."
         case .storage: "Access could not be verified. Check Capso and retry."
-        case .disconnected: "Capso disconnected. Retry the request."
+        case .disconnected: "Capso disconnected. AI Agents may be turned off in Capso settings. Check the switch before retrying."
         }
     }
 }

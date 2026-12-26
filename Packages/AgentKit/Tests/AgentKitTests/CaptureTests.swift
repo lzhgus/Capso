@@ -6,7 +6,7 @@ import Synchronization
 import Testing
 @testable import AgentKit
 
-private func png(width: Int = 100, height: Int = 50) throws -> Data {
+func png(width: Int = 100, height: Int = 50) throws -> Data {
     let c = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
     c.setFillColor(gray: 1, alpha: 1)
@@ -15,12 +15,12 @@ private func png(width: Int = 100, height: Int = 50) throws -> Data {
     return try #require(ImageUtilities.pngData(from: image))
 }
 
-private func output(_ value: JSON) throws -> [JSON] {
+func output(_ value: JSON) throws -> [JSON] {
     guard case .array(let items) = value["content"], !items.isEmpty else { throw AgentFailure.unavailable }
     return items
 }
 
-private func body(_ value: JSON) throws -> JSON {
+func body(_ value: JSON) throws -> JSON {
     let text = try #require(try output(value).first?["text"]?.string)
     let data = Data(try #require(text.split(separator: "\n").last).utf8)
     return try JSONDecoder().decode(JSON.self, from: data)

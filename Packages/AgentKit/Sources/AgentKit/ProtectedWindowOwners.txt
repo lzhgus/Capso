@@ -1,0 +1,170 @@
+agilebits
+authenticationservicesagent
+authorizationhost
+authenticator
+authpass
+authy
+bitwarden
+buttercup
+credentialmanager
+credentialprovider
+credentialsui
+dashlane
+enpass
+keepass
+keepercommander
+keeperdesktop
+keepersecurity
+keychain
+kypass
+lastpass
+macpass
+msecure
+nordpass
+padloc
+passbolt
+passforios
+passwarden
+password
+protonagpass
+protonmacpass
+protonpass
+psono
+roboform
+safeincloud
+secretsapp
+securityagent
+securityauthorizationhost
+sinewsoftware
+strongbox
+zohovault
+パスワード
+密码管理
+密碼管理
+鑰匙圈
+钥匙串
+universalaccessauthwarn
+verification code
+verification token
+dynamic token
+dynamic code
+two step authentication
+security token
+security code
+one time code
+one time pass
+auth code
+login code
+passcode
+authentication
+two factor
+two step verification
+multi factor
+confirmation code
+Einmalcode
+Einmalkennwort
+Einmalpasswort
+Bestätigungscode
+Verifizierungscode
+Sicherheitscode
+Authentifizierung
+Authentisierung
+Zwei Faktor
+Passwort
+Kennwortmanager
+código de verificación
+código de acceso
+código de seguridad
+código de un solo uso
+contraseña
+autenticación
+verificación en dos pasos
+doble factor
+code de vérification
+code de validation
+code de sécurité
+code d’accès
+code à usage unique
+mot de passe
+mots de passe
+authentification
+double facteur
+codice di verifica
+codice di accesso
+codice di sicurezza
+codice monouso
+autenticazione
+due fattori
+código de verificação
+código de segurança
+código de uso único
+código de acesso
+autenticação
+dois fatores
+gerenciador de senhas
+gestor de senhas
+senhas
+код подтверждения
+код проверки
+проверочный код
+код безопасности
+код доступа
+одноразовый код
+одноразовый пароль
+аутентификац
+двухфактор
+пароли
+менеджер паролей
+doğrulama kodu
+güvenlik kodu
+tek kullanımlık
+kimlik doğrulama
+iki faktör
+parola yönetici
+şifre yönetici
+parolalar
+şifreler
+認証
+確認コード
+検証コード
+ワンタイム
+パスコード
+二要素
+二段階
+인증
+확인 코드
+일회용 비밀번호
+비밀번호
+암호 관리자
+암호 관리
+패스코드
+验证码
+驗證碼
+校验码
+確認碼
+动态口令
+動態口令
+动态密码
+動態密碼
+身份验证
+身份驗證
+身分驗證
+身份认证
+身份認證
+身分验证
+双因素
+雙因素
+二次验证
+二次驗證
+身分認證
+雙重認證
+双重认证
+两步验证
+兩步驗證
+一次性密码
+一次性密碼
+口令管理
+口令管家
+密碼管家
+密码管家
+認證碼

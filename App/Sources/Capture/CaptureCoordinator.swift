@@ -1,4 +1,5 @@
 // App/Sources/Capture/CaptureCoordinator.swift
+import AgentKit
 import AppKit
 import Combine
 import CoreImage
@@ -54,6 +55,10 @@ final class CaptureCoordinator {
             || !overlayWindows.isEmpty
             || allInOneToolbarWindow != nil
             || selfTimerHUD != nil
+    }
+
+    var blocksAgentCapture: Bool {
+        isCaptureSelectionActive || scrollCaptureController != nil
     }
 
     var lastCaptureResult: CaptureResult?
@@ -1839,8 +1844,7 @@ final class CaptureCoordinator {
 
         // A regular capture that opens the editor still sounds like one.
         if settings.playShutterSound, requestedAction.playsShutterSound {
-            Self.shutterSound?.stop()
-            Self.shutterSound?.play()
+            Self.playShutterSound()
         }
 
         // Pre-generate the history entry ID so we can wire the cloud URL callback
@@ -1905,6 +1909,35 @@ final class CaptureCoordinator {
         if action.savesOriginalCaptureToHistory {
             historyCoordinator?.saveCapture(result: action == .ocr ? result : outputResult, entryID: entryID)
         }
+    }
+
+    private static func playShutterSound() {
+        shutterSound?.stop()
+        shutterSound?.play()
+    }
+
+    private static var agentToast: ToastWindow?
+
+    @discardableResult
+    static func announceAgentCapture(
+        agent: String, app: String, displayID: CGDirectDisplayID, playSound: Bool,
+        notify: (UNNotificationRequest) -> Void = { UNUserNotificationCenter.current().add($0, withCompletionHandler: nil) }
+    ) -> ToastWindow {
+        let app = String(ApprovalCenter.cleanLabel(app).prefix(48))
+        let message = String(localized: "\(agent) captured \(app)")
+        let screen = NSScreen.screens.first { $0.displayID == displayID }
+        let toast = ToastWindow(message: message, icon: "camera.fill", iconColor: .controlAccentColor, screen: screen)
+        agentToast?.orderOut(nil)
+        agentToast = toast
+        toast.show(autoDismissAfter: 3, withoutActivation: true)
+        if playSound { playShutterSound() }
+
+        let content = UNMutableNotificationContent()
+        content.title = String(localized: "Screenshot taken by another app")
+        content.body = String(localized: "\(agent) used Capso to capture a window of \(app).")
+        content.interruptionLevel = .passive
+        notify(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        return toast
     }
 
     /// The real camera-shutter sound macOS itself plays for Cmd+Shift+3/4.
@@ -2821,20 +2854,17 @@ final class CaptureCoordinator {
         }
     }
 
-    /// Post a macOS user notification. Requests authorization on the first call.
+    /// Background agent requests must not open a system authorization dialog.
     static func postNotification(title: String, body: String) {
-        let center = UNUserNotificationCenter.current()
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        let request = UNNotificationRequest(
-            identifier: UUID().uuidString,
-            content: content,
-            trigger: nil
-        )
-        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-            guard granted else { return }
-            center.add(request, withCompletionHandler: nil)
+        @Sendable func deliver() {
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+        }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            if granted { deliver() }
         }
     }
 

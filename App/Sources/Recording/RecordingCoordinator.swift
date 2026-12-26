@@ -47,6 +47,11 @@ final class RecordingCoordinator {
         recorder.state != .idle
     }
 
+    var blocksAgentCapture: Bool {
+        isRecording || activeSelectionMode != nil || windowSelectionTask != nil || !overlayWindows.isEmpty
+            || toolbarWindow != nil || countdownWindow != nil || borderWindow != nil
+    }
+
     private var overlayWindows: [CaptureOverlayWindow] = []
     private var selectionModeWindow: RecordingSelectionModeWindow?
     private var windowSelectionTask: Task<Void, Never>?

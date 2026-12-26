@@ -4,19 +4,24 @@ import Foundation
 /// One serial request stream per stdio client. Only the handshake is retained.
 /// Reconnect before the next request, never retry an ambiguous write or read.
 public final class AgentBridge {
+    private let enabled: () -> Bool
     private let connect: () throws -> LineChannel
     private var channel: LineChannel?
     private var handshake: Data?
     private var initialized: Data?
 
-    public convenience init(endpoint: AgentEndpoint, launch: @escaping () -> Void) {
-        self.init(endpoint: endpoint, launch: launch, verify: { _ = try PeerIdentity.verify($0) })
+    public convenience init(endpoint: AgentEndpoint, enabled: @escaping () -> Bool = { true },
+                            launch: @escaping () -> Void) {
+        self.init(endpoint: endpoint, enabled: enabled, launch: launch, verify: { _ = try PeerIdentity.verify($0) })
     }
 
-    init(endpoint: AgentEndpoint, launch: @escaping () -> Void, verify: @escaping (Int32) throws -> Void) {
+    init(endpoint: AgentEndpoint, enabled: @escaping () -> Bool = { true },
+         launch: @escaping () -> Void, verify: @escaping (Int32) throws -> Void) {
+        self.enabled = enabled
         connect = {
             var launched = false
             for _ in 0..<100 {
+                guard enabled() else { throw AgentFailure.disabled }
                 if let stream = try? endpoint.connect() {
                     try verify(stream.fd)
                     return stream
@@ -51,6 +56,7 @@ public final class AgentBridge {
         let method = message?["method"]?.string
         let notification = message?["id"] == nil && method != nil && message?["jsonrpc"] == "2.0"
         do {
+            guard enabled() else { throw AgentFailure.disabled }
             let stream = try open(replaying: method != "initialize")
             try stream.send(line)
             if notification {
@@ -66,7 +72,8 @@ public final class AgentBridge {
         } catch {
             channel = nil
             guard !notification else { return nil }
-            return try JSON.error(message?["id"] ?? .null, -32000, AgentFailure.disconnected.message).data()
+            let failure: AgentFailure = enabled() ? .disconnected : .disabled
+            return try JSON.error(message?["id"] ?? .null, -32000, failure.message).data()
         }
     }
 

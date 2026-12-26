@@ -7,6 +7,7 @@ public struct WindowInfo: Identifiable, Sendable {
     public let title: String
     public let appName: String
     public let appBundleIdentifier: String?
+    public let ownerPID: pid_t?
     public let frame: CGRect
     public let isOnScreen: Bool
     public let windowLayer: Int
@@ -18,6 +19,7 @@ public struct WindowInfo: Identifiable, Sendable {
         self.title = trimmedTitle.isEmpty ? fallbackTitle : trimmedTitle
         self.appName = scWindow.owningApplication?.applicationName ?? ""
         self.appBundleIdentifier = scWindow.owningApplication?.bundleIdentifier
+        self.ownerPID = scWindow.owningApplication?.processID
         self.frame = scWindow.frame
         self.isOnScreen = scWindow.isOnScreen
         self.windowLayer = scWindow.windowLayer
@@ -41,25 +43,27 @@ public struct DisplayInfo: Identifiable, Sendable {
 public enum ContentEnumerator {
     public static func windows() async throws -> [WindowInfo] {
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-        let myBundleID = Bundle.main.bundleIdentifier
         let candidates = content.windows
-            .filter { window in
-                let trimmedTitle = window.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let appName = window.owningApplication?.applicationName ?? ""
-
-                return isCaptureCandidate(
-                    frame: window.frame,
-                    isOnScreen: window.isOnScreen,
-                    title: trimmedTitle,
-                    appName: appName,
-                    appBundleIdentifier: window.owningApplication?.bundleIdentifier,
-                    hasOwningApplication: window.owningApplication != nil,
-                    windowLayer: window.windowLayer,
-                    isOwnAppWindow: window.owningApplication?.bundleIdentifier == myBundleID
-                )
-            }
+            .filter { isCaptureCandidate($0) }
             .map { WindowInfo(from: $0) }
         return orderedFrontToBack(candidates, id: \.id, zOrder: currentZOrder())
+    }
+
+    static func isCaptureCandidate(_ window: SCWindow) -> Bool {
+        let myBundleID = Bundle.main.bundleIdentifier
+        let trimmedTitle = window.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let appName = window.owningApplication?.applicationName ?? ""
+
+        return isCaptureCandidate(
+            frame: window.frame,
+            isOnScreen: window.isOnScreen,
+            title: trimmedTitle,
+            appName: appName,
+            appBundleIdentifier: window.owningApplication?.bundleIdentifier,
+            hasOwningApplication: window.owningApplication != nil,
+            windowLayer: window.windowLayer,
+            isOwnAppWindow: window.owningApplication?.bundleIdentifier == myBundleID
+        )
     }
 
     /// `SCShareableContent.windows` is not guaranteed to be in z-order, so

@@ -50,8 +50,10 @@ extension AgentSession {
         let result = try await client.response(list)
         #expect(result?["id"] == 9007199254740993)
         guard case .array(let entries) = result?["result"]?["tools"] else { Issue.record("No tools"); return }
-        #expect(entries.compactMap { $0["name"]?.string } == ["list_captures", "read_capture", "get_capture_image"])
-        #expect(entries.allSatisfy { $0["annotations"]?["readOnlyHint"] == true })
+        #expect(entries.compactMap { $0["name"]?.string } == ["list_captures", "read_capture", "get_capture_image", "list_windows", "capture_window"])
+        #expect(entries.dropLast().allSatisfy { $0["annotations"]?["readOnlyHint"] == true })
+        #expect(entries.last?["annotations"]?["readOnlyHint"] == false)
+        #expect(entries.last?["inputSchema"]?["oneOf"] != nil)
         #expect(try await client.response(listing)?["result"]?["isError"] == true)
         let bad = try await client.respond(to: Data("{".utf8))
         #expect(try JSONDecoder().decode(JSON.self, from: #require(bad))["error"]?["code"] == -32700)
@@ -187,8 +189,8 @@ extension ProtocolTests {
         try await waitForState { events.withLock { !$0.isEmpty } }
         #expect(events.withLock { $0 } == ["open first"])
         allowFirst.withLock { $0 = true }
-        try await first.value
-        try await second.value
+        _ = try await first.value
+        _ = try await second.value
         #expect(events.withLock { $0 } == ["open first", "close first", "open second", "close second"])
     }
 

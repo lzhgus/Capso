@@ -49,11 +49,14 @@ public enum ScreenCaptureManager {
     public static func captureWindow(
         windowID: CGWindowID,
         includeShadow: Bool = true,
-        showsCursor: Bool = false
+        showsCursor: Bool = false,
+        validateVisibleWindow: (@Sendable (WindowInfo) async throws -> Void)? = nil
     ) async throws -> CaptureResult {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        let visibleOnly = validateVisibleWindow != nil
+        let content = try await SCShareableContent.excludingDesktopWindows(visibleOnly, onScreenWindowsOnly: visibleOnly)
 
-        guard let scWindow = content.windows.first(where: { $0.windowID == windowID }) else {
+        guard let scWindow = content.windows.first(where: { $0.windowID == windowID }),
+              !visibleOnly || ContentEnumerator.isCaptureCandidate(scWindow) else {
             throw CaptureError.windowNotFound(windowID)
         }
 
@@ -104,6 +107,8 @@ public enum ScreenCaptureManager {
             config.height = Int(localRect.height * scaleFactor)
         }
 
+        // Validate the actual window used by the filter, never resolve the numeric ID again.
+        if let validateVisibleWindow { try await validateVisibleWindow(WindowInfo(from: scWindow)) }
         let image = try await SCScreenshotManager.captureImage(
             contentFilter: filter,
             configuration: config

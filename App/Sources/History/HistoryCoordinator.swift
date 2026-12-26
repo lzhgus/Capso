@@ -705,11 +705,29 @@ final class HistoryCoordinator {
     /// - Returns: The UUID used for the new entry.
     @discardableResult
     func saveCapture(
-        result: CaptureResult, entryID: UUID = UUID(), agentName: String? = nil,
+        result: CaptureResult, entryID: UUID = UUID(),
         snapshot: AnnotationSnapshot? = nil, eligible: Bool = true, parent: HistoryEdit? = nil,
         sequence: HistoryExportSequence? = nil
     ) -> UUID {
-        guard settings.historyEnabled, let store else { return entryID }
+        _ = enqueueCapture(result: result, entryID: entryID, snapshot: snapshot, eligible: eligible,
+                           parent: parent, sequence: sequence)
+        return entryID
+    }
+
+    func saveAgentWindow(_ result: CaptureResult, agentName: String) async -> UUID? {
+        let id = UUID()
+        guard recordsAnnotations,
+              let insert = enqueueCapture(result: result, entryID: id, agentName: agentName),
+              await insert.value else { return nil }
+        return id
+    }
+
+    private func enqueueCapture(
+        result: CaptureResult, entryID: UUID, agentName: String? = nil,
+        snapshot: AnnotationSnapshot? = nil, eligible: Bool = true, parent: HistoryEdit? = nil,
+        sequence: HistoryExportSequence? = nil
+    ) -> Task<Bool, Never>? {
+        guard settings.historyEnabled, let store else { return nil }
 
         pendingCloudURLs.begin(id: entryID)
         let entryDir = store.entriesDirectory.appendingPathComponent(entryID.uuidString, isDirectory: true)
@@ -788,7 +806,7 @@ final class HistoryCoordinator {
             }
         }
         if start != nil { imageReplacement = task }
-        return entryID
+        return task
     }
 
     // MARK: - Save Recording to History
