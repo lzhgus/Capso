@@ -354,7 +354,11 @@ struct HistoryView: View {
                 if coordinator.escapeSearch() {
                     showSearch = false
                     searchFocused = false
-                    isGridFocused = true
+                    // Let the field editor finish resigning before moving focus to the grid.
+                    Task { @MainActor in
+                        await Task.yield()
+                        isGridFocused = true
+                    }
                 }
             }
             if !coordinator.searchText.isEmpty {

@@ -303,4 +303,47 @@ final class HistorySidebarTests: XCTestCase {
         XCTAssertTrue(h.entries.isEmpty)
         XCTAssertTrue(h.showsNoMatches)
     }
+
+    func testFindThenEscapeTwiceReturnsKeyboardControlToGrid() async throws {
+        final class TestWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
+        _ = NSApplication.shared
+        let f = try fixture()
+        let h = f.history
+        let target = try f.add(1)
+        h.loadEntries()
+        h.filterState.search = "canvas"
+        let window = TestWindow(contentRect: NSRect(x: 0, y: 0, width: 940, height: 600),
+                                styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var preview: [URL] = []
+        let host = NSHostingView(rootView: HistoryView(coordinator: h) { preview = $0 })
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        func key(_ text: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code
+            ))
+        }
+        XCTAssertTrue(window.performKeyEquivalent(with: try key("f", 3, .command)))
+        try await Task.sleep(for: .milliseconds(100))
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        XCTAssertEqual(editor.string, "canvas")
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(h.searchText.isEmpty)
+        XCTAssertTrue(window.firstResponder is NSTextView)
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(window.firstResponder is NSTextView)
+        for event in try [key("\u{f701}", 125), key(" ", 49)] {
+            window.sendEvent(event)
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(preview, [try XCTUnwrap(h.fullImageURL(for: target))])
+    }
 }
