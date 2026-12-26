@@ -52,11 +52,8 @@ public enum HistoryCleanup {
     public static func clearAll(store: HistoryStore) throws {
         try store.deleteAllCollections()
         let all = try store.fetchAllIncludingCollectionPages()
-        let fm = FileManager.default
         for entry in all {
             try store.delete(id: entry.id)
-            let entryDir = store.entriesDirectory.appendingPathComponent(entry.id.uuidString, isDirectory: true)
-            try? fm.removeItem(at: entryDir)
         }
     }
 }

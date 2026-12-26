@@ -62,13 +62,13 @@ final class CaptureAllInOneAnnotationOverlay {
 
     func renderImage(
         for purpose: AllInOneAnnotationSession.RenderPurpose,
-        afterCommit completion: @escaping (CGImage?) -> Void
+        includeAnnotations: Bool, afterCommit completion: @escaping (AnnotationExport?) -> Void
     ) {
         guard let session else {
             completion(nil)
             return
         }
-        session.renderImage(for: purpose, afterCommit: completion)
+        session.renderImage(for: purpose, includeAnnotations: includeAnnotations, afterCommit: completion)
     }
 
     var isEditingText: Bool {
@@ -410,19 +410,23 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     func renderedOutputImage(for purpose: RenderPurpose) -> CGImage? {
-        guard let annotated = AnnotationRenderer.render(sourceImage: sourceImage, objects: document.objects) else {
-            return nil
-        }
-        guard purpose.allowsBeautify, beautifyEnabled else { return annotated }
-        var style = BeautifySettings.saved(settings: settings)
-        style.isEnabled = true
-        return BeautifyRenderer.render(image: annotated, settings: style) ?? annotated
+        export(for: purpose, includeAnnotations: false)?.renderedImage
     }
 
-    func renderImage(for purpose: RenderPurpose, afterCommit completion: @escaping (CGImage?) -> Void) {
+    private func export(for purpose: RenderPurpose, includeAnnotations: Bool) -> AnnotationExport? {
+        AnnotationRenderer.export(sourceImage: sourceImage, objects: document.objects,
+                                  includeAnnotations: includeAnnotations) { annotated in
+            guard purpose.allowsBeautify, beautifyEnabled else { return annotated }
+            var style = BeautifySettings.saved(settings: settings)
+            style.isEnabled = true
+            return BeautifyRenderer.render(image: annotated, settings: style) ?? annotated
+        }
+    }
+
+    func renderImage(for purpose: RenderPurpose, includeAnnotations: Bool, afterCommit completion: @escaping (AnnotationExport?) -> Void) {
         commitEditingTrigger += 1
         DispatchQueue.main.async { [weak self] in
-            completion(self?.renderedOutputImage(for: purpose))
+            completion(self?.export(for: purpose, includeAnnotations: includeAnnotations))
         }
     }
 

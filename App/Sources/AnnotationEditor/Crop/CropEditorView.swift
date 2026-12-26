@@ -14,11 +14,12 @@ struct CropEditorView: View {
     /// Receives the (possibly transformed) image and the committed crop rect.
     /// `image` is nil if no rotate/flip was applied (caller keeps its existing
     /// source image). `cropRect` is nil when the rect covers the full image.
-    let onCommit: (_ image: CGImage?, _ cropRect: CGRect?, _ outputSize: CGSize?) -> Void
+    let onCommit: (_ image: CGImage?, _ cropRect: CGRect?, _ outputSize: CGSize?, _ transform: CGAffineTransform) -> Void
 
     /// The live preview image. Starts equal to `sourceImage` and accumulates
     /// rotate/flip transforms on user action. Never mutated by Cancel.
     @State private var displayImage: CGImage
+    @State private var sourceTransform = CGAffineTransform.identity
     @State private var cropRect: CGRect
     @State private var resizeOutputEnabled: Bool
     @State private var outputWidthDraft: String
@@ -55,7 +56,7 @@ struct CropEditorView: View {
         initialOutputSize: CGSize?,
         canTransformImage: Bool,
         onCancel: @escaping () -> Void,
-        onCommit: @escaping (_ image: CGImage?, _ cropRect: CGRect?, _ outputSize: CGSize?) -> Void
+        onCommit: @escaping (_ image: CGImage?, _ cropRect: CGRect?, _ outputSize: CGSize?, _ transform: CGAffineTransform) -> Void
     ) {
         self.sourceImage = sourceImage
         self.initialCropRect = initialCropRect
@@ -183,7 +184,7 @@ struct CropEditorView: View {
         onCommit(
             didTransformImage ? displayImage : nil,
             isIdentityCrop ? nil : cropRect,
-            committedOutputSize
+            committedOutputSize, sourceTransform
         )
     }
 
@@ -359,10 +360,16 @@ struct CropEditorView: View {
         }
     }
 
+    // Follow the actual bitmap pixels in top-left coordinates.
+    static func rotatedSourceTransform(_ transform: CGAffineTransform, in size: CGSize) -> CGAffineTransform {
+        transform.concatenating(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: size.height, ty: 0))
+    }
+
     private func rotateCCW() {
         guard let newImage = ImageTransforms.rotate90CCW(displayImage) else { return }
         let oldSize = imageSize
         displayImage = newImage
+        sourceTransform = Self.rotatedSourceTransform(sourceTransform, in: oldSize)
         cropRect = RectTransforms.rotate90CCW(cropRect, in: oldSize)
         didTransformImage = true
         selectedCustom = nil
@@ -375,6 +382,9 @@ struct CropEditorView: View {
     private func flipHorizontal() {
         guard let newImage = ImageTransforms.flipHorizontal(displayImage) else { return }
         displayImage = newImage
+        sourceTransform = sourceTransform.concatenating(
+            CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: imageSize.width, ty: 0)
+        )
         cropRect = RectTransforms.flipHorizontal(cropRect, in: imageSize)
         didTransformImage = true
         selectedCustom = nil

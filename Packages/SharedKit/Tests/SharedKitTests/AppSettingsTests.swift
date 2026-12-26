@@ -4,6 +4,22 @@ import Testing
 
 @Suite("AppSettings")
 struct AppSettingsTests {
+    @Test func agentVisibilityResetsOnReenable() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        #expect(!settings.aiAgentsEnabled)
+        settings.aiAgentsEnabled = true
+        let start = try #require(settings.agentHistoryStart)
+        settings.aiAgentsEnabled = true
+        #expect(AppSettings(defaults: defaults).agentHistoryStart == start)
+        settings.aiAgentsEnabled = false
+        #expect(settings.agentHistoryStart == nil)
+        settings.aiAgentsEnabled = true
+        #expect(try #require(settings.agentHistoryStart) > start)
+    }
+
     @Test("Recording frame rate defaults to 30, persists 60 and rejects anything else")
     func recordingFPS() {
         let suite = "test.recordingFPS"

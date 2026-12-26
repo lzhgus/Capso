@@ -4,7 +4,9 @@ import CaptureKit
 import HistoryKit
 import ShareKit
 import SharedKit
+import SQLite3
 import XCTest
+import SwiftUI
 @testable import Capso
 
 @MainActor
@@ -142,6 +144,323 @@ final class AnnotationEditorUploadTests: XCTestCase {
     }
 
     // MARK: - History
+
+    func testQuickAccessRedactionAcrossAllEditorOutputs() async throws {
+        enum Output: CaseIterable { case save, saveAs, copy, pin, drag, upload }
+        for output in Output.allCases {
+            let fixture = try Fixture(destination: StubDestination(fails: false))
+            defer { fixture.tearDown() }
+            let history = fixture.history
+            history.settings.aiAgentsEnabled = true
+            history.settings.setExportLocation(fixture.store.storageDirectory)
+            let source = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
+            let id = history.saveCapture(result: source)
+            let preview = fixture.capture.showQuickAccess(for: source, entryID: id, autoUpload: false)
+            preview.onAnnotate?()
+            let editor = try XCTUnwrap(fixture.capture.annotationWindow)
+            defer { editor.close() }
+            try await waitUntil { editor.isVisible }
+            editor.savePanelPresentation = SavePanelPresentation(
+                schedule: { $0() }, chooseURL: { _ in fixture.store.storageDirectory.appendingPathComponent("copy.png") }
+            )
+            editor.document.addObject(TextObject(text: "secret", origin: CGPoint(x: 10, y: 10), fontSize: 10))
+            editor.document.addObject(PixelateObject(rect: CGRect(x: 0, y: 0, width: 85, height: 45)))
+            let view = try XCTUnwrap((editor.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+            let export = try XCTUnwrap(AnnotationRenderer.export(
+                sourceImage: view.initialSourceImage, objects: editor.document.objects,
+                expandsCanvas: true, includeAnnotations: view.includeAnnotations
+            ))
+            // Rendering alone (including drag preparation) must not publish anything.
+            do {
+                _ = try await history.agentCapture(id: id)
+                XCTFail("Editor exposed the original")
+            } catch {
+                XCTAssertEqual(error, .editing)
+            }
+            switch output {
+            case .save: view.onSave(export)
+            case .saveAs: view.onSaveAs(export)
+            case .copy: view.onCopy(export)
+            case .pin:
+                view.onPin(export)
+                fixture.capture.togglePinsVisibility()
+            case .drag:
+                view.onDragStarted(export)
+                view.onDragEnded()
+            case .upload:
+                let success = await view.onUpload(export)
+                XCTAssertTrue(success)
+            }
+            let current = try await history.agentCapture(id: id)
+            XCTAssertEqual(current.imageURL.lastPathComponent, "annotated.png", String(describing: output))
+            let rows = try fixture.store.fetchAll()
+            XCTAssertEqual(rows.count, output == .upload ? 2 : 1)
+            for row in rows {
+                let capture = try await history.agentCapture(id: row.id)
+                XCTAssertTrue(row.hasRedactions && row.hasAnnotations)
+                XCTAssertTrue(capture.annotations.compactMap(\.text).isEmpty)
+                let bytes = try Data(contentsOf: capture.imageURL)
+                let bitmap = try XCTUnwrap(NSBitmapImageRep(data: bytes))
+                let hidden = try XCTUnwrap(bitmap.colorAt(x: 15, y: 15)?.usingColorSpace(.deviceRGB))
+                let visible = try XCTUnwrap(bitmap.colorAt(x: 15, y: 70)?.usingColorSpace(.deviceRGB))
+                XCTAssertLessThan(hidden.redComponent, 0.05)
+                XCTAssertGreaterThan(visible.redComponent, 0.95)
+                let json = capture.imageURL.deletingLastPathComponent().appendingPathComponent("annotations.json")
+                XCTAssertFalse(try String(contentsOf: json, encoding: .utf8).contains("secret"))
+            }
+        }
+    }
+
+    private func openPreviewEditor(_ fixture: Fixture, entry: HistoryEntry) throws -> AnnotationEditorWindow {
+        let source = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
+        let preview = fixture.capture.showQuickAccess(for: source, entryID: entry.id, autoUpload: false)
+        preview.onAnnotate?()
+        return try XCTUnwrap(fixture.capture.annotationWindow)
+    }
+
+    func testHistoryOffDuringEditDoesNotExposeOriginal() async throws {
+        let fixture = try Fixture(destination: StubDestination(fails: false))
+        defer { fixture.tearDown() }
+        let history = fixture.history
+        history.settings.aiAgentsEnabled = true
+        let entry = try await savedEntry(in: fixture)
+        history.settings.historyEnabled = false
+        let editor = try openPreviewEditor(fixture, entry: entry)
+        defer { editor.close() }
+        try await waitUntil { editor.isVisible }
+        XCTAssertEqual(try fixture.store.fetchAll().first?.agentState, .editing)
+        let view = try XCTUnwrap((editor.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+        let export = try XCTUnwrap(AnnotationRenderer.export(
+            sourceImage: view.initialSourceImage, objects: [], includeAnnotations: view.includeAnnotations
+        ))
+        view.onDragStarted(export)
+        view.onDragEnded()
+        editor.requestClose()
+        history.settings.historyEnabled = true
+        do {
+            _ = try await history.agentCapture(id: entry.id)
+            XCTFail("Export while history was disabled restored the original")
+        } catch {
+            XCTAssertEqual(error, .editing)
+        }
+        let dir = fixture.store.entriesDirectory.appendingPathComponent(entry.id.uuidString)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted(), ["capture.png", "thumbnail.jpg"])
+    }
+
+    func testDeletedQuickAccessEntryOpensWithoutRecreatingHistory() async throws {
+        let fixture = try Fixture(destination: StubDestination(fails: false))
+        defer { fixture.tearDown() }
+        fixture.history.settings.aiAgentsEnabled = true
+        let entry = try await savedEntry(in: fixture)
+        try fixture.store.delete(id: entry.id)
+        let editor = try openPreviewEditor(fixture, entry: entry)
+        defer { editor.close() }
+        try await waitUntil { editor.isVisible }
+        let view = try XCTUnwrap((editor.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+        let export = try XCTUnwrap(AnnotationRenderer.export(
+            sourceImage: view.initialSourceImage, objects: [], includeAnnotations: view.includeAnnotations
+        ))
+        view.onDragStarted(export)
+        view.onDragEnded()
+        editor.requestClose()
+        do {
+            _ = try await fixture.history.agentCapture(id: entry.id)
+            XCTFail("Deleted capture became readable")
+        } catch {
+            XCTAssertEqual(error, .notFound)
+        }
+        XCTAssertEqual(try fixture.store.count(), 0)
+    }
+
+    func testQuickAccessRefusesEditorWhenEditingMarkerWriteFails() async throws {
+        let fixture = try Fixture(destination: StubDestination(fails: false))
+        defer { fixture.tearDown() }
+        fixture.history.settings.aiAgentsEnabled = true
+        let entry = try await savedEntry(in: fixture)
+        let path = fixture.store.storageDirectory.appendingPathComponent("history.sqlite").path
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, """
+            CREATE TRIGGER refuse_edit BEFORE UPDATE ON history_entries
+            BEGIN SELECT RAISE(ABORT, 'write failed'); END
+            """, nil, nil, nil), SQLITE_OK)
+        let editor = try openPreviewEditor(fixture, entry: entry)
+        defer { editor.close() }
+        try await waitUntil { fixture.capture.annotationWindow == nil }
+        XCTAssertFalse(editor.isVisible)
+        XCTAssertEqual(try fixture.store.fetchAll().first?.agentState, .original)
+    }
+
+    func testDiscardRestoresOnlyEditsWithoutRedaction() async throws {
+        for redact in [false, true] {
+            let fixture = try Fixture(destination: StubDestination(fails: false))
+            defer { fixture.tearDown() }
+            let history = fixture.history
+            history.settings.aiAgentsEnabled = true
+            let entry = try await savedEntry(in: fixture)
+            let editor = try openPreviewEditor(fixture, entry: entry)
+            try await waitUntil { editor.isVisible }
+            let arrow = ArrowObject(start: .zero, end: CGPoint(x: 50, y: 50))
+            editor.document.addObject(arrow)
+            if redact {
+                editor.document.addObject(PixelateObject(rect: CGRect(x: 5, y: 5, width: 20, height: 20)))
+            }
+            editor.confirmDiscard = { true }
+            editor.requestClose()
+            if redact {
+                do {
+                    _ = try await history.agentCapture(id: entry.id)
+                    XCTFail("Discarded redaction exposed original")
+                } catch {
+                    XCTAssertEqual(error, .editing)
+                }
+            } else {
+                let restored = try await history.agentCapture(id: entry.id)
+                XCTAssertEqual(restored.imageURL.lastPathComponent, "capture.png")
+                let edit = try XCTUnwrap(history.beginAnnotationEdit(id: entry.id))
+                let export = try XCTUnwrap(AnnotationRenderer.export(
+                    sourceImage: makeImage(), objects: [arrow], includeAnnotations: true
+                ))
+                history.recordExport(export, for: edit)
+                let next = try await history.agentCapture(id: entry.id)
+                XCTAssertEqual(next.annotations.map(\.kind), [.arrow])
+            }
+        }
+    }
+
+    func testFlattenedRedactionsRejectArrowOnlyReedit() async throws {
+        for mode in [RedactionMode.pixelate, .blur] {
+            for insert in [true, false] {
+                let fixture = try Fixture(destination: StubDestination(fails: false))
+                defer { fixture.tearDown() }
+                let history = fixture.history
+                history.settings.aiAgentsEnabled = true
+                let source = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
+                let mask = PixelateObject(rect: CGRect(x: 5, y: 5, width: 35, height: 25), mode: mode)
+                let first = try XCTUnwrap(AnnotationRenderer.export(
+                    sourceImage: source.image, objects: [mask], includeAnnotations: true
+                ))
+                if insert {
+                    fixture.capture.recordEditorExport(first, from: source)
+                    try await waitUntil { try fixture.store.fetchAll().first?.agentState == .annotated }
+                } else {
+                    let entry = try await savedEntry(in: fixture)
+                    let edit = try XCTUnwrap(history.beginAnnotationEdit(id: entry.id))
+                    let saved = await history.replaceImage(for: entry, with: first.renderedImage, pixelScale: 1,
+                                                           edit: edit, snapshot: first.snapshot).value
+                    XCTAssertTrue(saved)
+                }
+                let row = try XCTUnwrap(fixture.store.fetchAll().first)
+                let initial = try await history.agentCapture(id: row.id)
+                XCTAssertEqual(initial.annotations.map(\.kind), [.redaction])
+                let flattened = try XCTUnwrap(history.loadFullImage(for: row))
+                let arrow = ArrowObject(start: CGPoint(x: 50, y: 50), end: CGPoint(x: 75, y: 75))
+                let next = try XCTUnwrap(AnnotationRenderer.export(
+                    sourceImage: flattened, objects: [arrow], includeAnnotations: true
+                ))
+                let edit = try XCTUnwrap(history.beginAnnotationEdit(id: row.id, sourceRevision: row.sourceRevision))
+                let saved = await history.replaceImage(for: row, with: next.renderedImage, pixelScale: 1,
+                                                       edit: edit, snapshot: next.snapshot).value
+                XCTAssertTrue(saved)
+                do {
+                    _ = try await history.agentCapture(id: row.id)
+                    XCTFail("Exposed flattened \(mode), insert: \(insert)")
+                } catch {
+                    XCTAssertEqual(error, .unavailable)
+                }
+                XCTAssertFalse(FileManager.default.fileExists(atPath: initial.imageURL.path))
+            }
+        }
+    }
+
+    func testReeditingMustKeepCropAndRedactionBeforeFlattening() async throws {
+        for crop in [true, false] {
+            let fixture = try Fixture(destination: StubDestination(fails: false))
+            defer { fixture.tearDown() }
+            let history = fixture.history
+            history.settings.aiAgentsEnabled = true
+            let entry = try await savedEntry(in: fixture)
+            let source = try XCTUnwrap(history.loadFullImage(for: entry))
+            let mask = PixelateObject(rect: CGRect(x: 0, y: 0, width: 20, height: 100))
+            let first = try XCTUnwrap(AnnotationRenderer.export(
+                sourceImage: source, objects: crop ? [] : [mask],
+                cropRect: crop ? CGRect(x: 20, y: 0, width: 80, height: 100) : nil, includeAnnotations: true
+            ))
+            let edit = try XCTUnwrap(history.beginAnnotationEdit(id: entry.id))
+            history.recordExport(first, for: edit)
+            let capture = try await history.agentCapture(id: entry.id)
+            XCTAssertEqual(capture.imageURL.lastPathComponent, "annotated.png")
+            let next = try XCTUnwrap(history.beginAnnotationEdit(id: entry.id))
+            let unsafe = try XCTUnwrap(AnnotationRenderer.export(
+                sourceImage: source, objects: [], includeAnnotations: true
+            ))
+            let saved = await history.replaceImage(for: entry, with: unsafe.renderedImage, pixelScale: 1,
+                                                   edit: next, snapshot: unsafe.snapshot).value
+            XCTAssertTrue(saved)
+            let folder = capture.imageURL.deletingLastPathComponent()
+            XCTAssertFalse(FileManager.default.fileExists(atPath: capture.imageURL.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("annotations.json").path))
+            XCTAssertNotNil(history.loadFullImage(for: entry))
+            do {
+                _ = try await history.agentCapture(id: entry.id)
+                XCTFail("Uncovered original pixels were published")
+            } catch {
+                XCTAssertEqual(error, .unavailable)
+            }
+        }
+    }
+
+    func testDirectEditorExportsStoreOnlyProcessedImagesAndKeepPriorMasks() async throws {
+        let fixture = try Fixture(destination: StubDestination(fails: false))
+        defer { fixture.tearDown() }
+        fixture.history.settings.aiAgentsEnabled = true
+        let source = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
+        let sequence = HistoryExportSequence()
+        let crop = CGRect(x: 20, y: 0, width: 80, height: 100)
+        for rect in [crop, nil] {
+            let export = try XCTUnwrap(AnnotationRenderer.export(
+                sourceImage: source.image, objects: [], cropRect: rect, includeAnnotations: true
+            ))
+            fixture.capture.recordEditorExport(export, from: source, sequence: sequence)
+        }
+        try await waitUntil {
+            let rows = try fixture.store.fetchAll()
+            return rows.count == 2 && rows.allSatisfy { $0.agentState != .editing }
+        }
+        let rows = try fixture.store.fetchAll()
+        let cropped = try XCTUnwrap(rows.first { $0.imageWidth == 80 })
+        XCTAssertEqual(fixture.history.loadFullImage(for: cropped)?.width, 80)
+        XCTAssertEqual(cropped.agentState, .annotated)
+        let rejected = try XCTUnwrap(rows.first { $0.imageWidth == 100 })
+        XCTAssertEqual(rejected.agentState, .unavailable)
+        XCTAssertNil(rejected.annotationFileName)
+        let dir = fixture.store.entriesDirectory.appendingPathComponent(rejected.id.uuidString)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted(), ["capture.png", "thumbnail.jpg"])
+    }
+
+    func testDisabledAgentsDoNotAddExportsOrSidecars() async throws {
+        let fixture = try Fixture(destination: StubDestination(fails: false))
+        defer { fixture.tearDown() }
+        let result = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
+        let export = try XCTUnwrap(AnnotationRenderer.export(
+            sourceImage: result.image, objects: [PixelateObject(rect: CGRect(x: 0, y: 0, width: 20, height: 20))],
+            includeAnnotations: true
+        ))
+        fixture.capture.recordEditorExport(export, from: result)
+        let original = try await savedEntry(in: fixture)
+        XCTAssertNil(fixture.history.beginAnnotationEdit(id: original.id))
+        XCTAssertEqual(try fixture.store.count(), 1)
+        let dir = fixture.store.entriesDirectory.appendingPathComponent(original.id.uuidString)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted(), ["capture.png", "thumbnail.jpg"])
+        fixture.history.settings.aiAgentsEnabled = true
+        do {
+            _ = try await fixture.history.agentCapture(id: original.id)
+            XCTFail("Pre-activation capture became visible")
+        } catch {
+            XCTAssertEqual(error, .beforeActivation)
+        }
+    }
 
     func testUploadedEditGetsItsOwnHistoryEntryWithTheLink() async throws {
         let fixture = try Fixture(destination: StubDestination(fails: false))

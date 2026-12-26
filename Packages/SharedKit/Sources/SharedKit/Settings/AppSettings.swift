@@ -1132,6 +1132,23 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     // MARK: History
+    /// Store the opt-in time as the switch itself. Re-enabling starts a new visibility window.
+    public var agentHistoryStart: Date? {
+        defaults.object(forKey: "agentHistoryStart") as? Date
+    }
+
+    public var aiAgentsEnabled: Bool {
+        get { agentHistoryStart != nil }
+        set {
+            guard newValue != aiAgentsEnabled else { return }
+            if newValue {
+                defaults.set(Date(), forKey: "agentHistoryStart")
+            } else {
+                defaults.removeObject(forKey: "agentHistoryStart")
+            }
+        }
+    }
+
     public var historyEnabled: Bool {
         get { defaults.object(forKey: "historyEnabled") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "historyEnabled") }

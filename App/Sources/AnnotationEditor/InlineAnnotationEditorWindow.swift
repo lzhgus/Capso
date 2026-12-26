@@ -3,6 +3,7 @@ import SwiftUI
 import AnnotationKit
 import CaptureKit
 import OCRKit
+import SharedKit
 
 @MainActor
 final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
@@ -15,9 +16,10 @@ final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
         image: CGImage,
         screen: NSScreen,
         screenLocalRect: CGRect,
-        onSave: @escaping (CGImage) -> Void,
-        onCopy: @escaping (CGImage) -> Void,
-        onPin: @escaping (CGImage, CGRect?) -> Void,
+        includeAnnotations: Bool = false,
+        onSave: @escaping (AnnotationExport) -> Void,
+        onCopy: @escaping (AnnotationExport) -> Void,
+        onPin: @escaping (AnnotationExport, CGRect?) -> Void,
         onClose: @escaping () -> Void
     ) {
         self.document = AnnotationDocument(
@@ -61,6 +63,7 @@ final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
             document: document,
             screenSize: screen.frame.size,
             screenLocalRect: screenLocalRect,
+            includeAnnotations: includeAnnotations,
             onSave: { [weak self] rendered in
                 onSave(rendered)
                 self?.close()
@@ -139,9 +142,10 @@ private struct InlineAnnotationEditorView: View {
     let document: AnnotationDocument
     let screenSize: CGSize
     let screenLocalRect: CGRect
-    let onSave: (CGImage) -> Void
-    let onCopy: (CGImage) -> Void
-    let onPin: (CGImage) -> Void
+    let includeAnnotations: Bool
+    let onSave: (AnnotationExport) -> Void
+    let onCopy: (AnnotationExport) -> Void
+    let onPin: (AnnotationExport) -> Void
     let onCancel: () -> Void
 
     @AppStorage("annotationLastTool") private var currentTool: AnnotationTool = .arrow
@@ -614,8 +618,8 @@ private struct InlineAnnotationEditorView: View {
         }
     }
 
-    private func renderedOutputImage() -> CGImage? {
-        AnnotationRenderer.render(sourceImage: sourceImage, objects: document.objects)
+    private func renderedOutputImage() -> AnnotationExport? {
+        AnnotationRenderer.export(sourceImage: sourceImage, objects: document.objects, includeAnnotations: includeAnnotations)
     }
 
     private func save() {

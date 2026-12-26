@@ -1,3 +1,5 @@
+import AnnotationKit
+import AppKit
 import CoreGraphics
 import XCTest
 @testable import Capso
@@ -5,6 +7,38 @@ import XCTest
 @MainActor
 final class CropAreaCreationRectTests: XCTestCase {
     private let bounds = CGSize(width: 1000, height: 800)
+
+    func testRotatedRedactionMapsBackToActualSourcePixels() throws {
+        let size = CGSize(width: 13, height: 9)
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 13, height: 9, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 1, y: 2, width: 3, height: 2))
+        let source = try XCTUnwrap(context.makeImage())
+        let rotated = try XCTUnwrap(ImageTransforms.rotate90CCW(source))
+
+        func opaqueBounds(_ image: CGImage) throws -> CGRect {
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            var bounds = CGRect.null
+            for y in 0..<image.height {
+                for x in 0..<image.width where (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 {
+                    bounds = bounds.union(CGRect(x: x, y: y, width: 1, height: 1))
+                }
+            }
+            XCTAssertFalse(bounds.isNull)
+            return bounds
+        }
+
+        let mask = PixelateObject(rect: try opaqueBounds(rotated))
+        let export = try XCTUnwrap(AnnotationRenderer.export(
+            sourceImage: rotated, objects: [mask],
+            sourceTransform: CropEditorView.rotatedSourceTransform(.identity, in: size),
+            includeAnnotations: true
+        ))
+        XCTAssertEqual(export.snapshot?.hiddenRegions, [try opaqueBounds(source)])
+    }
 
     func testDragDownRightProducesRectFromStart() {
         let rect = CropAreaNSView.creationRect(from: CGPoint(x: 10, y: 20), to: CGPoint(x: 110, y: 70), aspectRatio: nil, in: bounds)

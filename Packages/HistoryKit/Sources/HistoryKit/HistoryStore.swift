@@ -12,7 +12,7 @@ public enum HistoryFilter: Sendable, Equatable {
 
 /// Persistent store for capture history backed by SQLite via GRDB.
 public final class HistoryStore: Sendable {
-    private let dbQueue: DatabaseQueue
+    let dbQueue: DatabaseQueue
 
     /// The root directory for all history data (database + entry folders).
     public let storageDirectory: URL
@@ -37,7 +37,7 @@ public final class HistoryStore: Sendable {
         var config = Configuration()
         config.foreignKeysEnabled = true
         dbQueue = try DatabaseQueue(path: dbPath, configuration: config)
-        try migrate()
+        try Self.migrator().migrate(dbQueue)
     }
 
     // A hosted test or OCR subprocess can have the same bundle ID as the app.
@@ -60,7 +60,7 @@ public final class HistoryStore: Sendable {
             .appendingPathComponent("history", isDirectory: true)
     }
 
-    private func migrate() throws {
+    static func migrator() -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("v1_create_history") { db in
             try db.create(table: HistoryEntry.databaseTableName) { t in
@@ -101,14 +101,33 @@ public final class HistoryStore: Sendable {
                 t.column("sortOrder", .integer).notNull()
             }
         }
-        try migrator.migrate(dbQueue)
+        migrator.registerMigration("v4_agent_annotations") { db in
+            try db.alter(table: HistoryEntry.databaseTableName) { t in
+                t.add(column: "agentName", .text)
+                t.add(column: "hasAnnotations", .boolean).notNull().defaults(to: false)
+                t.add(column: "hasRedactions", .boolean).notNull().defaults(to: false)
+                t.add(column: "agentState", .text).notNull().defaults(to: AgentImageState.unavailable.rawValue)
+                t.add(column: "agentEpoch", .double)
+                t.add(column: "hiddenRegions", .blob)
+                t.add(column: "annotationDigest", .blob)
+                t.add(column: "sourceRevision", .blob)
+                t.add(column: "editID", .blob)
+                t.add(column: "restoreState", .text)
+            }
+        }
+        return migrator
     }
 
     // MARK: - Entry CRUD
 
-    public func insert(_ entry: HistoryEntry) throws {
+    public func insert(_ entry: HistoryEntry, editing edit: HistoryEdit? = nil) throws {
+        var row = entry
+        if let edit {
+            guard edit.entryID == row.id else { throw AgentReadError.unavailable }
+            row.beginEditing(edit)
+        }
         try dbQueue.write { db in
-            try entry.insert(db)
+            try row.insert(db)
         }
     }
 
@@ -151,6 +170,8 @@ public final class HistoryStore: Sendable {
         try dbQueue.write { db in
             _ = try HistoryEntry.deleteOne(db, id: id)
         }
+        let directory = entriesDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
+        try? FileManager.default.removeItem(at: directory)
     }
 
     /// Set or clear the cloud share URL for a capture.
@@ -219,7 +240,8 @@ public final class HistoryStore: Sendable {
 
     public func update(_ entry: HistoryEntry) throws {
         try dbQueue.write { db in
-            try entry.update(db)
+            // A stale UI row must never restore access to the original.
+            try entry.update(db, columns: ["cloudURL", "annotationFileName"])
         }
     }
 

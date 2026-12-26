@@ -18,7 +18,10 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     private var hasAppliedPreferredFrame = false
     private var alphaValueBeforeDrag: CGFloat?
     private let onCloseCallback: () -> Void
+    private let onCloseUnchanged: () -> Void
+    private var didExport = false
     /// Injectable so tests never present a real modal alert.
+    var savePanelPresentation = SavePanelPresentation.live
     var confirmDiscard: () -> Bool = { false }
 
     private static let style: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
@@ -34,16 +37,21 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         pixelScale: CGFloat = 1,
         screenshotOutput: ScreenshotOutputOptions,
         screenshotFilenameTemplate: String,
-        onSave: @escaping (CGImage) -> Bool,
-        onCopy: @escaping (CGImage) -> Void,
-        onPin: @escaping (CGImage, CGRect?) -> Void,
-        onUpload: @escaping (CGImage) async -> Bool = { _ in false },
+        includeAnnotations: Bool = false,
+        onExternalExport: @escaping (AnnotationExport) -> Void = { _ in },
+        onCloseUnchanged: @escaping () -> Void = {},
+        onSave: @escaping (AnnotationExport) -> Bool,
+        onCopy: @escaping (AnnotationExport) -> Void,
+        onPin: @escaping (AnnotationExport, CGRect?) -> Void,
+        onUpload: @escaping (AnnotationExport) async -> Bool = { _ in false },
         onClose: @escaping () -> Void
     ) {
         let imgW = CGFloat(image.width)
         let imgH = CGFloat(image.height)
         self.document = AnnotationDocument(imageSize: CGSize(width: imgW, height: imgH))
+        let document = self.document
         self.onCloseCallback = onClose
+        self.onCloseUnchanged = onCloseUnchanged
 
         // Prefer the screen where the capture originated (the one the user was
         // focused on). Falling back to NSScreen.main unconditionally would
@@ -111,45 +119,54 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
                 // save actually happened, otherwise the editor should stay open.
                 guard onSave(rendered) else { return }
                 MainActor.assumeIsolated {
-                    self?.close()
+                    self?.closeAfterExport()
                 }
             },
             onSaveAs: { [weak self] rendered in
                 MainActor.assumeIsolated {
                     ScreenshotSavePanel.save(
-                        rendered,
+                        rendered.renderedImage,
                         output: screenshotOutput,
                         pixelScale: pixelScale,
                         date: captureDate,
                         sourceAppName: sourceAppName,
                         sourceWindowTitle: sourceWindowTitle,
-                        template: screenshotFilenameTemplate
+                        template: screenshotFilenameTemplate,
+                        presentation: self?.savePanelPresentation ?? .live
                     ) { url in
                         guard url != nil else { return }
-                        self?.close()
+                        onExternalExport(rendered)
+                        self?.closeAfterExport()
                     }
                 }
             },
             onCopy: { [weak self] rendered in
                 onCopy(rendered)
                 MainActor.assumeIsolated {
-                    self?.close()
+                    self?.closeAfterExport()
                 }
             },
             onPin: { [weak self] rendered in
                 MainActor.assumeIsolated {
                     onPin(rendered, self?.frame)
-                    self?.close()
+                    self?.closeAfterExport()
                 }
             },
-            onUpload: onUpload,
+            onUpload: { [weak self] export in
+                guard await onUpload(export) else { return false }
+                self?.didExport = true
+                return true
+            },
             onUploadFinished: { [weak self] in
                 // The user may have closed the editor while the upload was running.
                 guard let self, self.isVisible || self.isMiniaturized else { return }
                 self.close()
             },
-            onDragStarted: { [weak self] in
+            includeAnnotations: includeAnnotations,
+            onDragStarted: { [weak self] export in
+                onExternalExport(export)
                 MainActor.assumeIsolated {
+                    self?.didExport = true
                     self?.hideDuringExternalDrag()
                 }
             },
@@ -214,8 +231,17 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         )
     }
 
+    private func closeAfterExport() {
+        didExport = true
+        close()
+    }
+
     func windowWillClose(_ notification: Notification) {
         autoRedactor.cancel()
+        // An export while history is off must leave the editing marker intact.
+        if !didExport && !document.objects.contains(where: { $0 is PixelateObject }) {
+            onCloseUnchanged()
+        }
         onCloseCallback()
     }
 
