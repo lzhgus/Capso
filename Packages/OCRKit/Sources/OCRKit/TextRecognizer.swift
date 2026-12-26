@@ -183,10 +183,10 @@ public enum TextRecognizer {
     }
 
     @discardableResult
-    public static func prewarm() async -> Bool {
+    public static func prewarm(usesLanguageCorrection: Bool = true) async -> Bool {
         // English first would make overlapping Chinese requests wait for both models.
         for sample in ["这是一行用于测试截图文字识别的中文", "The quick brown fox jumps over the lazy dog"] {
-            guard await prewarm(sample) else { return false }
+            guard await prewarm(sample, usesLanguageCorrection: usesLanguageCorrection) else { return false }
         }
         return true
     }
@@ -199,10 +199,11 @@ public enum TextRecognizer {
         }
     }
 
-    private static func prewarm(_ sample: String) async -> Bool {
+    private static func prewarm(_ sample: String, usesLanguageCorrection: Bool = true) async -> Bool {
         guard let image = makePrewarmImage(sample),
               let regions = try? await recognizeWithVision(
-                  image: image, languages: nil, level: .accurate, detectURLs: false
+                  image: image, languages: nil, level: .accurate, detectURLs: false,
+                  usesLanguageCorrection: usesLanguageCorrection
               ) else { return false }
         return regions.contains { !$0.text.isEmpty }
     }

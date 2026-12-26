@@ -339,6 +339,76 @@
         }
       }
     },
+    "%@ (self-reported)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (Eigenangabe)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (nombre declarado)"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (nom déclaré)"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (nome dichiarato)"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@（自己申告）"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (자체 보고)"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (nome declarado)"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (со слов агента)"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (kendi beyanı)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@（自称）"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@（自稱）"
+          }
+        }
+      }
+    },
     "%@ items" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1776,76 +1846,7 @@
         }
       }
     },
-    "Allow this agent to read screenshots and capture windows?" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diesem Agenten erlauben, Bildschirmfotos zu lesen und Fenster aufzunehmen?"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "¿Permitir que este agente lea capturas de pantalla y capture ventanas?"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autoriser cet agent à lire les captures d’écran et à capturer des fenêtres ?"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Consentire a questo agente di leggere le istantanee e acquisire finestre?"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このエージェントにスクリーンショットの読み取りとウインドウの撮影を許可しますか？"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 에이전트가 스크린샷을 읽고 윈도우를 캡처하도록 허용할까요?"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Permitir que este agente leia capturas de tela e capture janelas?"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Разрешить этому агенту читать снимки экрана и делать снимки окон?"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bu ajanın ekran görüntülerini okumasına ve pencereleri yakalamasına izin verilsin mi?"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "允许此智能体读取截图和截取窗口吗？"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "允許此代理程式讀取截圖和擷取視窗嗎？"
-          }
-        }
-      }
-    },
+
     "Already balanced" : {
       "localizations" : {
         "de" : {
@@ -4098,76 +4099,7 @@
         }
       }
     },
-    "Reported client name: %@\nDirect parent: %@\nSigner: %@\n\nThis agent can list and capture visible windows. App names, window titles, screenshots and recognized text will be sent to its service provider. Other programs on your Mac may also control this agent." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Angegebener Clientname: %@\nDirekter Elternprozess: %@\nSigniert von: %@\n\nDieser Agent kann sichtbare Fenster auflisten und aufnehmen. App-Namen, Fenstertitel, Bildschirmfotos und erkannter Text werden an seinen Dienstanbieter gesendet. Andere Programme auf deinem Mac können diesen Agenten ebenfalls steuern."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nombre declarado por el cliente: %@\nProceso padre directo: %@\nFirmante: %@\n\nEste agente puede listar y capturar ventanas visibles. Los nombres de las apps, los títulos de las ventanas, las capturas y el texto reconocido se enviarán a su proveedor de servicios. Otros programas del Mac también podrían controlar este agente."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nom déclaré par le client : %@\nProcessus parent direct : %@\nSignataire : %@\n\nCet agent peut lister et capturer les fenêtres visibles. Les noms des apps, les titres des fenêtres, les captures d’écran et le texte reconnu seront envoyés à son fournisseur de services. D’autres programmes sur votre Mac peuvent aussi contrôler cet agent."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nome dichiarato dal client: %@\nProcesso padre diretto: %@\nFirmatario: %@\n\nQuesto agente può elencare e acquisire le finestre visibili. I nomi delle app, i titoli delle finestre, le istantanee e il testo riconosciuto verranno inviati al suo fornitore di servizi. Anche altri programmi sul Mac potrebbero controllare questo agente."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "クライアントの申告名：%@\n直接の親プロセス：%@\n署名者：%@\n\nこのエージェントは表示中のウインドウの一覧を取得し、撮影できます。アプリ名、ウインドウのタイトル、スクリーンショット、認識されたテキストはエージェントのサービス提供元に送信されます。Mac 上のほかのプログラムもこのエージェントを操作できる場合があります。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "클라이언트가 제공한 이름: %@\n직접 상위 프로세스: %@\n서명자: %@\n\n이 에이전트는 화면에 보이는 윈도우의 목록을 가져오고 캡처할 수 있습니다. 앱 이름, 윈도우 제목, 스크린샷과 인식된 텍스트는 에이전트의 서비스 제공업체에 전송됩니다. Mac의 다른 프로그램도 이 에이전트를 제어할 수 있습니다."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nome informado pelo cliente: %@\nProcesso pai direto: %@\nSignatário: %@\n\nEste agente pode listar e capturar janelas visíveis. Os nomes dos apps, títulos das janelas, capturas de tela e o texto reconhecido serão enviados ao provedor de serviços do agente. Outros programas no Mac também podem controlar este agente."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Имя, указанное клиентом: %@\nНепосредственный родительский процесс: %@\nПодписант: %@\n\nЭтот агент может получать список видимых окон и делать их снимки. Названия приложений, заголовки окон, снимки экрана и распознанный текст будут отправлены поставщику услуг агента. Другие программы на Mac также могут управлять этим агентом."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "İstemcinin bildirdiği ad: %@\nDoğrudan üst süreç: %@\nİmzalayan: %@\n\nBu ajan görünür pencereleri listeleyebilir ve görüntülerini alabilir. Uygulama adları, pencere başlıkları, ekran görüntüleri ve tanınan metin ajanın hizmet sağlayıcısına gönderilecek. Mac’inizdeki diğer programlar da bu ajanı kontrol edebilir."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "客户端自报名称：%@\n直接父进程：%@\n签名者：%@\n\n此智能体可以列出并截取屏幕上可见的窗口。App 名称、窗口标题、截图和识别出的文字会发送给此智能体的服务提供商。Mac 上的其他程序也可能控制此智能体。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "用戶端自報名稱：%@\n直接父程序：%@\n簽署者：%@\n\n此代理程式可以列出並擷取螢幕上可見的視窗。App 名稱、視窗標題、截圖和辨識出的文字會傳送給此代理程式的服務供應商。Mac 上的其他程式也可能控制此代理程式。"
-          }
-        }
-      }
-    },
+
     "Reset All" : {
       "localizations" : {
         "de" : {
@@ -4664,76 +4596,7 @@
         }
       }
     },
-    "No verified signer" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kein verifizierter Unterzeichner"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sin firmante verificado"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aucun signataire vérifié"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nessun firmatario verificato"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "確認済みの署名者なし"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "확인된 서명자 없음"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nenhum signatário verificado"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Подписант не подтверждён"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Doğrulanmış imzalayan yok"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未能验证签名者"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法驗證簽署者"
-          }
-        }
-      }
-    },
+
     "Normalize Audio" : {
       "localizations" : {
         "de" : {
@@ -5003,13 +4866,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仅本次会话"
+            "value" : "仅本次"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "僅限此次連線"
+            "value" : "僅限本次"
           }
         }
       }
@@ -11012,6 +10875,146 @@
         }
       }
     },
+    "Allow the agent calling itself “%@” to use Capso?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Darf der Agent, der sich „%@“ nennt, Capso verwenden?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Permitir que el agente que se identifica como «%@» use Capso?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autoriser l’agent qui se présente comme « %@ » à utiliser Capso ?"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consentire all’agente che si presenta come “%@” di usare Capso?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」と名乗るエージェントに Capso の使用を許可しますか？"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‘%@’라고 밝힌 에이전트의 Capso 사용을 허용할까요?"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permitir que o agente que se identifica como “%@” use o Capso?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешить агенту, который представился как «%@», использовать Capso?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kendini “%@” olarak tanıtan ajan Capso’yu kullanabilsin mi?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许自称「%@」的 agent 使用 Capso？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允許自稱「%@」的 agent 使用 Capso？"
+          }
+        }
+      }
+    },
+    "Allow “%@” to use Capso?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Darf „%@“ Capso verwenden?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Permitir que «%@» use Capso?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autoriser « %@ » à utiliser Capso ?"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consentire a “%@” di usare Capso?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」に Capso の使用を許可しますか？"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‘%@’의 Capso 사용을 허용할까요?"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permitir que “%@” use o Capso?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешить «%@» использовать Capso?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” Capso’yu kullanabilsin mi?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许「%@」使用 Capso？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允許「%@」使用 Capso？"
+          }
+        }
+      }
+    },
     "Allowed" : {
       "localizations" : {
         "de" : {
@@ -11707,6 +11710,76 @@
         }
       }
     },
+    "app must be a nonempty string." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "app muss eine nicht leere Zeichenfolge sein."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "app debe ser una cadena no vacía."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "app doit être une chaîne non vide."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "app deve essere una stringa non vuota."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "app には空でない文字列を指定してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "app은(는) 비어 있지 않은 문자열이어야 합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "app deve ser uma string não vazia."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "app должен быть непустой строкой."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "app boş olmayan bir metin olmalıdır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "app 必须是非空字符串。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "app 必須是非空字串。"
+          }
+        }
+      }
+    },
     "Apple Translation" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -12323,6 +12396,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "區域擷取"
+          }
+        }
+      }
+    },
+    "arguments must be an object." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arguments muss ein Objekt sein."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arguments debe ser un objeto."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arguments doit être un objet."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arguments deve essere un oggetto."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arguments にはオブジェクトを指定してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arguments는 객체여야 합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arguments deve ser um objeto."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arguments должен быть объектом."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arguments bir nesne olmalıdır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arguments 必须是对象。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arguments 必須是物件。"
           }
         }
       }
@@ -19335,6 +19478,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "按一下以錄製其他附加按鍵"
+          }
+        }
+      }
+    },
+    "clientInfo.name must be a nonempty string." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "clientInfo.name muss eine nicht leere Zeichenfolge sein."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "clientInfo.name debe ser una cadena no vacía."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "clientInfo.name doit être une chaîne non vide."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "clientInfo.name deve essere una stringa non vuota."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "clientInfo.name には空でない文字列を指定してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "clientInfo.name은(는) 비어 있지 않은 문자열이어야 합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "clientInfo.name deve ser uma string não vazia."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "clientInfo.name должен быть непустой строкой."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "clientInfo.name boş olmayan bir metin olmalıdır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "clientInfo.name 必须是非空字符串。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "clientInfo.name 必須是非空字串。"
           }
         }
       }
@@ -37212,6 +37425,76 @@
         }
       }
     },
+    "id must be a screenshot UUID or latest." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "id muss eine Bildschirmfoto-UUID oder latest sein."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "id debe ser el UUID de una captura o latest."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "id doit être l’UUID d’une capture ou latest."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "id deve essere l’UUID di una schermata o latest."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "id にはスクリーンショットの UUID または latest を指定してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "id는 스크린샷 UUID 또는 latest여야 합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "id deve ser o UUID de uma captura ou latest."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Укажите в id UUID снимка или latest."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "id bir ekran görüntüsü UUID’si veya latest olmalıdır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "id 必须是截图的 UUID 或 latest。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "id 必須是截圖的 UUID 或 latest。"
+          }
+        }
+      }
+    },
     "Ignore" : {
       "localizations" : {
         "de" : {
@@ -37683,6 +37966,146 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在截圖中包含滑鼠指標"
+          }
+        }
+      }
+    },
+    "include_image must be true or false." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "include_image muss true oder false sein."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "include_image debe ser true o false."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "include_image doit valoir true ou false."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "include_image deve essere true o false."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "include_image には true または false を指定してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "include_image는 true 또는 false여야 합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "include_image deve ser true ou false."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "include_image должен быть true или false."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "include_image true veya false olmalıdır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "include_image 必须是 true 或 false。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "include_image 必須是 true 或 false。"
+          }
+        }
+      }
+    },
+    "initialize can only be sent once." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "initialize darf nur einmal gesendet werden."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "initialize solo se puede enviar una vez."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "initialize ne peut être envoyé qu’une fois."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "initialize può essere inviato una sola volta."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "initialize を送信できるのは 1 回だけです。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "initialize는 한 번만 보낼 수 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "initialize só pode ser enviado uma vez."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "initialize можно отправить только один раз."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "initialize yalnızca bir kez gönderilebilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "initialize 只能发送一次。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "initialize 只能傳送一次。"
           }
         }
       }
@@ -38173,6 +38596,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "URL 前綴無效：%@"
+          }
+        }
+      }
+    },
+    "It can read new screenshots and annotations, list visible windows and capture them. Content is sent to the agent’s service provider." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Agent kann neue Bildschirmfotos und Anmerkungen lesen sowie sichtbare Fenster auflisten und aufnehmen. Die Inhalte werden an den Anbieter des Agenten gesendet."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puede leer capturas nuevas y anotaciones, listar las ventanas visibles y capturarlas. El contenido se envía al proveedor del agente."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il peut lire les nouvelles captures et les annotations, lister les fenêtres visibles et les capturer. Le contenu est envoyé au fournisseur de l’agent."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Può leggere nuove schermate e annotazioni, elencare le finestre visibili e acquisirle. Il contenuto viene inviato al fornitore dell’agente."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいスクリーンショットと注釈を読み取り、表示中のウインドウを一覧表示して撮影できます。内容はエージェントのサービス提供元に送信されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "새 스크린샷과 주석을 읽고 화면에 보이는 윈도우를 나열하고 캡처할 수 있습니다. 내용은 에이전트 서비스 제공업체에 전송됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pode ler novas capturas de tela e anotações, listar as janelas visíveis e capturá-las. O conteúdo é enviado ao provedor do agente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Агент сможет читать новые снимки и аннотации, получать список видимых окон и делать их снимки. Содержимое отправляется поставщику услуг агента."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yeni ekran görüntülerini ve açıklamaları okuyabilir, görünür pencereleri listeleyebilir ve yakalayabilir. İçerik ajanın hizmet sağlayıcısına gönderilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它可以读取你的新截图和标注，列出并截取屏幕上可见的窗口。读取到的内容会发给它的 AI 服务商。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它可以讀取你的新截圖和標註，列出並擷取螢幕上可見的視窗。讀取的內容會傳送給它的 AI 服務供應商。"
           }
         }
       }
@@ -39427,6 +39920,76 @@
         }
       }
     },
+    "limit must be an integer from 1 to 50." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "limit muss eine ganze Zahl von 1 bis 50 sein."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "limit debe ser un entero entre 1 y 50."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "limit doit être un entier de 1 à 50."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "limit deve essere un intero da 1 a 50."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "limit には 1～50 の整数を指定してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "limit는 1~50 사이의 정수여야 합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "limit deve ser um inteiro de 1 a 50."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "limit должен быть целым числом от 1 до 50."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "limit, 1 ile 50 arasında bir tam sayı olmalıdır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "limit 必须是 1 到 50 之间的整数。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "limit 必須是 1 到 50 之間的整數。"
+          }
+        }
+      }
+    },
     "Line" : {
       "localizations" : {
         "de" : {
@@ -40613,6 +41176,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "手動"
+          }
+        }
+      }
+    },
+    "max_edge must be a positive integer." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "max_edge muss eine positive ganze Zahl sein."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "max_edge debe ser un entero positivo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "max_edge doit être un entier positif."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "max_edge deve essere un intero positivo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "max_edge には正の整数を指定してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "max_edge는 양의 정수여야 합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "max_edge deve ser um inteiro positivo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "max_edge должен быть целым положительным числом."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "max_edge pozitif bir tam sayı olmalıdır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "max_edge 必须是正整数。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "max_edge 必須是正整數。"
           }
         }
       }
@@ -45054,6 +45687,76 @@
         }
       }
     },
+    "Other programs on your Mac may also control this agent." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andere Programme auf deinem Mac können diesen Agenten ebenfalls steuern."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otros programas del Mac también pueden controlar este agente."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "D’autres programmes de votre Mac peuvent aussi contrôler cet agent."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anche altri programmi sul Mac possono controllare questo agente."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 上のほかのプログラムもこのエージェントを操作できる場合があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac의 다른 프로그램도 이 에이전트를 제어할 수 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outros programas do Mac também podem controlar este agente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Другие программы на Mac тоже могут управлять этим агентом."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac’inizdeki diğer programlar da bu ajanı kontrol edebilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 上的其他程序也可能控制这个 agent。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 上的其他程式也可能控制這個 agent。"
+          }
+        }
+      }
+    },
     "Outline" : {
       "localizations" : {
         "de" : {
@@ -47629,6 +48332,146 @@
         }
       }
     },
+    "protocolVersion must be a nonempty string." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "protocolVersion muss eine nicht leere Zeichenfolge sein."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "protocolVersion debe ser una cadena no vacía."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "protocolVersion doit être une chaîne non vide."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "protocolVersion deve essere una stringa non vuota."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "protocolVersion には空でない文字列を指定してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "protocolVersion은(는) 비어 있지 않은 문자열이어야 합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "protocolVersion deve ser uma string não vazia."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "protocolVersion должен быть непустой строкой."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "protocolVersion boş olmayan bir metin olmalıdır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "protocolVersion 必须是非空字符串。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "protocolVersion 必須是非空字串。"
+          }
+        }
+      }
+    },
+    "Provide exactly one of window_id or app." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gib entweder window_id oder app an, aber nicht beides."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indica window_id o app, pero no ambos."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indiquez soit window_id, soit app, mais pas les deux."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Specifica window_id oppure app, ma non entrambi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "window_id または app のどちらか一方を指定してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "window_id 또는 app 중 하나만 지정하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Informe apenas um dos campos, window_id ou app."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Укажите ровно одно поле: window_id или app."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yalnızca window_id veya app alanlarından birini belirtin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请提供 window_id 或 app，二选一。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請提供 window_id 或 app，二選一。"
+          }
+        }
+      }
+    },
     "Provider" : {
       "localizations" : {
         "de" : {
@@ -48041,6 +48884,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "品質"
+          }
+        }
+      }
+    },
+    "query must be a string." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "query muss eine Zeichenfolge sein."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "query debe ser una cadena de texto."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "query doit être une chaîne de caractères."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "query deve essere una stringa."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "query には文字列を指定してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "query는 문자열이어야 합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "query deve ser uma string."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "query должен быть строкой."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "query bir metin olmalıdır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "query 必须是字符串。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "query 必須是字串。"
           }
         }
       }
@@ -64340,6 +65253,146 @@
         }
       }
     },
+    "Unexpected argument. Allowed fields: %@." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unerwartetes Argument. Erlaubte Felder: %@."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Argumento inesperado. Campos permitidos: %@."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Argument inattendu. Champs autorisés : %@."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Argomento inatteso. Campi consentiti: %@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "予期しない引数です。使用できるフィールド：%@。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "예상하지 못한 인수입니다. 허용되는 필드: %@."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Argumento inesperado. Campos permitidos: %@."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Неожиданный аргумент. Допустимые поля: %@."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beklenmeyen bağımsız değişken. İzin verilen alanlar: %@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "包含多余参数。可用字段为 %@。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "包含多餘參數。可用欄位為 %@。"
+          }
+        }
+      }
+    },
+    "Unknown tool name. See tools/list." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unbekannter Werkzeugname. Siehe tools/list."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nombre de herramienta desconocido. Consulta tools/list."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nom d’outil inconnu. Voir tools/list."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nome dello strumento sconosciuto. Vedi tools/list."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不明なツール名です。tools/list を参照してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "알 수 없는 도구 이름입니다. tools/list를 확인하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nome de ferramenta desconhecido. Consulte tools/list."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Неизвестное имя инструмента. См. tools/list."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bilinmeyen araç adı. tools/list bölümüne bakın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工具名称无效，请查看 tools/list。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工具名稱無效，請查看 tools/list。"
+          }
+        }
+      }
+    },
     "Unlimited" : {
       "localizations" : {
         "de" : {
@@ -64476,6 +65529,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "取消釘選"
+          }
+        }
+      }
+    },
+    "Unverified signature" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signatur nicht verifiziert"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Firma sin verificar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signature non vérifiée"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Firma non verificata"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "署名未確認"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "확인되지 않은 서명"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Assinatura não verificada"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подпись не проверена"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İmza doğrulanmadı"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未验证签名"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未驗證簽章"
           }
         }
       }
@@ -66011,6 +67134,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "使用編輯器「美化」面板中最後設定的背景、邊距、圓角和陰影"
+          }
+        }
+      }
+    },
+    "Verified signature: %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verifizierte Signatur: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Firma verificada: %@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signature vérifiée : %@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Firma verificata: %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "確認済みの署名：%@"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "확인된 서명: %@"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Assinatura verificada: %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверенная подпись: %@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Doğrulanmış imza: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已验证签名：%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已驗證簽章：%@"
           }
         }
       }
@@ -67611,6 +68804,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "視窗擷取"
+          }
+        }
+      }
+    },
+    "window_id must be an integer from 1 to 4294967295." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "window_id muss eine ganze Zahl von 1 bis 4294967295 sein."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "window_id debe ser un entero entre 1 y 4294967295."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "window_id doit être un entier de 1 à 4294967295."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "window_id deve essere un intero da 1 a 4294967295."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "window_id には 1～4294967295 の整数を指定してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "window_id는 1~4294967295 사이의 정수여야 합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "window_id deve ser um inteiro de 1 a 4294967295."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "window_id должен быть целым числом от 1 до 4294967295."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "window_id, 1 ile 4294967295 arasında bir tam sayı olmalıdır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "window_id 必须是 1 到 4294967295 之间的整数。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "window_id 必須是 1 到 4294967295 之間的整數。"
           }
         }
       }
@@ -69490,6 +70753,76 @@
         }
       }
     },
+    "region requires x, y, width and height from 0 to 1. Width and height must be positive. x + width and y + height must not exceed 1." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "region erfordert x, y, width und height von 0 bis 1. width und height müssen positiv sein. x + width und y + height dürfen 1 nicht überschreiten."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "region requiere x, y, width y height entre 0 y 1. width y height deben ser positivos. x + width e y + height no pueden superar 1."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "region exige x, y, width et height entre 0 et 1. width et height doivent être positifs. x + width et y + height ne doivent pas dépasser 1."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "region richiede x, y, width e height tra 0 e 1. width e height devono essere positivi. x + width e y + height non possono superare 1."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "region の x、y、width、height は 0～1 で指定してください。width と height は正の数で、x + width と y + height は 1 以下にしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "region의 x, y, width, height는 0~1 사이여야 합니다. width와 height는 양수이고 x + width와 y + height는 1 이하여야 합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "region requer x, y, width e height entre 0 e 1. width e height devem ser positivos. x + width e y + height não podem exceder 1."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В region нужны x, y, width и height от 0 до 1. width и height должны быть положительными. x + width и y + height не должны превышать 1."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "region için x, y, width ve height 0 ile 1 arasında olmalıdır. width ve height pozitif olmalıdır. x + width ve y + height 1’i aşmamalıdır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "region 需要 x、y、width 和 height，范围为 0 到 1。width 和 height 必须大于 0，x + width 和 y + height 均不能超过 1。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "region 需要 x、y、width 和 height，範圍為 0 到 1。width 和 height 必須大於 0，x + width 和 y + height 均不可超過 1。"
+          }
+        }
+      }
+    },
     "Relaunch" : {
       "localizations" : {
         "de" : {
@@ -70610,7 +71943,8 @@
         }
       }
     },
-    "Signer: %@ · Last used: %@" : {
+
+    "Signer: %@ · Used %@" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -70627,25 +71961,25 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Signataire : %@ · Dernière utilisation : %@"
+            "value" : "Signataire : %@ · Utilisé %@"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Firmatario: %@ · Ultimo utilizzo: %@"
+            "value" : "Firmatario: %@ · Usato %@"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "署名者：%@ · 前回の使用：%@"
+            "value" : "署名者：%@ · %@に使用"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "서명자: %@ · 마지막 사용: %@"
+            "value" : "서명자: %@ · %@ 사용"
           }
         },
         "pt-BR" : {
@@ -70657,7 +71991,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Подписант: %@ · Последнее использование: %@"
+            "value" : "Подписант: %@ · Использован %@"
           }
         },
         "tr" : {
@@ -70669,13 +72003,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "签名者：%@ · 上次使用：%@"
+            "value" : "签名者：%@ · %@使用"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "簽署者：%@ · 上次使用：%@"
+            "value" : "簽署者：%@ · %@使用"
           }
         }
       }
@@ -72006,6 +73340,216 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "語音辨識目前無法使用。"
+          }
+        }
+      }
+    },
+    "The user added no annotations." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine Anmerkungen hinzugefügt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El usuario no añadió anotaciones."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’utilisateur n’a ajouté aucune annotation."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’utente non ha aggiunto annotazioni."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ユーザーによる注釈はありません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사용자가 추가한 주석이 없습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O usuário não adicionou anotações."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пользователь не добавил аннотаций."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kullanıcı açıklama eklemedi."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用户没有添加标注。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用者未加入標註。"
+          }
+        }
+      }
+    },
+    "The user marked %lld areas." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Nutzer hat %lld Bereiche markiert."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El usuario marcó %lld áreas."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’utilisateur a marqué %lld zones."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’utente ha contrassegnato %lld aree."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ユーザーが %lld か所に印を付けました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사용자가 영역 %lld개를 표시했습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O usuário marcou %lld áreas."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Областей, отмеченных пользователем: %lld."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kullanıcı %lld alan işaretledi."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用户标注了 %lld 处。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用者標註了 %lld 處。"
+          }
+        }
+      }
+    },
+    "The user marked 1 area." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Nutzer hat 1 Bereich markiert."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El usuario marcó 1 área."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’utilisateur a marqué 1 zone."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’utente ha contrassegnato 1 area."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ユーザーが 1 か所に印を付けました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사용자가 영역 1개를 표시했습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O usuário marcou 1 área."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пользователь отметил 1 область."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kullanıcı 1 alan işaretledi."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用户标注了 1 处。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用者標註了 1 處。"
           }
         }
       }

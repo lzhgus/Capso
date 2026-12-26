@@ -111,7 +111,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         performPendingProjectFileOpen()
         historyCoordinator?.runCleanup()
         if let historyCoordinator, let id = Bundle.main.bundleIdentifier {
-            agentService = AgentService(history: historyCoordinator, bundleID: id) { [weak self] in
+            agentService = AgentService(history: historyCoordinator, bundleID: id, onEnable: {
+                ocrPrewarmer.prewarmForInteraction(forAgents: true)
+            }) { [weak self] in
                 guard let self, let captureCoordinator, let recordingCoordinator else { return true }
                 return captureCoordinator.blocksAgentCapture || recordingCoordinator.blocksAgentCapture
             }

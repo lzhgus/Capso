@@ -27,6 +27,13 @@ func session(_ center: ApprovalCenter, source: CaptureSource = emptySource) -> A
                  tools: CaptureTools(source: source), version: "1")
 }
 
+extension ToolCatalog {
+    static func validate(_ name: String, _ arguments: [String: JSON]) -> Bool {
+        do { _ = try parse(name, arguments); return true }
+        catch { return false }
+    }
+}
+
 extension AgentSession {
     func response(_ request: JSON) async throws -> JSON? {
         guard let data = try await respond(to: request.data()) else { return nil }
@@ -60,6 +67,60 @@ extension AgentSession {
         #expect(!ToolCatalog.validate("list_captures", ["query": 4]))
         #expect(!ToolCatalog.validate("read_capture", ["id": "latest", "path": "other"]))
         #expect(!ToolCatalog.validate("capture_window", [:]))
+    }
+
+    @Test func verifiedNamesRequireBothIdentifiersAndKeepOldApprovalKeys() throws {
+        let team = "Q6L2SF6YDW"
+        let identifier = "com.anthropic.claude-code"
+        let subject = "Developer ID Application: Anthropic PBC (Q6L2SF6YDW)"
+        let developer = PeerIdentity.developerName(from: subject, team: team)
+        #expect(developer == "Anthropic PBC")
+        #expect(PeerIdentity.developerName(from: "unrecognized", team: team) == nil)
+        let signer = Signer(team: team, identifier: identifier, developerName: developer)
+        #expect(signer.knownClient == "Claude Code")
+        #expect(Signer(team: "other", identifier: identifier).knownClient == nil)
+        #expect(Signer(team: team, identifier: "codex").knownClient == nil)
+        let old = try JSONDecoder().decode(Approval.self, from: Data(
+            #"{"name":"raw","signer":{"team":"Q6L2SF6YDW","identifier":"com.anthropic.claude-code"},"lastUsed":0}"#.utf8
+        ))
+        #expect(old.displayName == "Claude Code")
+        #expect(old.signer.displayName == team)
+        #expect(Set([old.signer, signer]).count == 1)
+    }
+
+    @Test func fieldErrorsPrecedeApprovalAndNeverEchoUserData() async throws {
+        let client = session(ApprovalCenter(store: MemoryApprovals()) { _, _ in
+            Issue.record("Invalid requests must not prompt")
+            return .deny
+        })
+        _ = try await client.response(handshake())
+        _ = try await client.response(ready)
+        let invalid: [(String, [String: JSON], [String])] = [
+            ("capture_window", [:], ["window_id", "app"]),
+            ("capture_window", ["app": "PRIVATE", "window_id": 1], ["window_id", "app"]),
+            ("capture_window", ["window_id": -1], ["window_id"]),
+            ("capture_window", ["app": "PRIVATE", "include_image": 1], ["include_image"]),
+            ("list_windows", ["app": true], ["app"]),
+            ("list_captures", ["limit": 75], ["limit", "50"]),
+            ("list_captures", ["query": 5], ["query"]),
+            ("read_capture", ["id": "PRIVATE"], ["id", "latest"]),
+            ("get_capture_image", ["id": "latest", "max_edge": 0], ["max_edge"]),
+            ("get_capture_image", ["id": "latest", "region": ["x": -1, "y": 0, "width": 1, "height": 1]],
+             ["region", "0 to 1"]),
+            ("get_capture_image", ["id": "latest", "region": ["x": 1, "y": 0, "width": 1, "height": 1]],
+             ["region", "width"]),
+            ("list_captures", ["PRIVATE": 12], ["limit", "query"]),
+            ("PRIVATE", [:], ["name"])
+        ]
+        for (tool, args, fields) in invalid {
+            let request: JSON = ["jsonrpc": "2.0", "method": "tools/call", "id": 2,
+                                 "params": ["name": .string(tool), "arguments": .object(args)]]
+            let response = try await client.response(request)
+            #expect(response?["error"]?["code"] == -32602)
+            let message = try #require(response?["error"]?["message"]?.string)
+            #expect(fields.allSatisfy { message.contains($0) })
+            #expect(!message.contains("PRIVATE"))
+        }
     }
 
     @Test func signedApprovalRemovalAndParentExit() async throws {

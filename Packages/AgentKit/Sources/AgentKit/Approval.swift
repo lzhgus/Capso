@@ -4,10 +4,32 @@ import SharedKit
 public struct Signer: Codable, Hashable, Sendable {
     public let team: String
     public let identifier: String
+    public let developerName: String?
 
-    public init(team: String, identifier: String) {
+    public init(team: String, identifier: String, developerName: String? = nil) {
         self.team = team
         self.identifier = identifier
+        self.developerName = developerName
+    }
+
+    // Certificate display names can change. The approval key is always this exact pair.
+    public static func == (lhs: Signer, rhs: Signer) -> Bool {
+        lhs.team == rhs.team && lhs.identifier == rhs.identifier
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(team)
+        hasher.combine(identifier)
+    }
+
+    public var displayName: String { developerName ?? team }
+
+    public var knownClient: String? {
+        switch (team, identifier) {
+        case ("Q6L2SF6YDW", "com.anthropic.claude-code"): "Claude Code"
+        case ("2DC432GLL2", "codex"): "Codex"
+        default: nil
+        }
     }
 }
 
@@ -38,6 +60,7 @@ public struct Approval: Codable, Sendable {
     public let signer: Signer
     public let name: String
     public let lastUsed: Date
+    public var displayName: String { signer.knownClient ?? name }
 }
 
 public protocol ApprovalStore: Sendable {
@@ -182,7 +205,7 @@ public actor ApprovalCenter {
     func check(session: UUID, name: String, identity: AgentIdentity,
                connected: @escaping @Sendable () -> Bool = { true },
                isCurrent: @Sendable () -> Bool) async throws -> String {
-        let name = Self.cleanLabel(name)
+        let name = identity.signer?.knownClient ?? Self.cleanLabel(name)
         guard !name.isEmpty else { throw AgentFailure.invalidArguments }
         guard identity.parentPID > 1, isCurrent() else { throw AgentFailure.parentExited }
         if let grant = sessions[session], grant.identity == identity { return grant.name }
@@ -190,11 +213,11 @@ public actor ApprovalCenter {
         if let signer {
             var saved = try store.load()
             if let index = saved.firstIndex(where: { $0.signer == signer }) {
-                saved[index] = Approval(signer: signer, name: saved[index].name, lastUsed: Date())
+                let approved = Self.cleanLabel(saved[index].displayName)
+                guard !approved.isEmpty else { throw AgentFailure.denied }
+                saved[index] = Approval(signer: signer, name: approved, lastUsed: Date())
                 try store.save(saved)
                 didChange()
-                let approved = Self.cleanLabel(saved[index].name)
-                guard !approved.isEmpty else { throw AgentFailure.denied }
                 return approved
             }
         }

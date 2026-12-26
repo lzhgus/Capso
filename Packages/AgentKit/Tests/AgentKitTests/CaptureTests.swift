@@ -32,6 +32,19 @@ private let box = CGRect(x: 20, y: 10, width: 20, height: 10)
 private let latest: [String: JSON] = ["id": "latest"]
 
 @Suite struct CaptureTests {
+    @Test func annotationSummaryUsesNaturalCounts() async throws {
+        let data = try png()
+        for (count, expected) in [(0, "The user added no annotations."), (1, "The user marked 1 area."),
+                                  (2, "The user marked 2 areas.")] {
+            let items = Array(repeating: CaptureAnnotation(kind: .arrow, bounds: box), count: count)
+            let tools = CaptureTools(source: CaptureSource(policy: { CapturePolicy(enabledSince: start) },
+                candidates: { [row] }, read: { _ in AuthorizedImage(bytes: data, annotations: items) },
+                recognize: { _ in [] }))
+            let response = try await tools.call("read_capture", arguments: latest)
+            #expect(try output(response).first?["text"]?.string?.hasPrefix(expected + "\n") == true)
+        }
+    }
+
     @Test func credentialPolicy() {
         #expect(Credentials.redact(secret) == "api_key=[hidden]")
         #expect(Credentials.redact("😎 token: sampleValue and 123-45-6789") == "😎 token: [hidden] and [hidden]")

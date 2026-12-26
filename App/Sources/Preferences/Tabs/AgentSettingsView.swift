@@ -106,11 +106,19 @@ struct AgentSettingsView: View {
                     if approval.signer != approvals.first?.signer { Divider() }
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: approval.name).font(.system(size: 13))
-                            let signer = approval.signer.team + " · " + approval.signer.identifier
-                            Text("Signer: \(signer) · Last used: \(approval.lastUsed.formatted())")
-                                .font(.system(size: 11)).foregroundStyle(.tertiary)
-                                .fixedSize(horizontal: false, vertical: true)
+                            Group {
+                                if approval.signer.knownClient != nil {
+                                    Text(verbatim: approval.displayName)
+                                } else {
+                                    Text("\(approval.displayName) (self-reported)")
+                                }
+                            }.font(.system(size: 13))
+                            TimelineView(.everyMinute) { _ in
+                                let when = approval.lastUsed.formatted(.relative(presentation: .numeric))
+                                Text("Signer: \(approval.signer.displayName) · Used \(when)")
+                                    .font(.system(size: 11)).foregroundStyle(.tertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         Spacer()
                         Button("Remove") {
@@ -120,7 +128,7 @@ struct AgentSettingsView: View {
                                 } catch { approvalFailed = true }
                             }
                         }
-                        .accessibilityLabel(Text("Remove") + Text(verbatim: " " + approval.name))
+                        .accessibilityLabel(Text("Remove") + Text(verbatim: " " + approval.displayName))
                     }
                     .padding(.horizontal, 14).padding(.vertical, 10)
                 }

@@ -31,7 +31,7 @@ private final class WindowFixture: Sendable {
     let id = UUID()
     let store = MemoryApprovals()
 
-    func client(_ name: String = "Tester", remember: Bool = false) async throws -> AgentSession {
+    func client(_ name: String = "Tester", remember: Bool = false, identity: AgentIdentity = signed) async throws -> AgentSession {
         let bytes = try png()
         let source = WindowSource(bundleID: "local.host", permitted: { self.permitted.withLock { $0 } },
                                   busy: { self.busy.withLock { $0 } }, now: { self.clock.withLock { $0 } },
@@ -73,7 +73,7 @@ private final class WindowFixture: Sendable {
             self.events.withLock { $0.append("approve " + label) }
             return remember ? .allow : .session
         }
-        let client = AgentSession(identity: signed, isCurrent: { true }, approvals: approvals,
+        let client = AgentSession(identity: identity, isCurrent: { true }, approvals: approvals,
                                   tools: captures, version: "1", windows: source)
         let request: JSON = ["jsonrpc": "2.0", "id": 1, "method": "initialize",
                              "params": ["protocolVersion": "2025-11-25", "clientInfo": ["name": .string(name)]]]
@@ -323,6 +323,18 @@ private func checkFailure(_ result: JSON, _ failure: AgentFailure) throws {
         _ = try await second.run("capture_window", args)
         #expect(fixture.events.withLock { $0 } == ["approve " + expected, "enumerate", "enumerate", "save 7 " + expected,
                                                  "enumerate", "enumerate", "save 7 " + expected])
+    }
+
+    @Test func verifiedClientUsesOneNameForApprovalAndHistory() async throws {
+        let fixture = WindowFixture()
+        let signer = Signer(team: "2DC432GLL2", identifier: "codex", developerName: "Verified publisher")
+        let identity = AgentIdentity(executable: "version", signer: signer, parentPID: 42)
+        let client = try await fixture.client("Spoofed name", remember: true, identity: identity)
+        _ = try await client.run("capture_window", ["window_id": 7, "include_image": false])
+        #expect(fixture.events.withLock { $0 } == ["approve Codex", "enumerate", "save 7 Codex"])
+        let approval = try #require(fixture.store.load().first)
+        #expect(approval.displayName == "Codex")
+        #expect(approval.signer.displayName == "Verified publisher")
     }
 
     @Test func defaultImageComesFromControlledReadWithMaskedPixels() async throws {

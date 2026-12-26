@@ -71,17 +71,21 @@ struct ImageGeometry {
                 "width": .number(box.width / size.width), "height": .number(box.height / size.height)]
     }
 
-    func crop(_ region: JSON?) throws -> CGRect {
-        let full = CGRect(origin: .zero, size: size)
-        guard let region else { return full }
+    static func unitRegion(_ region: JSON) -> CGRect? {
         guard case .object(let values) = region, values.count == 4,
               let x = region["x"]?.double, let y = region["y"]?.double,
               let w = region["width"]?.double, let h = region["height"]?.double,
               x >= 0, y >= 0, w > 0, h > 0, x + w <= 1, y + h <= 1 else {
-            throw AgentFailure.invalidArguments
+            return nil
         }
-        let rect = CGRect(x: x * size.width, y: y * size.height, width: w * size.width,
-                          height: h * size.height).integral.intersection(full)
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    func crop(_ region: JSON?) throws -> CGRect {
+        let full = CGRect(origin: .zero, size: size)
+        guard let region else { return full }
+        guard let unit = Self.unitRegion(region) else { throw AgentFailure.invalidArguments }
+        let rect = unit.applying(CGAffineTransform(scaleX: size.width, y: size.height)).integral.intersection(full)
         guard !rect.isEmpty else { throw AgentFailure.invalidArguments }
         return rect
     }

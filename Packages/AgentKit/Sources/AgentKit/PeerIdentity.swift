@@ -72,6 +72,24 @@ enum PeerIdentity {
               let fields = details as? [String: Any],
               let team = fields[kSecCodeInfoTeamIdentifier as String] as? String,
               let identifier = fields[kSecCodeInfoIdentifier as String] as? String else { return nil }
+        let chain = fields[kSecCodeInfoCertificates as String] as? [SecCertificate]
+        var commonName: CFString?
+        if let leaf = chain?.first, SecCertificateCopyCommonName(leaf, &commonName) == errSecSuccess,
+           let commonName {
+            return Signer(team: team, identifier: identifier,
+                          developerName: developerName(from: commonName as String, team: team))
+        }
         return Signer(team: team, identifier: identifier)
+    }
+
+    static func developerName(from commonName: String, team: String) -> String? {
+        let prefixes = ["Developer ID Application: ", "Apple Development: ", "Apple Distribution: ",
+                        "3rd Party Mac Developer Application: ", "Mac Developer: "]
+        guard let prefix = prefixes.first(where: commonName.hasPrefix) else { return nil }
+        var name = String(commonName.dropFirst(prefix.count))
+        let suffix = " (\(team))"
+        if name.hasSuffix(suffix) { name.removeLast(suffix.count) }
+        name = ApprovalCenter.cleanLabel(name)
+        return name.isEmpty ? nil : name
     }
 }

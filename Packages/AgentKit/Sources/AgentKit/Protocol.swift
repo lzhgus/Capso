@@ -1,5 +1,13 @@
 import Foundation
 
+struct ArgumentError: Error {
+    let message: String
+
+    init(_ message: String.LocalizationValue) {
+        self.message = String(localized: message)
+    }
+}
+
 enum ToolCatalog {
     private static let id: JSON = ["type": "string", "description": "Screenshot UUID or latest"]
     private static let coordinate: JSON = ["type": "number", "minimum": 0, "maximum": 1]
@@ -33,12 +41,41 @@ enum ToolCatalog {
                                 "idempotentHint": .bool(!captures), "openWorldHint": false]]
     })
 
-    static func validate(_ name: String, _ arguments: [String: JSON]) -> Bool {
-        guard let (_, _, properties) = definitions.first(where: { $0.0 == name }),
-              arguments.keys.allSatisfy({ properties[$0] != nil }) else { return false }
-        if name == "list_windows" || name == "capture_window" { return WindowRequest(name, arguments) != nil }
-        if name == "list_captures" { return arguments["query"] == nil || arguments["query"]?.string != nil }
-        return arguments["id"]?.string != nil
+    /// Validate before approval. Only schema field names may appear in diagnostics.
+    static func parse(_ name: String, _ arguments: [String: JSON]) throws -> WindowRequest? {
+        guard let (_, _, properties) = definitions.first(where: { $0.0 == name }) else {
+            throw ArgumentError("Unknown tool name. See tools/list.")
+        }
+        guard arguments.keys.allSatisfy({ properties[$0] != nil }) else {
+            let fields = properties.keys.sorted().joined(separator: ", ")
+            throw ArgumentError("Unexpected argument. Allowed fields: \(fields).")
+        }
+        switch name {
+        case "list_windows", "capture_window":
+            return try WindowRequest(name, arguments)
+        case "list_captures":
+            if let query = arguments["query"], query.string == nil {
+                throw ArgumentError("query must be a string.")
+            }
+            if let limit = arguments["limit"] {
+                guard case .integer(let n) = limit, (1...50).contains(n) else {
+                    throw ArgumentError("limit must be an integer from 1 to 50.")
+                }
+            }
+        default:
+            guard let id = arguments["id"]?.string, id == "latest" || UUID(uuidString: id) != nil else {
+                throw ArgumentError("id must be a screenshot UUID or latest.")
+            }
+            if let edge = arguments["max_edge"] {
+                guard case .integer(let n) = edge, n > 0 else {
+                    throw ArgumentError("max_edge must be a positive integer.")
+                }
+            }
+            if let region = arguments["region"], ImageGeometry.unitRegion(region) == nil {
+                throw ArgumentError("region requires x, y, width and height from 0 to 1. Width and height must be positive. x + width and y + height must not exceed 1.")
+            }
+        }
+        return nil
     }
 }
 
@@ -92,16 +129,18 @@ actor AgentSession {
         default: return try JSON.error(.null, -32600, "Use a string or integer request id.").data()
         }
         let params = request["params"]
-        let invalid = JSON.error(id, -32602, AgentFailure.invalidArguments.message)
+        func invalid(_ message: String.LocalizationValue) throws -> Data {
+            try JSON.error(id, -32602, String(localized: message)).data()
+        }
         let result: JSON
         switch method {
         case "initialize":
-            guard client == nil, let requested = params?["protocolVersion"]?.string,
-                  let name = params?["clientInfo"]?["name"]?.string, !name.isEmpty else {
-                return try invalid.data()
+            guard client == nil else { return try invalid("initialize can only be sent once.") }
+            guard let requested = params?["protocolVersion"]?.string, !requested.isEmpty else {
+                return try invalid("protocolVersion must be a nonempty string.")
             }
-            let label = ApprovalCenter.cleanLabel(name)
-            guard !label.isEmpty else { return try invalid.data() }
+            let label = ApprovalCenter.cleanLabel(params?["clientInfo"]?["name"]?.string ?? "")
+            guard !label.isEmpty else { return try invalid("clientInfo.name must be a nonempty string.") }
             client = label
             let negotiated = Self.versions.contains(requested) ? requested : Self.versions[0]
             result = ["protocolVersion": .string(negotiated), "capabilities": ["tools": [:]],
@@ -116,12 +155,13 @@ actor AgentSession {
                 result = ["tools": ToolCatalog.list]
                 break
             }
-            guard let name = params?["name"]?.string,
-                  case .object(let args) = params?["arguments"] ?? [:],
-                  ToolCatalog.validate(name, args) else { return try invalid.data() }
+            guard let name = params?["name"]?.string else { return try invalid("Unknown tool name. See tools/list.") }
+            guard case .object(let args) = params?["arguments"] ?? [:] else {
+                return try invalid("arguments must be an object.")
+            }
             do {
+                let request = try ToolCatalog.parse(name, args)
                 _ = try await tools.policy()
-                let request = WindowRequest(name, args)
                 if request != nil {
                     guard let windows else { throw AgentFailure.windowUnavailable }
                     try await windows.source.preflight()
@@ -139,8 +179,10 @@ actor AgentSession {
                 }
                 try await verifyApproval()
                 result = output
+            } catch let error as ArgumentError {
+                return try JSON.error(id, -32602, error.message).data()
             } catch AgentFailure.invalidArguments {
-                return try invalid.data()
+                return try JSON.error(id, -32602, AgentFailure.invalidArguments.message).data()
             } catch {
                 let failure = error as? AgentFailure ?? .storage
                 result = ["isError": true, "content": [.text(failure.message)]]

@@ -20,9 +20,11 @@ final class AgentServiceTests: XCTestCase {
         let settings = AppSettings(defaults: defaults)
         let history = HistoryCoordinator(settings: settings, store: try HistoryStore(directory: root))
         let endpoint = try AgentEndpoint(bundleID: "test.app", support: root)
+        var warmups = 0
         let service = AgentService(history: history, bundleID: "test.app", defaults: defaults,
-                                   support: root, approvalStore: SessionOnlyStore()) { false }
+                                   support: root, approvalStore: SessionOnlyStore(), onEnable: { warmups += 1 }) { false }
         defer { service.stop() }
+        XCTAssertEqual(warmups, 0)
         XCTAssertFalse(service.runtime.enabled)
         XCTAssertFalse(FileManager.default.fileExists(atPath: endpoint.path))
         service.setEnabled(true)
@@ -44,6 +46,7 @@ final class AgentServiceTests: XCTestCase {
         settings.aiAgentsEnabled = true
         for _ in 0..<100 where !service.runtime.enabled { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(service.runtime.enabled)
+        XCTAssertEqual(warmups, 3)
         XCTAssertTrue(FileManager.default.fileExists(atPath: endpoint.path))
     }
 
