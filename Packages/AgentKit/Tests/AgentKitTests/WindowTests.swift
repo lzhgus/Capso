@@ -274,12 +274,35 @@ private func checkFailure(_ result: JSON, _ failure: AgentFailure) throws {
     }
 
     @Test func noRawFallbackOnFailedReadOrOCR() async throws {
+        for failOCR in [false, true] {
+            let fixture = WindowFixture()
+            let client = try await fixture.client()
+            fixture.denyRead.withLock { $0 = !failOCR }
+            fixture.failOCR.withLock { $0 = failOCR }
+            let reply = try await client.run("capture_window", ["window_id": 7])
+            #expect(reply["isError"] == true)
+            #expect(try output(reply).count == 1)
+            let saved = try body(reply)
+            #expect(saved["id"] == .string(fixture.id.uuidString))
+            let message = try #require(saved["message"]?.string)
+            #expect(message.contains(failOCR ? "recognition failed" : "unavailable"))
+            #expect(message.contains("get_capture_image"))
+            #expect(message.contains("Do not call capture_window"))
+            #expect(!message.contains("take a new screenshot"))
+        }
+    }
+
+    @Test func retryAfterRecognitionFailureReadsSavedIDWithoutAnotherCapture() async throws {
         let fixture = WindowFixture()
         let client = try await fixture.client()
-        fixture.denyRead.withLock { $0 = true }
-        try checkFailure(await client.run("capture_window", ["window_id": 7]), .unavailable)
-        fixture.denyRead.withLock { $0 = false }
         fixture.failOCR.withLock { $0 = true }
-        try checkFailure(await client.run("capture_window", ["window_id": 7]), .recognition)
+        let saved = try body(await client.run("capture_window", ["window_id": 7]))
+        let id = try #require(saved["id"])
+        fixture.failOCR.withLock { $0 = false }
+        let retry = try await client.run("get_capture_image", ["id": id])
+        #expect(retry["isError"] == false)
+        #expect(try body(retry)["id"] == .string(fixture.id.uuidString))
+        #expect(try output(retry).last?["type"] == "image")
+        #expect(fixture.events.withLock { $0.filter { $0.hasPrefix("save ") }.count } == 1)
     }
 }

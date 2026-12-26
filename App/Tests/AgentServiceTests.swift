@@ -95,7 +95,8 @@ final class AgentServiceTests: XCTestCase {
         let key = NSApp.keyWindow
         var deliveries = 0
         let toast = CaptureCoordinator.announceAgentCapture(
-            agent: "Orbit", app: "Can\nvas\u{202e}" + String(repeating: "X", count: 200), playSound: false
+            agent: "Orbit", app: "Can\nvas\u{202e}" + String(repeating: "X", count: 200),
+            displayID: CGMainDisplayID(), playSound: false
         ) { request in
             // Discard the request just as a disabled notification center would.
             deliveries += 1
@@ -113,11 +114,36 @@ final class AgentServiceTests: XCTestCase {
         XCTAssertTrue(toast.ignoresMouseEvents)
         XCTAssertFalse(toast.isKeyWindow)
         XCTAssertTrue(NSApp.keyWindow === key)
-        let next = CaptureCoordinator.announceAgentCapture(agent: "Orbit", app: "Canvas", playSound: false) { _ in }
+        let next = CaptureCoordinator.announceAgentCapture(
+            agent: "Orbit", app: "Canvas", displayID: CGMainDisplayID(), playSound: false
+        ) { _ in }
         defer { next.orderOut(nil) }
         XCTAssertFalse(toast.isVisible)
         XCTAssertTrue(next.isVisible)
         XCTAssertFalse(next.isKeyWindow)
+    }
+
+    func testAgentToastStaysForThreeSecondsOnCapturedDisplayAndFallsBackToMain() async throws {
+        let main = try XCTUnwrap(NSScreen.main)
+        let target = NSScreen.screens.first { $0.displayID != main.displayID } ?? main
+        let toast = CaptureCoordinator.announceAgentCapture(
+            agent: "Orbit", app: "Canvas", displayID: target.displayID, playSound: false
+        ) { _ in }
+        defer { toast.orderOut(nil) }
+        try await Task.sleep(for: .milliseconds(2300))
+        XCTAssertTrue(toast.isVisible)
+        XCTAssertEqual(toast.screen?.displayID, target.displayID)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while toast.isVisible && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertFalse(toast.isVisible)
+
+        let fallback = CaptureCoordinator.announceAgentCapture(
+            agent: "Orbit", app: "Canvas", displayID: kCGNullDirectDisplay, playSound: false
+        ) { _ in }
+        defer { fallback.orderOut(nil) }
+        XCTAssertEqual(fallback.screen?.displayID, NSScreen.main?.displayID)
     }
 
     private func windowFixture() async throws -> (HistoryCoordinator, HistoryStore, CapturePolicy, CaptureResult) {

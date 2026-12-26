@@ -92,7 +92,7 @@ final class AgentService {
             // The capture filter includes only the target window, even if a previous toast is still visible.
             CaptureCoordinator.announceAgentCapture(
                 agent: agent, app: result.appName ?? result.appBundleIdentifier ?? "",
-                playSound: history.settings.playShutterSound
+                displayID: result.displayID, playSound: history.settings.playShutterSound
             )
             return try await Self.saveWindow(result, agent: agent, policy: policy, history: history)
         })

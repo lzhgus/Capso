@@ -1920,15 +1920,16 @@ final class CaptureCoordinator {
 
     @discardableResult
     static func announceAgentCapture(
-        agent: String, app: String, playSound: Bool,
+        agent: String, app: String, displayID: CGDirectDisplayID, playSound: Bool,
         notify: (UNNotificationRequest) -> Void = { UNUserNotificationCenter.current().add($0, withCompletionHandler: nil) }
     ) -> ToastWindow {
         let app = String(ApprovalCenter.cleanLabel(app).prefix(48))
         let message = String(localized: "\(agent) captured \(app)")
-        let toast = ToastWindow(message: message, icon: "camera.fill", iconColor: .controlAccentColor)
+        let screen = NSScreen.screens.first { $0.displayID == displayID }
+        let toast = ToastWindow(message: message, icon: "camera.fill", iconColor: .controlAccentColor, screen: screen)
         agentToast?.orderOut(nil)
         agentToast = toast
-        toast.show(withoutActivation: true)
+        toast.show(autoDismissAfter: 3, withoutActivation: true)
         if playSound { playShutterSound() }
 
         let content = UNMutableNotificationContent()

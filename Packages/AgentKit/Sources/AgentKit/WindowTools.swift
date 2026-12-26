@@ -208,17 +208,27 @@ actor WindowTools {
                 guard try await captures.policy() == policy else { throw AgentFailure.changed }
                 try await source.preflight()
             }
-            guard try await captures.policy() == policy else { throw AgentFailure.changed }
-            let args: [String: JSON] = ["id": .string(captureID.uuidString)]
-            guard image else { return try CaptureTools.content(.object(args)) }
+            let id = JSON.string(captureID.uuidString)
             do {
-                return try await captures.call("get_capture_image", arguments: args)
-            } catch AgentFailure.editing {
                 guard try await captures.policy() == policy else { throw AgentFailure.changed }
+                guard image else { return try CaptureTools.content(["id": id]) }
+                return try await captures.call("get_capture_image", arguments: ["id": id])
+            } catch {
+                // The capture already succeeded. A read failure must never suggest repeating it.
+                let failure = error as? AgentFailure
+                let reason = switch failure {
+                case .editing: "The capture is being edited."
+                case .recognition: "Text recognition failed."
+                case .changed: "The capture or access settings changed."
+                case .historyDisabled: "History is off."
+                case .disabled: "AI Agents is off."
+                case .notFound: "The capture could not be found."
+                default: "The image is unavailable."
+                }
                 return try CaptureTools.content([
-                    "id": .string(captureID.uuidString),
-                    "message": "Saved. No image returned during editing. Retry get_capture_image with this id."
-                ])
+                    "id": id,
+                    "message": .string("Saved. \(reason) Retry get_capture_image with this id. Do not call capture_window again.")
+                ], error: failure != .editing)
             }
         }
     }
