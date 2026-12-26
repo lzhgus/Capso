@@ -69,7 +69,7 @@ public enum AgentFailure: Error, Equatable, Sendable {
     case disabled, historyDisabled, unavailable, editing, old, unsupported, notFound, changed
     case screenPermission, captureBusy, windowUnavailable, windowChanged, captureFailed, saveFailed
     case captureLimit(retryAfter: Int)
-    case recognition, invalidArguments, parentExited, denied, timeout, storage, disconnected
+    case recognition, invalidArguments, parentExited, denied, userDenied, timeout, storage, disconnected
 
     var message: String {
         switch self {
@@ -93,7 +93,8 @@ public enum AgentFailure: Error, Equatable, Sendable {
         case .invalidArguments: "Invalid tool arguments. Check the input schema in tools/list."
         case .parentExited: "The client process exited. Reconnect from the client."
         case .denied: "Access denied. Request approval in Capso again."
-        case .timeout: "Approve the request in Capso, then retry."
+        case .userDenied: "The user denied access for this connection. Reconnect to request approval again."
+        case .timeout: "Approval timed out. Wait at least 60 seconds after the timeout before trying again."
         case .storage: "Access could not be verified. Check Capso and retry."
         case .disconnected: "Capso disconnected. AI Agents may be turned off in Capso settings. Check the switch before retrying."
         }

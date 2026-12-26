@@ -145,6 +145,62 @@ private func transact(_ stream: LineChannel, _ message: JSON) throws -> JSON {
 }
 
 extension SocketTests {
+    @Test func foreignProcessFailsPeerVerification() throws {
+        try withEndpoint { endpoint in
+            let checked = DispatchSemaphore(value: 0)
+            let peerPID = Mutex<pid_t>(0)
+            let server = try AgentListener(endpoint: endpoint) { stream in
+                defer { checked.signal() }
+                var pid: pid_t = 0
+                var length = socklen_t(MemoryLayout.size(ofValue: pid))
+                #expect(getsockopt(stream.fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0)
+                peerPID.withLock { $0 = pid }
+                #expect(throws: AgentFailure.denied) { try PeerIdentity.verify(stream.fd) }
+                #expect(stream.connected)
+            }
+            defer { server.stop() }
+            let pid = try connectForeignProcess(to: endpoint)
+            try #require(checked.wait(timeout: .now() + 3) == .success)
+            #expect(peerPID.withLock { $0 } == pid)
+        }
+    }
+
+    @Test func foreignProcessGetsNoInitializeResponse() throws {
+        try withEndpoint { endpoint in
+            let center = ApprovalCenter(store: MemoryApprovals()) { _, _ in
+                Issue.record("Unexpected consent request")
+                return .deny
+            }
+            let server = try AgentListener(endpoint: endpoint, approvals: center,
+                                           tools: CaptureTools(source: emptySource), version: "1")
+            defer { server.stop() }
+            _ = try connectForeignProcess(to: endpoint, request: handshake())
+        }
+    }
+
+    private func connectForeignProcess(to endpoint: AgentEndpoint, request: JSON? = nil) throws -> pid_t {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
+        process.arguments = ["-U", endpoint.path]
+        let input = Pipe()
+        let output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+        // Keep stdin open so only the listener can end the connection.
+        defer { try? input.fileHandleForWriting.close() }
+        if let request {
+            try input.fileHandleForWriting.write(contentsOf: request.data() + Data([10]))
+        }
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        try #require(exited.wait(timeout: .now() + 5) == .success)
+        #expect(process.terminationStatus == 0)
+        #expect(output.fileHandleForReading.readDataToEndOfFile().isEmpty)
+        return process.processIdentifier
+    }
+
     @Test func rejectedServerReceivesNoHandshake() throws {
         try withEndpoint { endpoint in
             let closed = DispatchSemaphore(value: 0)

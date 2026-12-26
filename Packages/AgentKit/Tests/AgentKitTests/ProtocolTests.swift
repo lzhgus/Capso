@@ -140,7 +140,7 @@ extension AgentSession {
         #expect(changes.withLock { $0 } == 2)
         #expect(try await center.approvals().isEmpty)
         #expect(try await !center.stillApproved(session: id, identity: signed))
-        await #expect(throws: AgentFailure.denied) {
+        await #expect(throws: AgentFailure.userDenied) {
             try await second.check(session: id, name: "Tester", identity: signed, isCurrent: { true })
         }
         await #expect(throws: AgentFailure.parentExited) {
@@ -188,7 +188,7 @@ extension ProtocolTests {
         let deny = ApprovalCenter(store: store) { _, _ in .deny }
         for signer in [Signer(team: "OTHER", identifier: "app.client"), Signer(team: "TEST", identifier: "other")] {
             let identity = AgentIdentity(executable: "client", signer: signer, parentPID: 42)
-            await #expect(throws: AgentFailure.denied) {
+            await #expect(throws: AgentFailure.userDenied) {
                 try await deny.check(session: UUID(), name: "Tester", identity: identity, isCurrent: { true })
             }
         }
