@@ -33,13 +33,13 @@ enum ToolCatalog {
 
     #if DEBUG
     static let recordingDefinitions: [(String, JSON, [String: JSON])] = [
-        ("start_recording", "Ask to record one window without audio. Choose window_id or an exact app name. Menus, dropdowns and popup panels are not recorded. Do not resize the window. Call mark_click before actions, then finish_recording.",
+        ("start_recording", "Ask to record one window without audio. Choose window_id or an exact app name. Menus, dropdowns and popup panels are not recorded. Do not resize the window. Call mark_click before actions. Wait for the final view to settle before calling finish_recording.",
          ["window_id": ["type": "integer", "minimum": 1, "maximum": 4294967295], "app": app,
           "max_seconds": ["type": "integer", "minimum": 1, "maximum": 300, "default": 120],
           "purpose": ["type": "string", "description": "Brief explanation shown to the user."]]),
         ("mark_click", "Before an action, report its position relative to the recorded window, from the top left. Never send typed text. Up to 10 per second and 2000 per recording.",
          ["x": coordinate, "y": coordinate, "kind": ["type": "string", "enum": ["click", "right_click", "type"], "default": "click"]]),
-        ("finish_recording", "Stop and inspect key frames. Video delivery is not supported. Only discard an active recording if requested. Retry with the same recording_id within 10 minutes.",
+        ("finish_recording", "Stop and inspect key frames. Each sampled action is shown just before the next mark, with the last action represented by the final frame. Video delivery is not supported. Only discard an active recording if requested. Retry with the same recording_id within 10 minutes.",
          ["recording_id": ["type": "string", "format": "uuid"], "discard": ["type": "boolean", "default": false]])
     ]
 

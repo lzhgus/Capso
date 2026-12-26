@@ -213,8 +213,15 @@ public final class RecordingTools {
 
     func checkWindow(_ source: WindowSource, target: AgentWindow, display: UInt32?) async {
         guard let run = active, let handle = run.handle, run.reason == nil else { return }
-        guard let current = try? await inspect(target.id),
-              source.matchesIdentity(current.window, target: target) else {
+        let current: RecordingWindow
+        do {
+            guard let window = try await inspect(target.id) else { run.stop(.closed); return }
+            current = window
+        } catch {
+            run.stop(.changed)
+            return
+        }
+        guard source.matchesIdentity(current.window, target: target) else {
             run.stop(.changed)
             return
         }
@@ -302,10 +309,14 @@ public final class RecordingTools {
 
     static func times(marks: [Double], duration: Double) -> [Double] {
         let last = max(0, duration - 1.0 / 30)
-        let selected = marks.count <= 4 ? marks : (0...3).map {
-            marks[Int((Double($0 * (marks.count - 1)) / 3).rounded())]
+        // An action can happen well after its mark. The final frame covers the last action.
+        let samples = zip(marks, marks.dropFirst()).map { mark, next in
+            min(last, max(mark, next - 0.05))
         }
-        return Array(Set([0, last] + selected.map { min(last, $0 + 0.4) })).sorted()
+        let selected = samples.count <= 4 ? samples : (0...3).map {
+            samples[Int((Double($0 * (samples.count - 1)) / 3).rounded())]
+        }
+        return Array(Set([0, last] + selected)).sorted()
     }
 
     private func result(_ run: Run, captures: CaptureTools,

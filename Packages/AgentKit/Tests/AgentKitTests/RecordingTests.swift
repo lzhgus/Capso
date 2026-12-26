@@ -18,7 +18,7 @@ private final class Recorder {
     let failOCR = Mutex(false)
     let entry = UUID()
     var countdown = false
-    var next = RecordingWindow(target(), display: 1, hidden: false)
+    var next: RecordingWindow? = RecordingWindow(target(), display: 1, hidden: false)
     var prompts: [RecordingConsent] = []
     var approved = 0
     var choice: ApprovalChoice = .session
@@ -126,7 +126,11 @@ private func refused(_ result: JSON, _ failure: RecordingFailure) throws {
     @Test func frameSelection() {
         let times = RecordingTools.times(marks: [1, 2, 3, 4, 5, 6, 7], duration: 10)
         #expect(times.count == 6)
-        #expect(Array(times.prefix(5)) == [0, 1.4, 3.4, 5.4, 7.4])
+        #expect(Array(times.prefix(5)) == [0, 1.95, 3.95, 4.95, 6.95])
+        let endpoints = RecordingTools.times(marks: [], duration: 4)
+        #expect(RecordingTools.times(marks: [1], duration: 4) == endpoints)
+        let close = RecordingTools.times(marks: [0, 0.01, 1, 1.02], duration: 4)
+        #expect(close == [0, 0.95, 1, endpoints.last!])
         #expect(times.last! < 10)
     }
 
@@ -166,14 +170,14 @@ private func refused(_ result: JSON, _ failure: RecordingFailure) throws {
         let first = try await client.finish()
         #expect(try body(first)["history_id"] == .string(r.entry.uuidString))
         #expect(try body(first)["video"] == ["status": "unsupported"])
-        #expect(try output(first).count == 4)
+        #expect(try output(first).count == 3)
         #expect(try await client.finish() == first)
-        #expect(r.frames.withLock { $0.count } == 6)
+        #expect(r.frames.withLock { $0.count } == 4)
         r.hide.withLock { $0 = true }
         let masked = try await client.finish()
         #expect(try output(masked)[1] != output(first)[1])
         #expect(try await client.finish() == masked)
-        #expect(r.frames.withLock { $0.count } == 9)
+        #expect(r.frames.withLock { $0.count } == 6)
         try refused(await client.finish(discard: true), .saved)
         r.advance(600)
         try refused(await client.finish(), .expired)
@@ -271,6 +275,27 @@ private func refused(_ result: JSON, _ failure: RecordingFailure) throws {
             await r.poll()
             #expect(try body(await client.finish())["reason"] == "window_changed")
         }
+    }
+
+    @Test func windowDisappearsBeforeDriverPoll() async throws {
+        let r = Recorder()
+        let client = try await r.client()
+        _ = try await client.tool()
+        r.next = nil
+        await r.poll()
+        #expect(try body(await client.finish())["reason"] == "window_closed")
+    }
+
+    @Test func suspendedStreamWithoutFurtherFrames() async throws {
+        let r = Recorder()
+        let client = try await r.client()
+        _ = try await client.tool()
+        r.next = RecordingWindow(target(visible: false), display: 1, hidden: false)
+        r.noPicture = true
+        await r.poll()
+        r.advance(5)
+        await r.poll()
+        #expect(try body(await client.finish())["reason"] == "no_picture")
     }
 
     @Test func staticOrOffscreenDoesNotMeanMissingPicture() async throws {

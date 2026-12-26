@@ -23,7 +23,12 @@ extension ScreenRecorder: WindowRecordingDriver {
     var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
 
     func windowExists(_ id: CGWindowID) -> Bool {
-        (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [Any])?.isEmpty == false
+        // The description API takes raw window IDs, including those off screen.
+        guard id != kCGNullWindowID else { return false }
+        var value = UnsafeRawPointer(bitPattern: Int(id))
+        guard let ids = CFArrayCreate(nil, &value, 1, nil),
+              let info = CGWindowListCreateDescriptionFromArray(ids) else { return false }
+        return CFArrayGetCount(info) > 0
     }
 }
 

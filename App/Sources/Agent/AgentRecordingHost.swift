@@ -120,14 +120,19 @@ extension RecordingCoordinator {
         return SavedRecording(id: id, duration: duration, available: {
             FileManager.default.fileExists(atPath: url.path)
         }) { time in
-            // Recognize at source resolution before the shared image renderer scales down.
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-            generator.appliesPreferredTrackTransform = true
-            generator.requestedTimeToleranceAfter = .zero
-            let timestamp = CMTime(seconds: time, preferredTimescale: 600)
-            guard let frame = try? await generator.image(at: timestamp) else { return nil }
-            return ImageUtilities.pngData(from: frame.image)
+            await Self.recordingFrame(url, at: time)
         }
+    }
+
+    nonisolated static func recordingFrame(_ url: URL, at time: Double) async -> Data? {
+        // Recognize at source resolution before the shared image renderer scales down.
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let timestamp = CMTime(seconds: time, preferredTimescale: 600)
+        guard let frame = try? await generator.image(at: timestamp) else { return nil }
+        return ImageUtilities.pngData(from: frame.image)
     }
 
     static func discardRecording(video: URL, cursor: URL?) throws {

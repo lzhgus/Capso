@@ -29,6 +29,7 @@ enum DualAudioFixture {
                      frameTimes: [Double]? = nil,
                      audioRange: ClosedRange<Double>? = nil,
                      audioRanges: [ClosedRange<Double>]? = nil,
+                     maxKeyFrameInterval: Int? = nil,
                      centerStripe: Bool = false,
                      color: @escaping (Double) -> (r: Double, g: Double, b: Double) = { _ in (0, 0, 0) },
                      audio: (Int, Double) -> Float = { _, _ in 0 }) async throws -> URL {
@@ -42,11 +43,15 @@ enum DualAudioFixture {
 
         let fps: Int32 = 30
 
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        var videoSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
-        ])
+        ]
+        if let maxKeyFrameInterval {
+            videoSettings[AVVideoCompressionPropertiesKey] = [AVVideoMaxKeyFrameIntervalKey: maxKeyFrameInterval]
+        }
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         videoInput.expectsMediaDataInRealTime = false
         videoInput.transform = transform
         guard writer.canAdd(videoInput) else { throw FixtureError.writerSetupFailed }

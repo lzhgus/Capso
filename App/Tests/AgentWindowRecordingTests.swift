@@ -10,6 +10,34 @@ import XCTest
 
 @MainActor
 final class AgentWindowRecordingTests: XCTestCase {
+    func testFrameBetweenKeyFrames() async throws {
+        let url = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 3,
+            maxKeyFrameInterval: 150, color: { @Sendable t in
+                (floor(t * 4) / 12, 0, 0)
+            })
+        defer { try? FileManager.default.removeItem(at: url) }
+        for time in [0.95, 1.95, 2.95] {
+            let data = await RecordingCoordinator.recordingFrame(url, at: time)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(data)))
+            let pixel = try XCTUnwrap(bitmap.colorAt(x: 80, y: 60)?.usingColorSpace(.sRGB))
+            XCTAssertEqual(pixel.redComponent, floor(time * 4) / 12, accuracy: 0.06)
+        }
+    }
+
+    func testOffscreenWindowStillExists() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 120, height: 80),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let id = CGWindowID(window.windowNumber)
+        let recorder = ScreenRecorder()
+        window.orderFront(nil)
+        XCTAssertTrue(recorder.windowExists(id))
+        window.orderOut(nil)
+        XCTAssertTrue(recorder.windowExists(id))
+        XCTAssertFalse(recorder.windowExists(0))
+    }
+
     private final class Driver: WindowRecordingDriver {
         var onFirstVideoFrame: (@Sendable (TimeInterval) -> Void)?
         var onDiskSpaceLow: (@MainActor () -> Void)?
