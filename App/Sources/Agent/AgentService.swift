@@ -260,6 +260,10 @@ final class ConsentPanel: NSPanel, NSWindowDelegate {
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 22, bottom: 20, right: 22)
         contentView = stack
         setContentSize(stack.fittingSize)
+        // This programmatic panel has no automatic key-view loop.
+        for (index, button) in choices.enumerated() {
+            button.nextKeyView = choices[(index + 1) % choices.count]
+        }
         defaultButtonCell = deny.cell as? NSButtonCell
         initialFirstResponder = deny
     }

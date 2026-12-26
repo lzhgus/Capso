@@ -11,6 +11,37 @@ final class AgentConsentTests: XCTestCase {
         return ConsentPanel(name: "reported-name", identity: identity, bundle: try XCTUnwrap(Bundle(path: path)))
     }
 
+    func testChoiceNavigation() throws {
+        for signer in [nil, Signer(team: "TEAM", identifier: "codex")] {
+            let panel = try panel(signer: signer, language: "en")
+            defer { panel.close() }
+            let stack = try XCTUnwrap(panel.contentView as? NSStackView)
+            let buttons = try XCTUnwrap(stack.arrangedSubviews.last as? NSStackView)
+            let choices = buttons.arrangedSubviews.compactMap { $0 as? NSButton }
+            stack.layoutSubtreeIfNeeded()
+            XCTAssertFalse(panel.isVisible)
+            XCTAssertEqual(choices.map(\.title), signer == nil
+                           ? ["Deny", "Only This Session"] : ["Deny", "Only This Session", "Allow"])
+            let deny = try XCTUnwrap(choices.first)
+            XCTAssertTrue(panel.initialFirstResponder === deny)
+            for (index, choice) in choices.enumerated() {
+                let next = choices[(index + 1) % choices.count]
+                XCTAssertTrue(choice.nextKeyView === next)
+                XCTAssertTrue(next.previousKeyView === choice)
+                XCTAssertTrue(panel.makeFirstResponder(choice))
+                XCTAssertTrue(panel.defaultButtonCell === deny.cell)
+                XCTAssertEqual(deny.keyEquivalent, "\r")
+                // AppKit skips buttons when system keyboard navigation is off.
+                if next.canBecomeKeyView {
+                    panel.selectNextKeyView(nil)
+                    XCTAssertTrue(panel.firstResponder === next)
+                    panel.selectPreviousKeyView(nil)
+                    XCTAssertTrue(panel.firstResponder === choice)
+                }
+            }
+        }
+    }
+
     func testUnverifiedAndUnknownClientsCannotChooseTheirSignature() throws {
         for signer in [nil, Signer(team: "TEAM", identifier: "codex")] {
             let panel = try panel(signer: signer, language: "zh-Hans")
