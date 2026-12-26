@@ -342,7 +342,7 @@ jobs:
             version "${VERSION}"
             sha256 "${SHA256}"
 
-            url "https://github.com/lzhgus/Capso/releases/download/v#{version}/Capso-#{version}.dmg"
+            url "https://dl.lzhgus.com/capso/v#{version}/Capso-#{version}.dmg?src=brew"
             name "Capso"
             desc "Screenshot and screen recording tool"
             homepage "https://github.com/lzhgus/Capso"
