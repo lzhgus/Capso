@@ -10,14 +10,38 @@ import RecordingKit
 import SharedKit
 
 extension RecordingCoordinator {
+    /// The start check still needs the current title. During recording use the
+    /// single-window query only when both owner names agree with the approved app.
+    nonisolated private static func monitoredWindow(_ target: AgentWindow) async throws -> (AgentWindow, CGRect)? {
+        guard let row = ScreenRecorder.windowDescription(target.id),
+              let pid = row[kCGWindowOwnerPID as String] as? pid_t else { return nil }
+        guard pid == target.pid else { throw AgentFailure.windowChanged }
+        guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+              let bundle = app.bundleIdentifier, let name = row[kCGWindowOwnerName as String] as? String,
+              name == target.app, name == app.localizedName,
+              let bounds = row[kCGWindowBounds as String] as? [String: Any],
+              let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
+        let window = AgentWindow(id: target.id, pid: pid, bundleID: bundle, app: name, title: "",
+                                 size: rect.size, onScreen: row[kCGWindowIsOnscreen as String] as? Bool == true)
+        return (window, rect)
+    }
+
     func recordingTools(history: HistoryCoordinator, exportDirectory: URL?) -> RecordingTools {
-        RecordingTools(exportDirectory: exportDirectory, inspect: { id in
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-            guard let window = content.windows.first(where: { $0.windowID == id }) else { return nil }
-            let target = AgentWindow(WindowInfo(from: window))
-            let screen = self.screenWithLargestIntersection(forGlobalTopLeftRect: window.frame)
-            let app = NSRunningApplication(processIdentifier: target.pid)
-            return RecordingWindow(target, display: screen?.displayID, hidden: app?.isHidden == true)
+        RecordingTools(exportDirectory: exportDirectory, inspect: { target, phase in
+            let current: AgentWindow
+            let rect: CGRect
+            if phase == .monitoring, let snapshot = try await Self.monitoredWindow(target) {
+                (current, rect) = snapshot
+            } else {
+                let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+                guard let window = content.windows.first(where: { $0.windowID == target.id }) else { return nil }
+                current = AgentWindow(WindowInfo(from: window))
+                rect = window.frame
+            }
+            let screen = self.screenWithLargestIntersection(forGlobalTopLeftRect: rect)
+            let app = NSRunningApplication(processIdentifier: current.pid)
+            return RecordingWindow(current, display: screen?.displayID, hidden: app?.isHidden == true,
+                                   launchDate: app?.launchDate)
         }, start: { consent, stop, completion in
             guard let fallback = NSScreen.main, let top = NSScreen.screens.first?.frame.maxY else {
                 throw RecordingFailure.start
@@ -145,7 +169,7 @@ extension RecordingCoordinator {
         }
     }
 
-    nonisolated static func recordingFrame(_ url: URL, at time: Double) async -> Data? {
+    nonisolated static func recordingFrame(_ url: URL, at time: Double) async -> CGImage? {
         // Recognize at source resolution before the shared image renderer scales down.
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
@@ -153,7 +177,7 @@ extension RecordingCoordinator {
         generator.requestedTimeToleranceAfter = .zero
         let timestamp = CMTime(seconds: time, preferredTimescale: 600)
         guard let frame = try? await generator.image(at: timestamp) else { return nil }
-        return ImageUtilities.pngData(from: frame.image)
+        return frame.image
     }
 
     static func discardRecording(video: URL, cursor: URL?) throws {

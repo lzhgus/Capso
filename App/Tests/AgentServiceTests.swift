@@ -55,14 +55,19 @@ final class AgentServiceTests: XCTestCase {
         let settings = AppSettings(defaults: defaults)
         let history = HistoryCoordinator(settings: settings, store: try HistoryStore(directory: root))
         let endpoint = try AgentEndpoint(bundleID: "test.app", support: root)
+        let coordinator = RecordingCoordinator(settings: settings)
         var warmups = 0
         let service = AgentService(history: history, bundleID: "test.app", defaults: defaults,
-                                   support: root, approvalStore: SessionOnlyStore(), onEnable: { warmups += 1 }) { false }
+                                   support: root, approvalStore: SessionOnlyStore(), coordinator: coordinator,
+                                   onEnable: { warmups += 1 }) { false }
         defer { service.stop() }
+        XCTAssertNil(service.recordings)
         XCTAssertEqual(warmups, 0)
         XCTAssertFalse(service.runtime.enabled)
         XCTAssertFalse(FileManager.default.fileExists(atPath: endpoint.path))
         service.setEnabled(true)
+        XCTAssertNotNil(service.recordings)
+        XCTAssertTrue(coordinator.agentTools === service.recordings)
         XCTAssertNil(service.runtime.failure)
         let first = try XCTUnwrap(settings.agentHistoryStart)
         XCTAssertTrue(FileManager.default.fileExists(atPath: endpoint.path))
@@ -73,6 +78,8 @@ final class AgentServiceTests: XCTestCase {
         XCTAssertNil(settings.agentHistoryStart)
         XCTAssertFalse(FileManager.default.fileExists(atPath: endpoint.path))
         service.setEnabled(true)
+        XCTAssertNotNil(service.recordings)
+        XCTAssertTrue(coordinator.agentTools === service.recordings)
         XCTAssertGreaterThan(try XCTUnwrap(settings.agentHistoryStart), first)
         XCTAssertTrue(FileManager.default.fileExists(atPath: endpoint.path))
         defaults.removeObject(forKey: "agentHistoryStart")

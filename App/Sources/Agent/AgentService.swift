@@ -7,7 +7,10 @@ import SharedKit
 
 @MainActor
 final class AgentService {
-    let recordings: RecordingTools?
+    private(set) var recordings: RecordingTools?
+    private let coordinator: RecordingCoordinator?
+    private let exportDirectory: URL?
+    private let defaults: UserDefaults
     private var mediaObserver: NSObjectProtocol?
     private var historyObservation: NSKeyValueObservation?
     let approvals: ApprovalCenter
@@ -24,20 +27,9 @@ final class AgentService {
          busy: @escaping @MainActor @Sendable () -> Bool) {
         self.history = history
         self.onEnable = onEnable
-        let directory = try? AgentEndpoint(bundleID: bundleID, support: support).directory
-        let recordings = coordinator?.recordingTools(history: history, exportDirectory: directory?.appendingPathComponent("exports"))
-        self.recordings = recordings
-        if let recordings {
-            coordinator?.agentTools = recordings
-            if !history.settings.aiAgentsEnabled { recordings.interrupt(.disabled) }
-            history.onRecordingRevoked = { [weak recordings] in recordings?.revoke(entry: $0, deleted: $1) }
-            mediaObserver = NotificationCenter.default.addObserver(forName: ForegroundMedia.changed, object: nil, queue: nil) {
-                [weak recordings] _ in Task { @MainActor in recordings?.foregroundChanged() }
-            }
-            historyObservation = defaults.observe(\.historyEnabled, options: [.new]) { _, change in
-                if change.newValue == false { Task { @MainActor in recordings.interrupt(.historyOff) } }
-            }
-        }
+        self.coordinator = coordinator
+        self.defaults = defaults
+        exportDirectory = try? AgentEndpoint(bundleID: bundleID, support: support).directory.appendingPathComponent("exports")
         let approvals = ApprovalCenter(
             store: approvalStore ?? KeychainApprovalStore(bundleID: bundleID),
             shouldDefer: { busy() || NSApp.modalWindow != nil },
@@ -55,12 +47,40 @@ final class AgentService {
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1"
             return try AgentListener(endpoint: endpoint, approvals: approvals, tools: tools, version: version,
                                      windows: Self.windowSource(history: history, bundleID: bundleID, busy: busy),
-                                     recordings: recordings)
+                                     recordings: coordinator?.agentTools)
         }
         observation = defaults.observe(\.agentHistoryStart, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.applySetting() }
         }
-        runtime.update(enabled: history.settings.aiAgentsEnabled)
+        let enabled = history.settings.aiAgentsEnabled
+        if enabled {
+            enableRecordings()
+        } else if let exportDirectory, FileManager.default.fileExists(atPath: exportDirectory.path) {
+            // A previously delivered file may still be present after an interrupted shutdown.
+            coordinator?.recordingTools(history: history, exportDirectory: exportDirectory).interrupt(.disabled)
+        }
+        runtime.update(enabled: enabled)
+    }
+
+    private func enableRecordings() {
+        guard let coordinator else { return }
+        let tools = recordings ?? coordinator.recordingTools(history: history, exportDirectory: exportDirectory)
+        recordings = tools
+        coordinator.agentTools = tools
+        history.onRecordingRevoked = { [weak tools] in tools?.revoke(entry: $0, deleted: $1) }
+        mediaObserver = NotificationCenter.default.addObserver(forName: ForegroundMedia.changed, object: nil, queue: nil) {
+            [weak tools] _ in Task { @MainActor in tools?.foregroundChanged() }
+        }
+        historyObservation = defaults.observe(\.historyEnabled, options: [.new]) { _, change in
+            if change.newValue == false { Task { @MainActor in tools.interrupt(.historyOff) } }
+        }
+    }
+
+    private func stopObservingRecordings() {
+        if let mediaObserver { NotificationCenter.default.removeObserver(mediaObserver) }
+        mediaObserver = nil
+        historyObservation?.invalidate()
+        historyObservation = nil
     }
 
     func setEnabled(_ enabled: Bool) {
@@ -71,14 +91,19 @@ final class AgentService {
     private func applySetting() {
         let enabled = history.settings.aiAgentsEnabled
         guard runtime.enabled != enabled else { return }
-        if enabled { onEnable() } else { recordings?.interrupt(.disabled) }
+        if enabled {
+            enableRecordings()
+            onEnable()
+        } else {
+            recordings?.interrupt(.disabled)
+            stopObservingRecordings()
+        }
         runtime.update(enabled: enabled)
     }
 
     func stop() {
         recordings?.interrupt(.quit)
-        if let mediaObserver { NotificationCenter.default.removeObserver(mediaObserver) }
-        historyObservation?.invalidate()
+        stopObservingRecordings()
         observation?.invalidate()
         observation = nil
         runtime.update(enabled: false)

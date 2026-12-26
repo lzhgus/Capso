@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import SharedKit
 
@@ -11,8 +12,10 @@ public struct RecordingWindow: Sendable {
     let window: AgentWindow
     let display: UInt32?
     let hidden: Bool
+    let launchDate: Date?
 
-    public init(_ window: AgentWindow, display: UInt32?, hidden: Bool) {
+    public init(_ window: AgentWindow, display: UInt32?, hidden: Bool, launchDate: Date? = nil) {
+        self.launchDate = launchDate
         self.window = window
         self.display = display
         self.hidden = hidden
@@ -25,10 +28,10 @@ public struct SavedRecording: Sendable {
     let available: @MainActor @Sendable () -> Bool
     public typealias Export = @Sendable (URL, @escaping @Sendable (Double) -> Void) async throws -> Void
     let export: Export?
-    let frame: @Sendable (Double) async -> Data?
+    let frame: @Sendable (Double) async -> CGImage?
 
     public init(id: UUID, duration: Double, available: @escaping @MainActor @Sendable () -> Bool = { true },
-                export: Export? = nil, frame: @escaping @Sendable (Double) async -> Data?) {
+                export: Export? = nil, frame: @escaping @Sendable (Double) async -> CGImage?) {
         self.id = id
         self.duration = duration
         self.available = available
@@ -60,7 +63,8 @@ public final class RecordingTools {
     public typealias Completion = @MainActor (RecordingEnd, @escaping Finalize) -> Void
     public typealias Start = @MainActor (RecordingConsent, @escaping () -> Void, @escaping Completion) async throws -> RecordingHandle
     private let start: Start
-    private let inspect: @MainActor (UInt32) async throws -> RecordingWindow?
+    public enum Inspection { case beforeStart, monitoring }
+    private let inspect: @MainActor (AgentWindow, Inspection) async throws -> RecordingWindow?
     private let now: () -> ContinuousClock.Instant
     private let exports: RecordingExports?
     private let responseLimit: Duration
@@ -82,6 +86,7 @@ public final class RecordingTools {
         var limit = CallLimit(count: 10, seconds: 1)
         var moved = false
         var resized = false
+        var launchDate: Date?
         var missingSince: ContinuousClock.Instant?
         var reason: RecordingEnd?
         var timer: Task<Void, Never>?
@@ -111,7 +116,7 @@ public final class RecordingTools {
     public init(now: @escaping () -> ContinuousClock.Instant = { .now },
                 exportDirectory: URL? = nil, responseLimit: Duration = .seconds(20),
                 foregroundBusy: @escaping @MainActor () -> Bool = { ForegroundMedia.active },
-                inspect: @escaping @MainActor (UInt32) async throws -> RecordingWindow?, start: @escaping Start) {
+                inspect: @escaping @MainActor (AgentWindow, Inspection) async throws -> RecordingWindow?, start: @escaping Start) {
         self.exports = exportDirectory.map { RecordingExports(directory: $0) }
         self.responseLimit = responseLimit
         self.foregroundBusy = foregroundBusy
@@ -149,7 +154,7 @@ public final class RecordingTools {
             let consent = RecordingConsent(agent: agent, window: target, seconds: seconds, purpose: purpose)
             try await approvals.approveRecording(consent, session: session, identity: identity, connected: connected)
             let source = windows.source
-            guard let current = try await inspect(target.id), source.matches(current.window, target: target),
+            guard let current = try await inspect(target, .beforeStart), source.matches(current.window, target: target),
                   current.window.title == target.title, current.window.size == target.size, !current.hidden
             else { throw AgentFailure.windowChanged }
             guard try await approvals.stillApproved(session: session, identity: identity),
@@ -158,6 +163,7 @@ public final class RecordingTools {
             guard pending?.0 == session, connected() else { throw AgentFailure.parentExited }
             pending = nil
             let run = Run(session)
+            run.launchDate = current.launchDate
             active = run
             last[session] = run.id
             historyStopped.remove(session)
@@ -229,13 +235,18 @@ public final class RecordingTools {
         guard let run = active, let handle = run.handle, run.reason == nil else { return }
         let current: RecordingWindow
         do {
-            guard let window = try await inspect(target.id) else { run.stop(.closed); return }
+            guard let window = try await inspect(target, .monitoring) else { run.stop(.closed); return }
             current = window
         } catch {
             run.stop(.changed)
             return
         }
-        guard source.matchesIdentity(current.window, target: target) else {
+        // Check the live executable and signing information on every poll, even for a reused PID.
+        let allowed = await Task.detached(priority: .utility) {
+            source.permitted() && source.matchesIdentity(current.window, target: target)
+        }.value
+        guard active === run, run.reason == nil else { return }
+        guard allowed, current.launchDate == run.launchDate else {
             run.stop(.changed)
             return
         }
@@ -378,7 +389,8 @@ public final class RecordingTools {
         let policy = try await captures.policy()
         let video = run.video ?? RecordingVideo(saved, files: exports)
         run.video = video
-        let review = video.review(policy: policy, marks: run.marks, captures: captures) { [weak self] in
+        let review = video.review(policy: policy, marks: run.marks, captures: captures,
+                                  foregroundBusy: foregroundBusy) { [weak self] in
             self?.scheduleExport()
         }
         defer { if !policy.hideCredentials { review.cancel() } }

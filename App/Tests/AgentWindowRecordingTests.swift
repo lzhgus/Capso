@@ -17,8 +17,8 @@ final class AgentWindowRecordingTests: XCTestCase {
             })
         defer { try? FileManager.default.removeItem(at: url) }
         for time in [0.95, 1.95, 2.95] {
-            let data = await RecordingCoordinator.recordingFrame(url, at: time)
-            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(data)))
+            let image = await RecordingCoordinator.recordingFrame(url, at: time)
+            let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(image))
             let pixel = try XCTUnwrap(bitmap.colorAt(x: 80, y: 60)?.usingColorSpace(.sRGB))
             XCTAssertEqual(pixel.redComponent, floor(time * 4) / 12, accuracy: 0.06)
         }

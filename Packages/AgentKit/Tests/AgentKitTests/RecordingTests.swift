@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Synchronization
 import SharedKit
@@ -17,12 +18,26 @@ private final class Recorder {
     let hide = Mutex(true)
     let frames = Mutex<[Double]>([])
     let failOCR = Mutex(false)
+    let protectedOwner = Mutex(false)
+    let screenPermission = Mutex(true)
     let entry = UUID()
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     var exports: URL { directory.appendingPathComponent("exports") }
     let calls = Mutex(0)
     let secretAt = Mutex<Int?>(nil)
     let ocrCount = Mutex(0)
+    let frameTime = Mutex<@Sendable (Double) -> Double>({ $0 })
+
+    nonisolated static func testImage(_ time: Double) -> CGImage? {
+        let context = CGContext(data: nil, width: 100, height: 50, bitsPerComponent: 8, bytesPerRow: 400,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        context?.setFillColor(gray: 1, alpha: 1)
+        context?.fill(CGRect(x: 0, y: 0, width: 100, height: 50))
+        context?.setFillColor(gray: 0, alpha: 1)
+        if time > 0 { context?.fill(CGRect(x: Int(time * 5) % 100, y: 1, width: 1, height: 1)) }
+        return context?.makeImage()
+    }
+
     var duration = 3.0
     var wait: Duration = .seconds(2)
     var render: SavedRecording.Export = { url, progress in
@@ -46,9 +61,9 @@ private final class Recorder {
     var started = 0
     var stop: (() -> Void)?
     var mark: RecordingMark?
-    lazy var source = WindowSource(bundleID: "test.host", permitted: { true }, busy: { self.countdown },
+    lazy var source = WindowSource(bundleID: "test.host", permitted: { self.screenPermission.withLock { $0 } }, busy: { self.countdown },
                                    executablePath: { _ in "/Applications/Editor" },
-                                   credentialProvider: { _ in false }, windows: { [target()] },
+                                   credentialProvider: { _ in self.protectedOwner.withLock { $0 } }, windows: { [target()] },
                                    capture: { _, _, _, _ in throw AgentFailure.captureFailed })
     lazy var approvals = ApprovalCenter(store: MemoryApprovals(), now: { self.clock.withLock { $0 } },
                                          recordingPrompt: { consent in
@@ -60,7 +75,7 @@ private final class Recorder {
 
     private func makeTools() -> RecordingTools {
         RecordingTools(now: { self.clock.withLock { $0 } }, exportDirectory: exports, responseLimit: wait,
-                                   foregroundBusy: { self.foreground }, inspect: { _ in self.next },
+                                   foregroundBusy: { self.foreground }, inspect: { _, _ in self.next },
                                    start: { _, stop, end in
         self.started += 1
         self.stop = stop
@@ -78,7 +93,7 @@ private final class Recorder {
                     try await export(url, progress)
                 }) { time in
                     self.frames.withLock { $0.append(time) }
-                    return try? png()
+                    return Self.testImage(self.frameTime.withLock { $0(time) })
                 }
             }
         })
@@ -380,6 +395,42 @@ private func refused(_ result: JSON, _ failure: RecordingFailure) throws {
         }
     }
 
+    @Test func permissionLossStopsTheSingleWindowMonitor() async throws {
+        let r = Recorder()
+        defer { r.cleanup() }
+        let client = try await r.client()
+        _ = try await client.tool()
+        r.screenPermission.withLock { $0 = false }
+        await r.poll()
+        #expect(try body(await client.finish())["reason"] == "window_changed")
+    }
+
+    @Test func signingCheckIsRepeatedForTheSameWindowAndOwner() async throws {
+        let r = Recorder()
+        defer { r.cleanup() }
+        let client = try await r.client()
+        _ = try await client.tool()
+        await r.poll()
+        #expect(r.stops.isEmpty)
+        r.protectedOwner.withLock { $0 = true }
+        await r.poll()
+        #expect(try body(await client.finish())["reason"] == "window_changed")
+    }
+
+    @Test func reusedWindowNumberAndRecycledPIDEndRecording() async throws {
+        let r = Recorder()
+        defer { r.cleanup() }
+        let client = try await r.client()
+        for replacement in [target(pid: 444), target()] {
+            r.next = RecordingWindow(target(), display: 1, hidden: false, launchDate: start)
+            _ = try await client.tool()
+            let newLaunch = replacement.pid == target().pid ? start.addingTimeInterval(1) : start
+            r.next = RecordingWindow(replacement, display: 1, hidden: false, launchDate: newLaunch)
+            await r.poll()
+            #expect(try body(await client.finish())["reason"] == "window_changed")
+        }
+    }
+
     @Test func windowDisappearsBeforeDriverPoll() async throws {
         let r = Recorder()
         let client = try await r.client()
@@ -473,6 +524,35 @@ private func refused(_ result: JSON, _ failure: RecordingFailure) throws {
         #expect(try body(result)["marks"] == 2000)
     }
 
+    @Test func identicalSamplesReuseOnlyThePreviousVerdict() async throws {
+        let r = Recorder()
+        defer { r.cleanup() }
+        r.duration = 12
+        r.frameTime.withLock { $0 = { _ in 0 } }
+        let client = try await r.client()
+        _ = try await client.tool()
+        let result = try await client.finish()
+        #expect(try body(result)["video"]?["status"] == "ready")
+        #expect(try output(result).count == 3)
+        #expect(r.frames.withLock { $0.count } == 5)
+        #expect(r.ocrCount.withLock { $0 } == 1)
+    }
+
+    @Test func oneChangedPixelInASingleMiddleSampleStillBlocksVideo() async throws {
+        let r = Recorder()
+        defer { r.cleanup() }
+        r.duration = 12
+        r.frameTime.withLock { $0 = { $0 == 6 ? 1 : 0 } }
+        r.secretAt.withLock { $0 = 2 }
+        let client = try await r.client()
+        _ = try await client.tool()
+        let result = try body(await client.finish())
+        #expect(result["video"]?["status"] == "withheld")
+        #expect(result["video"]?["path"] == nil)
+        #expect(r.frames.withLock { $0.last } == 6)
+        #expect(r.ocrCount.withLock { $0 } == 2)
+    }
+
     @Test func samplingBetweenKeyFramesBlocksPathUntilUserTurnsHidingOff() async throws {
         let r = Recorder()
         defer { r.cleanup() }
@@ -522,6 +602,22 @@ private func refused(_ result: JSON, _ failure: RecordingFailure) throws {
         #expect(try body(result)["video"]?["path"] == nil)
         #expect(try await client.finish() == result)
         #expect(try FileManager.default.contentsOfDirectory(atPath: r.exports.path).isEmpty)
+    }
+
+    @Test func reviewAlsoYieldsToForegroundMedia() async throws {
+        let r = Recorder()
+        defer { r.cleanup() }
+        r.foreground = true
+        let client = try await r.client()
+        _ = try await client.tool()
+        #expect(try body(await client.finish())["video"]?["status"] == "rendering")
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(r.frames.withLock { $0.count } == 0)
+        #expect(r.ocrCount.withLock { $0 } == 0)
+        r.foreground = false
+        r.tools.foregroundChanged()
+        #expect(try body(await client.finish())["video"]?["status"] == "ready")
+        #expect(r.ocrCount.withLock { $0 } == 2)
     }
 
     @Test func renderingYieldsToUserAndRestartsWithoutPartialFiles() async throws {

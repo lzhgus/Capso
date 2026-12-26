@@ -1,8 +1,27 @@
+import CoreGraphics
 import Foundation
 import SharedKit
 
+/// Keep one frame during a review only. Compare the decoder's full pixel data
+/// off the main actor. Unknown formats and missing buffers always require OCR.
+private actor PreviousFrame {
+    private var last: CGImage?
+
+    func matches(_ image: CGImage) -> Bool {
+        defer { last = image }
+        guard let last, last.width == image.width, last.height == image.height,
+              last.bytesPerRow == image.bytesPerRow, last.bitsPerPixel == image.bitsPerPixel,
+              last.bitsPerComponent == image.bitsPerComponent, last.bitmapInfo == image.bitmapInfo,
+              last.renderingIntent == image.renderingIntent, last.decode == nil, image.decode == nil,
+              let a = last.colorSpace, let b = image.colorSpace, a.model == .rgb, CFEqual(a, b),
+              let left = last.dataProvider?.data, let right = image.dataProvider?.data,
+              CFDataGetLength(left) == image.height * image.bytesPerRow else { return false }
+        return CFEqual(left, right)
+    }
+}
+
 /// A review stores only its returned key frames. With hiding off the caller
-/// owns this object for one request only. Samples are never retained.
+/// owns this object for one request only. Comparison state dies with the task.
 @MainActor
 final class FrameReview {
     private(set) var images: [JSON] = []
@@ -19,21 +38,34 @@ final class FrameReview {
     }
 
     func start(saved: SavedRecording, marks: [Double], policy: CapturePolicy, captures: CaptureTools,
-               changed: @escaping @MainActor () -> Void) {
+               foregroundBusy: @escaping @MainActor () -> Bool, changed: @escaping @MainActor () -> Void) {
         guard task == nil else { return }
         let keys = RecordingTools.times(marks: marks, duration: saved.duration)
         let samples = policy.hideCredentials ? Self.samples(duration: saved.duration).filter { !keys.contains($0) } : []
-        task = Task(priority: .background) {
+        task = Task(priority: .utility) {
             defer { complete = true; changed() }
+            let previous = PreviousFrame()
+            var lastKey: JSON?
             for (index, time) in (keys + samples).enumerated() {
                 let keyFrame = index < keys.count
                 if !keyFrame && withheld { return }
                 do {
                     try Task.checkCancellation()
+                    // Let an in-flight recognition finish, but do not start another during user work.
+                    while foregroundBusy() { try await Task.sleep(for: .milliseconds(250)) }
                     guard try await captures.policy() == policy else { interrupted = true; return }
-                    guard let data = await saved.frame(time) else { throw AgentFailure.recognition }
+                    guard let image = await saved.frame(time) else { throw AgentFailure.recognition }
                     try Task.checkCancellation()
-                    let frame = try await captures.recordingFrame(data, config: policy, keyFrame: keyFrame)
+                    if policy.hideCredentials, await previous.matches(image) {
+                        if !keyFrame { continue }
+                        if let lastKey {
+                            images.append(lastKey)
+                            times.append(.number(time))
+                            continue
+                        }
+                    }
+                    let frame = try await captures.recordingFrame(image, config: policy, keyFrame: keyFrame)
+                    lastKey = frame.image
                     if frame.sensitive { withheld = true }
                     if let image = frame.image {
                         images.append(image)
@@ -46,6 +78,7 @@ final class FrameReview {
                     interrupted = true
                     return
                 } catch {
+                    lastKey = nil
                     if policy.hideCredentials { withheld = true }
                 }
             }
@@ -75,7 +108,7 @@ final class RecordingVideo {
     }
 
     func review(policy: CapturePolicy, marks: [Double], captures: CaptureTools,
-                changed: @escaping @MainActor () -> Void) -> FrameReview {
+                foregroundBusy: @escaping @MainActor () -> Bool, changed: @escaping @MainActor () -> Void) -> FrameReview {
         hidden = policy.hideCredentials
         if !hidden || masked?.interrupted == true {
             if masked?.complete == false || masked?.interrupted == true {
@@ -85,7 +118,8 @@ final class RecordingVideo {
         }
         let review = hidden ? masked ?? FrameReview() : FrameReview()
         if hidden { masked = review }
-        review.start(saved: saved, marks: marks, policy: policy, captures: captures) { [weak self] in
+        review.start(saved: saved, marks: marks, policy: policy, captures: captures,
+                     foregroundBusy: foregroundBusy) { [weak self] in
             if self?.blocked == true { self?.cancelExport() }
             changed()
         }
