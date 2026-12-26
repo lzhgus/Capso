@@ -148,6 +148,59 @@ private final class Fixture {
         #expect(await target.status(.codex) != .connected)
     }
 
+    @Test func codexIgnoresUnrelatedQuotedTables() async throws {
+        let f = try Fixture()
+        let target = f.target()
+        let fields = "command = \"\(current)\"\nargs = ['--mcp']"
+        for header in [#"[projects."/tmp/area[1]"]"#, #"[projects."/tmp/a..b"]"#,
+                       #"[projects."/tmp/end."]"#, #"["mcp_servers.capso-dev"]"#,
+                       #"[projects."mcp_servers.capso-dev"]"#, #"[mcp_servers."'capso-dev'"]"#] {
+            try f.write(.codex, "\(header)\n\(fields)")
+            #expect(await target.status(.codex) == .absent)
+            try f.write(.codex, "[mcp_servers.capso-dev]\n\(fields)\n\(header)\ntrust_level = 'trusted'")
+            #expect(await target.status(.codex) == .connected)
+        }
+        for invalid in ["[mcp_servers..capso-dev]", "[mcp_servers.capso-dev]]"] {
+            try f.write(.codex, "\(invalid)\n\(fields)")
+            #expect(await target.status(.codex) == .unknown)
+        }
+    }
+
+    @Test func grokDisabledNamesOverrideNativeAndInheritedServers() async throws {
+        let f = try Fixture()
+        let target = f.target()
+        try f.configure(.cursor, path: current)
+        let native = "[mcp_servers.capso-dev]\ncommand = \"\(current)\"\nargs = ['--mcp']"
+        for list in [#"["other", "capso-dev"]"#, "[\n  'capso-dev', # disabled\n  \"other\",\n]"] {
+            for section in ["", native] {
+                try f.write(.grok, "disabled_mcp_servers = \(list)\n\(section)")
+                #expect(await target.status(.grok) == .custom)
+                await #expect(throws: ConnectionError.customConfiguration) {
+                    try await target.prepare(.grok, expected: .absent)
+                }
+            }
+        }
+        #expect(await target.status(.cursor) == .connected)
+        try f.write(.codex, "disabled_mcp_servers = ['capso-dev']\n\(native)")
+        #expect(await target.status(.codex) == .connected)
+    }
+
+    @Test func grokDisabledNamesAreExactAndTopLevelOnly() async throws {
+        let f = try Fixture()
+        let dev = f.target()
+        let release = f.target(production: true)
+        try f.configure(.cursor, path: current)
+        try f.write(.grok, "disabled_mcp_servers = ['capso', 'capso-dev-extra', 'other,capso-dev']")
+        #expect(await dev.status(.grok) == .connected)
+        #expect(await release.status(.grok) == .custom)
+        try f.write(.grok, "disabled_mcp_servers = ['capso-dev']")
+        #expect(await release.status(.grok) == .absent)
+        try f.write(.grok, "[other]\ndisabled_mcp_servers = ['capso-dev']")
+        #expect(await dev.status(.grok) == .connected)
+        try f.write(.grok, "disabled_mcp_servers = [\n 'capso-dev',")
+        #expect(await dev.status(.grok) == .unknown)
+    }
+
     @Test func grokDesktopOnlyUsesInstallerAndJSON() async throws {
         let f = try Fixture()
         let target = f.target()
