@@ -829,7 +829,8 @@ final class HistoryCoordinator {
 
                 let thumbName = "thumbnail.jpg"
                 let thumbURL = entryDir.appendingPathComponent(thumbName)
-                if let thumbImage = await Self.extractFirstFrame(from: destURL),
+                let preview = await Self.recordingPreview(from: destURL)
+                if let thumbImage = preview.frame,
                    let thumbData = ThumbnailGenerator.generateThumbnail(from: thumbImage) {
                     try thumbData.write(to: thumbURL)
                 }
@@ -837,8 +838,8 @@ final class HistoryCoordinator {
                 let entry = HistoryEntry(
                     id: entryID,
                     captureMode: mode,
-                    imageWidth: 0,
-                    imageHeight: 0,
+                    imageWidth: Int(exactly: preview.size.width.rounded()) ?? 0,
+                    imageHeight: Int(exactly: preview.size.height.rounded()) ?? 0,
                     sourceAppName: NSWorkspace.shared.frontmostApplication?.localizedName,
                     sourceAppBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
                     thumbnailFileName: thumbName,
@@ -891,17 +892,19 @@ final class HistoryCoordinator {
         }
     }
 
-    private static func extractFirstFrame(from videoURL: URL) async -> CGImage? {
-        let asset = AVAsset(url: videoURL)
+    private nonisolated static func recordingPreview(from url: URL) async -> (size: CGSize, frame: CGImage?) {
+        let asset = AVURLAsset(url: url)
+        // Both recording modes keep the source movie. Its thumbnail is scaled independently.
+        var size = CGSize.zero
+        if let track = try? await asset.loadTracks(withMediaType: .video).first,
+           let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform) {
+            size = CGRect(origin: .zero, size: natural).applying(transform).standardized.size
+        }
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 640, height: 640)
-        do {
-            let (image, _) = try await generator.image(at: .zero)
-            return image
-        } catch {
-            return nil
-        }
+        let frame = try? await generator.image(at: .zero).image
+        return (size, frame)
     }
 
     // MARK: - Actions
