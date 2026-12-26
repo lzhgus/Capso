@@ -109,7 +109,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         historyCoordinator?.runCleanup()
         if settings.aiAgentsEnabled, let historyCoordinator, let id = Bundle.main.bundleIdentifier {
             do {
-                agentService = try AgentService(history: historyCoordinator, bundleID: id)
+                agentService = try AgentService(history: historyCoordinator, bundleID: id) { [weak self] in
+                    self?.captureCoordinator?.isCaptureSelectionActive == true
+                }
             } catch {
                 NSLog("Could not start the local agent listener.")
             }

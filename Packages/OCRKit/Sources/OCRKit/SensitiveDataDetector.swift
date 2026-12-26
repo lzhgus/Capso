@@ -49,10 +49,11 @@ public enum SensitiveDataDetector {
 
     /// Returns non-overlapping matches in text order. Overlapping finds become one
     /// match, labeled with the kind that starts first (the longest one on a tie).
-    public static func detectMatches(in text: String) -> [SensitiveMatch] {
+    public static func detectMatches(in text: String, kinds: Set<SensitiveDataKind>? = nil) -> [SensitiveMatch] {
         let fullRange = NSRange(text.startIndex..., in: text)
         var found: [(kind: SensitiveDataKind, range: Range<String.Index>)] = []
-        for rule in rules {
+        // Filter before merging overlaps so an excluded kind cannot swallow a selected match.
+        for rule in rules where kinds?.contains(rule.kind) ?? true {
             for result in rule.regex.matches(in: text, range: fullRange) {
                 // A rule with capture groups redacts the group that matched, not the whole match.
                 let groups = (1..<max(1, result.numberOfRanges)).map(result.range(at:))

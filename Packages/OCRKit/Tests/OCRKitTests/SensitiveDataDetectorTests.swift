@@ -109,6 +109,14 @@ final class SensitiveDataDetectorTests: XCTestCase {
 
     // MARK: - Merging
 
+    func testKindSelectionPrecedesOverlapMerging() {
+        let text = "token=person@example.com 123-45-6789"
+        let matches = SensitiveDataDetector.detectMatches(in: text, kinds: [.apiSecret])
+        XCTAssertEqual(matches.map(\.kind), [.apiSecret])
+        XCTAssertEqual(matches.map(\.matchedText), ["person@example.com"])
+        XCTAssertTrue(SensitiveDataDetector.detectMatches(in: text, kinds: []).isEmpty)
+    }
+
     func testOverlapsMergeAndMatchesAreInOrder() {
         XCTAssertEqual(found("Bearer \(jwt)"), ["bearerToken|Bearer \(jwt)"])
         XCTAssertEqual(found("token=\(awsKey)").count, 1)

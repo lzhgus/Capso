@@ -115,6 +115,7 @@ targets:
     dependencies:
       - target: Capso
       - package: AgentKit
+      - package: OCRKit
       - package: SharedKit
       - package: AnnotationKit
     settings:

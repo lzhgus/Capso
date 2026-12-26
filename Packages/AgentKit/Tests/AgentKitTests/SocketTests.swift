@@ -117,3 +117,33 @@ extension SocketTests {
         }
     }
 }
+
+extension SocketTests {
+    @Test func disconnectDuringConsentDismissesPrompt() throws {
+        try withEndpoint { endpoint in
+            let displayed = DispatchSemaphore(value: 0)
+            let dismissed = DispatchSemaphore(value: 0)
+            let store = MemoryApprovals()
+            let center = ApprovalCenter(store: store, timeout: .seconds(5)) { _, _ in
+                displayed.signal()
+                defer { dismissed.signal() }
+                try? await Task.sleep(for: .seconds(6))
+                return .allow
+            }
+            let server = try AgentListener(endpoint: endpoint) { stream in
+                let client = AgentSession(identity: signed, connected: { stream.connected }, isCurrent: { true },
+                                          approvals: center, tools: CaptureTools(source: emptySource), version: "1")
+                await stream.serve(client)
+            }
+            defer { server.stop() }
+            let client = try endpoint.connect()
+            _ = try transact(client, handshake())
+            try client.send(ready.data())
+            try client.send(listing.data())
+            try #require(displayed.wait(timeout: .now() + 2) == .success)
+            client.stop()
+            #expect(dismissed.wait(timeout: .now() + 2) == .success)
+            #expect(store.load().isEmpty)
+        }
+    }
+}

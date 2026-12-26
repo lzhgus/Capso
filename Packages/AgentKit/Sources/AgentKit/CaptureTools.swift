@@ -158,7 +158,7 @@ public actor CaptureTools {
         var previews = [Version]()
         var old = 0
         var visible = false
-        var reason: AgentFailure?
+        var skippedLatest: AgentFailure?
         for info in candidates {
             if let requestedID, requestedID != info.id { continue }
             guard ["area", "fullscreen", "window"].contains(info.mode) else { continue }
@@ -179,8 +179,14 @@ public actor CaptureTools {
                 snapshot = try Snapshot(id: info.id, authorized: await source.read(info.id), hide: hide)
             } catch let error as AgentFailure {
                 if requestedID != nil || error == .disabled || error == .historyDisabled { throw error }
-                if error == .old { old += 1 }
-                else if reason == nil { reason = error }
+                // The history store owns the activation epoch, including date rounding.
+                if error == .old {
+                    old += 1
+                    continue
+                }
+                // A deletion after enumeration must not silently change the requested image.
+                guard listing else { throw error }
+                if !visible && skippedLatest == nil { skippedLatest = error }
                 continue
             }
             visible = true
@@ -214,10 +220,14 @@ public actor CaptureTools {
         }
         guard try await policy() == config else { throw AgentFailure.changed }
         var result: [String: JSON] = ["captures": .array(rows)]
-        if !visible {
-            let hint = "Enabled at \(config.enabledSince.ISO8601Format()). \(old) earlier screenshots are hidden. Take a new screenshot."
-            result["message"] = .string([reason?.message, hint].compactMap { $0 }.joined(separator: " "))
+        var messages = [String]()
+        if let skippedLatest {
+            messages.append("Skipped the latest screenshot. \(skippedLatest.message)")
         }
+        if !visible {
+            messages.append("Enabled at \(config.enabledSince.ISO8601Format()). \(old) earlier screenshots are hidden. Take a new screenshot.")
+        }
+        if !messages.isEmpty { result["message"] = .string(messages.joined(separator: " ")) }
         return try Self.content(.object(result), error: !listing)
     }
 

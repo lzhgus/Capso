@@ -144,3 +144,88 @@ extension ProtocolTests {
         #expect(store.load().isEmpty)
     }
 }
+
+private func waitForState(_ predicate: () -> Bool) async throws {
+    let limit = ContinuousClock.now.advanced(by: .seconds(2))
+    while !predicate() {
+        try #require(ContinuousClock.now < limit)
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}
+
+extension ProtocolTests {
+    @Test func selectionDelaysConsentAndPromptsAreSerial() async throws {
+        let selecting = Mutex(true)
+        let waiting = Mutex(false)
+        let secondQueued = Mutex(false)
+        let allowFirst = Mutex(false)
+        let events = Mutex([String]())
+        let center = ApprovalCenter(store: MemoryApprovals(), timeout: .seconds(4), shouldDefer: {
+            waiting.withLock { $0 = true }
+            return selecting.withLock { $0 }
+        }) { name, _ in
+            events.withLock { $0.append("open " + name) }
+            defer { events.withLock { $0.append("close " + name) } }
+            while name == "first" && !allowFirst.withLock({ $0 }) {
+                do { try await Task.sleep(for: .milliseconds(5)) } catch { return .deny }
+            }
+            return .session
+        }
+        let first = Task {
+            try await center.check(session: UUID(), name: "first", identity: signed, isCurrent: { true })
+        }
+        try await waitForState { waiting.withLock { $0 } }
+        let second = Task {
+            try await center.check(session: UUID(), name: "second", identity: signed, connected: {
+                secondQueued.withLock { $0 = true }
+                return true
+            }, isCurrent: { true })
+        }
+        try await waitForState { secondQueued.withLock { $0 } }
+        #expect(events.withLock { $0.isEmpty })
+        selecting.withLock { $0 = false }
+        try await waitForState { events.withLock { !$0.isEmpty } }
+        #expect(events.withLock { $0 } == ["open first"])
+        allowFirst.withLock { $0 = true }
+        try await first.value
+        try await second.value
+        #expect(events.withLock { $0 } == ["open first", "close first", "open second", "close second"])
+    }
+
+    @Test func selectionAndQueueConsumeTheSameTimeout() async throws {
+        let center = ApprovalCenter(store: MemoryApprovals(), timeout: .milliseconds(50), shouldDefer: { true }) { _, _ in
+            Issue.record("A blocked prompt was shown")
+            return .allow
+        }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<2 {
+                group.addTask {
+                    await #expect(throws: AgentFailure.timeout) {
+                        try await center.check(session: UUID(), name: "Tester", identity: signed, isCurrent: { true })
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+    }
+
+    @Test func queuedDisconnectIsRemovedBeforePresentation() async throws {
+        let waiting = Mutex(false)
+        let center = ApprovalCenter(store: MemoryApprovals(), timeout: .seconds(2), shouldDefer: {
+            waiting.withLock { $0 = true }
+            return true
+        }) { _, _ in
+            Issue.record("Disconnected client prompted")
+            return .allow
+        }
+        let id = UUID()
+        let first = Task { try await center.check(session: id, name: "first", identity: signed, isCurrent: { true }) }
+        try await waitForState { waiting.withLock { $0 } }
+        await #expect(throws: AgentFailure.parentExited) {
+            try await center.check(session: UUID(), name: "second", identity: signed,
+                                   connected: { false }, isCurrent: { true })
+        }
+        await center.end(id)
+        await #expect(throws: AgentFailure.denied) { try await first.value }
+    }
+}

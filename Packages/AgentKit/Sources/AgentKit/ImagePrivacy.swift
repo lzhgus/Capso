@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import OCRKit
 import SharedKit
 
 public struct RecognizedLine: Equatable, Sendable {
@@ -14,20 +15,22 @@ public struct RecognizedLine: Equatable, Sendable {
 }
 
 enum Credentials {
-    private static let expressions: [NSRegularExpression] = [
-        #"\b(?:[a-z0-9]+[_-])*(?:api[ _-]?key|access[ _-]?key|private[ _-]?key|secret(?:[ _-]?key)?|(?:access[ _-]?|refresh[ _-]?|auth[ _-]?)?token|password|passwd|authorization)\b["']?\s*[:=]\s*["']?(?:bearer\s+|basic\s+)?[^\s"',;]+"#,
-        #"\b(?:bearer|basic)\s+[a-z0-9._~+/\-=]{6,}"#,
-        #"\b(?:sk[-_]|pk_(?:live|test)_|gh[pousr]_|[a-z]+_pat_|xox[baprs]-|AKIA|ASIA|AIza)[a-z0-9_-]{8,}"#,
-        #"\beyJ[a-z0-9_-]*\.[a-z0-9_-]+\.[a-z0-9_-]+"#,
-        #"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)"#,
-        #"(?<!\d)\d{3}[ -]?\d{2}[ -]?\d{4}(?!\d)"#,
-        #"-----BEGIN (?:\w+ )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:\w+ )?PRIVATE KEY-----|$)"#,
-        #"(?<![\w@.])(?=[a-z0-9_+/=-]{24,}(?![\w@.]))(?=[a-z0-9_+/=-]*\d)(?=[a-z0-9_+/=-]*[a-z])[a-z0-9_+/=-]{24,}(?![\w@.])"#
+    private static let kinds: Set<SensitiveDataKind> = [.ssn, .creditCard, .awsKey, .bearerToken, .jwt, .apiSecret]
+    private static let extras: [NSRegularExpression] = [
+        #"-----BEGIN (?:[\w-]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[\w-]+ )*PRIVATE KEY-----|$)"#,
+        #"\b(?:sk_|pk_)[a-z0-9_-]{8,}"#,
+        #"\bBasic\s+[a-z0-9+/]{8,}={0,2}"#,
+        #"\bauthorization\s*[:=]\s*(?:bearer\s+|basic\s+)?[^\s"',;]+"#
     ].map { try! NSRegularExpression(pattern: $0, options: .caseInsensitive) }
 
     static func redact(_ value: String) -> String {
-        expressions.reduce(value) { result, regex in
-            regex.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result),
+        let matches = SensitiveDataDetector.detectMatches(in: value, kinds: kinds)
+        var result = value
+        for match in matches.reversed() {
+            result.replaceSubrange(match.range, with: "[hidden]")
+        }
+        return extras.reduce(result) { text, regex in
+            regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
                                             withTemplate: "[hidden]")
         }
     }
@@ -43,7 +46,7 @@ enum Credentials {
             if upper.contains("BEGIN") && upper.contains("PRIVATE KEY") { keyBlock = true }
             let replacement = keyBlock || nextValue ? "[hidden]" : redact(text)
             if upper.contains("END") && upper.contains("PRIVATE KEY") { keyBlock = false }
-            nextValue = text.range(of: #"(?i)\b(?:token|password|secret|api[ _-]?key|authorization|bearer)\s*[:=]?\s*$"#,
+            nextValue = text.range(of: #"(?i)\b(?:[a-z0-9]+[_-])*(?:token|password|passwd|secret|(?:api|access|private)[ _-]?key|authorization|bearer)["”]?\s*[:=：]?\s*$"#,
                                    options: .regularExpression) != nil
             if text != replacement { masks.append(line.bounds) }
             return RecognizedLine(text: replacement, bounds: line.bounds)

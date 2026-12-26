@@ -39,6 +39,12 @@ enum PeerIdentity {
         return info
     }
 
+    static func hasParent(_ identity: AgentIdentity, bridge: pid_t) -> Bool {
+        guard let child = try? info(bridge), child.pbi_ppid == identity.parentPID,
+              let parent = try? info(identity.parentPID) else { return false }
+        return parent.pbi_start_tvsec * 1_000_000 + parent.pbi_start_tvusec == identity.started
+    }
+
     static func parent(of bridge: pid_t) throws -> AgentIdentity {
         let pid = try pid_t(info(bridge).pbi_ppid)
         let parent = try info(pid)

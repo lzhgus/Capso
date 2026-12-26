@@ -5,9 +5,9 @@ let package = Package(
     name: "AgentKit",
     platforms: [.macOS(.v15)],
     products: [.library(name: "AgentKit", targets: ["AgentKit"])],
-    dependencies: [.package(path: "../SharedKit")],
+    dependencies: [.package(path: "../SharedKit"), .package(path: "../OCRKit")],
     targets: [
-        .target(name: "AgentKit", dependencies: ["SharedKit"]),
+        .target(name: "AgentKit", dependencies: ["SharedKit", "OCRKit"]),
         .testTarget(name: "AgentKitTests", dependencies: ["AgentKit", "SharedKit"])
     ]
 )

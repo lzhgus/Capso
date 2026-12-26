@@ -9,10 +9,13 @@ final class AgentService {
     private let listener: AgentListener
     private var observation: NSKeyValueObservation?
 
-    init(history: HistoryCoordinator, bundleID: String) throws {
+    init(history: HistoryCoordinator, bundleID: String,
+         selecting: @escaping @MainActor @Sendable () -> Bool) throws {
         let endpoint = try AgentEndpoint(bundleID: bundleID)
         let approvals = ApprovalCenter(store: KeychainApprovalStore(bundleID: bundleID),
-                                       prompt: Self.requestConsent)
+                                       shouldDefer: { selecting() || NSApp.modalWindow != nil }) { name, identity in
+            await ConsentPanel(name: name, identity: identity).ask()
+        }
         self.approvals = approvals
         let tools = CaptureTools(source: Self.source(history: history))
         listener = try AgentListener(endpoint: endpoint, approvals: approvals, tools: tools,
@@ -59,46 +62,10 @@ final class AgentService {
             guard let data = try? Data(contentsOf: capture.imageURL) else { throw AgentFailure.unavailable }
             return AuthorizedImage(bytes: data, annotations: capture.annotations)
         }, recognize: { image in
-            try await OCRProcessFallback.recognize(image: image, detectURLs: false).map {
+            try await OCRProcessFallback.recognize(image: image, detectURLs: false, usesLanguageCorrection: false).map {
                 RecognizedLine(text: $0.text, bounds: $0.boundingBox)
             }
         })
-    }
-
-    private static func requestConsent(_ name: String, _ identity: AgentIdentity) async -> ApprovalChoice {
-        while NSApp.modalWindow != nil {
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return .deny }
-        }
-        guard !Task.isCancelled else { return .deny }
-        let alert = NSAlert()
-        let signer = identity.signer.map { "\($0.team) / \($0.identifier)" } ?? String(localized: "No verified signer")
-        let canRemember = identity.persistentSigner != nil
-        func label(_ value: String) -> String {
-            String(value.unicodeScalars.filter {
-                !$0.properties.isBidiControl && !CharacterSet.controlCharacters.contains($0)
-                    && !CharacterSet.newlines.contains($0)
-            })
-        }
-        alert.messageText = String(localized: "Allow this agent to read screenshots?")
-        alert.informativeText = String(localized: "Reported client name: \(label(name))\nDirect parent: \(label(identity.executable))\nSigner: \(label(signer))\n\nScreenshots and recognized text will be sent to the agent’s service provider. Other programs on your Mac may also control this agent.")
-        if canRemember { alert.addButton(withTitle: String(localized: "Allow")) }
-        alert.addButton(withTitle: String(localized: "Only This Session"))
-        let deny = alert.addButton(withTitle: String(localized: "Deny"))
-        deny.keyEquivalent = "\u{1b}"
-        alert.window.defaultButtonCell = deny.cell as? NSButtonCell
-        NSApp.activate(ignoringOtherApps: true)
-        return await withTaskCancellationHandler {
-            let result = alert.runModal()
-            if result == .alertFirstButtonReturn { return canRemember ? .allow : .session }
-            if canRemember && result == .alertSecondButtonReturn { return .session }
-            return .deny
-        } onCancel: {
-            RunLoop.main.perform(inModes: [.modalPanel]) {
-                MainActor.assumeIsolated {
-                    if NSApp.modalWindow === alert.window { NSApp.abortModal() }
-                }
-            }
-        }
     }
 
     /// The bridge never enters the application lifecycle or owns capture permissions.
@@ -129,4 +96,85 @@ final class AgentService {
 
 private extension UserDefaults {
     @objc dynamic var agentHistoryStart: Date? { object(forKey: "agentHistoryStart") as? Date }
+}
+
+@MainActor
+private final class ConsentPanel: NSPanel, NSWindowDelegate {
+    private var answer: CheckedContinuation<ApprovalChoice, Never>?
+
+    init(name: String, identity: AgentIdentity) {
+        super.init(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        delegate = self
+        let signer = identity.signer.map { "\($0.team) / \($0.identifier)" } ?? String(localized: "No verified signer")
+        let canRemember = identity.persistentSigner != nil
+        func label(_ value: String) -> String {
+            String(value.unicodeScalars.filter {
+                !$0.properties.isBidiControl && !CharacterSet.controlCharacters.contains($0)
+                    && !CharacterSet.newlines.contains($0)
+            })
+        }
+        let title = String(localized: "Allow this agent to read screenshots?")
+        let message = String(localized: "Reported client name: \(label(name))\nDirect parent: \(label(identity.executable))\nSigner: \(label(signer))\n\nScreenshots and recognized text will be sent to the agent’s service provider. Other programs on your Mac may also control this agent.")
+
+        let heading = NSTextField(wrappingLabelWithString: title)
+        heading.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        let details = NSTextField(wrappingLabelWithString: message)
+        let deny = NSButton(title: String(localized: "Deny"), target: self, action: #selector(reject))
+        let session = NSButton(title: String(localized: "Only This Session"), target: self, action: #selector(once))
+        let buttons = NSStackView(views: [deny, session])
+        if canRemember {
+            buttons.addArrangedSubview(NSButton(title: String(localized: "Allow"), target: self, action: #selector(allow)))
+        }
+        deny.keyEquivalent = "\r"
+
+        let stack = NSStackView(views: [heading, details, buttons])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 16
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
+        let width = max(390, buttons.fittingSize.width)
+        for label in [heading, details] {
+            label.preferredMaxLayoutWidth = width
+            label.widthAnchor.constraint(equalToConstant: width).isActive = true
+        }
+        contentView = stack
+        setContentSize(stack.fittingSize)
+        defaultButtonCell = deny.cell as? NSButtonCell
+        initialFirstResponder = deny
+    }
+
+    func ask() async -> ApprovalChoice {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else { continuation.resume(returning: .deny); return }
+                answer = continuation
+                center()
+                NSApp.activate(ignoringOtherApps: true)
+                makeKeyAndOrderFront(nil)
+            }
+        } onCancel: {
+            Task { @MainActor in self.resolve(.deny) }
+        }
+    }
+
+    @objc private func allow() { resolve(.allow) }
+    @objc private func once() { resolve(.session) }
+    @objc private func reject() { resolve(.deny) }
+    override func cancelOperation(_ sender: Any?) { resolve(.deny) }
+
+    func windowWillClose(_ notification: Notification) {
+        let pending = answer
+        answer = nil
+        pending?.resume(returning: .deny)
+    }
+
+    private func resolve(_ choice: ApprovalChoice) {
+        guard let answer else { return }
+        self.answer = nil
+        delegate = nil
+        if isVisible { close() }
+        answer.resume(returning: choice)
+    }
 }

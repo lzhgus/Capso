@@ -76,19 +76,27 @@ public actor ApprovalCenter {
     private let store: any ApprovalStore
     private let prompt: Prompt
     private let timeout: Duration
+    private let shouldDefer: @MainActor @Sendable () -> Bool
     private var sessions: [UUID: AgentIdentity] = [:]
-    private var pending: [UUID: Pending] = [:]
+    private var pending: [Pending] = []
+    private var active: (id: UUID, task: Task<Void, Never>)?
 
     private struct Pending {
-        let answer: CheckedContinuation<ApprovalChoice?, Never>
-        let prompt: Task<Void, Never>
-        let timer: Task<Void, Never>
+        let id: UUID
+        let name: String
         let identity: AgentIdentity
+        let answer: CheckedContinuation<ApprovalChoice?, Never>
+        let watchdog: Task<Void, Never>
+        let connected: @Sendable () -> Bool
+        let deadline: ContinuousClock.Instant
     }
 
-    public init(store: any ApprovalStore, timeout: Duration = .seconds(45), prompt: @escaping Prompt) {
+    public init(store: any ApprovalStore, timeout: Duration = .seconds(45),
+                shouldDefer: @escaping @MainActor @Sendable () -> Bool = { false },
+                prompt: @escaping Prompt) {
         self.store = store
         self.timeout = timeout
+        self.shouldDefer = shouldDefer
         self.prompt = prompt
     }
 
@@ -97,8 +105,8 @@ public actor ApprovalCenter {
     public func remove(_ signer: Signer) throws {
         try store.save(store.load().filter { $0.signer != signer })
         sessions = sessions.filter { $0.value.signer != signer }
-        for id in pending.keys where pending[id]?.identity.signer == signer {
-            finish(id, .deny)
+        for item in pending where item.identity.signer == signer {
+            finish(item.id, .deny)
         }
     }
 
@@ -108,27 +116,58 @@ public actor ApprovalCenter {
     }
 
     private func finish(_ id: UUID, _ choice: ApprovalChoice?) {
-        guard let item = pending.removeValue(forKey: id) else { return }
-        item.timer.cancel()
-        item.prompt.cancel()
+        guard let index = pending.firstIndex(where: { $0.id == id }) else { return }
+        let item = pending.remove(at: index)
+        item.watchdog.cancel()
+        if active?.id == id { active?.task.cancel() }
         item.answer.resume(returning: choice)
     }
 
-    private func ask(_ session: UUID, name: String, identity: AgentIdentity) async -> ApprovalChoice? {
+    private func presentNext() {
+        guard active == nil, let item = pending.first else { return }
+        let task = Task {
+            let choice = await present(item)
+            // Even on cancellation, wait for the window to close before showing another.
+            active = nil
+            if !Task.isCancelled {
+                finish(item.id, .now < item.deadline ? choice : nil)
+            }
+            presentNext()
+        }
+        active = (item.id, task)
+    }
+
+    @MainActor
+    private func present(_ item: Pending) async -> ApprovalChoice {
+        while shouldDefer() {
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return .deny }
+        }
+        guard !Task.isCancelled, .now < item.deadline, item.connected() else { return .deny }
+        return await prompt(item.name, item.identity)
+    }
+
+    private func ask(_ session: UUID, name: String, identity: AgentIdentity,
+                     connected: @escaping @Sendable () -> Bool) async -> ApprovalChoice? {
         await withCheckedContinuation { answer in
-            let request = Task {
-                let choice = await prompt(name, identity)
-                if !Task.isCancelled { finish(session, choice) }
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            // The socket reader is waiting for this answer. Check for disconnects
+            // without consuming the next request, including while queued.
+            let watchdog = Task {
+                while !Task.isCancelled {
+                    if !connected() { finish(session, .deny); return }
+                    let now = ContinuousClock.now
+                    if now >= deadline { finish(session, nil); return }
+                    try? await Task.sleep(until: min(deadline, now.advanced(by: .milliseconds(100))), clock: .continuous)
+                }
             }
-            let timer = Task {
-                try? await Task.sleep(for: timeout)
-                if !Task.isCancelled { finish(session, nil) }
-            }
-            pending[session] = Pending(answer: answer, prompt: request, timer: timer, identity: identity)
+            pending.append(Pending(id: session, name: name, identity: identity, answer: answer,
+                                   watchdog: watchdog, connected: connected, deadline: deadline))
+            presentNext()
         }
     }
 
     func check(session: UUID, name: String, identity: AgentIdentity,
+               connected: @escaping @Sendable () -> Bool = { true },
                isCurrent: @Sendable () -> Bool) async throws {
         guard identity.parentPID > 1, isCurrent() else { throw AgentFailure.parentExited }
         if sessions[session] == identity { return }
@@ -141,8 +180,10 @@ public actor ApprovalCenter {
                 return
             }
         }
-        guard let choice = await ask(session, name: name, identity: identity) else { throw AgentFailure.timeout }
-        guard isCurrent() else { throw AgentFailure.parentExited }
+        guard let choice = await ask(session, name: name, identity: identity, connected: connected) else {
+            throw AgentFailure.timeout
+        }
+        guard connected(), isCurrent() else { throw AgentFailure.parentExited }
         switch choice {
         case .deny: throw AgentFailure.denied
         case .allow where signer != nil:

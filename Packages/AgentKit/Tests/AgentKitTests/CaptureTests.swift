@@ -33,17 +33,54 @@ private let latest: [String: JSON] = ["id": "latest"]
 
 @Suite struct CaptureTests {
     @Test func credentialPolicy() {
-        for value in [secret, "eyJ0eXAiOiJKV1QifQ.eyJhIjoxfQ.abcdef", "Bearer TestTokenExample",
-                      "4111 1111 1111 1111", "123-45-6789", "sk-test_abcd1234567890",
-                      "token: sampleValue", "-----BEGIN PRIVATE KEY-----\nxyz\n-----END PRIVATE KEY-----"] {
-            #expect(Credentials.redact(value) == "[hidden]")
-        }
-        for value in ["person@example.com", "192.168.0.1", "+1 (415) 555-0100", "415-555-0100", "4155550100"] {
-            #expect(Credentials.redact(value) == value)
-        }
+        #expect(Credentials.redact(secret) == "api_key=[hidden]")
+        #expect(Credentials.redact("😎 token: sampleValue and 123-45-6789") == "😎 token: [hidden] and [hidden]")
+        #expect(Credentials.redact("-----BEGIN PRIVATE KEY-----\nxyz\n-----END PRIVATE KEY-----") == "[hidden]")
         let split = Credentials.sanitize(["API key:", "secretValue"].map { RecognizedLine(text: $0, bounds: box) })
         #expect(split.lines.last?.text == "[hidden]")
         #expect(split.masks == [box])
+    }
+
+    @Test func credentialTextAndPixels() async throws {
+        let ordinary = [
+            "af5d54cf0c0e809c8a703430ba96a519dd630e8f", "01a1bb9e-1a59-44ba-9b28-8051f84cc89b",
+            "src/components/Button2/index", "feature/history-annotation-data-v2", "123456789", "1700000000000",
+            "person@example.com", "192.168.0.1", "+1 (415) 555-0100", "415-555-0100", "4155550100",
+            "4111 1111 1111 1112"
+        ]
+        let protected = [
+            "123-45-6789", "4111 1111 1111 1111", "AKIA" + "ABCDEFGHIJKLMNOP", "Bearer abc.DEF-123==",
+            "eyJ0eXAiOiJKV1QifQ" + ".eyJ1c2VyIjoiYWJjIn0" + ".abcdef1234567890", secret, "sk-test_abcd1234567890",
+            "sk_live_abcd12345678", "pk_test_abcd12345678",
+            "-----BEGIN RSA PRIVATE KEY-----", "privateMaterial", "-----END RSA PRIVATE KEY-----"
+        ]
+        let values = ordinary + protected + ["API key:", "splitValue"]
+        let height = values.count * 20
+        let data = try png(width: 100, height: height)
+        let lines = values.enumerated().map { index, text in
+            RecognizedLine(text: text, bounds: CGRect(x: 10, y: index * 20 + 5, width: 80, height: 10))
+        }
+        let tools = CaptureTools(source: CaptureSource(policy: { CapturePolicy(enabledSince: start) },
+            candidates: { [row] }, read: { _ in AuthorizedImage(bytes: data, annotations: []) },
+            recognize: { _ in lines }))
+        let read = try body(await tools.call("read_capture", arguments: latest))
+        guard case .array(let text) = read["untrustedScreenContent"] else { Issue.record("Missing OCR"); return }
+        try #require(text.count == values.count)
+        let result = try await tools.call("get_capture_image", arguments: latest)
+        let base64 = try #require(try output(result).last?["data"]?.string)
+        let pngData = try #require(Data(base64Encoded: base64))
+        let source = try #require(CGImageSourceCreateWithData(pngData as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let context = try #require(CGContext(data: nil, width: 100, height: height, bitsPerComponent: 8, bytesPerRow: 100,
+                                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 100, height: height))
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        for (index, value) in values.enumerated() {
+            let masked = index >= ordinary.count && value != "API key:"
+            let expected = masked ? (value == secret ? "api_key=[hidden]" : "[hidden]") : value
+            #expect(text[index]["text"]?.string == expected, "OCR row \(index)")
+            #expect(pixels[(index * 20 + 10) * 100 + 50] == (masked ? 0 : 255), "Image row \(index)")
+        }
     }
 
     @Test func listAndReadUseOnlyCurrentVersion() async throws {
@@ -181,5 +218,45 @@ extension CaptureTests {
             }, recognize: { _ in [RecognizedLine(text: "private", bounds: box)] }))
         _ = try await tools.call("read_capture", arguments: latest)
         await #expect(throws: AgentFailure.editing) { try await tools.call("list_captures", arguments: [:]) }
+    }
+}
+
+extension CaptureTests {
+    @Test(arguments: [AgentFailure.editing, .unavailable, .notFound])
+    func latestNeverSubstitutesAnOlderScreenshot(_ failure: AgentFailure) async throws {
+        let data = try png()
+        let pdf = CaptureInfo(id: UUID(), date: row.date, mode: "pdfPage", app: nil, title: nil)
+        let older = CaptureInfo(id: UUID(), date: start.addingTimeInterval(0.5), mode: "area", app: nil, title: nil)
+        let reads = Mutex([UUID]())
+        let tools = CaptureTools(source: CaptureSource(policy: { CapturePolicy(enabledSince: start) },
+            candidates: { [pdf, row, older] }, read: { id in
+                reads.withLock { $0.append(id) }
+                guard id == older.id else { throw failure }
+                return AuthorizedImage(bytes: data, annotations: [])
+            }, recognize: { _ in [] }))
+        for tool in ["read_capture", "get_capture_image"] {
+            await #expect(throws: failure) { try await tools.call(tool, arguments: latest) }
+        }
+        #expect(reads.withLock { $0 } == [row.id, row.id])
+        let list = try body(await tools.call("list_captures", arguments: [:]))
+        #expect(list["message"]?.string == "Skipped the latest screenshot. \(failure.message)")
+        guard case .array(let rows) = list["captures"] else { Issue.record("Missing list"); return }
+        #expect(rows.map { $0["id"] } == [.string(older.id.uuidString)])
+    }
+
+    @Test func onlyNewestEligibleFailureIsReported() async throws {
+        let data = try png()
+        let otherEpoch = CaptureInfo(id: UUID(), date: start, mode: "area", app: nil, title: nil)
+        let unavailable = CaptureInfo(id: UUID(), date: start, mode: "area", app: nil, title: nil)
+        let tools = CaptureTools(source: CaptureSource(policy: { CapturePolicy(enabledSince: start) },
+            candidates: { [otherEpoch, row, unavailable] }, read: { id in
+                if id == otherEpoch.id { throw AgentFailure.old }
+                if id == unavailable.id { throw AgentFailure.unavailable }
+                return AuthorizedImage(bytes: data, annotations: [])
+            }, recognize: { _ in [] }))
+        let read = try body(await tools.call("read_capture", arguments: latest))
+        #expect(read["id"] == .string(row.id.uuidString))
+        let list = try body(await tools.call("list_captures", arguments: [:]))
+        #expect(list["message"] == nil)
     }
 }

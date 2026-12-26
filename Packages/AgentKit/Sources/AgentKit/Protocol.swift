@@ -37,6 +37,7 @@ actor AgentSession {
     static let versions = ["2025-11-25", "2025-06-18", "2025-03-26"]
     private let session = UUID()
     private let identity: AgentIdentity
+    private let connected: @Sendable () -> Bool
     private let isCurrent: @Sendable () -> Bool
     private let approvals: ApprovalCenter
     private let tools: CaptureTools
@@ -44,9 +45,11 @@ actor AgentSession {
     private var client: String?
     private var ready = false
 
-    init(identity: AgentIdentity, isCurrent: @escaping @Sendable () -> Bool,
+    init(identity: AgentIdentity, connected: @escaping @Sendable () -> Bool = { true },
+         isCurrent: @escaping @Sendable () -> Bool,
          approvals: ApprovalCenter, tools: CaptureTools, version: String) {
         self.identity = identity
+        self.connected = connected
         self.isCurrent = isCurrent
         self.approvals = approvals
         self.tools = tools
@@ -98,7 +101,8 @@ actor AgentSession {
                   ToolCatalog.validate(name, args) else { return try invalid.data() }
             do {
                 _ = try await tools.policy()
-                try await approvals.check(session: session, name: client, identity: identity, isCurrent: isCurrent)
+                try await approvals.check(session: session, name: client, identity: identity,
+                                          connected: connected, isCurrent: isCurrent)
                 guard isCurrent() else { throw AgentFailure.parentExited }
                 let output = try await tools.call(name, arguments: args)
                 guard isCurrent(), try await approvals.stillApproved(session: session, identity: identity) else {
@@ -122,7 +126,9 @@ public extension AgentListener {
         try self.init(endpoint: endpoint) { stream in
             guard let bridge = try? PeerIdentity.verify(stream.fd),
                   let identity = try? PeerIdentity.parent(of: bridge) else { return }
-            let session = AgentSession(identity: identity, isCurrent: {
+            let session = AgentSession(identity: identity, connected: {
+                stream.connected && PeerIdentity.hasParent(identity, bridge: bridge)
+            }, isCurrent: {
                 stream.connected && (try? PeerIdentity.parent(of: bridge)) == identity
             }, approvals: approvals, tools: tools, version: version)
             await stream.serve(session)
