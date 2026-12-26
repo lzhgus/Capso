@@ -52,6 +52,16 @@ final class ImageTransformsTests: XCTestCase {
         XCTAssertEqual(try pixels(XCTUnwrap(image.cropping(to: crop))), [1, 2, 3, 6, 7, 8])
     }
 
+    func testHorizontalFlipFollowedByLeftTurnKeepsCropAligned() throws {
+        let image = try source()
+        let flipped = try XCTUnwrap(ImageTransforms.flipHorizontal(image))
+        let mirrored = RectTransforms.flipHorizontal(corner, in: CGSize(width: image.width, height: image.height))
+        let rotated = try XCTUnwrap(ImageTransforms.rotate90CCW(flipped))
+        let crop = RectTransforms.rotate90CCW(mirrored, in: CGSize(width: flipped.width, height: flipped.height))
+        XCTAssertEqual(crop, CGRect(x: 0, y: 0, width: 2, height: 3))
+        XCTAssertEqual(try pixels(XCTUnwrap(rotated.cropping(to: crop))), [1, 6, 2, 7, 3, 8])
+    }
+
     func testLeftTurnFollowedByHorizontalFlipKeepsCropAligned() throws {
         let image = try source()
         let rotated = try XCTUnwrap(ImageTransforms.rotate90CCW(image))
