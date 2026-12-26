@@ -113,6 +113,23 @@ struct HistoryFilteringTests {
         #expect(result.allApps == 4)
     }
 
+    @Test func appMenuFollowsOtherFiltersAndOmitsRecordingMetadata() {
+        let now = date(2026, 4, 1)
+        let rows = [row(now, app: "Atlas"), row(now, app: "Atlas"), row(now, app: "Board", flags: .linked),
+                    row(now, .recording, app: "Board", flags: .linked), row(now, .gif, app: "Hidden")]
+        var state = State()
+        let all = HistoryFiltering.apply(rows, state: state, calendar: calendar(), now: now)
+        #expect(all.appNames == ["Atlas", "Board"])
+        #expect(all.apps == ["Atlas": 2, "Board": 1])
+        state.status = .linked
+        state.app = "Board"
+        let result = HistoryFiltering.apply(rows, state: state, calendar: calendar(), now: now)
+        #expect(result.appNames == ["Board", "Atlas"])
+        #expect(result.apps == ["Board": 1, "Atlas": 0])
+        #expect(result.allApps == 2)
+        #expect(result.entries == [rows[2]])
+    }
+
     @Test func everyPairOfFiltersIntersects() {
         let now = date(2026, 4, 1)
         let rows = (0..<32).map { i in
@@ -174,7 +191,9 @@ struct HistoryFilteringTests {
                     return HistoryFiltering.apply(rows, state: next, calendar: calendar(), now: now, category: filter).entries.count
                 }
                 #expect(result.agents == ["Alpha", "Beta"])
-                #expect(result.appNames == ["Canvas", "Notes"])
+                #expect(Set(result.appNames) == ["Canvas", "Notes"])
+                let counts = result.appNames.map { result.apps[$0, default: 0] }
+                #expect(counts == counts.sorted(by: >))
                 #expect(result.count(for: .collections) == 3)
                 for tab in categories { #expect(result.count(for: tab) == count(tab) { _ in }) }
                 for source in [State.Source.all, .me, .agent("Alpha"), .agent("Beta")] {

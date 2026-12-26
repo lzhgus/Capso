@@ -29,7 +29,7 @@ struct HistoryFilterChips: View {
                     }
                 }
             }
-            Button("Clear Filters") { coordinator.filterState = HistoryFilterState() }
+            Button("Clear Filters") { coordinator.clearFilters() }
                 .buttonStyle(.link)
                 .fixedSize()
         }
@@ -66,7 +66,7 @@ struct HistoryNoMatchesView: View {
                 .lineLimit(2)
                 .truncationMode(.middle)
             if coordinator.showsAnnotationNote { HistoryAnnotationNote() }
-            Button("Clear Filters") { coordinator.filterState = HistoryFilterState() }
+            Button("Clear Filters") { coordinator.clearFilters() }
                 .controlSize(.small)
                 .padding(.top, 4)
         }

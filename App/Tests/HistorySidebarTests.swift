@@ -189,6 +189,51 @@ final class HistorySidebarTests: XCTestCase {
         XCTAssertTrue(h.entries.isEmpty)
     }
 
+    func testDebouncedSearchEscapeAndReopening() async throws {
+        let f = try fixture()
+        let h = f.history
+        try f.add(name: "Canvas")
+        try f.add(name: "Atlas")
+        h.loadEntries()
+        h.updateSearch("Atlas")
+        h.updateSearch("Can")
+        XCTAssertEqual(h.entries.count, 2)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(h.entries.map(\.sourceAppName), ["Canvas"])
+        XCTAssertFalse(h.escapeSearch())
+        XCTAssertTrue(h.searchText.isEmpty)
+        XCTAssertEqual(h.entries.count, 2)
+        XCTAssertTrue(h.escapeSearch())
+        h.updateSearch("Atlas")
+        h.prepareToShowHistory()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(h.searchText.isEmpty)
+        XCTAssertFalse(h.filterState.isActive)
+    }
+
+    func testSearchAndAppChipsAndPDFIsolation() throws {
+        let f = try fixture()
+        let h = f.history
+        try f.add(name: "Canvas")
+        try f.add(10, mode: .recording, name: "Canvas")
+        try f.store.createCollection(HistoryCollection(title: "Deck"))
+        h.loadEntries()
+        h.filterState.app = "Canvas"
+        h.filterState.search = "can"
+        XCTAssertEqual(h.entries.count, 1)
+        XCTAssertEqual(h.entryCount(for: .recordings), 0)
+        XCTAssertFalse(h.showsCollectionsSection)
+        h.setFilter(.collections)
+        XCTAssertFalse(h.sidebarEnabled)
+        XCTAssertTrue(h.showsCollectionsSection)
+        h.setFilter(.all)
+        let chips = HistorySidebarFilter.active(in: h.filterState)
+        XCTAssertEqual(chips, [.app("Canvas"), .search("can")])
+        for chip in chips { chip.remove(from: &h.filterState) }
+        XCTAssertTrue(h.searchText.isEmpty)
+        XCTAssertTrue(h.showsCollectionsSection)
+    }
+
     func testCustomDatesAndShortcutsShareOneSidebarRow() throws {
         let f = try fixture()
         let h = f.history

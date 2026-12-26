@@ -31,6 +31,7 @@ final class HistorySidebarVisibility {
 enum HistorySidebarFilter: Hashable {
     case source(HistoryFilterState.Source)
     case time(HistoryFilterState.Time)
+    case app(String), search(String)
     case dates
     case status(HistoryFilterState.Status)
 
@@ -39,6 +40,7 @@ enum HistorySidebarFilter: Hashable {
     @MainActor
     func title(in coordinator: HistoryCoordinator) -> String {
         switch self {
+        case .app(let text), .search(let text): text
         case .source(.all): String(localized: "All")
         case .source(.me): String(localized: "My Captures")
         case .source(.agent(let name)): name
@@ -59,7 +61,7 @@ enum HistorySidebarFilter: Hashable {
     func count(in result: HistoryFiltering.Result) -> Int {
         switch self {
         case .source(let source): result.sources[source, default: 0]
-        case .dates: result.entries.count
+        case .dates, .app, .search: result.entries.count
         case .time(let time): result.times[time, default: 0]
         case .status(let status): result.statuses[status, default: 0]
         }
@@ -69,6 +71,8 @@ enum HistorySidebarFilter: Hashable {
         switch self {
         case .source(let source): state.source == source
         case .time(let time): state.time == time
+        case .app(let app): state.app == app
+        case .search(let text): state.search == text
         case .dates: !Self.times.contains(.time(state.time))
         case .status(let status): state.status.contains(status)
         }
@@ -77,6 +81,8 @@ enum HistorySidebarFilter: Hashable {
     func select(in state: inout HistoryFilterState) {
         switch self {
         case .source(let source): state.source = source
+        case .app(let app): state.app = app
+        case .search(let text): state.search = text
         case .dates: break
         case .time(let time): state.time = time
         case .status(let status): state.status.formSymmetricDifference(status)
@@ -86,6 +92,8 @@ enum HistorySidebarFilter: Hashable {
     func remove(from state: inout HistoryFilterState) {
         switch self {
         case .source: state.source = .all
+        case .app: state.app = nil
+        case .search: state.search = ""
         case .time, .dates: state.time = .any
         case .status(let status): state.status.remove(status)
         }
@@ -98,6 +106,8 @@ enum HistorySidebarFilter: Hashable {
         for status in HistoryFilterState.Status.options where state.status.contains(status) {
             rows.append(.status(status))
         }
+        if let app = state.app { rows.append(.app(app)) }
+        if state.search.contains(where: { !$0.isWhitespace }) { rows.append(.search(state.search)) }
         return rows
     }
 }

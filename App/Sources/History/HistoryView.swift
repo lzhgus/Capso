@@ -9,6 +9,8 @@ struct HistoryView: View {
 
     @State private var selection: Set<UUID> = []
     @State private var anchorID: UUID?
+    @State private var showSearch = false
+    @FocusState private var searchFocused: Bool
     @State private var columns = 1
     @State private var isDropTargeted = false
     @FocusState private var isGridFocused: Bool
@@ -236,7 +238,7 @@ struct HistoryView: View {
         let compact = width < 640
         let expanded = coordinator.sidebar.inline(at: width) || coordinator.sidebar.overlay
         let label = expanded ? String(localized: "Hide Sidebar") : String(localized: "Show Sidebar")
-        return HStack(spacing: compact ? 5 : 8) {
+        let header = HStack(spacing: compact ? 5 : 8) {
             Button { coordinator.sidebar.toggle(at: width) } label: {
                 Image(systemName: "sidebar.leading")
                     .frame(width: 22, height: 22)
@@ -255,48 +257,157 @@ struct HistoryView: View {
             .padding(2)
             .background(.quaternary.opacity(0.5))
             .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .fixedSize()
 
-            Spacer(minLength: 0)
-
-            if !selectedScreenshots.isEmpty {
-                Button {
-                    coordinator.exportAsPDF(selectedScreenshots)
-                } label: {
-                    Label(
-                        String(localized: "Export PDF (\(selectedScreenshots.count))"),
-                        systemImage: "doc.richtext"
-                    )
-                    .font(.system(size: 11.5, weight: .medium))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Export Selected Screenshots as PDF")
+        return VStack(spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack { header; actions(.full) }
+                HStack { header; actions(.searchIcon) }
+                HStack { header; actions(.importIcon) }
+                HStack(spacing: 4) { header; actions(.icons) }
+                VStack(alignment: .leading, spacing: 6) { header; actions(.icons) }
             }
+        }
+        .padding(.horizontal, compact ? 8 : 16)
+        .padding(.vertical, 8)
+        .onChange(of: coordinator.sidebarEnabled) { _, enabled in
+            if !enabled { showSearch = false }
+        }
+    }
 
+    private enum ToolbarStyle { case full, searchIcon, importIcon, icons }
+
+    private func actions(_ style: ToolbarStyle) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: style == .icons ? 4 : 8) {
+                appMenu(iconOnly: style == .icons)
+                    .disabled(!coordinator.sidebarEnabled)
+                Spacer(minLength: 0)
+                if style == .full {
+                    searchBox
+                        .frame(width: 190)
+                        .disabled(!coordinator.sidebarEnabled)
+                } else {
+                    Button {
+                        showSearch = true
+                        searchFocused = true
+                    } label: {
+                        Image(systemName: coordinator.searchText.isEmpty ? "magnifyingglass" : "magnifyingglass.circle.fill")
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.borderless)
+                    .keyboardShortcut("f", modifiers: .command)
+                    .help("Search apps and titles")
+                    .accessibilityLabel("Search apps and titles")
+                    .disabled(!coordinator.sidebarEnabled)
+                    .popover(isPresented: $showSearch) {
+                        searchBox.frame(width: 228).padding(10)
+                            .onAppear { searchFocused = true }
+                    }
+                }
+                pdfActions
+                    .labelStyle(HistoryActionLabelStyle(iconOnly: style == .importIcon || style == .icons))
+                    .fixedSize()
+            }
+        }
+    }
+
+    private func appMenu(iconOnly: Bool) -> some View {
+        let result = coordinator.filtered
+        let label = coordinator.filterState.app ?? String(localized: "All Apps")
+        return Menu {
+            Picker("App", selection: Binding(get: { coordinator.filterState.app }, set: { coordinator.filterState.app = $0 })) {
+                Text(verbatim: "\(String(localized: "All Apps")) (\(result.allApps.formatted()))").tag(String?.none)
+                ForEach(result.appNames, id: \.self) { app in
+                    Text(verbatim: "\(app) (\(result.apps[app, default: 0].formatted()))")
+                        .foregroundStyle(result.apps[app] == 0 ? .secondary : .primary)
+                        .tag(Optional(app))
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            if iconOnly {
+                Image(systemName: coordinator.filterState.app == nil ? "app" : "app.fill")
+            } else {
+                Text(verbatim: coordinator.filterState.app ?? String(localized: "App"))
+                    .lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .controlSize(.small)
+        .frame(width: iconOnly ? 38 : coordinator.filterState.app == nil ? 64 : 116)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+
+    private var searchBox: some View {
+        HStack(spacing: 5) {
+            Button { searchFocused = true } label: { Image(systemName: "magnifyingglass") }
+                .keyboardShortcut("f", modifiers: .command)
+                .accessibilityLabel("Search apps and titles")
+            TextField("Search apps and titles", text: Binding(
+                get: { coordinator.searchText }, set: { coordinator.updateSearch($0) }
+            ))
+            .textFieldStyle(.plain)
+            .focused($searchFocused)
+            .onExitCommand {
+                if coordinator.escapeSearch() {
+                    showSearch = false
+                    searchFocused = false
+                    isGridFocused = true
+                }
+            }
+            if !coordinator.searchText.isEmpty {
+                Button { coordinator.updateSearch("") } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .accessibilityLabel("Clear Search")
+            }
+        }
+        .buttonStyle(.borderless)
+        .font(.system(size: 12))
+        .padding(.horizontal, 7)
+        .frame(height: 24)
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    @ViewBuilder private var pdfActions: some View {
+        if !selectedScreenshots.isEmpty {
             Button {
-                coordinator.importPDFWithPanel()
+                coordinator.exportAsPDF(selectedScreenshots)
             } label: {
-                Label(String(localized: "Import PDF"), systemImage: "doc.badge.plus")
-                    .font(.system(size: 11.5, weight: .medium))
+                Label(
+                    String(localized: "Export PDF (\(selectedScreenshots.count))"),
+                    systemImage: "doc.richtext"
+                )
+                .font(.system(size: 11.5, weight: .medium))
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .help("Import a PDF file into Screenshot History")
-
-            Button {
-                coordinator.clearAll()
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 12))
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-            .help("Clear History")
+            .help("Export Selected Screenshots as PDF")
         }
-        .labelStyle(HistoryActionLabelStyle(iconOnly: compact))
-        .padding(.horizontal, compact ? 8 : 16)
-        .padding(.vertical, 8)
+
+        Button {
+            coordinator.importPDFWithPanel()
+        } label: {
+            Label(String(localized: "Import PDF"), systemImage: "doc.badge.plus")
+                .font(.system(size: 11.5, weight: .medium))
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help("Import a PDF file into Screenshot History")
+
+        Button {
+            coordinator.clearAll()
+        } label: {
+            Image(systemName: "trash")
+                .font(.system(size: 12))
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .help("Clear History")
     }
+
 
     private func filterButton(compact: Bool, _ title: LocalizedStringKey, filter: HistoryFilter, count: Int) -> some View {
         Button {

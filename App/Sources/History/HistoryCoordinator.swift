@@ -36,9 +36,15 @@ final class HistoryCoordinator {
     private(set) var allEntries: [HistoryEntry] = []
     private(set) var filtered = HistoryFiltering.Result()
     var entries: [HistoryEntry] { filtered.entries }
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    private(set) var searchText = ""
     var filterState = HistoryFilterState() {
         didSet {
             guard oldValue != filterState else { return }
+            if oldValue.search != filterState.search {
+                searchTask?.cancel()
+                searchText = filterState.search
+            }
             applyFilters()
         }
     }
@@ -116,7 +122,7 @@ final class HistoryCoordinator {
 
     func prepareToShowHistory() {
         guard browserWindow?.isVisible != true, browserWindow?.isMiniaturized != true else { return }
-        filterState = HistoryFilterState()
+        clearFilters()
         sidebar.overlay = false
         if historyWindow != nil { loadEntries() }
     }
@@ -170,6 +176,32 @@ final class HistoryCoordinator {
         } catch {
             print("Failed to load history: \(error)")
         }
+    }
+
+    func updateSearch(_ text: String) {
+        searchTask?.cancel()
+        searchText = text
+        guard !text.isEmpty else {
+            filterState.search = ""
+            return
+        }
+        searchTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            self?.filterState.search = text
+        }
+    }
+
+    func clearFilters() {
+        searchTask?.cancel()
+        searchText = ""
+        filterState = HistoryFilterState()
+    }
+
+    /// Return focus to the grid only when Escape was pressed in an empty field.
+    func escapeSearch() -> Bool {
+        guard !searchText.isEmpty else { return true }
+        updateSearch("")
+        return false
     }
 
     func setFilter(_ filter: HistoryFilter) {

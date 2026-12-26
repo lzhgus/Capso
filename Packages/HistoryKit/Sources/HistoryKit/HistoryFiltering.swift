@@ -40,7 +40,6 @@ public enum HistoryFiltering {
         var result = Result()
         result.collections = collectionCount
         var agents: [String: Int] = [:]
-        var apps: [String: Int] = [:]
         var times = Time.presets
         if case .custom = state.time { times.append(state.time) }
         let ranges = times.map { $0.bounds(calendar: calendar, now: now) }
@@ -61,7 +60,7 @@ public enum HistoryFiltering {
             }
             // A recording's foreground process is not necessarily what was recorded.
             let app = recording ? nil : entry.sourceAppName
-            if let app, !app.isEmpty { apps[app, default: 0] += 1 }
+            if let app, !app.isEmpty, result.apps[app] == nil { result.apps[app] = 0 }
             if let agent = entry.agentName { agents[agent, default: 0] += 1 }
             if entry.hasAnnotations || entry.hasRedactions { result.hasAnnotationHistory = true }
 
@@ -106,7 +105,7 @@ public enum HistoryFiltering {
             }
             if sourceOK && timeOK && statusOK {
                 result.allApps += 1
-                if let app { result.apps[app, default: 0] += 1 }
+                if let app, !app.isEmpty { result.apps[app, default: 0] += 1 }
             }
             if sourceOK && timeOK && appOK {
                 // Count matches with the condition applied, even when it is already selected.
@@ -116,7 +115,7 @@ public enum HistoryFiltering {
         result.times = Dictionary(uniqueKeysWithValues: zip(times, timeCounts))
         result.statuses = Dictionary(uniqueKeysWithValues: zip(Status.options, statusCounts))
         result.agents = byFrequency(agents)
-        result.appNames = byFrequency(apps)
+        result.appNames = byFrequency(result.apps)
         return result
     }
 
