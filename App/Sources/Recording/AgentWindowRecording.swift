@@ -23,7 +23,12 @@ extension ScreenRecorder: WindowRecordingDriver {
     var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
 
     func windowExists(_ id: CGWindowID) -> Bool {
-        (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [Any])?.isEmpty == false
+        // The description API takes raw window IDs, including those off screen.
+        guard id != kCGNullWindowID else { return false }
+        var value = UnsafeRawPointer(bitPattern: Int(id))
+        guard let ids = CFArrayCreate(nil, &value, 1, nil),
+              let info = CGWindowListCreateDescriptionFromArray(ids) else { return false }
+        return CFArrayGetCount(info) > 0
     }
 }
 
@@ -118,7 +123,7 @@ final class AgentWindowRecording {
             let saved = await Task.detached(priority: .utility) { [telemetry, cursorURL] in
                 (try? telemetry.save(to: cursorURL)) != nil
             }.value
-            let cursor = saved ? ScreenRecorder.moveToTemporaryDirectory(cursorURL) : nil
+            let cursor = saved || FileManager.default.fileExists(atPath: cursorURL.path) ? cursorURL : nil
             completion(Outcome(reason: reason, recording: .success(result), cursorURL: cursor))
         }
     }

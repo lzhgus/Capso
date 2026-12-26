@@ -263,6 +263,17 @@ public actor CaptureTools {
         return try Self.content(.object(result), image: data)
     }
 
+    func recordingFrame(_ data: Data, config: CapturePolicy) async throws -> JSON {
+        let snapshot = try Snapshot(id: UUID(), authorized: AuthorizedImage(bytes: data, annotations: []),
+                                    hide: config.hideCredentials)
+        defer { cache[snapshot.version] = nil }
+        let result = try await output("get_capture_image", arguments: ["max_edge": 1024],
+                                      snapshot: snapshot, config: config)
+        guard case .array(let blocks) = result["content"], let image = blocks.last,
+              image["type"] == "image" else { throw AgentFailure.recognition }
+        return image
+    }
+
     private static func positive(_ value: JSON?, fallback: Int, maximum: Int) throws -> Int {
         guard let value else { return fallback }
         guard case .integer(let n) = value, n > 0 else { throw AgentFailure.invalidArguments }

@@ -6,6 +6,8 @@ import SharedKit
 
 @MainActor
 final class AgentService {
+    let recordings: RecordingTools?
+    private var historyObservation: NSKeyValueObservation?
     let approvals: ApprovalCenter
     let runtime: AgentRuntime
     let history: HistoryCoordinator
@@ -15,16 +17,31 @@ final class AgentService {
 
     init(history: HistoryCoordinator, bundleID: String, defaults: UserDefaults = .standard,
          support: URL? = nil, approvalStore: (any ApprovalStore)? = nil,
+         coordinator: RecordingCoordinator? = nil,
          onEnable: @escaping @MainActor () -> Void,
          busy: @escaping @MainActor @Sendable () -> Bool) {
         self.history = history
         self.onEnable = onEnable
+        #if DEBUG && AGENT_RECORDING_TOOLS
+        let recordings = coordinator?.recordingTools(history: history)
+        #else
+        let recordings: RecordingTools? = nil
+        #endif
+        self.recordings = recordings
+        if let recordings {
+            coordinator?.agentTools = recordings
+            history.onRecordingRevoked = { [weak recordings] in recordings?.revoke(entry: $0) }
+            historyObservation = defaults.observe(\.historyEnabled, options: [.new]) { _, change in
+                if change.newValue == false { Task { @MainActor in recordings.interrupt(.historyOff) } }
+            }
+        }
         let approvals = ApprovalCenter(
             store: approvalStore ?? KeychainApprovalStore(bundleID: bundleID),
             shouldDefer: { busy() || NSApp.modalWindow != nil },
             didChange: {
                 Task { @MainActor in NotificationCenter.default.post(name: Self.approvalsChanged, object: nil) }
-            }
+            },
+            recordingPrompt: { await ConsentPanel(recording: $0).ask() }
         ) { name, identity in
             await ConsentPanel(name: name, identity: identity).ask()
         }
@@ -34,7 +51,8 @@ final class AgentService {
             let tools = CaptureTools(source: Self.source(history: history, defaults: defaults))
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1"
             return try AgentListener(endpoint: endpoint, approvals: approvals, tools: tools, version: version,
-                                     windows: Self.windowSource(history: history, bundleID: bundleID, busy: busy))
+                                     windows: Self.windowSource(history: history, bundleID: bundleID, busy: busy),
+                                     recordings: recordings)
         }
         observation = defaults.observe(\.agentHistoryStart, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.applySetting() }
@@ -50,11 +68,13 @@ final class AgentService {
     private func applySetting() {
         let enabled = history.settings.aiAgentsEnabled
         guard runtime.enabled != enabled else { return }
-        if enabled { onEnable() }
+        if enabled { onEnable() } else { recordings?.interrupt(.disabled) }
         runtime.update(enabled: enabled)
     }
 
     func stop() {
+        recordings?.interrupt(.disabled)
+        historyObservation?.invalidate()
         observation?.invalidate()
         observation = nil
         runtime.update(enabled: false)
@@ -183,7 +203,7 @@ final class AgentService {
     }
 }
 
-private extension AgentWindow {
+extension AgentWindow {
     init(_ info: WindowInfo) {
         self.init(id: info.id, pid: info.ownerPID, bundleID: info.appBundleIdentifier, app: info.appName,
                   title: info.title, size: info.frame.size, onScreen: info.isOnScreen)
@@ -191,6 +211,7 @@ private extension AgentWindow {
 }
 
 private extension UserDefaults {
+    @objc dynamic var historyEnabled: Bool { object(forKey: "historyEnabled") as? Bool ?? true }
     @objc dynamic var agentHistoryStart: Date? { object(forKey: "agentHistoryStart") as? Date }
 }
 
@@ -198,7 +219,7 @@ private extension UserDefaults {
 final class ConsentPanel: NSPanel, NSWindowDelegate {
     private var answer: CheckedContinuation<ApprovalChoice, Never>?
 
-    init(name: String, identity: AgentIdentity, bundle: Bundle = .main) {
+    private init() {
         super.init(contentRect: .zero, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
@@ -206,7 +227,58 @@ final class ConsentPanel: NSPanel, NSWindowDelegate {
         titlebarAppearsTransparent = true
         isMovableByWindowBackground = true
         delegate = self
+    }
 
+    convenience init(recording consent: RecordingConsent) {
+        self.init()
+        title = String(localized: "“\(consent.agent)” wants to record a window")
+        let deny = NSButton(title: String(localized: "Deny"), target: self, action: #selector(reject))
+        let allow = NSButton(title: String(localized: "Allow Recording"), target: self, action: #selector(once))
+        let buttons = NSStackView(views: [allow, deny])
+        buttons.distribution = .fillEqually
+        let width = max(360, buttons.fittingSize.width)
+        buttons.widthAnchor.constraint(equalToConstant: width).isActive = true
+        func label(_ value: String, _ font: NSFont, inset: CGFloat = 0) -> NSTextField {
+            let field = NSTextField(wrappingLabelWithString: value)
+            field.font = font
+            field.preferredMaxLayoutWidth = width - inset
+            field.widthAnchor.constraint(equalToConstant: width - inset).isActive = true
+            return field
+        }
+        let icon = NSImageView(image: NSApp.applicationIconImage)
+        icon.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        let heading = NSStackView(views: [icon, label(title, .boldSystemFont(ofSize: 16), inset: 50)])
+        let app = ApprovalCenter.cleanLabel(consent.window.app)
+        let window = ApprovalCenter.cleanLabel(consent.window.title)
+        let info = NSStackView(views: [label(app, .boldSystemFont(ofSize: 13), inset: 24),
+                                       label(window, .systemFont(ofSize: 12), inset: 24)])
+        info.orientation = .vertical
+        info.spacing = 3
+        info.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        info.wantsLayer = true
+        info.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
+        info.layer?.cornerRadius = 8
+        let limit = Duration.seconds(consent.seconds).formatted(.units(allowed: [.minutes, .seconds], width: .wide))
+        let body = String(localized: "Only this window, for up to \(limit), without audio. The video and frames may be sent to this agent’s service provider.")
+        let stack = NSStackView(views: [heading, info, label(body, .systemFont(ofSize: 13))])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 22, bottom: 20, right: 22)
+        if let purpose = consent.purpose {
+            stack.addArrangedSubview(label(String(localized: "Purpose provided by the agent: \(purpose)"), .systemFont(ofSize: 13)))
+        }
+        let timeout = label(String(localized: "Automatically denied after 45 seconds without a response."), .systemFont(ofSize: 11))
+        timeout.textColor = .secondaryLabelColor
+        stack.addArrangedSubview(timeout)
+        stack.addArrangedSubview(buttons)
+        install(stack, choices: [deny, allow], deny: deny)
+    }
+
+    convenience init(name: String, identity: AgentIdentity, bundle: Bundle = .main) {
+        self.init()
         let title: String
         if let known = identity.signer?.knownClient {
             title = String(localized: "Allow “\(known)” to use Capso?", bundle: bundle)
@@ -233,7 +305,6 @@ final class ConsentPanel: NSPanel, NSWindowDelegate {
         if identity.persistentSigner != nil {
             choices.append(NSButton(title: String(localized: "Allow", bundle: bundle), target: self, action: #selector(allow)))
         }
-        deny.keyEquivalent = "\r"
         let buttons = NSStackView(views: choices)
         buttons.spacing = 8
         buttons.distribution = .fillEqually
@@ -261,6 +332,11 @@ final class ConsentPanel: NSPanel, NSWindowDelegate {
         stack.setCustomSpacing(5, after: signer)
         stack.setCustomSpacing(16, after: note)
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 22, bottom: 20, right: 22)
+        install(stack, choices: choices, deny: deny)
+    }
+
+    private func install(_ stack: NSStackView, choices: [NSButton], deny: NSButton) {
+        deny.keyEquivalent = "\r"
         contentView = stack
         setContentSize(stack.fittingSize)
         // This programmatic panel has no automatic key-view loop.

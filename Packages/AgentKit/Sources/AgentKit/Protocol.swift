@@ -31,15 +31,36 @@ enum ToolCatalog {
           "include_image": ["type": "boolean", "default": true]])
     ]
 
-    static let list: JSON = .array(definitions.map { name, description, properties in
-        let captures = name == "capture_window"
-        var input: [String: JSON] = ["type": "object", "properties": .object(properties), "additionalProperties": false,
-                                     "required": properties["id"] == nil ? [] : ["id"]]
-        if captures { input["oneOf"] = [["required": ["window_id"]], ["required": ["app"]]] }
-        return ["name": .string(name), "description": description, "inputSchema": .object(input),
-                "annotations": ["readOnlyHint": .bool(!captures), "destructiveHint": false,
-                                "idempotentHint": .bool(!captures), "openWorldHint": false]]
-    })
+    #if DEBUG
+    static let recordingDefinitions: [(String, JSON, [String: JSON])] = [
+        ("start_recording", "Ask to record one window without audio. Choose window_id or an exact app name. Menus, dropdowns and popup panels are not recorded. Do not resize the window. Call mark_click before actions. Wait for the final view to settle before calling finish_recording.",
+         ["window_id": ["type": "integer", "minimum": 1, "maximum": 4294967295], "app": app,
+          "max_seconds": ["type": "integer", "minimum": 1, "maximum": 300, "default": 120],
+          "purpose": ["type": "string", "description": "Brief explanation shown to the user."]]),
+        ("mark_click", "Before an action, report its position relative to the recorded window, from the top left. Never send typed text. Up to 10 per second and 2000 per recording.",
+         ["x": coordinate, "y": coordinate, "kind": ["type": "string", "enum": ["click", "right_click", "type"], "default": "click"]]),
+        ("finish_recording", "Stop and inspect key frames. Each sampled action is shown just before the next mark, with the last action represented by the final frame. Video delivery is not supported. Only discard an active recording if requested. Retry with the same recording_id within 10 minutes.",
+         ["recording_id": ["type": "string", "format": "uuid"], "discard": ["type": "boolean", "default": false]])
+    ]
+
+    #else
+    static let recordingDefinitions: [(String, JSON, [String: JSON])] = []
+    #endif
+
+    static func list(recording: Bool) -> JSON {
+        .array((definitions + (recording ? recordingDefinitions : [])).map { name, description, properties in
+            let writes = name == "capture_window" || recordingDefinitions.contains { $0.0 == name }
+            var input: [String: JSON] = ["type": "object", "properties": .object(properties), "additionalProperties": false,
+                                         "required": properties["id"] == nil ? [] : ["id"]]
+            if properties["window_id"] != nil {
+                input["oneOf"] = [["required": ["window_id"]], ["required": ["app"]]]
+            }
+            if name == "mark_click" { input["required"] = ["x", "y"] }
+            return ["name": .string(name), "description": description, "inputSchema": .object(input),
+                    "annotations": ["readOnlyHint": .bool(!writes), "destructiveHint": .bool(name == "finish_recording"),
+                                    "idempotentHint": .bool(!writes), "openWorldHint": false]]
+        })
+    }
 
     /// Validate before approval. Only schema field names may appear in diagnostics.
     static func parse(_ name: String, _ arguments: [String: JSON]) throws -> WindowRequest? {
@@ -89,13 +110,15 @@ actor AgentSession {
     private let approvals: ApprovalCenter
     private let tools: CaptureTools
     private let windows: WindowTools?
+    private let recordings: RecordingTools?
     private let version: String
     private var client: String?
     private var ready = false
 
     init(identity: AgentIdentity, connected: @escaping @Sendable () -> Bool = { true },
          isCurrent: @escaping @Sendable () -> Bool,
-         approvals: ApprovalCenter, tools: CaptureTools, version: String, windows: WindowSource? = nil) {
+         approvals: ApprovalCenter, tools: CaptureTools, version: String, windows: WindowSource? = nil,
+         recordings: RecordingTools? = nil) {
         self.identity = identity
         self.connected = connected
         self.isCurrent = isCurrent
@@ -103,6 +126,11 @@ actor AgentSession {
         self.tools = tools
         self.version = version
         self.windows = windows.map(WindowTools.init)
+        #if DEBUG
+        self.recordings = recordings
+        #else
+        self.recordings = nil
+        #endif
     }
 
     private func verifyApproval() async throws {
@@ -111,7 +139,10 @@ actor AgentSession {
         }
     }
 
-    func close() async { await approvals.end(session) }
+    func close() async {
+        await recordings?.disconnect(session)
+        await approvals.end(session)
+    }
 
     func respond(to line: Data) async throws -> Data? {
         guard let request = try? JSONDecoder().decode(JSON.self, from: line) else {
@@ -152,7 +183,7 @@ actor AgentSession {
                 return try JSON.error(id, -32002, "Initialize the connection first.").data()
             }
             if method == "tools/list" {
-                result = ["tools": ToolCatalog.list]
+                result = ["tools": ToolCatalog.list(recording: recordings != nil)]
                 break
             }
             guard let name = params?["name"]?.string else { return try invalid("Unknown tool name. See tools/list.") }
@@ -160,9 +191,12 @@ actor AgentSession {
                 return try invalid("arguments must be an object.")
             }
             do {
-                let request = try ToolCatalog.parse(name, args)
+                let recording = recordings == nil ? nil : try RecordingRequest(name, args)
+                let request = recording == nil ? try ToolCatalog.parse(name, args) : nil
+                if case .start = recording { try await recordings?.checkAvailable() }
+                if let recording, !recording.starts { try await recordings?.checkHistory(session) }
                 _ = try await tools.policy()
-                if request != nil {
+                if request != nil || recording?.starts == true {
                     guard let windows else { throw AgentFailure.windowUnavailable }
                     try await windows.source.preflight()
                 }
@@ -170,7 +204,11 @@ actor AgentSession {
                                                       connected: connected, isCurrent: isCurrent)
                 guard isCurrent() else { throw AgentFailure.parentExited }
                 let output: JSON
-                if let request, let windows {
+                if let recording, let recordings, let windows {
+                    output = try await recordings.call(recording, session: session, identity: identity,
+                                                       agent: agent, approvals: approvals, windows: windows,
+                                                       captures: tools, connected: isCurrent)
+                } else if let request, let windows {
                     output = try await windows.call(request, agent: agent, captures: tools) {
                         try await self.verifyApproval()
                     }
@@ -179,6 +217,8 @@ actor AgentSession {
                 }
                 try await verifyApproval()
                 result = output
+            } catch let failure as RecordingFailure {
+                result = ["isError": true, "content": [.text(failure.rawValue)]]
             } catch let error as ArgumentError {
                 return try JSON.error(id, -32602, error.message).data()
             } catch AgentFailure.invalidArguments {
@@ -195,7 +235,7 @@ actor AgentSession {
 
 public extension AgentListener {
     convenience init(endpoint: AgentEndpoint, approvals: ApprovalCenter, tools: CaptureTools, version: String,
-                     windows: WindowSource? = nil) throws {
+                     windows: WindowSource? = nil, recordings: RecordingTools? = nil) throws {
         try self.init(endpoint: endpoint) { stream in
             guard let bridge = try? PeerIdentity.verify(stream.fd),
                   let identity = try? PeerIdentity.parent(of: bridge) else { return }
@@ -203,7 +243,7 @@ public extension AgentListener {
                 stream.connected && PeerIdentity.hasParent(identity, bridge: bridge)
             }, isCurrent: {
                 stream.connected && (try? PeerIdentity.parent(of: bridge)) == identity
-            }, approvals: approvals, tools: tools, version: version, windows: windows)
+            }, approvals: approvals, tools: tools, version: version, windows: windows, recordings: recordings)
             await stream.serve(session)
         }
     }
