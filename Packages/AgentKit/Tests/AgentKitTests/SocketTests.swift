@@ -15,7 +15,8 @@ private func transact(_ stream: LineChannel, _ message: JSON) throws -> JSON {
     return try JSONDecoder().decode(JSON.self, from: #require(try stream.next()))
 }
 
-@Suite struct SocketTests {
+// Keep child process launches out of the immediate close-and-rebind test.
+@Suite(.serialized) struct SocketTests {
     @MainActor @Test func toggleDisconnectsAndRestartsAfterFailure() throws {
         try withEndpoint { endpoint in
             var starts = 0
