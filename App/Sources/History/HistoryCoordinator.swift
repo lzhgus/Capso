@@ -47,6 +47,7 @@ final class HistoryCoordinator {
     /// tests record the request instead of calling `runModal`.
     @ObservationIgnored
     var savePanelPresentation = SavePanelPresentation.live
+    let recordingExports = HistoryRecordingExports()
     /// Opens a recording from history in the video editor.
     var onEditRecording: ((HistoryRecordingSource) -> Void)?
 
@@ -574,34 +575,28 @@ final class HistoryCoordinator {
     /// Can be called from any context (e.g. QuickAccess upload callback).
     /// `imageRevision` is the revision that was uploaded; 0 is the image as captured.
     /// The link is dropped if the image was replaced since.
-    func setCloudURL(id: UUID, url: String, imageRevision: Int = 0) {
-        guard let store, imageRevisions[id, default: 0] == imageRevision else { return }
+    @discardableResult
+    func setCloudURL(id: UUID, url: String, imageRevision: Int = 0, version: String? = nil) -> Bool {
+        guard let store, imageRevisions[id, default: 0] == imageRevision else { return false }
         do {
-            if try store.setCloudURL(id: id, url: url) {
+            if try store.setCloudURL(id: id, url: url, version: version) {
                 pendingCloudURLs.completePersistence(id: id)
                 // Refresh in-memory list so the History UI reflects the change.
                 loadEntries()
-            } else if pendingCloudURLs.hold(url: url, for: id) {
-                // A fast upload can finish before the detached history insert.
-                // Hold the URL until that specific insert completes.
+                return true
             }
         } catch {
-            _ = pendingCloudURLs.hold(url: url, for: id)
             print("Failed to persist cloud URL: \(error)")
         }
+        // A fast upload can finish before the detached history insert.
+        pendingCloudURLs.hold(url: url, for: id, version: version)
+        return false
     }
 
-    /// Upload a history entry to the cloud and persist the resulting URL.
-    /// Returns the cloud URL on success. Throws on failure.
-    ///
-    /// For recordings and GIFs, transcodes the on-disk .mov to a web-friendly
-    /// format (H.264 .mp4 or actual .gif) BEFORE upload. Without this, Chrome
-    /// and Firefox often fail to play .mov inline even when the codec is H.264 —
-    /// the user gets a blank page when opening the share link. Screenshots
-    /// upload as-is in their stored format.
-    func uploadEntry(_ entry: HistoryEntry) async throws -> URL {
-        guard let coord = shareCoordinator else {
-            throw ShareError.notConfigured
+    func uploadEntry(_ entry: HistoryEntry, deletePrevious: Bool = false) async throws -> URL {
+        guard let coord = shareCoordinator else { throw ShareError.notConfigured }
+        if entry.isRecording {
+            return try await uploadHistoryRecording(entry, using: coord, deletePrevious: deletePrevious)
         }
         guard let sourceURL = fullImageURL(for: entry) else {
             throw ShareError.unknown("Source file not found")
@@ -628,7 +623,7 @@ final class HistoryCoordinator {
         defer { prepared.removeTemporaryFile() }
 
         let cloudURL = try await coord.upload(file: prepared.url, contentType: prepared.contentType)
-        setCloudURL(id: entryID, url: cloudURL.absoluteString)
+        setCloudURL(id: entryID, url: cloudURL.absoluteString, version: "raw")
         return cloudURL
     }
 
@@ -862,7 +857,12 @@ final class HistoryCoordinator {
 
     /// Where the editor keeps a recording's edits. `nil` when history is off.
     func projectManifestURL(for entryID: UUID) -> URL? {
-        guard settings.historyEnabled, let store else { return nil }
+        guard settings.historyEnabled else { return nil }
+        return storedManifestURL(for: entryID)
+    }
+
+    func storedManifestURL(for entryID: UUID) -> URL? {
+        guard let store else { return nil }
         return store.entriesDirectory
             .appendingPathComponent(entryID.uuidString, isDirectory: true)
             .appendingPathComponent(HistoryRecordingSource.projectFileName)
@@ -881,7 +881,7 @@ final class HistoryCoordinator {
     private func persistHeldCloudURLs(using store: HistoryStore) {
         for (id, cloudURL) in pendingCloudURLs.heldURLsForPersistence {
             do {
-                if try store.setCloudURL(id: id, url: cloudURL) {
+                if try store.setCloudURL(id: id, url: cloudURL, version: pendingCloudURLs.heldVersions[id]) {
                     pendingCloudURLs.completePersistence(id: id)
                 }
             } catch {
@@ -909,6 +909,7 @@ final class HistoryCoordinator {
     func deleteEntry(_ entry: HistoryEntry) {
         guard let store else { return }
         do {
+            recordingExports.cancel(entry.id)
             try store.delete(id: entry.id)
             clearDragFileCache(for: entry)
             loadEntries()
@@ -920,6 +921,7 @@ final class HistoryCoordinator {
     func clearAll() {
         guard let store else { return }
         do {
+            recordingExports.cancelAll()
             try HistoryCleanup.clearAll(store: store)
             clearDragFileCaches()
             loadEntries()
@@ -1386,27 +1388,47 @@ final class HistoryCoordinator {
     }
 
     func copyToClipboard(_ entry: HistoryEntry) {
-        guard let sourceURL = fullImageURL(for: entry) else { return }
+        if entry.isRecording {
+            deliverRecording(entry) { try await self.copyRecording(entry) }
+            return
+        }
+        guard let sourceURL = fullImageURL(for: entry),
+              let image = Self.loadCGImage(from: sourceURL) else { return }
+        copyScreenshotToClipboard(
+            image, preferredFileURL: sourceURL, pixelScale: ImagePixelScale.ofImageFile(at: sourceURL)
+        )
+    }
 
-        switch entry.captureMode {
-        case .recording, .gif:
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.writeObjects([sourceURL as NSURL])
-
-        case .area, .fullscreen, .window, .pdfPage:
-            guard let image = Self.loadCGImage(from: sourceURL) else { return }
-            copyScreenshotToClipboard(
-                image,
-                preferredFileURL: sourceURL,
-                pixelScale: ImagePixelScale.ofImageFile(at: sourceURL)
-            )
+    private func deliverRecording(_ entry: HistoryEntry, operation: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do {
+                try await operation()
+            } catch is CancellationError {
+            } catch {
+                recordingExports.notify(entry.id, error.localizedDescription)
+            }
         }
     }
 
     func saveToFile(_ entry: HistoryEntry) {
-        guard let sourceURL = fullImageURL(for: entry) else { return }
-        let fileFormat = preferredFileFormat(for: entry, sourceURL: sourceURL)
+        let fileFormat: FileFormat
+        let requiresProject: Bool
+        if entry.isRecording {
+            do {
+                let snapshot = try recordingSnapshot(entry, action: .save)
+                fileFormat = snapshot.fileFormat
+                requiresProject = snapshot.project != nil
+            } catch is CancellationError {
+                return
+            } catch {
+                recordingExports.notify(entry.id, error.localizedDescription)
+                return
+            }
+        } else {
+            guard let sourceURL = fullImageURL(for: entry) else { return }
+            fileFormat = FileFormat(pathExtension: sourceURL.pathExtension) ?? .png
+            requiresProject = false
+        }
         let captureType = preferredCaptureType(for: entry)
         let sourceAppName: String? = switch captureType {
         case .screenshot:
@@ -1441,17 +1463,16 @@ final class HistoryCoordinator {
 
         savePanelPresentation.present(panel) { destURL in
             guard let destURL else { return }
-            let exportQuality = self.settings.exportQuality
-            let codec = self.settings.videoExportCodec
+            if entry.isRecording {
+                self.deliverRecording(entry) {
+                    try await self.saveRecording(entry, to: destURL, requiresProject: requiresProject)
+                }
+                return
+            }
+            guard let sourceURL = self.fullImageURL(for: entry) else { return }
             Task.detached(priority: .utility) {
                 do {
-                    try await Self.writeHistoryEntry(
-                        from: sourceURL,
-                        to: destURL,
-                        as: fileFormat,
-                        exportQuality: exportQuality,
-                        codec: codec
-                    )
+                    try Self.copyItemReplacingExisting(from: sourceURL, to: destURL)
                 } catch {
                     print("Failed to save history entry to file: \(error)")
                 }
@@ -1533,42 +1554,6 @@ final class HistoryCoordinator {
         }
     }
 
-    private func preferredFileFormat(for entry: HistoryEntry, sourceURL: URL) -> FileFormat {
-        switch entry.captureMode {
-        case .gif:
-            return .gif
-        case .recording:
-            return .mp4
-        case .area, .fullscreen, .window, .pdfPage:
-            return FileFormat(pathExtension: sourceURL.pathExtension) ?? .png
-        }
-    }
-
-    private static func writeHistoryEntry(
-        from sourceURL: URL,
-        to destinationURL: URL,
-        as fileFormat: FileFormat,
-        exportQuality: ExportQuality,
-        codec: VideoCodec
-    ) async throws {
-        switch fileFormat {
-        case .gif:
-            if FileFormat(pathExtension: sourceURL.pathExtension) == .gif {
-                try copyItemReplacingExisting(from: sourceURL, to: destinationURL)
-            } else {
-                try await exportVideo(from: sourceURL, to: destinationURL, format: .gif, exportQuality: exportQuality, codec: codec)
-            }
-        case .mp4:
-            if FileFormat(pathExtension: sourceURL.pathExtension) == .mp4 {
-                try copyItemReplacingExisting(from: sourceURL, to: destinationURL)
-            } else {
-                try await exportVideo(from: sourceURL, to: destinationURL, format: .mp4, exportQuality: exportQuality, codec: codec)
-            }
-        case .png, .jpeg, .heic, .mov:
-            try copyItemReplacingExisting(from: sourceURL, to: destinationURL)
-        }
-    }
-
     private static func exportVideo(
         from sourceURL: URL,
         to destinationURL: URL,
@@ -1587,12 +1572,12 @@ final class HistoryCoordinator {
         )
     }
 
-    private static func copyItemReplacingExisting(from sourceURL: URL, to destinationURL: URL) throws {
+    nonisolated private static func copyItemReplacingExisting(from sourceURL: URL, to destinationURL: URL) throws {
         try removeExistingItemIfNeeded(at: destinationURL)
         try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
     }
 
-    private static func removeExistingItemIfNeeded(at url: URL) throws {
+    nonisolated private static func removeExistingItemIfNeeded(at url: URL) throws {
         let fileManager = FileManager.default
         if fileManager.fileExists(atPath: url.path) {
             try fileManager.removeItem(at: url)
@@ -1641,14 +1626,20 @@ struct HistoryRecordingSource {
 
     var entryDirectory: URL { videoURL.deletingLastPathComponent() }
     var projectManifestURL: URL { entryDirectory.appendingPathComponent(Self.projectFileName) }
-    var hasSavedProject: Bool { FileManager.default.fileExists(atPath: projectManifestURL.path) }
+    var hasSavedProject: Bool { Self.editState(at: projectManifestURL) == .edited }
 
     /// Keeps a project that can't be read, such as one from a newer version, from being
     /// overwritten by the next autosave.
     func setAsideSavedProject() -> Bool {
-        let backup = entryDirectory.appendingPathComponent("project-unreadable.json")
+        let backup = entryDirectory.appendingPathComponent(Self.unreadableFileName)
         try? FileManager.default.removeItem(at: backup)
-        return (try? FileManager.default.moveItem(at: projectManifestURL, to: backup)) != nil
+        do {
+            try FileManager.default.moveItem(at: projectManifestURL, to: backup)
+            NotificationCenter.default.post(name: .historyRecordingProjectChanged, object: projectManifestURL)
+            return true
+        } catch {
+            return false
+        }
     }
 
     init(entry: HistoryEntry, videoURL: URL) {

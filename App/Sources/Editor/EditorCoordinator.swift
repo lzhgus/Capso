@@ -333,6 +333,7 @@ final class EditorCoordinator {
             switch persistenceTarget {
             case .historyManifest(let url):
                 try CapsoProjectBundle.saveManifest(currentManifest(), to: url)
+                NotificationCenter.default.post(name: .historyRecordingProjectChanged, object: url)
             case .projectBundle(let url):
                 try CapsoProjectBundle.saveBundle(currentManifest(), to: url)
             }
@@ -1244,11 +1245,10 @@ final class EditorCoordinator {
     /// Use CompositorExporter when visual effects need to be baked into the export.
     /// Speed changes alone only need re-encoding.
     var hasCompositingEffects: Bool {
-        project.backgroundStyle.enabled || project.effectSegments.contains { $0.kind != .speed }
-            || shouldRenderCursorOverlay
-            || project.hasVisibleCameraOverlay
-            || hasVisibleKeystrokeOverlay
-            || hasVisibleCaptions
+        RecordingProjectExporter.needsCompositor(
+            project, cursor: shouldRenderCursorOverlay,
+            keystrokes: hasVisibleKeystrokeOverlay, captions: hasVisibleCaptions
+        )
     }
 
     /// Frame size before the export quality's scaling.
@@ -1320,117 +1320,10 @@ final class EditorCoordinator {
             }
         }
 
-        if hasCompositingEffects {
-            return try await exportWithCompositor(
-                format: format,
-                quality: quality,
-                codec: codec,
-                destination: destination,
-                progress: progress,
-                status: status
-            )
-        }
-        if !project.trimRegions.isEmpty || project.hasSpeedChanges {
-            switch format {
-            case .mp4:
-                return try await CutExporter.exportMP4(
-                    source: project.sourceVideoURL,
-                    trimRegions: project.trimRegions,
-                    speedSegments: project.effectSegments.speedSegments,
-                    quality: quality,
-                    codec: codec,
-                    audioMix: project.audioTracks,
-                    normalizeAudio: project.normalizeAudio,
-                    destination: destination,
-                    progress: progress,
-                    status: status
-                )
-            case .gif:
-                return try await CutExporter.exportGIF(
-                    source: project.sourceVideoURL,
-                    trimRegions: project.trimRegions,
-                    speedSegments: project.effectSegments.speedSegments,
-                    quality: quality,
-                    destination: destination,
-                    progress: progress,
-                    status: status
-                )
-            }
-        }
-        return try await VideoExporter.export(
-            source: project.sourceVideoURL,
-            options: ExportOptions(
-                format: format,
-                quality: quality,
-                codec: codec,
-                destination: destination,
-                audioMix: project.audioTracks,
-                normalizeAudio: project.normalizeAudio
-            ),
-            progress: progress,
-            status: status
+        return try await RecordingProjectExporter(project: project).export(
+            format: format, quality: quality, codec: codec, destination: destination,
+            progress: progress, status: status
         )
-    }
-
-    private func exportWithCompositor(
-        format: ExportFormat,
-        quality: ExportQuality,
-        codec: VideoCodec,
-        destination: URL,
-        progress: @escaping @Sendable (Double) -> Void,
-        status: @escaping @Sendable (ExportStatus) -> Void
-    ) async throws -> URL {
-        let cursorTimeline = (!project.zoomSegments.isEmpty || shouldRenderCursorOverlay)
-            ? self.cursorTimeline
-            : nil
-
-        let blurEffects = project.effectSegments.filter { $0.kind == .blur }
-
-        let cursorSprites = cursorSpriteBank
-
-        switch format {
-        case .mp4:
-            return try await CompositorExporter.export(
-                source: project.sourceVideoURL,
-                project: project,
-                cursorTimeline: cursorTimeline,
-                zoomInterpolator: zoomInterpolator,
-                blurEffects: blurEffects,
-                cursorSprites: cursorSprites,
-                cursorOverlayProvider: cursorOverlayProvider,
-                keystrokeTimeline: keystrokeTimeline,
-                keystrokeOverlay: project.keystrokeOverlay,
-                captionTimeline: captionTimeline,
-                captionStyle: project.captionStyle,
-                applyTrimRegions: true,
-                destination: destination,
-                quality: quality,
-                codec: codec,
-                audioMix: project.audioTracks,
-                normalizeAudio: project.normalizeAudio,
-                progress: progress,
-                status: status
-            )
-        case .gif:
-            return try await CompositorExporter.exportGIF(
-                source: project.sourceVideoURL,
-                project: project,
-                cursorTimeline: cursorTimeline,
-                zoomInterpolator: zoomInterpolator,
-                blurEffects: blurEffects,
-                cursorSprites: cursorSprites,
-                cursorOverlayProvider: cursorOverlayProvider,
-                keystrokeTimeline: keystrokeTimeline,
-                keystrokeOverlay: project.keystrokeOverlay,
-                captionTimeline: captionTimeline,
-                captionStyle: project.captionStyle,
-                applyTrimRegions: true,
-                destination: destination,
-                quality: quality,
-                progress: progress,
-                status: status
-            )
-        }
     }
 
     // MARK: - Time Formatting

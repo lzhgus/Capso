@@ -1680,6 +1680,14 @@ final class RecordingCoordinator {
         )
     }
 
+    func flushHistoryEdits(at url: URL) -> Bool {
+        guard let editorCoordinator,
+              editorCoordinator.persistenceTarget?.url.standardizedFileURL.path == url.standardizedFileURL.path
+        else { return true }
+        editorCoordinator.endEditTransaction()
+        return editorCoordinator.flushPendingProjectSave()
+    }
+
     /// Reopens a recording saved in history in the editor, with its earlier edits.
     func openEditor(for source: HistoryRecordingSource) {
         let manifestURL = source.projectManifestURL

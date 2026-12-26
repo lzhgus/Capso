@@ -33,6 +33,8 @@ public struct HistoryEntry: Identifiable, Codable, Sendable, Equatable, Fetchabl
     public var annotationFileName: String?
     public internal(set) var fileSize: Int64
     public var cloudURL: String?
+    /// The uploaded recording snapshot. Legacy links point to the raw recording.
+    public var cloudVersion: String?
     /// A nil name means the user made the capture.
     public let agentName: String?
     public internal(set) var hasAnnotations = false

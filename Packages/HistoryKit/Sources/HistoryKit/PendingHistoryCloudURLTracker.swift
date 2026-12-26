@@ -5,6 +5,8 @@ public struct PendingHistoryCloudURLTracker: Sendable {
     private var pendingEntryIDs: Set<UUID> = []
     private var heldURLs: [UUID: String] = [:]
 
+    public private(set) var heldVersions: [UUID: String] = [:]
+
     public init() {}
 
     public mutating func begin(id: UUID) {
@@ -24,9 +26,10 @@ public struct PendingHistoryCloudURLTracker: Sendable {
     }
 
     @discardableResult
-    public mutating func hold(url: String, for id: UUID) -> Bool {
+    public mutating func hold(url: String, for id: UUID, version: String? = nil) -> Bool {
         guard pendingEntryIDs.contains(id) else { return false }
         heldURLs[id] = url
+        heldVersions[id] = version
         return true
     }
 
@@ -37,10 +40,12 @@ public struct PendingHistoryCloudURLTracker: Sendable {
 
     public mutating func completePersistence(id: UUID) {
         heldURLs.removeValue(forKey: id)
+        heldVersions.removeValue(forKey: id)
     }
 
     public mutating func cancel(id: UUID) {
         pendingEntryIDs.remove(id)
         heldURLs.removeValue(forKey: id)
+        heldVersions.removeValue(forKey: id)
     }
 }

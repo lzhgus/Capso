@@ -115,6 +115,11 @@ public final class HistoryStore: Sendable {
                 t.add(column: "restoreState", .text)
             }
         }
+        migrator.registerMigration("v5_cloud_version") { db in
+            try db.alter(table: HistoryEntry.databaseTableName) { t in
+                t.add(column: "cloudVersion", .text)
+            }
+        }
         return migrator
     }
 
@@ -178,11 +183,14 @@ public final class HistoryStore: Sendable {
     /// Returns whether a row matched `id`. Callers can use a `false` result to
     /// defer an update while an asynchronous history insert is still pending.
     @discardableResult
-    public func setCloudURL(id: UUID, url: String?) throws -> Bool {
+    public func setCloudURL(id: UUID, url: String?, version: String? = nil) throws -> Bool {
         try dbQueue.write { db in
             try HistoryEntry
                 .filter(id: id)
-                .updateAll(db, Column("cloudURL").set(to: url)) > 0
+                .updateAll(
+                    db, Column("cloudURL").set(to: url),
+                    Column("cloudVersion").set(to: url == nil ? nil : version)
+                ) > 0
         }
     }
 
