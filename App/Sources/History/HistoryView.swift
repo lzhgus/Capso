@@ -3,6 +3,36 @@ import SwiftUI
 import UniformTypeIdentifiers
 import HistoryKit
 
+struct HistoryGridLayout {
+    static let spacing: CGFloat = 12
+    static let inset: CGFloat = 16
+    let columns: Int
+    let cardWidth: CGFloat
+
+    init(width: CGFloat, largestDay: Int, collections: Int = 0) {
+        let largestGroup = max(largestDay, collections)
+        let available = max(0, width - 2 * Self.inset)
+        let capacity = max(1, Int((available + Self.spacing) / (165 + Self.spacing)))
+        columns = min(capacity, max(largestGroup, 2))
+        let gaps = CGFloat(columns - 1) * Self.spacing
+        cardWidth = min(320, (available - gaps) / CGFloat(columns))
+    }
+
+    var items: [GridItem] {
+        Array(repeating: GridItem(.fixed(cardWidth), spacing: Self.spacing), count: columns)
+    }
+
+    func destination(from current: Int, key: KeyEquivalent, count: Int) -> Int {
+        let step = switch key {
+        case .leftArrow: -1
+        case .rightArrow: 1
+        case .upArrow: -columns
+        default: columns
+        }
+        return min(max(current + step, 0), count - 1)
+    }
+}
+
 struct HistoryView: View {
     let coordinator: HistoryCoordinator
     var onQuickLook: ([URL]) -> Void = { _ in }
@@ -11,7 +41,6 @@ struct HistoryView: View {
     @State private var anchorID: UUID?
     @State private var showSearch = false
     @FocusState private var searchFocused: Bool
-    @State private var columns = 1
     @State private var isDropTargeted = false
     @FocusState private var isGridFocused: Bool
 
@@ -183,50 +212,52 @@ struct HistoryView: View {
         } else if isContentEmpty {
             emptyState
         } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        if coordinator.showsCollectionsSection, !coordinator.collections.isEmpty {
-                            collectionsSection
-                        }
+            let groups = groupedEntries
+            let largestDay = groups.map { $0.1.count }.max() ?? 0
+            let pdfCount = coordinator.showsCollectionsSection ? coordinator.collections.count : 0
+            GeometryReader { geometry in
+                let layout = HistoryGridLayout(width: geometry.size.width, largestDay: largestDay, collections: pdfCount)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            if coordinator.showsCollectionsSection, !coordinator.collections.isEmpty {
+                                collectionsSection(layout)
+                            }
 
-                        if coordinator.currentFilter != .collections {
-                            ForEach(groupedEntries, id: \.0) { section, entries in
-                                sectionView(title: section, count: entries.count, entries: entries)
+                            if coordinator.currentFilter != .collections {
+                                ForEach(groups, id: \.0) { section, entries in
+                                    sectionView(title: section, count: entries.count, entries: entries, layout: layout)
+                                }
                             }
                         }
+                        .padding(HistoryGridLayout.inset)
                     }
-                    .padding(16)
-                    .background(GeometryReader { geo in
-                        Color.clear.onAppear { updateColumns(geo.size.width) }
-                            .onChange(of: geo.size.width) { _, width in updateColumns(width) }
-                    })
-                }
-                .task {
-                    guard let id = coordinator.returnToCollectionID else { return }
-                    coordinator.returnToCollectionID = nil
-                    if coordinator.showsCollectionsSection {
-                        await Task.yield()
-                        proxy.scrollTo(id, anchor: .center)
+                    .task {
+                        guard let id = coordinator.returnToCollectionID else { return }
+                        coordinator.returnToCollectionID = nil
+                        if coordinator.showsCollectionsSection {
+                            await Task.yield()
+                            proxy.scrollTo(id, anchor: .center)
+                        }
                     }
-                }
-                .focusable()
-                .focused($isGridFocused)
-                .focusEffectDisabled()
-                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
-                    moveSelection(press.key, extending: press.modifiers.contains(.shift))
-                    if let anchorID { proxy.scrollTo(anchorID) }
-                    return .handled
-                }
-                .onKeyPress(.space) {
-                    onQuickLook(selectedEntries.compactMap { coordinator.fullImageURL(for: $0) })
-                    return .handled
-                }
-                // The Mac backspace key sends U+007F, not `.delete` (U+0008).
-                .onKeyPress(keys: [.delete, .deleteForward, KeyEquivalent("\u{7F}")]) { _ in
-                    guard !selection.isEmpty else { return .ignored }
-                    confirmDelete(selectedEntries)
-                    return .handled
+                    .focusable()
+                    .focused($isGridFocused)
+                    .focusEffectDisabled()
+                    .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
+                        moveSelection(press.key, extending: press.modifiers.contains(.shift), layout: layout)
+                        if let anchorID { proxy.scrollTo(anchorID) }
+                        return .handled
+                    }
+                    .onKeyPress(.space) {
+                        onQuickLook(selectedEntries.compactMap { coordinator.fullImageURL(for: $0) })
+                        return .handled
+                    }
+                    // The Mac backspace key sends U+007F, not `.delete` (U+0008).
+                    .onKeyPress(keys: [.delete, .deleteForward, KeyEquivalent("\u{7F}")]) { _ in
+                        guard !selection.isEmpty else { return .ignored }
+                        confirmDelete(selectedEntries)
+                        return .handled
+                    }
                 }
             }
         }
@@ -481,7 +512,7 @@ struct HistoryView: View {
 
     // MARK: - Collections Section
 
-    private var collectionsSection: some View {
+    private func collectionsSection(_ layout: HistoryGridLayout) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Text("PDF Collections")
@@ -500,8 +531,9 @@ struct HistoryView: View {
             }
 
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 165), spacing: 12)],
-                spacing: 12
+                columns: layout.items,
+                alignment: .leading,
+                spacing: HistoryGridLayout.spacing
             ) {
                 ForEach(coordinator.collections) { summary in
                     HistoryCollectionCard(
@@ -516,7 +548,7 @@ struct HistoryView: View {
 
     // MARK: - Section
 
-    private func sectionView(title: String, count: Int, entries: [HistoryEntry]) -> some View {
+    private func sectionView(title: String, count: Int, entries: [HistoryEntry], layout: HistoryGridLayout) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Text(title)
@@ -547,8 +579,9 @@ struct HistoryView: View {
             }
 
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 165), spacing: 12)],
-                spacing: 12
+                columns: layout.items,
+                alignment: .leading,
+                spacing: HistoryGridLayout.spacing
             ) {
                 ForEach(entries) { entry in
                     let collectionTargets: [HistoryEntry] = selection.contains(entry.id) && selectedScreenshots.count > 1
@@ -611,10 +644,6 @@ struct HistoryView: View {
         coordinator.visibleSelection(selection)
     }
 
-    private func updateColumns(_ width: CGFloat) {
-        columns = max(1, Int((width - 32 + 12) / (165 + 12)))
-    }
-
     private func select(_ id: UUID, modifiers: NSEvent.ModifierFlags) {
         isGridFocused = true
         let ids = coordinator.entries.map(\.id)
@@ -630,7 +659,7 @@ struct HistoryView: View {
         }
     }
 
-    private func moveSelection(_ key: KeyEquivalent, extending: Bool) {
+    private func moveSelection(_ key: KeyEquivalent, extending: Bool, layout: HistoryGridLayout) {
         let ids = coordinator.entries.map(\.id)
         guard !ids.isEmpty else { return }
         guard let current = anchorID.flatMap(ids.firstIndex(of:)) else {
@@ -638,14 +667,7 @@ struct HistoryView: View {
             anchorID = ids[0]
             return
         }
-        let step: Int
-        switch key {
-        case .leftArrow: step = -1
-        case .rightArrow: step = 1
-        case .upArrow: step = -columns
-        default: step = columns
-        }
-        let next = ids[min(max(current + step, 0), ids.count - 1)]
+        let next = ids[layout.destination(from: current, key: key, count: ids.count)]
         if extending {
             selection.insert(next)
         } else {

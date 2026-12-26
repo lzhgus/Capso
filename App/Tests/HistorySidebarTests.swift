@@ -311,7 +311,10 @@ final class HistorySidebarTests: XCTestCase {
         _ = NSApplication.shared
         let f = try fixture()
         let h = f.history
-        let target = try f.add(1)
+        try f.add(1)
+        try f.add(2)
+        let target = try f.add(1441)
+        try f.add(1442)
         h.loadEntries()
         h.filterState.search = "canvas"
         let window = TestWindow(contentRect: NSRect(x: 0, y: 0, width: 940, height: 600),
@@ -340,7 +343,8 @@ final class HistorySidebarTests: XCTestCase {
         editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertFalse(window.firstResponder is NSTextView)
-        for event in try [key("\u{f701}", 125), key(" ", 49)] {
+        // The first Down selects item one. The next moves one enlarged row to item three.
+        for event in try [key("\u{f701}", 125), key("\u{f701}", 125), key(" ", 49)] {
             window.sendEvent(event)
             try await Task.sleep(for: .milliseconds(50))
         }
