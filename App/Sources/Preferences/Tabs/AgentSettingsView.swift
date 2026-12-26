@@ -79,7 +79,8 @@ struct AgentSettingsView: View {
                 SettingRow(label: "Codex", showDivider: true) { control(.codex, "Codex") }
                 SettingRow(label: "Cursor (MCP)", showDivider: true) { control(.cursor, "Cursor") }
                 SettingRow(label: "Other Clients", showDivider: true) {
-                    CopyAgentText(title: "Copy Configuration", value: connections.configuration)
+                    CopyAgentText(title: "Copy Configuration", context: Text("Other Clients"),
+                                  value: connections.configuration)
                 }
             }
             .disabled(!connections.installed || !service.runtime.enabled || service.runtime.failure != nil)
@@ -192,7 +193,8 @@ private struct ClientControl: View {
                 case .connected:
                     HStack {
                         if client != .cursor {
-                            CopyAgentText(title: "Copy Command", value: connections.copyCommand(client))
+                            CopyAgentText(title: "Copy Command", context: Text(verbatim: name),
+                                          value: connections.copyCommand(client))
                         }
                         Label {
                             Text("Connected")
@@ -208,7 +210,8 @@ private struct ClientControl: View {
                     if status == .unknown { Text("Status unknown").foregroundStyle(.secondary) }
                     HStack {
                         if client != .cursor {
-                            CopyAgentText(title: "Copy Command", value: connections.copyCommand(client))
+                            CopyAgentText(title: "Copy Command", context: Text(verbatim: name),
+                                          value: connections.copyCommand(client))
                         }
                         connectButton
                     }
@@ -276,6 +279,7 @@ private struct ClientControl: View {
 
 private struct CopyAgentText: View {
     let title: LocalizedStringKey
+    let context: Text
     let value: String?
     @State private var copied = false
 
@@ -288,6 +292,7 @@ private struct CopyAgentText: View {
             if copied { Image(systemName: "checkmark") }
             Text(title)
         }
+        .accessibilityLabel(Text(title) + Text(verbatim: " ") + context)
         .disabled(value == nil)
         .task(id: copied) {
             guard copied else { return }

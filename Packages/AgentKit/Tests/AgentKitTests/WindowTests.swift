@@ -331,7 +331,7 @@ private func checkFailure(_ result: JSON, _ failure: AgentFailure) throws {
         let identity = AgentIdentity(executable: "version", signer: signer, parentPID: 42)
         let client = try await fixture.client("Spoofed name", remember: true, identity: identity)
         _ = try await client.run("capture_window", ["window_id": 7, "include_image": false])
-        #expect(fixture.events.withLock { $0 } == ["approve Codex", "enumerate", "save 7 Codex"])
+        #expect(fixture.events.withLock { $0 } == ["approve Codex", "enumerate", "enumerate", "save 7 Codex"])
         let approval = try #require(fixture.store.load().first)
         #expect(approval.displayName == "Codex")
         #expect(approval.signer.displayName == "Verified publisher")
