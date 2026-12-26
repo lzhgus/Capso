@@ -430,12 +430,14 @@ final class HistorySidebarTests: XCTestCase {
 
     private func gridKey(_ window: NSWindow, _ text: String, _ code: UInt16,
                          _ flags: NSEvent.ModifierFlags = []) async throws {
-        // Use the test app's queue so the real focus change has a current keyboard event.
-        NSApp.postEvent(try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
-            isARepeat: false, keyCode: code
-        )), atStart: false)
+        // Queue both events before yielding, as with a very short key press.
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            NSApp.postEvent(try XCTUnwrap(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: code
+            )), atStart: false)
+        }
         try await Task.sleep(for: .milliseconds(80))
     }
 
@@ -456,6 +458,53 @@ final class HistorySidebarTests: XCTestCase {
             )), atStart: false)
         }
         try await Task.sleep(for: .milliseconds(120))
+    }
+
+    func testGridRingSurvivesImmediateTabReleaseInBothDirections() async throws {
+        try await withGridWindow { h, window in
+            try await tabIntoGrid(h, window)
+            for reverse in [true, false] {
+                try await gridKey(window, reverse ? "\u{19}" : "\t", 48, reverse ? .shift : [])
+                XCTAssertFalse(h.showsGridFocusRing, "Leaving grid, reverse = \(reverse)")
+                try await gridKey(window, reverse ? "\t" : "\u{19}", 48, reverse ? [] : .shift)
+                XCTAssertTrue(h.showsGridFocusRing)
+            }
+        }
+    }
+
+    func testTabReturnsToGridThroughBothSearchLayouts() async throws {
+        try await withGridWindow { h, window in
+            for width in [730, 940] {
+                window.setContentSize(NSSize(width: width, height: 710))
+                try await Task.sleep(for: .milliseconds(150))
+                try await tabIntoGrid(h, window)
+                try await click(window, at: NSPoint(x: 500, y: 80))
+                XCTAssertFalse(h.showsGridFocusRing)
+                try await tabIntoGrid(h, window)
+            }
+        }
+    }
+
+    func testGridRingStaysHiddenAfterReactivationAndDeletion() async throws {
+        try await withGridWindow { h, window in
+            try await tabIntoGrid(h, window)
+            window.orderOut(nil)
+            try await Task.sleep(for: .milliseconds(100))
+            window.makeKeyAndOrderFront(nil)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertFalse(h.showsGridFocusRing)
+            try await tabIntoGrid(h, window)
+            try await gridKey(window, "\u{f701}", 125)
+            h.deleteEntry(try XCTUnwrap(h.entries.first))
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(h.entries.count, 1)
+            XCTAssertFalse(h.showsGridFocusRing)
+            h.filterState.status = .linked
+            try await Task.sleep(for: .milliseconds(100))
+            h.clearFilters()
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertFalse(h.showsGridFocusRing)
+        }
     }
 
     func testGridRingRequiresTabEntry() async throws {

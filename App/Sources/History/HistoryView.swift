@@ -42,7 +42,12 @@ struct HistoryView: View {
     @State private var showSearch = false
     @FocusState private var searchFocused: Bool
     @State private var isDropTargeted = false
-    @FocusState private var isGridFocused: Bool
+    // The scroll view contains focusable buttons. Only direct grid focus gets the outer ring.
+    private enum GridFocus: Hashable {
+        case grid
+        case export(String)
+    }
+    @FocusState private var gridFocus: GridFocus?
 
     var groupedEntries: [(String, [HistoryEntry])] {
         let calendar = coordinator.calendar
@@ -118,10 +123,10 @@ struct HistoryView: View {
             selection.formIntersection(ids)
             if let anchorID, !ids.contains(anchorID) { self.anchorID = nil }
         }
-        .onChange(of: coordinator.currentFilter) { _, _ in coordinator.showsGridFocusRing = false }
-        .onChange(of: showSearch) { _, _ in coordinator.showsGridFocusRing = false }
+        .onChange(of: coordinator.currentFilter) { _, _ in coordinator.resetGridFocusRing() }
+        .onChange(of: showSearch) { _, _ in coordinator.resetGridFocusRing() }
         .onChange(of: coordinator.filterState) { _, _ in
-            coordinator.showsGridFocusRing = false
+            coordinator.resetGridFocusRing()
             guard let window = coordinator.browserWindow, window.isVisible else { return }
             NSAccessibility.post(
                 element: window, notification: .announcementRequested,
@@ -244,22 +249,16 @@ struct HistoryView: View {
                         }
                     }
                     .focusable()
-                    .focused($isGridFocused)
-                    .onChange(of: isGridFocused) { _, focused in
-                        // Only Tab traversal can start a ring. Clearing selection must never restore it.
-                        guard focused, selection.isEmpty, let window = coordinator.browserWindow,
-                              let event = window.currentEvent, event.window === window, event.type == .keyDown else {
-                            coordinator.showsGridFocusRing = false
-                            return
-                        }
-                        coordinator.showsGridFocusRing = event.keyCode == 48
-                            && event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+                    .focused($gridFocus, equals: .grid)
+                    .onChange(of: gridFocus) { _, focused in
+                        coordinator.showsGridFocusRing = focused == .grid && selection.isEmpty && coordinator.pendingGridTab
+                        coordinator.pendingGridTab = false
                     }
-                    .onChange(of: selection.isEmpty) { _, _ in coordinator.showsGridFocusRing = false }
-                    .onDisappear { coordinator.showsGridFocusRing = false }
+                    .onChange(of: selection.isEmpty) { _, _ in coordinator.resetGridFocusRing() }
+                    .onDisappear { coordinator.resetGridFocusRing() }
                     .focusEffectDisabled()
                     .overlay {
-                        if isGridFocused && selection.isEmpty && coordinator.showsGridFocusRing {
+                        if gridFocus == .grid && selection.isEmpty && coordinator.showsGridFocusRing {
                             RoundedRectangle(cornerRadius: 8)
                                 .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3)
                                 .padding(3)
@@ -412,7 +411,7 @@ struct HistoryView: View {
                     // Let the field editor finish resigning before moving focus to the grid.
                     Task { @MainActor in
                         await Task.yield()
-                        isGridFocused = true
+                        gridFocus = .grid
                     }
                 }
             }
@@ -598,6 +597,7 @@ struct HistoryView: View {
                     }
                     .buttonStyle(.borderless)
                     .foregroundStyle(.secondary)
+                    .focused($gridFocus, equals: .export(title))
                     .help("Export Screenshots as PDF")
                 }
             }
@@ -669,7 +669,7 @@ struct HistoryView: View {
     }
 
     private func select(_ id: UUID, modifiers: NSEvent.ModifierFlags) {
-        isGridFocused = true
+        gridFocus = .grid
         let ids = coordinator.entries.map(\.id)
         if modifiers.contains(.command) {
             if selection.remove(id) == nil { selection.insert(id) }

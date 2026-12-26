@@ -29,6 +29,8 @@ final class HistoryWindow {
             defer: false
         )
         window.history = coordinator
+        // Switching between inline search and its compact button changes the key view loop.
+        window.autorecalculatesKeyViewLoop = true
         window.identifier = DockPresenceController.windowIdentifier
         window.title = String(localized: "Screenshot History")
         window.minSize = NSSize(width: 480, height: 400)
@@ -84,17 +86,20 @@ private final class HistoryNSWindow: NSWindow, QLPreviewPanelDataSource {
     private var previewURLs: [URL] = []
 
     override func sendEvent(_ event: NSEvent) {
-        // A click in empty space can leave the grid as first responder.
         switch event.type {
+        case .keyDown:
+            // SwiftUI can deliver the focus change after keyUp or flagsChanged.
+            history?.pendingGridTab = event.keyCode == 48
+                && event.modifierFlags.intersection([.command, .control, .option]).isEmpty
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            history?.showsGridFocusRing = false
+            history?.resetGridFocusRing()
         default: break
         }
         super.sendEvent(event)
     }
 
     override func resignKey() {
-        history?.showsGridFocusRing = false
+        history?.resetGridFocusRing()
         super.resignKey()
     }
 

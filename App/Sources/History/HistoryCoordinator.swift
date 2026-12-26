@@ -55,6 +55,7 @@ final class HistoryCoordinator {
     private(set) var calendar: Calendar
     let sidebar: HistorySidebarVisibility
     var showsGridFocusRing = false
+    @ObservationIgnored var pendingGridTab = false
     @ObservationIgnored weak var browserWindow: NSWindow?
     var returnToCollectionID: UUID?
     private(set) var collections: [HistoryCollectionSummary] = []
@@ -120,6 +121,11 @@ final class HistoryCoordinator {
     }
 
     // MARK: - Window
+
+    func resetGridFocusRing() {
+        pendingGridTab = false
+        showsGridFocusRing = false
+    }
 
     func prepareToShowHistory() {
         guard browserWindow?.isVisible != true, browserWindow?.isMiniaturized != true else { return }
