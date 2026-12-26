@@ -23,7 +23,7 @@ public final class HistoryStore: Sendable {
     }
 
     public init(directory: URL? = nil) throws {
-        let base = directory ?? Self.defaultDirectory()
+        let base = try directory ?? Self.defaultDirectory()
         self.storageDirectory = base
 
         let fm = FileManager.default
@@ -40,10 +40,23 @@ public final class HistoryStore: Sendable {
         try migrate()
     }
 
-    private static func defaultDirectory() -> URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+    // A hosted test or OCR subprocess can have the same bundle ID as the app.
+    // Only an explicit directory is safe outside a normal application launch.
+    static func defaultDirectory(
+        bundleID: String? = Bundle.main.bundleIdentifier,
+        arguments: [String] = CommandLine.arguments,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> URL {
+        guard let bundleID, !bundleID.isEmpty,
+              ![".", ".."].contains(bundleID), !bundleID.contains("/"),
+              environment["XCTestConfigurationFilePath"] == nil,
+              environment["XCTestBundlePath"] == nil,
+              arguments.first?.hasSuffix("xctest") != true,
+              arguments.dropFirst().first?.hasPrefix("--capso-ocr-") != true,
+              let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        else { throw CocoaError(.fileNoSuchFile) }
         return appSupport
-            .appendingPathComponent("com.awesomemacapps.capso", isDirectory: true)
+            .appendingPathComponent(bundleID, isDirectory: true)
             .appendingPathComponent("history", isDirectory: true)
     }
 

@@ -3,8 +3,31 @@ import Testing
 @testable import HistoryKit
 import Foundation
 
-@Test func placeholder() async throws {
-    // Placeholder test
+@Test func applicationHistoryDirectory() throws {
+    let support = try #require(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+    for id in ["com.awesomemacapps.capso", "com.awesomemacapps.capso.dev"] {
+        let url = try HistoryStore.defaultDirectory(bundleID: id, arguments: ["Capso"], environment: [:])
+        #expect(url.path == support.path + "/" + id + "/history")
+    }
+}
+
+@Test func noImplicitHistoryOutsideApplication() {
+    let production = "com.awesomemacapps.capso"
+    for id in [nil, "", "..", "a/b"] {
+        #expect(throws: CocoaError.self) {
+            try HistoryStore.defaultDirectory(bundleID: id, arguments: ["Capso"], environment: [:])
+        }
+    }
+    for arguments in [["/usr/bin/xctest"], ["Capso", "--capso-ocr-helper"],
+                      ["Capso", "--capso-ocr-prewarm"], ["Capso", "--capso-ocr-prewarm-other-scripts"]] {
+        #expect(throws: CocoaError.self) {
+            try HistoryStore.defaultDirectory(bundleID: production, arguments: arguments, environment: [:])
+        }
+    }
+    #expect(throws: CocoaError.self) {
+        try HistoryStore.defaultDirectory(bundleID: production, arguments: ["Capso"],
+                                          environment: ["XCTestConfigurationFilePath": "test"])
+    }
 }
 
 @Test("setCloudURL round-trips through GRDB")
