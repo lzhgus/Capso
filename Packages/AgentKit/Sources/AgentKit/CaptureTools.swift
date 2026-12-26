@@ -219,7 +219,7 @@ public actor CaptureTools {
             guard try Version(id: version.id, image: current, hide: hide) == version else { throw AgentFailure.changed }
         }
         guard try await policy() == config else { throw AgentFailure.changed }
-        var result: [String: JSON] = ["captures": .array(rows)]
+        var result: [String: JSON] = ["captures": .array(rows), "notice": WindowTools.notice]
         var messages = [String]()
         if let skippedLatest {
             messages.append("Skipped the latest screenshot. \(skippedLatest.message)")
@@ -264,7 +264,7 @@ public actor CaptureTools {
         return min(n, maximum)
     }
 
-    private static func content(_ value: JSON, prefix: String = "", image: Data? = nil, error: Bool = false) throws -> JSON {
+    static func content(_ value: JSON, prefix: String = "", image: Data? = nil, error: Bool = false) throws -> JSON {
         var blocks: [JSON] = [.text(prefix + String(decoding: try value.data(), as: UTF8.self))]
         if let image {
             blocks.append(["type": "image", "mimeType": "image/png", "data": .string(image.base64EncodedString())])

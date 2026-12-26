@@ -67,6 +67,7 @@ enum JSON: Sendable, Equatable, Codable, ExpressibleByStringLiteral, Expressible
 
 public enum AgentFailure: Error, Equatable, Sendable {
     case disabled, historyDisabled, unavailable, editing, old, unsupported, notFound, changed
+    case screenPermission, captureBusy, windowUnavailable, captureFailed, saveFailed
     case recognition, invalidArguments, parentExited, denied, timeout, storage, disconnected
 
     var message: String {
@@ -79,6 +80,11 @@ public enum AgentFailure: Error, Equatable, Sendable {
         case .unsupported: "Only area, fullscreen and window screenshots are available. Take a new screenshot."
         case .notFound: "Capture not found. Use list_captures to choose a capture."
         case .changed: "The capture changed. Read it again."
+        case .screenPermission: "Enable Screen Recording for Capso in System Settings > Privacy & Security, then retry."
+        case .captureBusy: "Capso is busy with a selection or recording. Wait until it finishes and retry."
+        case .windowUnavailable: "No matching eligible window, or its owner changed. Use list_windows and choose a visible window."
+        case .captureFailed: "Could not capture the window. Check that it is visible and try list_windows again."
+        case .saveFailed: "The window capture could not be saved. Check history and available storage, then retry."
         case .recognition: "Text recognition failed. Retry or take a new screenshot."
         case .invalidArguments: "Invalid tool arguments. Check the input schema in tools/list."
         case .parentExited: "The client process exited. Reconnect from the client."

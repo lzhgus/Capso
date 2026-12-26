@@ -77,7 +77,7 @@ public actor ApprovalCenter {
     private let prompt: Prompt
     private let timeout: Duration
     private let shouldDefer: @MainActor @Sendable () -> Bool
-    private var sessions: [UUID: AgentIdentity] = [:]
+    private var sessions: [UUID: (identity: AgentIdentity, name: String)] = [:]
     private var pending: [Pending] = []
     private var active: (id: UUID, task: Task<Void, Never>)?
 
@@ -104,7 +104,7 @@ public actor ApprovalCenter {
 
     public func remove(_ signer: Signer) throws {
         try store.save(store.load().filter { $0.signer != signer })
-        sessions = sessions.filter { $0.value.signer != signer }
+        sessions = sessions.filter { $0.value.identity.signer != signer }
         for item in pending where item.identity.signer == signer {
             finish(item.id, .deny)
         }
@@ -166,18 +166,31 @@ public actor ApprovalCenter {
         }
     }
 
+    public static func cleanLabel(_ value: String) -> String {
+        let clean = value.unicodeScalars.lazy.filter {
+            !$0.properties.isBidiControl && !CharacterSet.controlCharacters.contains($0)
+                && !CharacterSet.newlines.contains($0)
+        }.prefix(128)
+        return String(String.UnicodeScalarView(clean)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    @discardableResult
     func check(session: UUID, name: String, identity: AgentIdentity,
                connected: @escaping @Sendable () -> Bool = { true },
-               isCurrent: @Sendable () -> Bool) async throws {
+               isCurrent: @Sendable () -> Bool) async throws -> String {
+        let name = Self.cleanLabel(name)
+        guard !name.isEmpty else { throw AgentFailure.invalidArguments }
         guard identity.parentPID > 1, isCurrent() else { throw AgentFailure.parentExited }
-        if sessions[session] == identity { return }
+        if let grant = sessions[session], grant.identity == identity { return grant.name }
         let signer = identity.persistentSigner
         if let signer {
             var saved = try store.load()
             if let index = saved.firstIndex(where: { $0.signer == signer }) {
                 saved[index] = Approval(signer: signer, name: saved[index].name, lastUsed: Date())
                 try store.save(saved)
-                return
+                let approved = Self.cleanLabel(saved[index].name)
+                guard !approved.isEmpty else { throw AgentFailure.denied }
+                return approved
             }
         }
         guard let choice = await ask(session, name: name, identity: identity, connected: connected) else {
@@ -193,12 +206,13 @@ public actor ApprovalCenter {
                 try store.save(saved)
             }
         case .allow, .session:
-            sessions[session] = identity
+            sessions[session] = (identity, name)
         }
+        return name
     }
 
     func stillApproved(session: UUID, identity: AgentIdentity) throws -> Bool {
-        if sessions[session] == identity { return true }
+        if sessions[session]?.identity == identity { return true }
         guard let signer = identity.persistentSigner else { return false }
         return try store.load().contains { $0.signer == signer }
     }

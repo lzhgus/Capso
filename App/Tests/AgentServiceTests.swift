@@ -1,4 +1,5 @@
 import AppKit
+import CaptureKit
 import HistoryKit
 import SharedKit
 import XCTest
@@ -87,6 +88,45 @@ final class AgentServiceTests: XCTestCase {
         settings.aiAgentsEnabled = false
         settings.aiAgentsEnabled = true
         await refused(active, .old)
+    }
+
+    func testAgentWindowIsCommittedAndReadableInItsOriginalEpoch() async throws {
+        let suite = "agent-window-tests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = try HistoryStore(directory: root)
+        let settings = AppSettings(defaults: defaults)
+        settings.historyEnabled = true
+        settings.aiAgentsEnabled = true
+        let history = HistoryCoordinator(settings: settings, store: store)
+        let policy = try await AgentService.source(history: history, defaults: defaults).policy()
+        let context = try XCTUnwrap(CGContext(data: nil, width: 32, height: 16, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let result = CaptureResult(image: try XCTUnwrap(context.makeImage()), mode: .window,
+                                   captureRect: CGRect(x: 0, y: 0, width: 32, height: 16), windowName: "Title",
+                                   appName: "Editor", appBundleIdentifier: "test.editor", displayID: 1, pixelScale: 1)
+        let id = try await AgentService.saveWindow(result, agent: "Client", policy: policy, history: history)
+        let row = try XCTUnwrap(store.fetchAll().first)
+        XCTAssertEqual(row.id, id)
+        XCTAssertEqual(row.agentName, "Client")
+        XCTAssertEqual(row.captureMode, .window)
+        XCTAssertEqual(row.agentState, .original)
+        XCTAssertEqual(row.sourceWindowTitle, "Title")
+        XCTAssertEqual(row.sourceAppName, "Editor")
+        _ = try await history.agentCapture(id: id)
+        settings.historyEnabled = false
+        do {
+            _ = try await AgentService.saveWindow(result, agent: "Client", policy: policy, history: history)
+            XCTFail("Saved with history disabled")
+        } catch {
+            XCTAssertEqual(error as? AgentFailure, .historyDisabled)
+        }
+        XCTAssertEqual(try store.fetchAll().count, 1)
     }
 
     func testSocketVerifiesActualHostedSignatureAndAuditToken() async throws {

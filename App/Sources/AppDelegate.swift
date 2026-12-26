@@ -113,7 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settings.aiAgentsEnabled, let historyCoordinator, let id = Bundle.main.bundleIdentifier {
             do {
                 agentService = try AgentService(history: historyCoordinator, bundleID: id) { [weak self] in
-                    self?.captureCoordinator?.isCaptureSelectionActive == true
+                    guard let self, let captureCoordinator, let recordingCoordinator else { return true }
+                    return captureCoordinator.blocksAgentCapture || recordingCoordinator.blocksAgentCapture
                 }
             } catch {
                 NSLog("Could not start the local agent listener.")
@@ -142,8 +143,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.preferencesWindow?.show(tab: tab)
             }
         }
-        Task {
-            await permissionManager.checkScreenRecordingPermission()
+        // A bridge launch must not trigger a screen recording authorization prompt.
+        if !CommandLine.arguments.contains("--agent-launch") {
+            Task { await permissionManager.checkScreenRecordingPermission() }
         }
         ocrPrewarmer.prewarmAtLaunch()
     }

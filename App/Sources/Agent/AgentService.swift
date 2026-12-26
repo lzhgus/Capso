@@ -1,5 +1,6 @@
 import AgentKit
 import AppKit
+import CaptureKit
 import HistoryKit
 import SharedKit
 
@@ -10,16 +11,17 @@ final class AgentService {
     private var observation: NSKeyValueObservation?
 
     init(history: HistoryCoordinator, bundleID: String,
-         selecting: @escaping @MainActor @Sendable () -> Bool) throws {
+         busy: @escaping @MainActor @Sendable () -> Bool) throws {
         let endpoint = try AgentEndpoint(bundleID: bundleID)
         let approvals = ApprovalCenter(store: KeychainApprovalStore(bundleID: bundleID),
-                                       shouldDefer: { selecting() || NSApp.modalWindow != nil }) { name, identity in
+                                       shouldDefer: { busy() || NSApp.modalWindow != nil }) { name, identity in
             await ConsentPanel(name: name, identity: identity).ask()
         }
         self.approvals = approvals
         let tools = CaptureTools(source: Self.source(history: history))
-        listener = try AgentListener(endpoint: endpoint, approvals: approvals, tools: tools,
-                                     version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1")
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1"
+        listener = try AgentListener(endpoint: endpoint, approvals: approvals, tools: tools, version: version,
+                                     windows: Self.windowSource(history: history, bundleID: bundleID, busy: busy))
         observation = UserDefaults.standard.observe(\.agentHistoryStart, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in
                 if !history.settings.aiAgentsEnabled { self?.stop() }
@@ -35,7 +37,7 @@ final class AgentService {
     static func source(history: HistoryCoordinator, defaults: UserDefaults = .standard) -> CaptureSource {
         CaptureSource(policy: { @MainActor in
             guard let start = history.settings.agentHistoryStart else { throw AgentFailure.disabled }
-            guard history.settings.historyEnabled else { throw AgentFailure.historyDisabled }
+            guard history.recordsAnnotations else { throw AgentFailure.historyDisabled }
             let hide = defaults.object(forKey: "agentHideCredentials") as? Bool ?? true
             return CapturePolicy(enabledSince: start, hideCredentials: hide)
         }, candidates: { @MainActor in
@@ -68,6 +70,51 @@ final class AgentService {
         })
     }
 
+    private static func windowSource(history: HistoryCoordinator, bundleID: String,
+                                     busy: @escaping @MainActor @Sendable () -> Bool) -> WindowSource {
+        WindowSource(bundleID: bundleID, permitted: { CGPreflightScreenCaptureAccess() }, busy: busy, windows: {
+            try await ContentEnumerator.windows().map(AgentWindow.init)
+        }, capture: { @MainActor id, agent, policy, validate in
+            let result: CaptureResult
+            do {
+                result = try await ScreenCaptureManager.captureWindow(
+                    windowID: id, includeShadow: false, showsCursor: false,
+                    validateVisibleWindow: { try await validate(AgentWindow($0)) }
+                )
+            } catch let failure as AgentFailure {
+                throw failure
+            } catch CaptureError.windowNotFound {
+                throw AgentFailure.windowUnavailable
+            } catch {
+                throw CGPreflightScreenCaptureAccess() ? AgentFailure.captureFailed : .screenPermission
+            }
+
+            CaptureCoordinator.announceAgentCapture(
+                agent: agent, app: ApprovalCenter.cleanLabel(result.appName ?? ""),
+                playSound: history.settings.playShutterSound
+            )
+            return try await Self.saveWindow(result, agent: agent, policy: policy, history: history)
+        })
+    }
+
+    static func saveWindow(_ result: CaptureResult, agent: String, policy: CapturePolicy,
+                           history: HistoryCoordinator) async throws -> UUID {
+        guard history.settings.agentHistoryStart == policy.enabledSince else { throw AgentFailure.disabled }
+        guard history.recordsAnnotations else { throw AgentFailure.historyDisabled }
+        let entryID = history.saveCapture(result: result, agentName: agent)
+        // Wait for the serial history insert even when no image was requested.
+        do { _ = try await history.agentCapture(id: entryID) }
+        catch {
+            switch error {
+            case .disabled: throw AgentFailure.disabled
+            case .historyDisabled: throw AgentFailure.historyDisabled
+            case .editing: throw AgentFailure.editing
+            default: throw AgentFailure.saveFailed
+            }
+        }
+        return entryID
+    }
+
     /// The bridge never enters the application lifecycle or owns capture permissions.
     static func runBridge() -> Never {
         guard AppSettings().aiAgentsEnabled, let id = Bundle.main.bundleIdentifier,
@@ -80,6 +127,7 @@ final class AgentService {
                     guard !running.contains(where: { $0.processIdentifier != getpid() && !$0.isTerminated }) else { return }
                     let options = NSWorkspace.OpenConfiguration()
                     options.activates = false
+                    options.arguments = ["--agent-launch"]
                     NSWorkspace.shared.openApplication(at: url, configuration: options) { _, _ in }
                 }
             }
@@ -91,6 +139,13 @@ final class AgentService {
             }
         }
         dispatchMain()
+    }
+}
+
+private extension AgentWindow {
+    init(_ info: WindowInfo) {
+        self.init(id: info.id, pid: info.ownerPID, bundleID: info.appBundleIdentifier, app: info.appName,
+                  title: info.title, size: info.frame.size, onScreen: info.isOnScreen)
     }
 }
 
@@ -109,14 +164,8 @@ private final class ConsentPanel: NSPanel, NSWindowDelegate {
         delegate = self
         let signer = identity.signer.map { "\($0.team) / \($0.identifier)" } ?? String(localized: "No verified signer")
         let canRemember = identity.persistentSigner != nil
-        func label(_ value: String) -> String {
-            String(value.unicodeScalars.filter {
-                !$0.properties.isBidiControl && !CharacterSet.controlCharacters.contains($0)
-                    && !CharacterSet.newlines.contains($0)
-            })
-        }
-        let title = String(localized: "Allow this agent to read screenshots?")
-        let message = String(localized: "Reported client name: \(label(name))\nDirect parent: \(label(identity.executable))\nSigner: \(label(signer))\n\nScreenshots and recognized text will be sent to the agent’s service provider. Other programs on your Mac may also control this agent.")
+        let title = String(localized: "Allow this agent to read screenshots and capture windows?")
+        let message = String(localized: "Reported client name: \(name)\nDirect parent: \(ApprovalCenter.cleanLabel(identity.executable))\nSigner: \(ApprovalCenter.cleanLabel(signer))\n\nThis agent can list and capture visible windows. App names, window titles, screenshots and recognized text will be sent to its service provider. Other programs on your Mac may also control this agent.")
 
         let heading = NSTextField(wrappingLabelWithString: title)
         heading.font = .boldSystemFont(ofSize: NSFont.systemFontSize)

@@ -1636,72 +1636,142 @@
         }
       }
     },
-    "Allow this agent to read screenshots?" : {
+    "%@ used Capso to capture a window of %@." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diesem Agenten erlauben, Bildschirmfotos zu lesen?"
+            "value" : "%@ hat mit Capso ein Fenster von %@ aufgenommen."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "¿Permitir que este agente lea capturas de pantalla?"
+            "value" : "%@ usó Capso para capturar una ventana de %@."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Autoriser cet agent à lire les captures d’écran ?"
+            "value" : "%@ a utilisé Capso pour capturer une fenêtre de %@."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Consentire a questo agente di leggere le istantanee dello schermo?"
+            "value" : "%@ ha usato Capso per acquisire una finestra di %@."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このエージェントにスクリーンショットの読み取りを許可しますか？"
+            "value" : "%@ が Capso を使って %@ のウインドウを撮影しました。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 에이전트가 스크린샷을 읽도록 허용할까요?"
+            "value" : "%@에서 Capso를 사용하여 %@의 윈도우를 캡처했습니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Permitir que este agente leia capturas de tela?"
+            "value" : "%@ usou o Capso para capturar uma janela de %@."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Разрешить этому агенту читать снимки экрана?"
+            "value" : "%@ использовал Capso для создания снимка окна приложения %@."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bu ajanın ekran görüntülerini okumasına izin verilsin mi?"
+            "value" : "%@, Capso ile %@ uygulamasının bir penceresini yakaladı."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "允许此智能体读取截图吗？"
+            "value" : "%@ 通过 Capso 截取了 %@ 的窗口。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "允許此代理程式讀取截圖嗎？"
+            "value" : "%@ 透過 Capso 擷取了 %@ 的視窗。"
+          }
+        }
+      }
+    },
+    "Allow this agent to read screenshots and capture windows?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diesem Agenten erlauben, Bildschirmfotos zu lesen und Fenster aufzunehmen?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Permitir que este agente lea capturas de pantalla y capture ventanas?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autoriser cet agent à lire les captures d’écran et à capturer des fenêtres ?"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consentire a questo agente di leggere le istantanee e acquisire finestre?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このエージェントにスクリーンショットの読み取りとウインドウの撮影を許可しますか？"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 에이전트가 스크린샷을 읽고 윈도우를 캡처하도록 허용할까요?"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permitir que este agente leia capturas de tela e capture janelas?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешить этому агенту читать снимки экрана и делать снимки окон?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu ajanın ekran görüntülerini okumasına ve pencereleri yakalamasına izin verilsin mi?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许此智能体读取截图和截取窗口吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允許此代理程式讀取截圖和擷取視窗嗎？"
           }
         }
       }
@@ -3958,72 +4028,72 @@
         }
       }
     },
-    "Reported client name: %@\nDirect parent: %@\nSigner: %@\n\nScreenshots and recognized text will be sent to the agent’s service provider. Other programs on your Mac may also control this agent." : {
+    "Reported client name: %@\nDirect parent: %@\nSigner: %@\n\nThis agent can list and capture visible windows. App names, window titles, screenshots and recognized text will be sent to its service provider. Other programs on your Mac may also control this agent." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Angegebener Clientname: %@\nDirekter Elternprozess: %@\nSigniert von: %@\n\nBildschirmfotos und erkannter Text werden an den Dienstanbieter des Agenten gesendet. Andere Programme auf deinem Mac können diesen Agenten ebenfalls steuern."
+            "value" : "Angegebener Clientname: %@\nDirekter Elternprozess: %@\nSigniert von: %@\n\nDieser Agent kann sichtbare Fenster auflisten und aufnehmen. App-Namen, Fenstertitel, Bildschirmfotos und erkannter Text werden an seinen Dienstanbieter gesendet. Andere Programme auf deinem Mac können diesen Agenten ebenfalls steuern."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nombre declarado por el cliente: %@\nProceso padre directo: %@\nFirmante: %@\n\nLas capturas y el texto reconocido se enviarán al proveedor de servicios del agente. Otros programas del Mac también podrían controlar este agente."
+            "value" : "Nombre declarado por el cliente: %@\nProceso padre directo: %@\nFirmante: %@\n\nEste agente puede listar y capturar ventanas visibles. Los nombres de las apps, los títulos de las ventanas, las capturas y el texto reconocido se enviarán a su proveedor de servicios. Otros programas del Mac también podrían controlar este agente."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nom déclaré par le client : %@\nProcessus parent direct : %@\nSignataire : %@\n\nLes captures d’écran et le texte reconnu seront envoyés au fournisseur de services de l’agent. D’autres programmes sur votre Mac peuvent aussi contrôler cet agent."
+            "value" : "Nom déclaré par le client : %@\nProcessus parent direct : %@\nSignataire : %@\n\nCet agent peut lister et capturer les fenêtres visibles. Les noms des apps, les titres des fenêtres, les captures d’écran et le texte reconnu seront envoyés à son fournisseur de services. D’autres programmes sur votre Mac peuvent aussi contrôler cet agent."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nome dichiarato dal client: %@\nProcesso padre diretto: %@\nFirmatario: %@\n\nLe istantanee e il testo riconosciuto verranno inviati al fornitore di servizi dell’agente. Anche altri programmi sul Mac potrebbero controllare questo agente."
+            "value" : "Nome dichiarato dal client: %@\nProcesso padre diretto: %@\nFirmatario: %@\n\nQuesto agente può elencare e acquisire le finestre visibili. I nomi delle app, i titoli delle finestre, le istantanee e il testo riconosciuto verranno inviati al suo fornitore di servizi. Anche altri programmi sul Mac potrebbero controllare questo agente."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "クライアントの申告名：%@\n直接の親プロセス：%@\n署名者：%@\n\nスクリーンショットと認識されたテキストは、エージェントのサービス提供元に送信されます。Mac 上のほかのプログラムもこのエージェントを操作できる場合があります。"
+            "value" : "クライアントの申告名：%@\n直接の親プロセス：%@\n署名者：%@\n\nこのエージェントは表示中のウインドウの一覧を取得し、撮影できます。アプリ名、ウインドウのタイトル、スクリーンショット、認識されたテキストはエージェントのサービス提供元に送信されます。Mac 上のほかのプログラムもこのエージェントを操作できる場合があります。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "클라이언트가 제공한 이름: %@\n직접 상위 프로세스: %@\n서명자: %@\n\n스크린샷과 인식된 텍스트는 에이전트의 서비스 제공업체에 전송됩니다. Mac의 다른 프로그램도 이 에이전트를 제어할 수 있습니다."
+            "value" : "클라이언트가 제공한 이름: %@\n직접 상위 프로세스: %@\n서명자: %@\n\n이 에이전트는 화면에 보이는 윈도우의 목록을 가져오고 캡처할 수 있습니다. 앱 이름, 윈도우 제목, 스크린샷과 인식된 텍스트는 에이전트의 서비스 제공업체에 전송됩니다. Mac의 다른 프로그램도 이 에이전트를 제어할 수 있습니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nome informado pelo cliente: %@\nProcesso pai direto: %@\nSignatário: %@\n\nAs capturas de tela e o texto reconhecido serão enviados ao provedor de serviços do agente. Outros programas no Mac também podem controlar este agente."
+            "value" : "Nome informado pelo cliente: %@\nProcesso pai direto: %@\nSignatário: %@\n\nEste agente pode listar e capturar janelas visíveis. Os nomes dos apps, títulos das janelas, capturas de tela e o texto reconhecido serão enviados ao provedor de serviços do agente. Outros programas no Mac também podem controlar este agente."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Имя, указанное клиентом: %@\nНепосредственный родительский процесс: %@\nПодписант: %@\n\nСнимки экрана и распознанный текст будут отправлены поставщику услуг агента. Другие программы на Mac также могут управлять этим агентом."
+            "value" : "Имя, указанное клиентом: %@\nНепосредственный родительский процесс: %@\nПодписант: %@\n\nЭтот агент может получать список видимых окон и делать их снимки. Названия приложений, заголовки окон, снимки экрана и распознанный текст будут отправлены поставщику услуг агента. Другие программы на Mac также могут управлять этим агентом."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "İstemcinin bildirdiği ad: %@\nDoğrudan üst süreç: %@\nİmzalayan: %@\n\nEkran görüntüleri ve tanınan metin ajanın hizmet sağlayıcısına gönderilecek. Mac’inizdeki diğer programlar da bu ajanı kontrol edebilir."
+            "value" : "İstemcinin bildirdiği ad: %@\nDoğrudan üst süreç: %@\nİmzalayan: %@\n\nBu ajan görünür pencereleri listeleyebilir ve görüntülerini alabilir. Uygulama adları, pencere başlıkları, ekran görüntüleri ve tanınan metin ajanın hizmet sağlayıcısına gönderilecek. Mac’inizdeki diğer programlar da bu ajanı kontrol edebilir."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "客户端自报名称：%@\n直接父进程：%@\n签名者：%@\n\n截图和识别出的文字会发送给此智能体的服务提供商。Mac 上的其他程序也可能控制此智能体。"
+            "value" : "客户端自报名称：%@\n直接父进程：%@\n签名者：%@\n\n此智能体可以列出并截取屏幕上可见的窗口。App 名称、窗口标题、截图和识别出的文字会发送给此智能体的服务提供商。Mac 上的其他程序也可能控制此智能体。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "用戶端自報名稱：%@\n直接父程序：%@\n簽署者：%@\n\n截圖和辨識出的文字會傳送給此代理程式的服務供應商。Mac 上的其他程式也可能控制此代理程式。"
+            "value" : "用戶端自報名稱：%@\n直接父程序：%@\n簽署者：%@\n\n此代理程式可以列出並擷取螢幕上可見的視窗。App 名稱、視窗標題、截圖和辨識出的文字會傳送給此代理程式的服務供應商。Mac 上的其他程式也可能控制此代理程式。"
           }
         }
       }
