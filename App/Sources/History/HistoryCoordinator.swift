@@ -74,6 +74,8 @@ final class HistoryCoordinator {
     @ObservationIgnored
     var savePanelPresentation = SavePanelPresentation.live
     let recordingExports = HistoryRecordingExports()
+    /// A nil ID revokes every recording when history is cleared.
+    @ObservationIgnored var onRecordingRevoked: ((UUID?) -> Void)?
     /// Opens a recording from history in the video editor.
     var onEditRecording: ((HistoryRecordingSource) -> Void)?
 
@@ -967,15 +969,32 @@ final class HistoryCoordinator {
         info: HistoryRecordingInfo? = nil,
         agentSource: AgentRecordingSource? = nil
     ) -> UUID {
-        guard settings.historyEnabled, let store else { return entryID }
+        _ = enqueueRecording(url: url, mode: mode, entryID: entryID, cursorTelemetryURL: cursorTelemetryURL,
+                             cameraVideoURL: cameraVideoURL, info: info, agentSource: agentSource)
+        return entryID
+    }
+
+    func saveAgentRecording(id: UUID, url: URL, cursor: URL?, info: HistoryRecordingInfo,
+                            source: AgentRecordingSource) async -> URL? {
+        await enqueueRecording(url: url, mode: .recording, entryID: id, cursorTelemetryURL: cursor,
+                               cameraVideoURL: nil, info: info, agentSource: source)?.value
+    }
+
+    private func enqueueRecording(
+        url: URL, mode: HistoryCaptureMode, entryID: UUID, cursorTelemetryURL: URL?, cameraVideoURL: URL?,
+        info: HistoryRecordingInfo?, agentSource: AgentRecordingSource?
+    ) -> Task<URL?, Never>? {
+        guard settings.historyEnabled, let store else { return nil }
 
         pendingCloudURLs.begin(id: entryID)
         let entryDir = store.entriesDirectory.appendingPathComponent(entryID.uuidString, isDirectory: true)
         let fm = FileManager.default
 
-        Task.detached(priority: .utility) {
+        return Task.detached(priority: .utility) {
+            var created = false
             do {
-                try fm.createDirectory(at: entryDir, withIntermediateDirectories: true)
+                try fm.createDirectory(at: entryDir, withIntermediateDirectories: agentSource == nil)
+                created = true
 
                 let fileName = url.lastPathComponent
                 let destURL = entryDir.appendingPathComponent(fileName)
@@ -983,13 +1002,17 @@ final class HistoryCoordinator {
 
                 let fileSize = (try? fm.attributesOfItem(atPath: destURL.path)[.size] as? Int64) ?? 0
                 if let cursorTelemetryURL {
-                    try? fm.copyItem(at: cursorTelemetryURL, to: entryDir.appendingPathComponent(HistoryRecordingSource.cursorFileName))
+                    let destination = entryDir.appendingPathComponent(HistoryRecordingSource.cursorFileName)
+                    if agentSource != nil { try fm.copyItem(at: cursorTelemetryURL, to: destination) }
+                    else { try? fm.copyItem(at: cursorTelemetryURL, to: destination) }
                 }
                 if let cameraVideoURL {
                     try? fm.copyItem(at: cameraVideoURL, to: entryDir.appendingPathComponent(HistoryRecordingSource.cameraFileName))
                 }
-                if let info, let data = try? JSONEncoder().encode(info) {
-                    try? data.write(to: entryDir.appendingPathComponent(HistoryRecordingSource.infoFileName))
+                if let info {
+                    let destination = entryDir.appendingPathComponent(HistoryRecordingSource.infoFileName)
+                    if agentSource != nil { try JSONEncoder().encode(info).write(to: destination) }
+                    else { try? JSONEncoder().encode(info).write(to: destination) }
                 }
 
                 let thumbName = "thumbnail.jpg"
@@ -1015,13 +1038,16 @@ final class HistoryCoordinator {
                     agentName: agentSource?.agentName
                 )
 
+                if agentSource != nil, !self.settings.historyEnabled { throw CancellationError() }
                 try store.insert(entry)
                 await MainActor.run { self.finishPendingHistoryInsert(id: entryID) }
+                return destURL
             } catch {
+                if agentSource != nil, created { try? fm.removeItem(at: entryDir) }
                 await MainActor.run { self.cancelPendingHistoryInsert(id: entryID) }
+                return nil
             }
         }
-        return entryID
     }
 
     /// Where the editor keeps a recording's edits. `nil` when history is off.
@@ -1082,6 +1108,7 @@ final class HistoryCoordinator {
         do {
             recordingExports.cancel(entry.id)
             try store.delete(id: entry.id)
+            if entry.isRecording { onRecordingRevoked?(entry.id) }
             clearDragFileCache(for: entry)
             loadEntries()
         } catch {
@@ -1108,6 +1135,7 @@ final class HistoryCoordinator {
         do {
             recordingExports.cancelAll()
             try HistoryCleanup.clearAll(store: store)
+            onRecordingRevoked?(nil)
             clearDragFileCaches()
             loadEntries()
         } catch {
@@ -1311,6 +1339,7 @@ final class HistoryCoordinator {
     func editEntry(_ entry: HistoryEntry) {
         if !isScreenshot(entry) {
             if let videoURL = fullImageURL(for: entry) {
+                onRecordingRevoked?(entry.id)
                 onEditRecording?(HistoryRecordingSource(entry: entry, videoURL: videoURL))
             }
             return

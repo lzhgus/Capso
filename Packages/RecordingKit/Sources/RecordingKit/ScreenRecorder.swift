@@ -48,6 +48,11 @@ public final class ScreenRecorder {
     public internal(set) var state: RecordingState = .idle
     public private(set) var elapsedTime: TimeInterval = 0
     public private(set) var error: Error?
+    public private(set) var videoPixelSize = CGSize.zero
+
+    /// Checked against the actual window used to construct the single-window filter.
+    @ObservationIgnored public var validateWindow: ((SCWindow) throws -> Void)?
+    @ObservationIgnored public private(set) var pictureUnavailable = false
 
     /// Fires at most once per recording when ScreenCaptureKit stops the stream on its own.
     @ObservationIgnored
@@ -95,14 +100,17 @@ public final class ScreenRecorder {
 
     /// Deletes files that failed recordings left behind long enough ago that nothing can still use them.
     public static func removeStaleRecordings() {
-        removeStaleRecordings(in: inProgressDirectory, before: Date(timeIntervalSinceNow: -3 * 24 * 60 * 60))
+        removeStaleRecordings(in: inProgressDirectory, before: Date(timeIntervalSinceNow: -3 * 24 * 60 * 60),
+                              defaults: .standard)
     }
 
-    static func removeStaleRecordings(in directory: URL, before cutoff: Date) {
+    static func removeStaleRecordings(in directory: URL, before cutoff: Date, defaults: UserDefaults? = nil) {
+        let protected = Set((defaults.map { InterruptedRecording.pendingAgentRecordings(defaults: $0) } ?? [])
+            .flatMap { [$0.videoURL, $0.cursorTelemetryURL, $0.cameraVideoURL].compactMap { $0?.standardizedFileURL.path } })
         let files = (try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.contentModificationDateKey]
         )) ?? []
-        for file in files {
+        for file in files where !protected.contains(file.standardizedFileURL.path) {
             guard let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                   modified < cutoff else { continue }
             try? FileManager.default.removeItem(at: file)
@@ -150,6 +158,7 @@ public final class ScreenRecorder {
             // Set up SCStream first (creates the dispatch queue)
             let streamSetup = try await setupStream(config: config, excludeWindowIDs: excludeWindowIDs)
             recordingSourceSize = streamSetup.sourceSize
+            videoPixelSize = CGSize(width: streamSetup.dimensions.w, height: streamSetup.dimensions.h)
 
             // Create writer ON the recording dispatch queue (thread affinity —
             // AVAssetWriter's AAC encoder must be created and used on same thread)
@@ -243,11 +252,13 @@ public final class ScreenRecorder {
         }
 
         let result = RecordingResult(
-            fileURL: Self.moveToTemporaryDirectory(url),
+            fileURL: cfg.agentSource == nil ? Self.moveToTemporaryDirectory(url) : url,
             duration: elapsedTime,
             format: cfg.format,
             size: recordingSourceSize ?? .zero
         )
+        if cfg.agentSource != nil { InterruptedRecording.awaitHistoryInsert() }
+        outputFileURL = nil
         capsoLog("Done: \(url.lastPathComponent) \(elapsedTime)s")
         cleanup(); state = .idle
         return result
@@ -293,6 +304,12 @@ public final class ScreenRecorder {
         capsoLog("Stream: \(target.dimensions.w)x\(target.dimensions.h) NV12")
 
         let output = StreamOutput()
+        if config.agentSource != nil {
+            pictureUnavailable = false
+            output.onPictureChange = { [weak self] unavailable in
+                Task { @MainActor in self?.pictureUnavailable = unavailable }
+            }
+        }
         let captureStream = SCStream(filter: target.filter, configuration: sc, delegate: output)
 
         let wr = writer
@@ -366,6 +383,7 @@ public final class ScreenRecorder {
             guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
                 throw RecordingError.windowNotFound(windowID)
             }
+            try validateWindow?(window)
             let filter = SCContentFilter(desktopIndependentWindow: window)
             let sourceSize = filter.contentRect.size
             let dimensions = RecordingVideoGeometry.dimensions(
@@ -459,6 +477,11 @@ public final class ScreenRecorder {
     }
 
     private func cleanup() {
+        if recordingConfig?.agentSource != nil, let outputFileURL,
+           FileManager.default.fileExists(atPath: outputFileURL.path) {
+            // Failed starts and empty streams have no result to hand back.
+            try? FileManager.default.removeItem(at: outputFileURL)
+        }
         stream = nil; streamOutput = nil; recordingConfig = nil; recordingQueue = nil; recordingSourceSize = nil
         streamInterrupted = false
         lastDiskSpaceCheck = 0; diskSpaceLowReported = false
@@ -803,6 +826,8 @@ final class RecordingWriter: @unchecked Sendable {
 // MARK: - StreamOutput
 
 private final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    var onPictureChange: (@Sendable (Bool) -> Void)?
+    private var missingPicture = false
     var onVideo: ((CMSampleBuffer) -> Void)?
     var onSystemAudio: ((CMSampleBuffer) -> Void)?
     var onMicAudio: ((CMSampleBuffer) -> Void)?
@@ -822,7 +847,16 @@ private final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @u
             guard let att = CMSampleBufferGetSampleAttachmentsArray(buf, createIfNecessary: false)
                     as? [[SCStreamFrameInfo: Any]],
                   let sv = att.first?[.status] as? Int,
-                  let st = SCFrameStatus(rawValue: sv), st == .complete else { return }
+                  let st = SCFrameStatus(rawValue: sv) else { return }
+            if let onPictureChange {
+                // An idle frame means the content has not changed.
+                let missing = st == .blank || st == .suspended
+                if missing != missingPicture {
+                    missingPicture = missing
+                    onPictureChange(missing)
+                }
+            }
+            guard st == .complete else { return }
             onVideo?(buf)
         case .audio:
             sysAudioCount += 1

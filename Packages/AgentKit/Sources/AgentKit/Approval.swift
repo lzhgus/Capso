@@ -104,6 +104,9 @@ public actor ApprovalCenter {
     public typealias Prompt = @MainActor @Sendable (String, AgentIdentity) async -> ApprovalChoice
     private let store: any ApprovalStore
     private let didChange: @Sendable () -> Void
+    public typealias RecordingPrompt = @MainActor @Sendable (RecordingConsent) async -> ApprovalChoice
+    private let recordingPrompt: RecordingPrompt
+    private var recordingBlocks: [UUID: (denials: Int, until: ContinuousClock.Instant)] = [:]
     private let prompt: Prompt
     private let timeout: Duration
     private let now: @Sendable () -> ContinuousClock.Instant
@@ -122,6 +125,7 @@ public actor ApprovalCenter {
         let id: UUID
         let name: String
         let identity: AgentIdentity
+        let recording: RecordingConsent?
         let answer: CheckedContinuation<Result<ApprovalChoice, AgentFailure>, Never>
         let watchdog: Task<Void, Never>
         let connected: @Sendable () -> Bool
@@ -132,6 +136,7 @@ public actor ApprovalCenter {
                 now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
                 shouldDefer: @escaping @MainActor @Sendable () -> Bool = { false },
                 didChange: @escaping @Sendable () -> Void = {},
+                recordingPrompt: @escaping RecordingPrompt = { _ in .deny },
                 prompt: @escaping Prompt) {
         self.store = store
         self.timeout = timeout
@@ -139,6 +144,7 @@ public actor ApprovalCenter {
         self.shouldDefer = shouldDefer
         self.didChange = didChange
         self.prompt = prompt
+        self.recordingPrompt = recordingPrompt
     }
 
     public func approvals() throws -> [Approval] { try store.load() }
@@ -155,6 +161,7 @@ public actor ApprovalCenter {
     func end(_ session: UUID) {
         sessions[session] = nil
         blocked[session] = nil
+        recordingBlocks[session] = nil
         finish(session, .failure(.denied))
     }
 
@@ -164,10 +171,21 @@ public actor ApprovalCenter {
         item.watchdog.cancel()
         if active?.id == id { active?.task.cancel() }
         // Record the outcome before resuming. Revocation and disconnect are not user choices.
-        switch result {
-        case .success(.deny): blocked[id] = .denied
-        case .failure(.timeout): blocked[id] = .timedOut(until: now().advanced(by: .seconds(60)))
-        default: break
+        let until = now().advanced(by: .seconds(60))
+        if item.recording != nil {
+            let count = recordingBlocks[id]?.denials ?? 0
+            switch result {
+            case .success(.deny): recordingBlocks[id] = (count + 1, until)
+            case .failure(.timeout): recordingBlocks[id] = (count, until)
+            case .success: recordingBlocks[id] = nil
+            default: break
+            }
+        } else {
+            switch result {
+            case .success(.deny): blocked[id] = .denied
+            case .failure(.timeout): blocked[id] = .timedOut(until: until)
+            default: break
+            }
         }
         item.answer.resume(returning: result)
     }
@@ -196,10 +214,32 @@ public actor ApprovalCenter {
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return .deny }
         }
         guard !Task.isCancelled, now() < item.deadline, item.connected() else { return .deny }
+        if let recording = item.recording { return await recordingPrompt(recording) }
         return await prompt(item.name, item.identity)
     }
 
+    func approveRecording(_ consent: RecordingConsent, session: UUID, identity: AgentIdentity,
+                          connected: @escaping @Sendable () -> Bool) async throws {
+        if let block = recordingBlocks[session] {
+            guard block.denials < 2 else { throw RecordingFailure.denied }
+            guard now() >= block.until else { throw RecordingFailure.cooldown }
+        }
+        let choice = try await ask(session, name: consent.agent, identity: identity,
+                                   recording: consent, connected: connected).get()
+        if choice == .deny {
+            if recordingBlocks[session]?.denials == 2 { throw RecordingFailure.denied }
+            throw RecordingFailure.declined
+        }
+    }
+
+    func cancelRecordingPrompt(_ session: UUID) {
+        if pending.contains(where: { $0.id == session && $0.recording != nil }) {
+            finish(session, .failure(.denied))
+        }
+    }
+
     private func ask(_ session: UUID, name: String, identity: AgentIdentity,
+                     recording: RecordingConsent? = nil,
                      connected: @escaping @Sendable () -> Bool) async -> Result<ApprovalChoice, AgentFailure> {
         await withCheckedContinuation { answer in
             let deadline = now().advanced(by: timeout)
@@ -213,7 +253,7 @@ public actor ApprovalCenter {
                     try? await Task.sleep(for: min(remaining, .milliseconds(100)))
                 }
             }
-            pending.append(Pending(id: session, name: name, identity: identity, answer: answer,
+            pending.append(Pending(id: session, name: name, identity: identity, recording: recording, answer: answer,
                                    watchdog: watchdog, connected: connected, deadline: deadline))
             presentNext()
         }

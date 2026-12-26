@@ -1,4 +1,4 @@
-import AgentKit
+@testable import AgentKit
 import AppKit
 import XCTest
 @testable import Capso
@@ -9,6 +9,24 @@ final class AgentConsentTests: XCTestCase {
         let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
         let identity = AgentIdentity(executable: "2.1.358", signer: signer, parentPID: 42)
         return ConsentPanel(name: "reported-name", identity: identity, bundle: try XCTUnwrap(Bundle(path: path)))
+    }
+
+    func testRecordingRequiresExplicitConsent() throws {
+        let window = AgentWindow(id: 42, pid: 12, bundleID: "test.viewer", app: "Viewer",
+                                 title: "Document", size: CGSize(width: 740, height: 480), onScreen: true)
+        let panel = ConsentPanel(recording: RecordingConsent(agent: "Tester", window: window,
+                                                            seconds: 120, purpose: "Show a feature"))
+        defer { panel.close() }
+        let stack = try XCTUnwrap(panel.contentView as? NSStackView)
+        let buttons = try XCTUnwrap(stack.arrangedSubviews.last as? NSStackView)
+        let choices = buttons.arrangedSubviews.compactMap { $0 as? NSButton }
+        XCTAssertEqual(choices.count, 2)
+        XCTAssertEqual(choices.last?.title, String(localized: "Deny"))
+        XCTAssertTrue(panel.defaultButtonCell === choices.last?.cell)
+        XCTAssertTrue(panel.initialFirstResponder === choices.last)
+        XCTAssertEqual(choices.last?.keyEquivalent, "\r")
+        XCTAssertEqual(choices.first?.keyEquivalent, "")
+        XCTAssertTrue(stack.arrangedSubviews.contains { ($0 as? NSTextField)?.stringValue.contains("Show a feature") == true })
     }
 
     func testChoiceNavigation() throws {

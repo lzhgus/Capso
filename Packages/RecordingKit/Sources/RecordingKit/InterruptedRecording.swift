@@ -24,6 +24,23 @@ public struct InterruptedRecording: Sendable, Equatable {
 
     static let key = "inProgressRecordingPath"
     static let detailsKey = "inProgressRecordingDetails"
+    private static let pendingKey = "pendingAgentRecordingSaves"
+
+    /// Keep finalized recordings recoverable even if another recording starts before relaunch.
+    static func awaitHistoryInsert(defaults: UserDefaults = .standard) {
+        guard let path = defaults.string(forKey: key), let data = defaults.data(forKey: detailsKey) else { return }
+        var pending = defaults.dictionary(forKey: pendingKey) ?? [:]
+        pending[path] = data
+        defaults.set(pending, forKey: pendingKey)
+        clear(defaults: defaults)
+    }
+
+    public static func forget(_ url: URL, defaults: UserDefaults = .standard) {
+        guard var pending = defaults.dictionary(forKey: pendingKey) else { return }
+        pending[url.path] = nil
+        if pending.isEmpty { defaults.removeObject(forKey: pendingKey) }
+        else { defaults.set(pending, forKey: pendingKey) }
+    }
 
     static func mark(
         _ url: URL,
@@ -56,12 +73,31 @@ public struct InterruptedRecording: Sendable, Equatable {
     /// still exists, and forgets it so recovery runs at most once.
     public static func take(defaults: UserDefaults = .standard) -> InterruptedRecording? {
         guard let path = defaults.string(forKey: key) else { return nil }
-        let details = defaults.data(forKey: detailsKey)
-            .flatMap { try? JSONDecoder().decode(Details.self, from: $0) }
-            .flatMap { $0.videoPath == path ? $0 : nil }
+        let data = defaults.data(forKey: detailsKey)
         clear(defaults: defaults)
+        return recover(path, data: data)
+    }
 
+    /// At launch, give an interrupted agent session the same retry semantics as a failed insert.
+    public static func prepareAgentRecovery(defaults: UserDefaults = .standard) -> [InterruptedRecording] {
+        if let data = defaults.data(forKey: detailsKey),
+           let details = try? JSONDecoder().decode(Details.self, from: data),
+           details.agentSource != nil, details.videoPath == defaults.string(forKey: key) {
+            awaitHistoryInsert(defaults: defaults)
+        }
+        return pendingAgentRecordings(defaults: defaults)
+    }
+
+    static func pendingAgentRecordings(defaults: UserDefaults) -> [InterruptedRecording] {
+        (defaults.dictionary(forKey: pendingKey) ?? [:]).compactMap { path, data in
+            recover(path, data: data as? Data)
+        }.sorted { $0.videoURL.path < $1.videoURL.path }
+    }
+
+    private static func recover(_ path: String, data: Data?) -> InterruptedRecording? {
         guard FileManager.default.fileExists(atPath: path) else { return nil }
+        let details = data.flatMap { try? JSONDecoder().decode(Details.self, from: $0) }
+            .flatMap { $0.videoPath == path ? $0 : nil }
         return InterruptedRecording(
             agentSource: details?.agentSource,
             videoURL: URL(fileURLWithPath: path),

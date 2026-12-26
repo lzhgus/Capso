@@ -1,6 +1,9 @@
 import CoreMedia
 import EffectsKit
-import RecordingKit
+@testable import RecordingKit
+import AgentKit
+import AppKit
+import HistoryKit
 import SharedKit
 import XCTest
 @testable import Capso
@@ -66,6 +69,147 @@ final class AgentWindowRecordingTests: XCTestCase {
         XCTAssertEqual(driver.stops, 1)
         XCTAssertEqual(outcomes.count, 1)
         return try XCTUnwrap(outcomes.first)
+    }
+
+    func testCountdownReservesRecordingSlot() async throws {
+        let coordinator = try coordinator()
+        let screen = try XCTUnwrap(NSScreen.main)
+        let countdown = CountdownWindow(selectionRect: .zero, screen: screen)
+        coordinator.countdownWindow = countdown
+        defer { countdown.close() }
+        XCTAssertTrue(coordinator.blocksAgentCapture)
+        do {
+            _ = try await start(coordinator)
+            XCTFail("Countdown must prevent an agent from starting")
+        } catch RecordingError.alreadyRecording {}
+        XCTAssertNil(driver.config)
+    }
+
+    func testFailedInsertKeepsOriginalAndRecoveryMarker() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = try HistoryStore(directory: root)
+        let settings = AppSettings(defaults: defaults)
+        settings.historyEnabled = true
+        let history = HistoryCoordinator(settings: settings, store: store, sidebarDefaults: defaults)
+        let coordinator = RecordingCoordinator(settings: settings)
+        let video = root.appendingPathComponent("capture.mov")
+        let cursor = root.appendingPathComponent("capture.cursor.json")
+        try Data([1, 2]).write(to: video)
+        try Data([3, 4]).write(to: cursor)
+        InterruptedRecording.mark(video, cursorTelemetryURL: cursor, agentSource: source, defaults: defaults)
+        InterruptedRecording.awaitHistoryInsert(defaults: defaults)
+        let result = RecordingResult(fileURL: video, duration: 3, format: .video, size: CGSize(width: 10, height: 10))
+        let outcome = AgentWindowRecording.Outcome(reason: .stopped, recording: .success(result), cursorURL: cursor)
+        // A file in place of the entries directory makes the copy fail without touching permissions.
+        try FileManager.default.removeItem(at: store.entriesDirectory)
+        try Data().write(to: store.entriesDirectory)
+        var message = ""
+        do {
+            _ = try await coordinator.finalizeRecording(outcome, reason: .agent, id: UUID(), source: source,
+                                                        history: history, defaults: defaults) { _, body in message = body }
+            XCTFail("Must not hand back frames from an uncommitted file")
+        } catch RecordingFailure.save {}
+        XCTAssertTrue(message.contains("Capso"))
+        XCTAssertTrue(try store.fetchAll().isEmpty)
+        let recovered = try XCTUnwrap(InterruptedRecording.prepareAgentRecovery(defaults: defaults).first)
+        XCTAssertEqual(recovered.agentSource, source)
+        XCTAssertEqual(try Data(contentsOf: recovered.videoURL), Data([1, 2]))
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(recovered.cursorTelemetryURL)), Data([3, 4]))
+    }
+
+    func testPendingRecordingsSurviveFailedExportAndRetryWithoutOverwriting() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? fm.removeItem(at: root)
+        }
+        let coordinator = RecordingCoordinator(settings: AppSettings(defaults: defaults))
+        var videos: [URL] = []
+        for name in ["a.mov", "b.mov"] {
+            let video = root.appendingPathComponent(name)
+            try fm.moveItem(at: await DualAudioFixture.make(audioTrackCount: 0), to: video)
+            videos.append(video)
+            InterruptedRecording.mark(video, agentSource: source, defaults: defaults)
+            InterruptedRecording.awaitHistoryInsert(defaults: defaults)
+        }
+        let folder = root.appendingPathComponent("exports")
+        let target = folder.appendingPathComponent("Movie.mp4")
+        try Data([1]).write(to: folder)
+        let first = InterruptedRecording.prepareAgentRecovery(defaults: defaults)
+        await coordinator.recoverAgentRecordings(first, destination: target, defaults: defaults) { _, _ in
+            XCTFail("No success notification after export failure")
+        }
+        XCTAssertTrue(videos.allSatisfy { fm.fileExists(atPath: $0.path) })
+        let retry = InterruptedRecording.prepareAgentRecovery(defaults: defaults)
+        XCTAssertEqual(retry.count, 2)
+        try fm.removeItem(at: folder)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data([42]).write(to: target)
+        var notifications: [String] = []
+        await coordinator.recoverAgentRecordings(retry, destination: target, defaults: defaults) { _, body in
+            notifications.append(body)
+        }
+        XCTAssertEqual(try Data(contentsOf: target), Data([42]))
+        for name in ["Movie 2.mp4", "Movie 3.mp4"] {
+            XCTAssertTrue(notifications.contains { $0.contains(name) })
+            XCTAssertTrue(fm.fileExists(atPath: folder.appendingPathComponent(name).path))
+        }
+        XCTAssertFalse(videos.contains { fm.fileExists(atPath: $0.path) })
+        XCTAssertTrue(InterruptedRecording.prepareAgentRecovery(defaults: defaults).isEmpty)
+    }
+
+    func testHistoryShutdownExportsOnlyToTheUsersDirectory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let video = try await DualAudioFixture.make(audioTrackCount: 0)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: video)
+        }
+        let store = try HistoryStore(directory: root)
+        let settings = AppSettings(defaults: defaults)
+        settings.historyEnabled = false
+        let folder = root.appendingPathComponent("output")
+        settings.setExportLocation(folder)
+        let history = HistoryCoordinator(settings: settings, store: store, sidebarDefaults: defaults)
+        let coordinator = RecordingCoordinator(settings: settings)
+        let result = RecordingResult(fileURL: video, duration: 0.5, format: .video, size: CGSize(width: 160, height: 120))
+        let outcome = AgentWindowRecording.Outcome(reason: .stopped, recording: .success(result), cursorURL: nil)
+        InterruptedRecording.mark(video, agentSource: source, defaults: defaults)
+        InterruptedRecording.awaitHistoryInsert(defaults: defaults)
+        var message = ""
+        do {
+            _ = try await coordinator.finalizeRecording(outcome, reason: .historyOff, id: UUID(), source: source,
+                                                        history: history, defaults: defaults) { _, body in message = body }
+            XCTFail("The agent must not receive the user's export")
+        } catch RecordingFailure.historyOff {}
+        XCTAssertTrue(try store.fetchAll().isEmpty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".mp4") }.count, 1)
+        XCTAssertTrue(message.contains("output"))
+        XCTAssertTrue(InterruptedRecording.prepareAgentRecovery(defaults: defaults).isEmpty)
+    }
+
+    func testDiscardRemovesRecordingAndReportedEvents() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appendingPathComponent("capture.mov")
+        let cursor = root.appendingPathComponent("capture.cursor.json")
+        for url in [video, cursor] { try Data([1]).write(to: url) }
+        try RecordingCoordinator.discardRecording(video: video, cursor: cursor)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
     }
 
     func testSilentWindowCaptureAndReportedClicks() async throws {

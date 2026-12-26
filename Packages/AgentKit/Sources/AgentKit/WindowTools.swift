@@ -6,10 +6,12 @@ import Security
 public struct AgentWindow: Sendable {
     public let id: UInt32
     public let app: String
-    let title: String
-    let size: CGSize
-    let onScreen: Bool
+    public let title: String
+    public let size: CGSize
+    public let onScreen: Bool
     let owner: Owner
+    public var pid: Int32 { owner.pid }
+    public var bundleID: String { owner.bundleID }
 
     struct Owner: Equatable, Sendable {
         let pid: Int32
@@ -41,7 +43,11 @@ public struct AgentWindow: Sendable {
     }
 
     func eligible(ownBundleID: String) -> Bool {
-        guard onScreen, id > 0, owner.pid > 0, owner.pid != getpid(),
+        onScreen && eligibleIdentity(ownBundleID: ownBundleID)
+    }
+
+    func eligibleIdentity(ownBundleID: String) -> Bool {
+        guard id > 0, owner.pid > 0, owner.pid != getpid(),
               !app.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !owner.bundleID.isEmpty, owner.bundleID.caseInsensitiveCompare(ownBundleID) != .orderedSame,
               size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
@@ -135,8 +141,12 @@ public struct WindowSource: Sendable {
     }
 
     func matches(_ current: AgentWindow, target: AgentWindow) -> Bool {
+        current.onScreen && matchesIdentity(current, target: target)
+    }
+
+    func matchesIdentity(_ current: AgentWindow, target: AgentWindow) -> Bool {
         current.id == target.id && current.owner == target.owner && current.app == target.app &&
-            current.eligible(ownBundleID: bundleID) && permitsProcess(current.owner.pid)
+            current.eligibleIdentity(ownBundleID: bundleID) && permitsProcess(current.owner.pid)
     }
 
     /// Check the host's signing metadata as well as the owner labels. A credential
@@ -199,17 +209,7 @@ actor WindowTools {
     let source: WindowSource
     private var owners: [UInt32: AgentWindow.Owner] = [:]
 
-    private var captureTimes: [ContinuousClock.Instant] = []
-
-    private func reserveCapture() throws {
-        let now = source.now()
-        captureTimes.removeAll { $0.duration(to: now) >= .seconds(60) }
-        if captureTimes.count >= 20, let first = captureTimes.first {
-            let elapsed = first.duration(to: now).components.seconds
-            throw AgentFailure.captureLimit(retryAfter: 60 - Int(elapsed))
-        }
-        captureTimes.append(now)
-    }
+    private var capturesPerMinute = CallLimit(count: 20, seconds: 60)
 
     init(source: WindowSource) { self.source = source }
 
@@ -217,46 +217,12 @@ actor WindowTools {
               authorize: @escaping @Sendable () async throws -> Void) async throws -> JSON {
         let policy = try await captures.policy()
         try await source.preflight()
-        if case .capture = request { try reserveCapture() }
-        let windows: [AgentWindow]
-        do {
-            let candidates = try await source.windows().filter { $0.eligible(ownBundleID: source.bundleID) }
-            let allowed = Set(candidates.map(\.owner.pid)).filter(source.permitsProcess)
-            windows = candidates.filter { allowed.contains($0.owner.pid) }
-        } catch {
-            throw source.permitted() ? AgentFailure.captureFailed : .screenPermission
+        if case .capture = request, let retry = capturesPerMinute.reserve(at: source.now()) {
+            throw AgentFailure.captureLimit(retryAfter: retry)
         }
-        try await source.preflight()
-        guard try await captures.policy() == policy else { throw AgentFailure.changed }
-
-        func list(_ matches: [AgentWindow], choose: Bool = false) throws -> JSON {
-            for window in matches { owners[window.id] = window.owner }
-            var result: [String: JSON] = [
-                "windows": .array(matches.map { $0.metadata(hide: policy.hideCredentials) }),
-                "sizeUnit": "points", "notice": Self.notice
-            ]
-            if choose { result["message"] = "Multiple windows match. Choose a window_id and call capture_window again." }
-            return try CaptureTools.content(.object(result))
-        }
-
-        switch request {
-        case .list(let app):
-            guard let app else { return try list(windows) }
-            return try list(windows.filter {
-                let label = policy.hideCredentials ? Credentials.redact($0.app) : $0.app
-                return label.localizedCaseInsensitiveContains(app)
-            })
-        case .capture(let id, let app, let image):
-            let matches = windows.filter { window in
-                if let id { return window.id == id }
-                guard let app else { return false }
-                let label = policy.hideCredentials ? Credentials.redact(window.app) : window.app
-                return label.caseInsensitiveCompare(app) == .orderedSame
-            }
-            guard let target = matches.first else { throw AgentFailure.windowUnavailable }
-            if matches.count > 1 { return try list(matches, choose: true) }
-            if let id, let prior = owners[id], prior != target.owner { throw AgentFailure.windowUnavailable }
-            owners[target.id] = target.owner
+        switch try await resolve(request, policy: policy, captures: captures, tool: "capture_window") {
+        case .response(let result): return result
+        case .target(let target, let image):
             let frame = try await source.capture(target.id, agent, policy) { [source] current in
                 guard source.matches(current, target: target) else { throw AgentFailure.windowUnavailable }
                 guard current.size == target.size else { throw AgentFailure.windowChanged }
@@ -297,5 +263,75 @@ actor WindowTools {
                 ], error: failure != .editing)
             }
         }
+    }
+
+    enum Resolution {
+        case response(JSON)
+        case target(AgentWindow, Bool)
+    }
+
+    func resolve(_ request: WindowRequest, policy: CapturePolicy, captures: CaptureTools,
+                 tool: String) async throws -> Resolution {
+        let windows: [AgentWindow]
+        do {
+            let candidates = try await source.windows().filter { $0.eligible(ownBundleID: source.bundleID) }
+            let allowed = Set(candidates.map(\.owner.pid)).filter(source.permitsProcess)
+            windows = candidates.filter { allowed.contains($0.owner.pid) }
+        } catch {
+            throw source.permitted() ? AgentFailure.captureFailed : .screenPermission
+        }
+        try await source.preflight()
+        guard try await captures.policy() == policy else { throw AgentFailure.changed }
+
+        func list(_ matches: [AgentWindow], choose: Bool = false) throws -> Resolution {
+            for window in matches { owners[window.id] = window.owner }
+            var result: [String: JSON] = [
+                "windows": .array(matches.map { $0.metadata(hide: policy.hideCredentials) }),
+                "sizeUnit": "points", "notice": Self.notice
+            ]
+            if choose { result["message"] = .string("Multiple windows match. Choose a window_id and call \(tool) again.") }
+            return .response(try CaptureTools.content(.object(result)))
+        }
+
+        switch request {
+        case .list(let app):
+            guard let app else { return try list(windows) }
+            return try list(windows.filter {
+                let label = policy.hideCredentials ? Credentials.redact($0.app) : $0.app
+                return label.localizedCaseInsensitiveContains(app)
+            })
+        case .capture(let id, let app, let image):
+            let matches = windows.filter { window in
+                if let id { return window.id == id }
+                guard let app else { return false }
+                let label = policy.hideCredentials ? Credentials.redact(window.app) : window.app
+                return label.caseInsensitiveCompare(app) == .orderedSame
+            }
+            guard let target = matches.first else { throw AgentFailure.windowUnavailable }
+            if matches.count > 1 { return try list(matches, choose: true) }
+            if let id, let prior = owners[id], prior != target.owner { throw AgentFailure.windowUnavailable }
+            owners[target.id] = target.owner
+            return .target(target, image)
+        }
+    }
+}
+
+struct CallLimit {
+    let count: Int
+    let seconds: Int
+    private var times: [ContinuousClock.Instant] = []
+
+    init(count: Int, seconds: Int) {
+        self.count = count
+        self.seconds = seconds
+    }
+
+    mutating func reserve(at now: ContinuousClock.Instant) -> Int? {
+        times.removeAll { $0.duration(to: now) >= .seconds(seconds) }
+        if times.count >= count, let first = times.first {
+            return seconds - Int(first.duration(to: now).components.seconds)
+        }
+        times.append(now)
+        return nil
     }
 }

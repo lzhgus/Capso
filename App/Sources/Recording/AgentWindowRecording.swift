@@ -118,7 +118,7 @@ final class AgentWindowRecording {
             let saved = await Task.detached(priority: .utility) { [telemetry, cursorURL] in
                 (try? telemetry.save(to: cursorURL)) != nil
             }.value
-            let cursor = saved ? ScreenRecorder.moveToTemporaryDirectory(cursorURL) : nil
+            let cursor = saved || FileManager.default.fileExists(atPath: cursorURL.path) ? cursorURL : nil
             completion(Outcome(reason: reason, recording: .success(result), cursorURL: cursor))
         }
     }

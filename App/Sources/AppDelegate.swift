@@ -33,6 +33,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Sparkle update coordinator used by preferences and manual update checks.
     let updateManager = UpdateManager(isOffline: NetworkPolicy.process.isOffline)
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let recordings = agentService?.recordings, recordings.isBusy else { return .terminateNow }
+        Task {
+            await recordings.stopAndWait(.quit)
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         agentService?.stop()
     }
@@ -111,7 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         performPendingProjectFileOpen()
         historyCoordinator?.runCleanup()
         if let historyCoordinator, let id = Bundle.main.bundleIdentifier {
-            agentService = AgentService(history: historyCoordinator, bundleID: id, onEnable: {
+            agentService = AgentService(history: historyCoordinator, bundleID: id, coordinator: recordingCoordinator, onEnable: {
                 ocrPrewarmer.prewarmForInteraction(forAgents: true)
             }) { [weak self] in
                 guard let self, let captureCoordinator, let recordingCoordinator else { return true }

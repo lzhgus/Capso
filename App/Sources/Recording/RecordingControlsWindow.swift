@@ -5,8 +5,9 @@ import RecordingKit
 
 @MainActor
 final class RecordingControlsWindow: NSPanel {
-    init(recordingFrame: CGRect, screen: NSScreen, recorder: ScreenRecorder, onStop: @escaping () -> Void, onRestart: @escaping () -> Void, onDelete: @escaping () -> Void) {
-        let width: CGFloat = 250
+    init(recordingFrame: CGRect, screen: NSScreen, recorder: ScreenRecorder, onStop: @escaping () -> Void,
+         onRestart: @escaping () -> Void, onDelete: @escaping () -> Void, recordingLabel: String? = nil) {
+        let width: CGFloat = recordingLabel == nil ? 250 : 390
         let height: CGFloat = 52
 
         let screenFrame = screen.visibleFrame
@@ -37,7 +38,7 @@ final class RecordingControlsWindow: NSPanel {
         self.isMovableByWindowBackground = true
         self.sharingType = .none
 
-        let view = RecordingControlsView(recorder: recorder, onStop: onStop, onRestart: onRestart, onDelete: onDelete)
+        let view = RecordingControlsView(recorder: recorder, onStop: onStop, onRestart: onRestart, onDelete: onDelete, recordingLabel: recordingLabel)
         self.contentView = NSHostingView(rootView: view)
     }
 
@@ -49,6 +50,7 @@ private struct RecordingControlsView: View {
     let onStop: () -> Void
     let onRestart: () -> Void
     let onDelete: () -> Void
+    let recordingLabel: String?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -70,44 +72,16 @@ private struct RecordingControlsView: View {
 
             Divider().frame(height: 18)
 
-            Button(action: {
-                if recorder.state == .recording {
-                    recorder.pause()
-                } else if recorder.state == .paused {
-                    recorder.resume()
-                }
-            }) {
-                Image(systemName: recorder.state == .paused ? "play.fill" : "pause.fill")
-                    .font(.system(size: 13, weight: .medium))
+            if let recordingLabel {
+                Text(recordingLabel)
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.08))
-                    .clipShape(Circle())
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(recordingLabel)
+            } else {
+                userControls
             }
-            .buttonStyle(.plain)
-            .help(recorder.state == .paused ? "Resume recording" : "Pause recording")
-
-            Button(action: onRestart) {
-                Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.08))
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Restart recording")
-
-            Button(action: onDelete) {
-                Image(systemName: "trash")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.72))
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.05))
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Delete recording")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -118,6 +92,47 @@ private struct RecordingControlsView: View {
                 .stroke(.white.opacity(0.08), lineWidth: 0.5)
         )
         .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+    }
+
+    @ViewBuilder private var userControls: some View {
+        Button(action: {
+            if recorder.state == .recording {
+                recorder.pause()
+            } else if recorder.state == .paused {
+                recorder.resume()
+            }
+        }) {
+            Image(systemName: recorder.state == .paused ? "play.fill" : "pause.fill")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(.white.opacity(0.08))
+                .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(recorder.state == .paused ? "Resume recording" : "Pause recording")
+
+        Button(action: onRestart) {
+            Image(systemName: "arrow.counterclockwise")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white.opacity(0.92))
+                .frame(width: 28, height: 28)
+                .background(.white.opacity(0.08))
+                .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("Restart recording")
+
+        Button(action: onDelete) {
+            Image(systemName: "trash")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white.opacity(0.72))
+                .frame(width: 28, height: 28)
+                .background(.white.opacity(0.05))
+                .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("Delete recording")
     }
 
     private func formatTime(_ seconds: TimeInterval) -> String {

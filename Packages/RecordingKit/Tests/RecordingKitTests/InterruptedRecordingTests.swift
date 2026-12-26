@@ -16,6 +16,52 @@ struct InterruptedRecordingTests {
         return url
     }
 
+    @Test func failedHistoryInsertSurvivesAnotherRecordingAndSuccessForgetsOnlyItsOwnFiles() throws {
+        let defaults = makeDefaults()
+        let video = try makeFile()
+        let cursor = try makeFile()
+        let other = try makeFile()
+        defer { for url in [video, cursor, other] { try? FileManager.default.removeItem(at: url) } }
+        let source = AgentRecordingSource(agentName: "Tester", appName: "Editor", bundleID: "app.editor", windowTitle: "Paper")
+        InterruptedRecording.mark(video, cursorTelemetryURL: cursor, agentSource: source, defaults: defaults)
+        InterruptedRecording.awaitHistoryInsert(defaults: defaults)
+        InterruptedRecording.mark(other, agentSource: source, defaults: defaults)
+        InterruptedRecording.awaitHistoryInsert(defaults: defaults)
+        InterruptedRecording.forget(other, defaults: defaults)
+        InterruptedRecording.mark(other, defaults: defaults)
+        InterruptedRecording.clear(defaults: defaults)
+        let pending = InterruptedRecording.prepareAgentRecovery(defaults: defaults)
+        #expect(pending.count == 1)
+        let recovered = try #require(pending.first)
+        #expect(recovered.videoURL.path == video.path)
+        #expect(recovered.cursorTelemetryURL?.path == cursor.path)
+        #expect(recovered.agentSource == source)
+        #expect(try Data(contentsOf: video) == Data([0]))
+        #expect(InterruptedRecording.take(defaults: defaults) == nil)
+    }
+
+    @MainActor @Test func cleanupProtectsPendingAgentFiles() throws {
+        let defaults = makeDefaults()
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        let video = folder.appendingPathComponent("video.mov")
+        let cursor = folder.appendingPathComponent("cursor.json")
+        let old = folder.appendingPathComponent("unrelated.mov")
+        for file in [video, cursor, old] { try Data([1]).write(to: file) }
+        let source = AgentRecordingSource(agentName: "Tester", appName: "Editor", bundleID: "test.app", windowTitle: "")
+        InterruptedRecording.mark(video, cursorTelemetryURL: cursor, agentSource: source, defaults: defaults)
+        #expect(InterruptedRecording.prepareAgentRecovery(defaults: defaults).count == 1)
+        #expect(InterruptedRecording.take(defaults: defaults) == nil)
+        ScreenRecorder.removeStaleRecordings(in: folder, before: .distantFuture, defaults: defaults)
+        #expect(try fm.contentsOfDirectory(atPath: folder.path).sorted() == ["cursor.json", "video.mov"])
+        #expect(InterruptedRecording.prepareAgentRecovery(defaults: defaults).first?.cursorTelemetryURL != nil)
+        InterruptedRecording.forget(video, defaults: defaults)
+        ScreenRecorder.removeStaleRecordings(in: folder, before: .distantFuture, defaults: defaults)
+        #expect(try fm.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
     @Test("Nothing to recover when no recording was marked")
     func emptyByDefault() {
         #expect(InterruptedRecording.take(defaults: makeDefaults()) == nil)
