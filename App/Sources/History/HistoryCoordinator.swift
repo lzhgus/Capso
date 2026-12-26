@@ -54,7 +54,7 @@ final class HistoryCoordinator {
     private(set) var referenceDate: Date
     private(set) var calendar: Calendar
     let sidebar: HistorySidebarVisibility
-    var showsGridFocusRing = false
+    private(set) var showsGridFocusRing = false
     @ObservationIgnored var pendingGridTab = false
     @ObservationIgnored weak var browserWindow: NSWindow?
     var returnToCollectionID: UUID?
@@ -121,6 +121,12 @@ final class HistoryCoordinator {
     }
 
     // MARK: - Window
+
+    func gridFocusChanged(isFocused: Bool, hasSelection: Bool) {
+        showsGridFocusRing = isFocused && !hasSelection && pendingGridTab
+        // A delayed focus loss can arrive after the next Tab keyDown.
+        if isFocused { pendingGridTab = false }
+    }
 
     func resetGridFocusRing() {
         pendingGridTab = false

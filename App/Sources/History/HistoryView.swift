@@ -251,8 +251,7 @@ struct HistoryView: View {
                     .focusable()
                     .focused($gridFocus, equals: .grid)
                     .onChange(of: gridFocus) { _, focused in
-                        coordinator.showsGridFocusRing = focused == .grid && selection.isEmpty && coordinator.pendingGridTab
-                        coordinator.pendingGridTab = false
+                        coordinator.gridFocusChanged(isFocused: focused == .grid, hasSelection: !selection.isEmpty)
                     }
                     .onChange(of: selection.isEmpty) { _, _ in coordinator.resetGridFocusRing() }
                     .onDisappear { coordinator.resetGridFocusRing() }

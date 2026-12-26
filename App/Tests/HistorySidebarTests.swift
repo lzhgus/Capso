@@ -460,6 +460,23 @@ final class HistorySidebarTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(120))
     }
 
+    func testDelayedGridFocusLossPreservesTheNextTab() throws {
+        let h = try fixture().history
+        h.pendingGridTab = true
+        h.gridFocusChanged(isFocused: true, hasSelection: false)
+        XCTAssertTrue(h.showsGridFocusRing)
+        XCTAssertFalse(h.pendingGridTab)
+
+        // The return Tab has already arrived when SwiftUI reports the previous departure.
+        h.pendingGridTab = true
+        h.gridFocusChanged(isFocused: false, hasSelection: false)
+        XCTAssertFalse(h.showsGridFocusRing)
+        XCTAssertTrue(h.pendingGridTab)
+        h.gridFocusChanged(isFocused: true, hasSelection: false)
+        XCTAssertTrue(h.showsGridFocusRing)
+        XCTAssertFalse(h.pendingGridTab)
+    }
+
     func testGridRingSurvivesImmediateTabReleaseInBothDirections() async throws {
         try await withGridWindow { h, window in
             try await tabIntoGrid(h, window)
@@ -474,10 +491,22 @@ final class HistorySidebarTests: XCTestCase {
 
     func testTabReturnsToGridThroughBothSearchLayouts() async throws {
         try await withGridWindow { h, window in
+            XCTAssertTrue(window.autorecalculatesKeyViewLoop)
             for width in [730, 940] {
                 window.setContentSize(NSSize(width: width, height: 710))
                 try await Task.sleep(for: .milliseconds(150))
                 try await tabIntoGrid(h, window)
+
+                // nextKeyView includes toolbar stops that Tab skips when keyboard navigation is off.
+                let grid = try XCTUnwrap(window.firstResponder as? NSView)
+                var visited: Set<ObjectIdentifier> = []
+                var next = grid.nextKeyView
+                while let view = next, view !== grid, visited.insert(ObjectIdentifier(view)).inserted {
+                    next = view.nextKeyView
+                }
+                XCTAssertFalse(visited.isEmpty)
+                XCTAssertIdentical(next, grid, "Key view loop did not return to the grid at width \(width)")
+
                 try await click(window, at: NSPoint(x: 500, y: 80))
                 XCTAssertFalse(h.showsGridFocusRing)
                 try await tabIntoGrid(h, window)
