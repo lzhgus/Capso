@@ -82,6 +82,22 @@ extension AgentSession {
         #expect(signer.displayName == "TEAM")
     }
 
+    @Test func grokDisplayNameKeepsExactApprovalIdentities() {
+        let team = "5Y6N3AJ54S"
+        let identifiers = ["xai-grok-pager", "agent-host-2.0.25-macos-aarch64",
+                           "agent-host-2.0.26-macos-aarch64", "agent-host-3.12.1-macos-x86_64"]
+        let signers = identifiers.map { Signer(team: team, identifier: $0) }
+        #expect(Set(signers).count == identifiers.count)
+        for signer in signers {
+            #expect(signer.knownClient == "Grok Build")
+            #expect(Signer(team: "other", identifier: signer.identifier).knownClient == nil)
+        }
+        for id in ["xai-grok-pager-other", "agent-host-v2-macos-arm64", "agent-host-2.0.25-linux-aarch64",
+                   "agent-host-2.0.25-macos-aarch64-extra", "agent-host-2.0.25-macos-"] {
+            #expect(Signer(team: team, identifier: id).knownClient == nil)
+        }
+    }
+
     @Test func verifiedNamesRequireBothIdentifiersAndKeepOldApprovalKeys() throws {
         let team = "Q6L2SF6YDW"
         let identifier = "com.anthropic.claude-code"

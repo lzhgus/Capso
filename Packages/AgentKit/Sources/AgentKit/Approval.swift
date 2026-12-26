@@ -30,6 +30,10 @@ public struct Signer: Codable, Hashable, Sendable {
         switch (team, identifier) {
         case ("Q6L2SF6YDW", "com.anthropic.claude-code"): "Claude Code"
         case ("2DC432GLL2", "codex"): "Codex"
+        case ("5Y6N3AJ54S", "xai-grok-pager"): "Grok Build"
+        case ("5Y6N3AJ54S", let id) where id.wholeMatch(
+            of: #/agent-host-[0-9]+\.[0-9]+\.[0-9]+-macos-(?:aarch64|arm64|x86_64)/#
+        ) != nil: "Grok Build"
         default: nil
         }
     }

@@ -41,3 +41,8 @@ scripts/*
 !scripts/generate_sparkle_appcast.py
 !scripts/test_generate_sparkle_appcast.py
 .omx/
+
+# Local secrets
+.env
+.env.*
+!.env.example
