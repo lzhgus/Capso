@@ -89,12 +89,14 @@ final class AgentService {
                 throw CGPreflightScreenCaptureAccess() ? AgentFailure.captureFailed : .screenPermission
             }
 
-            // The capture filter includes only the target window, even if a previous toast is still visible.
-            CaptureCoordinator.announceAgentCapture(
-                agent: agent, app: result.appName ?? result.appBundleIdentifier ?? "",
-                displayID: result.displayID, playSound: history.settings.playShutterSound
-            )
-            return try await Self.saveWindow(result, agent: agent, policy: policy, history: history)
+            let pixels = CGSize(width: result.image.width, height: result.image.height)
+            return WindowSource.Frame(pixels: pixels, scale: result.pixelScale) { @MainActor in
+                CaptureCoordinator.announceAgentCapture(
+                    agent: agent, app: result.appName ?? result.appBundleIdentifier ?? "",
+                    displayID: result.displayID, playSound: history.settings.playShutterSound
+                )
+                return try await Self.saveWindow(result, agent: agent, policy: policy, history: history)
+            }
         })
     }
 
@@ -110,11 +112,12 @@ final class AgentService {
 
     /// The bridge never enters the application lifecycle or owns capture permissions.
     static func runBridge() -> Never {
-        guard AppSettings().aiAgentsEnabled, let id = Bundle.main.bundleIdentifier,
+        let settings = AppSettings()
+        guard let id = Bundle.main.bundleIdentifier,
               let endpoint = try? AgentEndpoint(bundleID: id) else { exit(1) }
         let url = Bundle.main.bundleURL
         DispatchQueue.global(qos: .userInitiated).async {
-            let bridge = AgentBridge(endpoint: endpoint) {
+            let bridge = AgentBridge(endpoint: endpoint, enabled: { settings.aiAgentsEnabled }) {
                 DispatchQueue.main.async {
                     let running = NSRunningApplication.runningApplications(withBundleIdentifier: id)
                     guard !running.contains(where: { $0.processIdentifier != getpid() && !$0.isTerminated }) else { return }
@@ -126,7 +129,7 @@ final class AgentService {
             }
             do {
                 try bridge.run()
-                exit(0)
+                exit(settings.aiAgentsEnabled ? 0 : 1)
             } catch {
                 exit(1)
             }

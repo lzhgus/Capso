@@ -54,6 +54,19 @@ private func transact(_ stream: LineChannel, _ message: JSON) throws -> JSON {
         }
     }
 
+    @Test func disabledBridgeExplainsSettingWithoutLaunching() throws {
+        try withEndpoint { endpoint in
+            let bridge = AgentBridge(endpoint: endpoint, enabled: { false }, launch: {
+                Issue.record("A disabled bridge must not launch the app")
+            })
+            let data = try #require(try bridge.forward(handshake().data()))
+            let error = try JSONDecoder().decode(JSON.self, from: data)
+            #expect(error["id"] == 1)
+            #expect(error["error"]?["code"] == -32000)
+            #expect(error["error"]?["message"] == .string(AgentFailure.disabled.message))
+        }
+    }
+
     @Test func launchRestartAndNoReplayOfInterruptedRequest() throws {
         try withEndpoint { endpoint in
             let servers = Mutex<[AgentListener]>([])
@@ -83,6 +96,7 @@ private func transact(_ stream: LineChannel, _ message: JSON) throws -> JSON {
             let response = try JSONDecoder().decode(JSON.self, from: failure)
             #expect(response["error"]?["code"] == -32000)
             #expect(response["id"] == "list")
+            #expect(response["error"]?["message"]?.string?.contains("AI Agents") == true)
             servers.withLock { $0.first?.stop() }
             let ping: JSON = ["jsonrpc": "2.0", "method": "ping", "id": "new"]
             let reply = try #require(try bridge.forward(ping.data()))

@@ -6,15 +6,19 @@ import Testing
 @testable import AgentKit
 
 private func window(_ id: UInt32 = 7, app: String = "Editor", title: String = "Project",
-                    pid: Int32? = 42, bundle: String? = "test.editor", visible: Bool = true) -> AgentWindow {
+                    pid: Int32? = 42, bundle: String? = "test.editor", visible: Bool = true,
+                    size: CGSize = CGSize(width: 750, height: 600)) -> AgentWindow {
     AgentWindow(id: id, pid: pid, bundleID: bundle, app: app, title: title,
-                size: CGSize(width: 750, height: 600), onScreen: visible)
+                size: size, onScreen: visible)
 }
 
 private final class WindowFixture: Sendable {
     let clock = Mutex(ContinuousClock.now)
     let entries = Mutex([window()])
     let replacement = Mutex<AgentWindow?>(nil)
+    let paths = Mutex([Int32: String]())
+    let afterCapture = Mutex<[AgentWindow]?>(nil)
+    let pixels = Mutex(CGSize(width: 1500, height: 1200))
     let permitted = Mutex(true)
     let busy = Mutex(false)
     let history = Mutex(true)
@@ -31,7 +35,12 @@ private final class WindowFixture: Sendable {
         let bytes = try png()
         let source = WindowSource(bundleID: "local.host", permitted: { self.permitted.withLock { $0 } },
                                   busy: { self.busy.withLock { $0 } }, now: { self.clock.withLock { $0 } },
-                                  credentialProvider: { $0 == 53 }, windows: {
+                                  executablePath: { pid in
+            guard pid != 54 else { return nil }
+            return self.paths.withLock { $0[pid] ?? "/Applications/Editor.app/Contents/MacOS/Editor" }
+        }, settle: {
+            if let updated = self.afterCapture.withLock({ $0 }) { self.entries.withLock { $0 = updated } }
+        }, credentialProvider: { $0 == 53 }, windows: {
             self.events.withLock { $0.append("enumerate") }
             return self.entries.withLock { $0 }
         }, capture: { id, agent, _, validate in
@@ -39,8 +48,10 @@ private final class WindowFixture: Sendable {
             else { throw AgentFailure.windowUnavailable }
             if self.revokeBeforeCapture.withLock({ $0 }) { self.store.save([]) }
             try await validate(target)
-            self.events.withLock { $0.append("save \(id) \(agent)") }
-            return self.id
+            return WindowSource.Frame(pixels: self.pixels.withLock { $0 }, scale: 2) {
+                self.events.withLock { $0.append("save \(id) \(agent)") }
+                return self.id
+            }
         })
         let captures = CaptureTools(source: CaptureSource(policy: {
             guard self.history.withLock({ $0 }) else { throw AgentFailure.historyDisabled }
@@ -123,6 +134,84 @@ private func checkFailure(_ result: JSON, _ failure: AgentFailure) throws {
         #expect(!fixture.events.withLock { $0.contains { $0.hasPrefix("save") } })
     }
 
+    @Test func processPathComesFromKernel() {
+        #expect(WindowSource.processPath(getpid())?.hasPrefix("/") == true)
+        #expect(WindowSource.processPath(-1) == nil)
+    }
+
+    @Test func systemPathsAndMissingPathsAreBlockedForAllSelectors() async throws {
+        let f = WindowFixture()
+        let base = "/System/Library/CoreServices/"
+        f.paths.withLock { paths in
+            paths[100] = base + "universalAccessAuthWarn.app/Contents/MacOS/universalAccessAuthWarn"
+            paths[101] = base + "Finder.app/Contents/MacOS/Finder"
+            paths[102] = base + "Applications/Archive Utility.app/Contents/MacOS/Archive Utility"
+            paths[103] = base + "Applications/Keychain Access.app/Contents/MacOS/Keychain Access"
+            paths[104] = "/System/Applications/Notes.app/Contents/MacOS/Notes"
+            paths[105] = "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari"
+            paths[106] = base + "ApplicationsHelper/Helper"
+            paths[107] = "/System/Library/Frameworks/Hidden"
+        }
+        let blocked = [window(1, app: "Prompt", pid: 100), window(2, app: "Unknown", pid: 54),
+                       window(3, app: "Keychain Access", pid: 103), window(4, app: "Helper", pid: 106),
+                       window(5, app: "System", pid: 107)]
+        let allowed = [window(6, app: "Finder", pid: 101), window(7, app: "Archive Utility", pid: 102),
+                       window(8, app: "Notes", pid: 104), window(9, app: "Safari", pid: 105)]
+        f.entries.withLock { $0 = blocked + allowed }
+        let session = try await f.client()
+        let list = try body(await session.run("list_windows"))
+        guard case .array(let rows) = list["windows"] else { Issue.record("Missing windows"); return }
+        #expect(rows.compactMap { $0["id"] } == [6, 7, 8, 9])
+        for target in blocked {
+            try checkFailure(await session.run("capture_window", ["window_id": .integer(Int(target.id))]), .windowUnavailable)
+            try checkFailure(await session.run("capture_window", ["app": .string(target.app)]), .windowUnavailable)
+        }
+        #expect(!f.events.withLock { $0.contains { $0.hasPrefix("save") } })
+        for target in allowed {
+            let reply = try await session.run("capture_window", ["app": .string(target.app), "include_image": false])
+            #expect(try body(reply)["id"] == .string(f.id.uuidString))
+        }
+    }
+
+    @Test func localizedAuthenticationNamesAreHiddenWithoutBlockingOrdinaryApps() async throws {
+        let labels = ["Verification Codes", "Passcode", "System Authentication", "Two-Factor", "验证码",
+                      "動態口令", "身份验证", "密碼管理", "身分驗證", "驗證碼", "Bestätigungscode",
+                      "Código de verificación", "Code de vérification", "Autenticazione", "認証コード",
+                      "인증 코드", "Gerenciador de senhas", "Код подтверждения", "Kimlik Doğrulama"]
+        let ordinary = ["Code Editor", "System Settings", "Author Studio",
+                        "Two Dots", "动态桌面", "驗收助手", "コードエディタ"]
+        let f = WindowFixture()
+        f.entries.withLock { items in
+            items = (labels + ordinary).enumerated().map { window(UInt32($0.offset + 1), app: $0.element) }
+        }
+        let client = try await f.client()
+        let list = try body(await client.run("list_windows"))
+        guard case .array(let rows) = list["windows"] else { Issue.record("Missing windows"); return }
+        #expect(rows.compactMap { $0["app"]?.string } == ordinary)
+        for target in f.entries.withLock({ Array($0.prefix(6)) }) {
+            try checkFailure(await client.run("capture_window", ["window_id": .integer(Int(target.id))]), .windowUnavailable)
+            try checkFailure(await client.run("capture_window", ["app": .string(target.app)]), .windowUnavailable)
+        }
+    }
+
+    @Test func transitionFramesNeverReachNotificationOrHistory() async throws {
+        for updated in [[], [window(visible: false)], [window(size: CGSize(width: 740, height: 600))],
+                        [window(pid: 99)], [window(app: "Verification Codes")]] {
+            let f = WindowFixture()
+            f.afterCapture.withLock { $0 = updated }
+            let client = try await f.client()
+            try checkFailure(await client.run("capture_window", ["window_id": 7]), .windowChanged)
+            #expect(f.events.withLock { $0 } == ["approve Tester", "enumerate", "enumerate"])
+        }
+        for pixels in [CGSize(width: 1501, height: 1200), CGSize(width: 1500, height: 1199)] {
+            let f = WindowFixture()
+            f.pixels.withLock { $0 = pixels }
+            let client = try await f.client()
+            try checkFailure(await client.run("capture_window", ["app": "Editor"]), .windowChanged)
+            #expect(f.events.withLock { $0 } == ["approve Tester", "enumerate"])
+        }
+    }
+
     @Test func authenticationToolsAreExcludedByNameOrBundleSegment() async throws {
         let fixture = WindowFixture()
         let excluded = [
@@ -159,7 +248,7 @@ private func checkFailure(_ result: JSON, _ failure: AgentFailure) throws {
         fixture.clock.withLock { $0 = $0.advanced(by: .seconds(10)) }
         for _ in 1..<20 { try await capture(client) }
         try checkFailure(await client.run("capture_window", args), .captureLimit(retryAfter: 50))
-        #expect(fixture.events.withLock { $0.filter { $0 == "enumerate" }.count } == 20)
+        #expect(fixture.events.withLock { $0.filter { $0 == "enumerate" }.count } == 40)
         #expect(try body(await client.run("list_windows"))["windows"] != nil)
         try await capture(fixture.client())
         fixture.clock.withLock { $0 = $0.advanced(by: .milliseconds(49_999)) }
@@ -232,8 +321,8 @@ private func checkFailure(_ result: JSON, _ failure: AgentFailure) throws {
         #expect(try output(result).count == 1)
         let second = try await fixture.client("Changed label")
         _ = try await second.run("capture_window", args)
-        #expect(fixture.events.withLock { $0 } == ["approve " + expected, "enumerate", "save 7 " + expected,
-                                                 "enumerate", "save 7 " + expected])
+        #expect(fixture.events.withLock { $0 } == ["approve " + expected, "enumerate", "enumerate", "save 7 " + expected,
+                                                 "enumerate", "enumerate", "save 7 " + expected])
     }
 
     @Test func defaultImageComesFromControlledReadWithMaskedPixels() async throws {
@@ -251,7 +340,7 @@ private func checkFailure(_ result: JSON, _ failure: AgentFailure) throws {
         let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
         #expect(pixels[25 * 100 + 50] == 0)
         #expect(pixels[0] == 255)
-        #expect(fixture.events.withLock { $0 } == ["approve Tester", "enumerate", "save 7 Tester", "read", "ocr", "read"])
+        #expect(fixture.events.withLock { $0 } == ["approve Tester", "enumerate", "enumerate", "save 7 Tester", "read", "ocr", "read"])
     }
 
     @Test func approvalRemovalDuringEnumerationPreventsCapture() async throws {
@@ -270,7 +359,7 @@ private func checkFailure(_ result: JSON, _ failure: AgentFailure) throws {
         #expect(reply["isError"] == false)
         #expect(try body(reply)["id"] == .string(fixture.id.uuidString))
         #expect(try output(reply).count == 1)
-        #expect(fixture.events.withLock { $0 } == ["approve Tester", "enumerate", "save 7 Tester", "read"])
+        #expect(fixture.events.withLock { $0 } == ["approve Tester", "enumerate", "enumerate", "save 7 Tester", "read"])
     }
 
     @Test func noRawFallbackOnFailedReadOrOCR() async throws {

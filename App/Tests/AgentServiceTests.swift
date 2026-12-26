@@ -256,13 +256,22 @@ extension AgentServiceTests {
         disabled.executableURL = try XCTUnwrap(Bundle.main.executableURL)
         disabled.environment = ["CFFIXED_USER_HOME": root.path, "HOME": root.path]
         disabled.arguments = ["--mcp"]
-        disabled.standardInput = FileHandle.nullDevice
+        let disabledInput = Pipe(), disabledOutput = Pipe()
+        disabled.standardInput = disabledInput
+        disabled.standardOutput = disabledOutput
         let exited = expectation(description: "Disabled bridge exits without startup")
         disabled.terminationHandler = { _ in exited.fulfill() }
         try disabled.run()
+        let initialize = #"{"jsonrpc":"2.0","id":7,"method":"initialize"}"# + "\n"
+        try disabledInput.fileHandleForWriting.write(contentsOf: Data(initialize.utf8))
+        try disabledInput.fileHandleForWriting.close()
         await fulfillment(of: [exited], timeout: 3)
         guard !disabled.isRunning else { disabled.terminate(); return }
         XCTAssertEqual(disabled.terminationStatus, 1)
+        let reply = try XCTUnwrap(disabledOutput.fileHandleForReading.readToEnd())
+        let rejected = try JSONDecoder().decode(JSON.self, from: reply)
+        XCTAssertEqual(rejected["id"], 7)
+        XCTAssertEqual(rejected["error"]?["message"], .string(AgentFailure.disabled.message))
         XCTAssertFalse(FileManager.default.fileExists(atPath: library.appendingPathComponent("Application Support/\(id)").path))
 
         defaults.set(Date(), forKey: "agentHistoryStart")

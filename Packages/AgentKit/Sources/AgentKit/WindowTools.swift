@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Security
 
@@ -28,8 +29,16 @@ public struct AgentWindow: Sendable {
     private static let protectedOwners: [String] = {
         guard let url = Bundle.module.url(forResource: "ProtectedWindowOwners", withExtension: "txt"),
               let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-        return text.split(whereSeparator: \.isNewline).map(String.init)
+        return text.split(whereSeparator: \.isNewline).map {
+            normalized(String($0))
+        }.filter { !$0.isEmpty }
     }()
+
+    private static func normalized(_ label: String) -> String {
+        label.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                      locale: Locale(identifier: "en_US_POSIX"))
+            .filter { $0.isLetter || $0.isNumber }
+    }
 
     func eligible(ownBundleID: String) -> Bool {
         guard onScreen, id > 0, owner.pid > 0, owner.pid != getpid(),
@@ -45,7 +54,7 @@ public struct AgentWindow: Sendable {
             // Short labels must be standalone words or identifier components.
             let words = lower.split { !$0.isLetter && !$0.isNumber }
             if words.contains("otp") || words.contains("2fa") { return false }
-            let normalized = lower.filter { $0.isLetter || $0.isNumber }
+            let normalized = Self.normalized(label)
             if normalized.isEmpty || normalized == "capso" || normalized == "capsodev"
                 || Self.protectedOwners.contains(where: normalized.contains) { return false }
         }
@@ -59,15 +68,34 @@ public struct AgentWindow: Sendable {
     }
 }
 
-/// Only the host can enumerate or capture. The capture operation validates the
-/// final window used by the system filter and returns a committed history ID.
+/// The host retains the image until the window has passed the post-capture checks.
 public struct WindowSource: Sendable {
+    public struct Frame: Sendable {
+        let pixels: CGSize
+        let scale: CGFloat
+        let commit: @Sendable () async throws -> UUID
+
+        public init(pixels: CGSize, scale: CGFloat, commit: @escaping @Sendable () async throws -> UUID) {
+            self.pixels = pixels
+            self.scale = scale
+            self.commit = commit
+        }
+
+        func matches(_ size: CGSize) -> Bool {
+            scale.isFinite && scale > 0 && pixels.width > 0 && pixels.height > 0 &&
+                pixels.width == (size.width * scale).rounded(.down) &&
+                pixels.height == (size.height * scale).rounded(.down)
+        }
+    }
+
     public typealias Validate = @Sendable (AgentWindow) async throws -> Void
-    public typealias Capture = @Sendable (UInt32, String, CapturePolicy, @escaping Validate) async throws -> UUID
+    public typealias Capture = @Sendable (UInt32, String, CapturePolicy, @escaping Validate) async throws -> Frame
 
     let bundleID: String
     let now: @Sendable () -> ContinuousClock.Instant
     let permitted: @Sendable () -> Bool
+    let executablePath: @Sendable (Int32) -> String?
+    let settle: @Sendable () async throws -> Void
     let credentialProvider: @Sendable (Int32) -> Bool
     let busy: @MainActor @Sendable () -> Bool
     let windows: @Sendable () async throws -> [AgentWindow]
@@ -76,6 +104,8 @@ public struct WindowSource: Sendable {
     public init(bundleID: String, permitted: @escaping @Sendable () -> Bool,
                 busy: @escaping @MainActor @Sendable () -> Bool,
                 now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+                executablePath: @escaping @Sendable (Int32) -> String? = WindowSource.processPath,
+                settle: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .milliseconds(300)) },
                 credentialProvider: @escaping @Sendable (Int32) -> Bool = WindowSource.isCredentialProvider,
                 windows: @escaping @Sendable () async throws -> [AgentWindow],
                 capture: @escaping Capture) {
@@ -83,9 +113,30 @@ public struct WindowSource: Sendable {
         self.now = now
         self.permitted = permitted
         self.busy = busy
+        self.executablePath = executablePath
+        self.settle = settle
         self.credentialProvider = credentialProvider
         self.windows = windows
         self.capture = capture
+    }
+
+    public static func processPath(_ pid: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        return String(validating: buffer.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+    }
+
+    func permitsProcess(_ pid: Int32) -> Bool {
+        guard let path = executablePath(pid), path.hasPrefix("/") else { return false }
+        if path.hasPrefix("/System/Library/"),
+           path != "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
+           !path.hasPrefix("/System/Library/CoreServices/Applications/") { return false }
+        return !credentialProvider(pid)
+    }
+
+    func matches(_ current: AgentWindow, target: AgentWindow) -> Bool {
+        current.id == target.id && current.owner == target.owner && current.app == target.app &&
+            current.eligible(ownBundleID: bundleID) && permitsProcess(current.owner.pid)
     }
 
     /// Check the host's signing metadata as well as the owner labels. A credential
@@ -164,8 +215,8 @@ actor WindowTools {
         let windows: [AgentWindow]
         do {
             let candidates = try await source.windows().filter { $0.eligible(ownBundleID: source.bundleID) }
-            let protected = Set(candidates.map(\.owner.pid)).filter(source.credentialProvider)
-            windows = candidates.filter { !protected.contains($0.owner.pid) }
+            let allowed = Set(candidates.map(\.owner.pid)).filter(source.permitsProcess)
+            windows = candidates.filter { allowed.contains($0.owner.pid) }
         } catch {
             throw source.permitted() ? AgentFailure.captureFailed : .screenPermission
         }
@@ -200,14 +251,23 @@ actor WindowTools {
             if matches.count > 1 { return try list(matches, choose: true) }
             if let id, let prior = owners[id], prior != target.owner { throw AgentFailure.windowUnavailable }
             owners[target.id] = target.owner
-            let captureID = try await source.capture(target.id, agent, policy) { [source] current in
-                guard current.id == target.id, current.owner == target.owner, current.app == target.app,
-                      current.eligible(ownBundleID: source.bundleID), !source.credentialProvider(current.owner.pid)
-                else { throw AgentFailure.windowUnavailable }
+            let frame = try await source.capture(target.id, agent, policy) { [source] current in
+                guard source.matches(current, target: target) else { throw AgentFailure.windowUnavailable }
+                guard current.size == target.size else { throw AgentFailure.windowChanged }
                 try await authorize()
                 guard try await captures.policy() == policy else { throw AgentFailure.changed }
                 try await source.preflight()
             }
+            guard frame.matches(target.size) else { throw AgentFailure.windowChanged }
+            // A closing or minimizing window can remain enumerable for part of the animation.
+            try await source.settle()
+            try await source.preflight()
+            guard let current = try? await source.windows().first(where: { $0.id == target.id }),
+                  current.size == target.size, source.matches(current, target: target)
+            else { throw AgentFailure.windowChanged }
+            try await authorize()
+            guard try await captures.policy() == policy else { throw AgentFailure.changed }
+            let captureID = try await frame.commit()
             let id = JSON.string(captureID.uuidString)
             do {
                 guard try await captures.policy() == policy else { throw AgentFailure.changed }
