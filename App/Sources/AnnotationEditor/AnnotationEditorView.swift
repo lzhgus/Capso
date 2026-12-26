@@ -16,13 +16,14 @@ struct AnnotationEditorView: View {
     let pixelScale: CGFloat
     let screenshotOutput: ScreenshotOutputOptions
     let screenshotFilenameTemplate: String
-    let onSave: (CGImage) -> Void
-    let onSaveAs: (CGImage) -> Void
-    let onCopy: (CGImage) -> Void
-    let onPin: (CGImage) -> Void
-    let onUpload: (CGImage) async -> Bool
+    let onSave: (AnnotationExport) -> Void
+    let onSaveAs: (AnnotationExport) -> Void
+    let onCopy: (AnnotationExport) -> Void
+    let onPin: (AnnotationExport) -> Void
+    let onUpload: (AnnotationExport) async -> Bool
     let onUploadFinished: () -> Void
-    let onDragStarted: () -> Void
+    let includeAnnotations: Bool
+    let onDragStarted: (AnnotationExport) -> Void
     let onDragEnded: () -> Void
     let onCancel: () -> Void
 
@@ -30,6 +31,7 @@ struct AnnotationEditorView: View {
     /// `initialSourceImage` and is swapped if a crop commit includes a
     /// rotate or flip. Annotations live in this image's coordinate space.
     @State private var sourceImage: CGImage
+    @State private var sourceTransform = CGAffineTransform.identity
 
     init(
         sourceImage: CGImage,
@@ -41,13 +43,14 @@ struct AnnotationEditorView: View {
         pixelScale: CGFloat = 1,
         screenshotOutput: ScreenshotOutputOptions,
         screenshotFilenameTemplate: String,
-        onSave: @escaping (CGImage) -> Void,
-        onSaveAs: @escaping (CGImage) -> Void,
-        onCopy: @escaping (CGImage) -> Void,
-        onPin: @escaping (CGImage) -> Void,
-        onUpload: @escaping (CGImage) async -> Bool,
+        onSave: @escaping (AnnotationExport) -> Void,
+        onSaveAs: @escaping (AnnotationExport) -> Void,
+        onCopy: @escaping (AnnotationExport) -> Void,
+        onPin: @escaping (AnnotationExport) -> Void,
+        onUpload: @escaping (AnnotationExport) async -> Bool,
         onUploadFinished: @escaping () -> Void,
-        onDragStarted: @escaping () -> Void,
+        includeAnnotations: Bool,
+        onDragStarted: @escaping (AnnotationExport) -> Void,
         onDragEnded: @escaping () -> Void,
         onCancel: @escaping () -> Void
     ) {
@@ -66,6 +69,7 @@ struct AnnotationEditorView: View {
         self.onPin = onPin
         self.onUpload = onUpload
         self.onUploadFinished = onUploadFinished
+        self.includeAnnotations = includeAnnotations
         self.onDragStarted = onDragStarted
         self.onDragEnded = onDragEnded
         self.onCancel = onCancel
@@ -141,7 +145,7 @@ struct AnnotationEditorView: View {
     }
 
     private struct DragRenderCache {
-        let renderedImage: CGImage
+        let export: AnnotationExport
         let previewImage: NSImage
         var fileURL: URL?
     }
@@ -414,7 +418,9 @@ struct AnnotationEditorView: View {
             onPrepareDrag: prepareDragFile,
             onDragFileURL: dragFileURL,
             onDragPreviewImage: dragPreviewImage,
-            onDragStarted: onDragStarted,
+            onDragStarted: {
+                if let export = dragRenderCache?.export { onDragStarted(export) }
+            },
             onDragEnded: onDragEnded,
             isDragDisabled: isEditingText,
             onCancel: onCancel,
@@ -559,7 +565,8 @@ struct AnnotationEditorView: View {
         NSImage(cgImage: sourceImage, size: NSSize(width: sourceImage.width, height: sourceImage.height))
     }
 
-    private func commitCrop(newImage: CGImage?, newRect: CGRect?, newOutputSize: CGSize?) {
+    private func commitCrop(newImage: CGImage?, newRect: CGRect?, newOutputSize: CGSize?, transform: CGAffineTransform) {
+        sourceTransform = sourceTransform.concatenating(transform)
         if let newImage {
             sourceImage = newImage
             document.replaceImage(size: CGSize(width: newImage.width, height: newImage.height))
@@ -751,15 +758,15 @@ struct AnnotationEditorView: View {
         }
     }
 
-    private func renderedOutputImage() -> CGImage? {
-        guard let annotated = AnnotationRenderer.render(
-            sourceImage: sourceImage,
-            objects: document.objects,
-            cropRect: document.cropRect,
-            expandsCanvas: true
-        ) else {
-            return nil
-        }
+    private func renderedOutputImage() -> AnnotationExport? {
+        AnnotationRenderer.export(
+            sourceImage: sourceImage, objects: document.objects, cropRect: document.cropRect,
+            expandsCanvas: true, sourceTransform: sourceTransform,
+            includeAnnotations: includeAnnotations, finish: finishOutput
+        )
+    }
+
+    private func finishOutput(_ annotated: CGImage) -> CGImage? {
         // Reuse the preview's crop, so without one the renderer must not look for its own.
         let balanceRect = autoBalanceRect?.offsetBy(dx: -exportRect.minX, dy: -exportRect.minY)
         var settings = beautifySettings
@@ -793,7 +800,7 @@ struct AnnotationEditorView: View {
 
         do {
             let fileURL = try dragFileStore.fileURL(
-                for: cache.renderedImage,
+                for: cache.export.renderedImage,
                 id: dragFileID,
                 output: screenshotOutput,
                 date: captureDate,
@@ -820,9 +827,10 @@ struct AnnotationEditorView: View {
     }
 
     private func makeDragRenderCache() -> DragRenderCache? {
-        guard let rendered = renderedOutputImage() else { return nil }
+        guard let export = renderedOutputImage() else { return nil }
+        let rendered = export.renderedImage
         let previewImage = NSImage(cgImage: rendered, size: NSSize(width: rendered.width, height: rendered.height))
-        let cache = DragRenderCache(renderedImage: rendered, previewImage: previewImage)
+        let cache = DragRenderCache(export: export, previewImage: previewImage)
         dragRenderCache = cache
         return cache
     }
@@ -891,7 +899,7 @@ struct AnnotationEditorView: View {
                 guard uploaded, !isEditingText, !isCropMode,
                       // A shape being drawn joins the document only on mouse up.
                       NSEvent.pressedMouseButtons == 0,
-                      renderedOutputImage()?.hasSamePixels(as: rendered) == true else { return }
+                      renderedOutputImage()?.renderedImage.hasSamePixels(as: rendered.renderedImage) == true else { return }
                 onUploadFinished()
             }
         }

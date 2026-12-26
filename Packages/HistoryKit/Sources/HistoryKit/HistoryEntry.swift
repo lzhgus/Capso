@@ -12,6 +12,10 @@ public enum HistoryCaptureMode: String, Codable, Sendable, DatabaseValueConverti
     case pdfPage
 }
 
+public enum AgentImageState: String, Codable, Sendable, DatabaseValueConvertible {
+    case original, editing, annotated, unavailable
+}
+
 /// A single entry in the screenshot/recording history.
 public struct HistoryEntry: Identifiable, Codable, Sendable, Equatable, FetchableRecord, PersistableRecord {
     public static let databaseTableName = "history_entries"
@@ -19,16 +23,27 @@ public struct HistoryEntry: Identifiable, Codable, Sendable, Equatable, Fetchabl
     public let id: UUID
     public let createdAt: Date
     public let captureMode: HistoryCaptureMode
-    public let imageWidth: Int
-    public let imageHeight: Int
+    public internal(set) var imageWidth: Int
+    public internal(set) var imageHeight: Int
     public let sourceAppName: String?
     public let sourceAppBundleID: String?
     public let sourceWindowTitle: String?
     public let thumbnailFileName: String
     public let fullImageFileName: String
     public var annotationFileName: String?
-    public let fileSize: Int64
+    public internal(set) var fileSize: Int64
     public var cloudURL: String?
+    /// A nil name means the user made the capture.
+    public let agentName: String?
+    public internal(set) var hasAnnotations = false
+    public internal(set) var hasRedactions = false
+    public internal(set) var agentState: AgentImageState = .unavailable
+    public internal(set) var sourceRevision: UUID?
+    var agentEpoch: Double?
+    var hiddenRegions: Data?
+    var annotationDigest: Data?
+    var editID: UUID?
+    var restoreState: AgentImageState?
 
     public init(
         id: UUID = UUID(),
@@ -43,7 +58,9 @@ public struct HistoryEntry: Identifiable, Codable, Sendable, Equatable, Fetchabl
         fullImageFileName: String,
         annotationFileName: String? = nil,
         fileSize: Int64,
-        cloudURL: String? = nil
+        cloudURL: String? = nil,
+        agentName: String? = nil,
+        agentHistoryStart: Date? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -58,6 +75,11 @@ public struct HistoryEntry: Identifiable, Codable, Sendable, Equatable, Fetchabl
         self.annotationFileName = annotationFileName
         self.fileSize = fileSize
         self.cloudURL = cloudURL
+        self.agentName = agentName
+        if let agentHistoryStart, createdAt >= agentHistoryStart {
+            agentEpoch = agentHistoryStart.timeIntervalSinceReferenceDate
+            agentState = .original
+        }
     }
 }
 

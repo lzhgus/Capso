@@ -5,6 +5,7 @@ import CoreImage
 import Observation
 import UserNotifications
 import AnnotationKit
+import HistoryKit
 import CaptureKit
 import OCRKit
 import SharedKit
@@ -283,7 +284,7 @@ final class CaptureCoordinator {
             displayID: screen?.displayID ?? CGMainDisplayID(),
             pixelScale: 1
         )
-        openAnnotationEditor(result, anchorScreen: screen)
+        openAnnotationEditor(result, anchorScreen: screen, isCapture: false)
     }
 
     /// Test seam — injected by tests so no real NSOpenPanel appears.
@@ -329,7 +330,7 @@ final class CaptureCoordinator {
             )
         }
 
-        openAnnotationEditor(result, anchorScreen: screen, openedFileURL: url)
+        openAnnotationEditor(result, anchorScreen: screen, openedFileURL: url, isCapture: false)
         return true
     }
 
@@ -792,6 +793,8 @@ final class CaptureCoordinator {
             activePreset: activePreset,
             frozenImage: frozenImage
         )
+        let captureDate = Date()
+        toolbar.includeAnnotations = historyCoordinator?.recordsAnnotations == true
         toolbar.onPresetChanged = { [weak self] preset in
             guard let self, self.settings.capturePresetsEnabled else { return }
             self.settings.capturePreset = preset
@@ -848,11 +851,11 @@ final class CaptureCoordinator {
             self.pendingAction = .ocr
             self.performAreaCapture(rect: rect, screen: screen)
         }
-        toolbar.onOCRRendered = { [weak self] image, _ in
+        toolbar.onOCRRendered = { [weak self] export, _ in
             guard let self else { return }
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
-            self.ocrCoordinator?.startVisualOCR(image: image, anchorScreen: screen)
+            self.ocrCoordinator?.startVisualOCR(image: export.renderedImage, anchorScreen: screen)
         }
         toolbar.onRecording = { [weak self] rect in
             guard let self else { return }
@@ -877,19 +880,16 @@ final class CaptureCoordinator {
             self.pendingAction = .clipboard
             self.performAreaCapture(rect: rect, screen: screen)
         }
-        toolbar.onCopyRendered = { [weak self] image, rect in
+        toolbar.onCopyRendered = { [weak self] export, rect in
             guard let self else { return }
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             let sourceApp = self.pendingSourceApplication
             self.pendingSourceApplication = nil
-            self.copyRenderedImage(image, pixelScale: ImagePixelScale.ofDisplay(screen.displayID))
+            self.copyRenderedImage(export.renderedImage, pixelScale: ImagePixelScale.ofDisplay(screen.displayID))
             self.saveRenderedAllInOneCaptureToHistory(
-                image: image,
-                rect: rect,
-                screen: screen,
-                sourceApp: sourceApp
+                export: export, rect: rect, screen: screen, sourceApp: sourceApp, date: captureDate
             )
         }
         toolbar.onSave = { [weak self] rect in
@@ -908,7 +908,7 @@ final class CaptureCoordinator {
             self.pendingAction = .save
             self.performAreaCapture(rect: rect, screen: screen)
         }
-        toolbar.onSaveRendered = { [weak self] image, rect in
+        toolbar.onSaveRendered = { [weak self] export, rect in
             guard let self else { return }
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
@@ -916,15 +916,12 @@ final class CaptureCoordinator {
             let sourceApp = self.pendingSourceApplication
             self.pendingSourceApplication = nil
             self.saveRenderedImage(
-                image,
+                export.renderedImage,
                 sourceAppName: sourceApp?.name,
                 pixelScale: ImagePixelScale.ofDisplay(screen.displayID)
             )
             self.saveRenderedAllInOneCaptureToHistory(
-                image: image,
-                rect: rect,
-                screen: screen,
-                sourceApp: sourceApp
+                export: export, rect: rect, screen: screen, sourceApp: sourceApp, date: captureDate
             )
         }
         toolbar.onPin = { [weak self] rect in
@@ -943,28 +940,33 @@ final class CaptureCoordinator {
             self.pendingAction = .pin
             self.performAreaCapture(rect: rect, screen: screen)
         }
-        toolbar.onPinRendered = { [weak self] image, rect in
+        toolbar.onPinRendered = { [weak self] export, rect in
             guard let self else { return }
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
             self.pinRenderedImage(
-                image,
+                export.renderedImage,
                 anchor: self.globalRect(fromScreenLocalRect: rect, screen: screen),
                 sourceAppName: self.pendingSourceApplication?.name,
                 pixelScale: ImagePixelScale.ofDisplay(screen.displayID)
             )
+            if self.historyCoordinator?.recordsAnnotations == true {
+                self.saveRenderedAllInOneCaptureToHistory(
+                    export: export, rect: rect, screen: screen, sourceApp: self.pendingSourceApplication, date: captureDate
+                )
+            }
             self.pendingSourceApplication = nil
         }
-        toolbar.onUploadRendered = { [weak self, weak toolbar] image, rect in
+        toolbar.onUploadRendered = { [weak self, weak toolbar] export, rect in
             guard let self else { return false }
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             let result = self.renderedAllInOneResult(
-                image: image,
+                image: export.renderedImage,
                 rect: rect,
                 screen: screen,
-                sourceApp: self.pendingSourceApplication
+                sourceApp: self.pendingSourceApplication, date: captureDate
             )
-            return await self.uploadEditedImage(image, from: result, editor: toolbar?.toolbarWindow)
+            return await self.uploadEditedImage(export.renderedImage, from: result, editor: toolbar?.toolbarWindow, snapshot: export.snapshot)
         }
         let dismiss = { [weak self] in
             self?.pendingSourceApplication = nil
@@ -1857,6 +1859,11 @@ final class CaptureCoordinator {
             ocrCoordinator?.startVisualOCR(image: result.image, anchorScreen: screenFor(result: result))
         case .pin:
             pinToScreen(outputResult, anchor: anchorRect(for: result))
+            if historyCoordinator?.recordsAnnotations == true {
+                let snapshot = AnnotationSnapshot(annotatedImage: outputResult.image, annotations: [], crop: nil,
+                                                  canvasOffset: .zero, hiddenRegions: [], masks: [])
+                historyCoordinator?.saveCapture(result: outputResult, snapshot: snapshot)
+            }
         case .save:
             saveImageToFile(outputResult)
         case .share:
@@ -2027,7 +2034,7 @@ final class CaptureCoordinator {
             guard let self, let window else { return }
             let anchor = window.targetScreen
             self.dismissQuickAccessWindow(window)
-            self.openAnnotationEditor(result, anchorScreen: anchor)
+            self.openAnnotationEditor(result, anchorScreen: anchor, entryID: entryID)
         }
         window.onPreview = { [weak self, weak window] in
             guard let self, let window else { return }
@@ -2242,13 +2249,20 @@ final class CaptureCoordinator {
     private func openAnnotationEditor(
         _ result: CaptureResult,
         anchorScreen: NSScreen? = nil,
-        openedFileURL: URL? = nil
+        openedFileURL: URL? = nil, isCapture: Bool = true, entryID: UUID? = nil
     ) {
         let screen = anchorScreen ?? screenFor(result: result)
 
         inlineAnnotationWindow?.close()
         inlineAnnotationWindow = nil
-        annotationWindow = AnnotationEditorWindow(
+        let edit = entryID.flatMap { historyCoordinator?.beginAnnotationEdit(id: $0) }
+        let includeAnnotations = isCapture && historyCoordinator?.recordsAnnotations == true
+        let sequence = includeAnnotations && edit == nil ? HistoryExportSequence() : nil
+        let record: (AnnotationExport) -> Void = { [weak self] export in
+            guard isCapture else { return }
+            self?.recordEditorExport(export, from: result, edit: edit, sequence: sequence)
+        }
+        let window = AnnotationEditorWindow(
             image: result.image,
             anchorScreen: screen,
             sourceAppName: result.appName,
@@ -2257,7 +2271,11 @@ final class CaptureCoordinator {
             pixelScale: result.pixelScale,
             screenshotOutput: settings.screenshotOutputOptions,
             screenshotFilenameTemplate: settings.screenshotFilenameTemplate,
-            onSave: { [weak self] (rendered: CGImage) -> Bool in
+            includeAnnotations: includeAnnotations,
+            onExternalExport: record,
+            onCloseUnchanged: { [weak self] in self?.historyCoordinator?.closeUnchanged(edit) },
+            onSave: { [weak self] export in
+                let rendered = export.renderedImage
                 guard let self else { return false }
                 if let openedFileURL {
                     let didSave = self.handleOpenedFileSave(
@@ -2272,6 +2290,7 @@ final class CaptureCoordinator {
                     }
                     return didSave
                 } else {
+                    record(export)
                     self.saveRenderedImage(
                         rendered,
                         sourceAppName: result.appName,
@@ -2283,11 +2302,15 @@ final class CaptureCoordinator {
                     return true
                 }
             },
-            onCopy: { [weak self] (rendered: CGImage) in
+            onCopy: { [weak self] export in
+                record(export)
+                let rendered = export.renderedImage
                 self?.copyRenderedImage(rendered, pixelScale: result.pixelScale)
                 self?.annotationWindow = nil
             },
-            onPin: { [weak self] (rendered: CGImage, anchor: CGRect?) in
+            onPin: { [weak self] export, anchor in
+                record(export)
+                let rendered = export.renderedImage
                 self?.pinRenderedImage(
                     rendered,
                     anchor: anchor,
@@ -2300,13 +2323,21 @@ final class CaptureCoordinator {
             },
             onUpload: { [weak self] rendered in
                 guard let self else { return false }
-                return await self.uploadEditedImage(rendered, from: result, editor: self.annotationWindow)
+                return await self.uploadEditedImage(
+                    rendered.renderedImage, from: result, editor: self.annotationWindow,
+                    snapshot: rendered.snapshot, edit: edit, isCapture: isCapture, sequence: sequence
+                )
             },
             onClose: { [weak self] in
                 self?.annotationWindow = nil
             }
         )
-        annotationWindow?.show()
+        annotationWindow = window
+        if let historyCoordinator, let edit {
+            historyCoordinator.showEditor(window, editing: edit)
+        } else {
+            window.show()
+        }
     }
 
     private func openInlineAnnotationEditor(_ result: CaptureResult, anchorScreen: NSScreen? = nil) {
@@ -2340,7 +2371,10 @@ final class CaptureCoordinator {
             image: result.image,
             screen: screen,
             screenLocalRect: screenLocalRect,
-            onSave: { [weak self] rendered in
+            includeAnnotations: historyCoordinator?.recordsAnnotations == true,
+            onSave: { [weak self] export in
+                self?.recordEditorExport(export, from: result)
+                let rendered = export.renderedImage
                 self?.saveRenderedImage(
                     rendered,
                     sourceAppName: result.appName,
@@ -2350,11 +2384,15 @@ final class CaptureCoordinator {
                 )
                 self?.inlineAnnotationWindow = nil
             },
-            onCopy: { [weak self] rendered in
+            onCopy: { [weak self] export in
+                self?.recordEditorExport(export, from: result)
+                let rendered = export.renderedImage
                 self?.copyRenderedImage(rendered, pixelScale: result.pixelScale)
                 self?.inlineAnnotationWindow = nil
             },
-            onPin: { [weak self] rendered, anchor in
+            onPin: { [weak self] export, anchor in
+                self?.recordEditorExport(export, from: result)
+                let rendered = export.renderedImage
                 self?.pinRenderedImage(
                     rendered,
                     anchor: anchor,
@@ -2626,14 +2664,30 @@ final class CaptureCoordinator {
         copyRenderedScreenshotToClipboard(image, pixelScale: pixelScale)
     }
 
+    func recordEditorExport(
+        _ export: AnnotationExport, from result: CaptureResult,
+        edit: HistoryEdit? = nil, sequence: HistoryExportSequence? = nil
+    ) {
+        guard let historyCoordinator, historyCoordinator.recordsAnnotations, let snapshot = export.snapshot else { return }
+        if let edit {
+            historyCoordinator.recordExport(export, for: edit)
+        } else {
+            historyCoordinator.saveCapture(
+                result: result.replacingImage(export.renderedImage), snapshot: snapshot, sequence: sequence
+            )
+        }
+    }
+
     private func saveRenderedAllInOneCaptureToHistory(
-        image: CGImage,
+        export: AnnotationExport,
         rect: CGRect,
         screen: NSScreen,
-        sourceApp: SourceApplication?
+        sourceApp: SourceApplication?, date: Date
     ) {
         historyCoordinator?.saveCapture(
-            result: renderedAllInOneResult(image: image, rect: rect, screen: screen, sourceApp: sourceApp)
+            result: renderedAllInOneResult(image: export.renderedImage, rect: rect, screen: screen,
+                                           sourceApp: sourceApp, date: date),
+            snapshot: export.snapshot, eligible: export.snapshot != nil
         )
     }
 
@@ -2641,7 +2695,7 @@ final class CaptureCoordinator {
         image: CGImage,
         rect: CGRect,
         screen: NSScreen,
-        sourceApp: SourceApplication?
+        sourceApp: SourceApplication?, date: Date
     ) -> CaptureResult {
         let captureRect = CGRect(
             x: rect.origin.x,
@@ -2655,7 +2709,7 @@ final class CaptureCoordinator {
             captureRect: captureRect,
             appName: sourceApp?.name,
             appBundleIdentifier: sourceApp?.bundleIdentifier,
-            displayID: screen.displayID
+            timestamp: date, displayID: screen.displayID
         )
     }
 
@@ -2710,7 +2764,11 @@ final class CaptureCoordinator {
 
     /// The original capture keeps its own history entry, so the edited image gets a new
     /// one: a link to it must not end up on the original.
-    func uploadEditedImage(_ image: CGImage, from result: CaptureResult, editor: NSWindow?) async -> Bool {
+    func uploadEditedImage(
+        _ image: CGImage, from result: CaptureResult, editor: NSWindow?,
+        snapshot: AnnotationSnapshot? = nil, edit: HistoryEdit? = nil, isCapture: Bool = true,
+        sequence: HistoryExportSequence? = nil
+    ) async -> Bool {
         guard let url = await EditedImageUpload.uploadFromEditor(
             image,
             pixelScale: result.pixelScale,
@@ -2720,18 +2778,14 @@ final class CaptureCoordinator {
             editor: editor
         ) else { return false }
 
-        let edited = CaptureResult(
-            image: image,
-            mode: result.mode,
-            captureRect: result.captureRect,
-            windowName: result.windowName,
-            appName: result.appName,
-            appBundleIdentifier: result.appBundleIdentifier,
-            displayID: result.displayID,
-            pixelScale: result.pixelScale
-        )
         if let historyCoordinator {
-            let entryID = historyCoordinator.saveCapture(result: edited)
+            if let edit {
+                historyCoordinator.recordExport(AnnotationExport(renderedImage: image, snapshot: snapshot), for: edit)
+            }
+            let entryID = historyCoordinator.saveCapture(
+                result: result.replacingImage(image), snapshot: snapshot,
+                eligible: isCapture && snapshot != nil, parent: edit, sequence: sequence
+            )
             historyCoordinator.setCloudURL(id: entryID, url: url.absoluteString)
         }
         return true
@@ -2808,5 +2862,13 @@ extension NSScreen {
     var displayID: CGDirectDisplayID {
         let key = NSDeviceDescriptionKey("NSScreenNumber")
         return deviceDescription[key] as? CGDirectDisplayID ?? CGMainDisplayID()
+    }
+}
+
+private extension CaptureResult {
+    func replacingImage(_ image: CGImage) -> CaptureResult {
+        CaptureResult(image: image, mode: mode, captureRect: captureRect, windowName: windowName,
+                      appName: appName, appBundleIdentifier: appBundleIdentifier, timestamp: timestamp,
+                      displayID: displayID, pixelScale: pixelScale)
     }
 }

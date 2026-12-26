@@ -19,6 +19,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     private var alphaValueBeforeDrag: CGFloat?
     private let onCloseCallback: () -> Void
     /// Injectable so tests never present a real modal alert.
+    var savePanelPresentation = SavePanelPresentation.live
     var confirmDiscard: () -> Bool = { false }
 
     private static let style: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
@@ -34,16 +35,23 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         pixelScale: CGFloat = 1,
         screenshotOutput: ScreenshotOutputOptions,
         screenshotFilenameTemplate: String,
-        onSave: @escaping (CGImage) -> Bool,
-        onCopy: @escaping (CGImage) -> Void,
-        onPin: @escaping (CGImage, CGRect?) -> Void,
-        onUpload: @escaping (CGImage) async -> Bool = { _ in false },
+        includeAnnotations: Bool = false,
+        onExternalExport: @escaping (AnnotationExport) -> Void = { _ in },
+        onCloseUnchanged: @escaping () -> Void = {},
+        onSave: @escaping (AnnotationExport) -> Bool,
+        onCopy: @escaping (AnnotationExport) -> Void,
+        onPin: @escaping (AnnotationExport, CGRect?) -> Void,
+        onUpload: @escaping (AnnotationExport) async -> Bool = { _ in false },
         onClose: @escaping () -> Void
     ) {
         let imgW = CGFloat(image.width)
         let imgH = CGFloat(image.height)
         self.document = AnnotationDocument(imageSize: CGSize(width: imgW, height: imgH))
-        self.onCloseCallback = onClose
+        let document = self.document
+        self.onCloseCallback = {
+            if !document.hasUnsavedChanges { onCloseUnchanged() }
+            onClose()
+        }
 
         // Prefer the screen where the capture originated (the one the user was
         // focused on). Falling back to NSScreen.main unconditionally would
@@ -117,15 +125,17 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             onSaveAs: { [weak self] rendered in
                 MainActor.assumeIsolated {
                     ScreenshotSavePanel.save(
-                        rendered,
+                        rendered.renderedImage,
                         output: screenshotOutput,
                         pixelScale: pixelScale,
                         date: captureDate,
                         sourceAppName: sourceAppName,
                         sourceWindowTitle: sourceWindowTitle,
-                        template: screenshotFilenameTemplate
+                        template: screenshotFilenameTemplate,
+                        presentation: self?.savePanelPresentation ?? .live
                     ) { url in
                         guard url != nil else { return }
+                        onExternalExport(rendered)
                         self?.close()
                     }
                 }
@@ -148,7 +158,9 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
                 guard let self, self.isVisible || self.isMiniaturized else { return }
                 self.close()
             },
-            onDragStarted: { [weak self] in
+            includeAnnotations: includeAnnotations,
+            onDragStarted: { [weak self] export in
+                onExternalExport(export)
                 MainActor.assumeIsolated {
                     self?.hideDuringExternalDrag()
                 }
