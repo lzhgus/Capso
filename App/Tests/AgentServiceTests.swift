@@ -1,0 +1,195 @@
+import AppKit
+import HistoryKit
+import SharedKit
+import XCTest
+@testable import AgentKit
+@testable import Capso
+
+@MainActor
+final class AgentServiceTests: XCTestCase {
+    func testToolsRespectHistoryDecisions() async throws {
+        let suite = "agent-tests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try HistoryStore(directory: root)
+        let settings = AppSettings(defaults: defaults)
+        settings.historyEnabled = true
+        let history = HistoryCoordinator(settings: settings, store: store)
+        let source = AgentService.source(history: history, defaults: defaults)
+        let tools = CaptureTools(source: source)
+        let context = try XCTUnwrap(CGContext(data: nil, width: 20, height: 10, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        let bytes = try XCTUnwrap(ImageUtilities.pngData(from: image))
+        func insert(_ mode: HistoryCaptureMode, start: Date?, annotated: Bool = false) throws -> HistoryEntry {
+            let row = HistoryEntry(captureMode: mode, imageWidth: 20, imageHeight: 10,
+                                   sourceAppName: "Sensitive", thumbnailFileName: "thumb.jpg",
+                                   fullImageFileName: "capture.png", fileSize: Int64(bytes.count), agentHistoryStart: start)
+            let folder = store.entriesDirectory.appendingPathComponent(row.id.uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try bytes.write(to: folder.appendingPathComponent("capture.png"))
+            if annotated {
+                try store.insert(row, exporting: AnnotationSnapshot(
+                    annotatedImage: image, annotations: [], crop: nil, canvasOffset: .zero, hiddenRegions: [], masks: []
+                ))
+            } else {
+                try store.insert(row)
+            }
+            return row
+        }
+
+        func refused(_ row: HistoryEntry, _ reason: AgentFailure) async {
+            do {
+                _ = try await source.read(row.id)
+                XCTFail("Unexpected image access")
+            } catch {
+                XCTAssertEqual(error as? AgentFailure, reason)
+            }
+            for name in ["get_capture_image", "read_capture"] {
+                do {
+                    _ = try await tools.call(name, arguments: ["id": .string(row.id.uuidString)])
+                    XCTFail("Tool returned a restricted capture")
+                } catch {
+                    XCTAssertTrue([reason, .notFound].contains(error as? AgentFailure))
+                }
+            }
+        }
+
+        let old = try insert(.area, start: nil)
+        await refused(old, .disabled)
+        settings.aiAgentsEnabled = true
+        let start = try XCTUnwrap(settings.agentHistoryStart)
+        let policy = try await source.policy()
+        XCTAssertTrue(policy.hideCredentials)
+        await refused(old, .old)
+        for mode in [HistoryCaptureMode.pdfPage, .gif, .recording] {
+            await refused(try insert(mode, start: start), .unsupported)
+        }
+        let editing = try insert(.area, start: start)
+        try store.beginEditing(HistoryEdit(entryID: editing.id))
+        await refused(editing, .editing)
+        let annotated = try insert(.window, start: start, annotated: true)
+        let before = try await tools.call("list_captures", arguments: [:])
+        XCTAssertTrue(String(decoding: try before.data(), as: UTF8.self).contains(annotated.id.uuidString))
+        let json = store.entriesDirectory.appendingPathComponent(annotated.id.uuidString)
+            .appendingPathComponent("annotations.json")
+        try FileManager.default.removeItem(at: json)
+        await refused(annotated, .unavailable)
+        let after = try await tools.call("list_captures", arguments: [:])
+        XCTAssertFalse(String(decoding: try after.data(), as: UTF8.self).contains("Sensitive"))
+        let active = try insert(.fullscreen, start: start)
+        settings.historyEnabled = false
+        await refused(active, .historyDisabled)
+        settings.historyEnabled = true
+        settings.aiAgentsEnabled = false
+        settings.aiAgentsEnabled = true
+        await refused(active, .old)
+    }
+
+    func testSocketVerifiesActualHostedSignatureAndAuditToken() async throws {
+        let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let endpoint = try AgentEndpoint(bundleID: "test.app", support: root)
+        @Sendable func verifyPeer(_ channel: LineChannel, line: UInt = #line) {
+            XCTAssertEqual(try PeerIdentity.verify(channel.fd), getpid(), line: line)
+        }
+
+        let clientVerified = XCTestExpectation(description: "Client checked server")
+        let serverFinished = expectation(description: "Server finished peer verification")
+        let server = try AgentListener(endpoint: endpoint) { channel in
+            verifyPeer(channel)
+            // Peer credentials are only available while both endpoints are open.
+            let result = await XCTWaiter.fulfillment(of: [clientVerified], timeout: 3)
+            XCTAssertEqual(result, .completed, "Client verification timed out")
+            channel.stop()
+            serverFinished.fulfill()
+        }
+        defer { server.stop() }
+        let client = try endpoint.connect()
+        defer { client.stop() }
+        Task.detached {
+            verifyPeer(client)
+            clientVerified.fulfill()
+        }
+        await fulfillment(of: [serverFinished], timeout: 5)
+    }
+}
+
+private struct SessionOnlyStore: ApprovalStore {
+    func load() throws -> [Approval] { [] }
+    func save(_ approvals: [Approval]) { XCTFail("Session approval persisted") }
+}
+
+extension AgentServiceTests {
+    func testIsolatedBridgeProcessUsesStdioAndItsDirectParent() async throws {
+        let id = try XCTUnwrap(Bundle.main.bundleIdentifier)
+        try XCTSkipUnless(id.contains(".agenttest"), "Requires an isolated test bundle identifier.")
+        let root = URL(fileURLWithPath: "/tmp").appendingPathComponent(String(UUID().uuidString.prefix(8)))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = root.appendingPathComponent("Library")
+        // The preferences daemon resolves the bundle domain independently of HOME.
+        let defaults = UserDefaults.standard
+        try XCTSkipIf(defaults.object(forKey: "agentHistoryStart") != nil)
+        let disabled = Process()
+        disabled.executableURL = try XCTUnwrap(Bundle.main.executableURL)
+        disabled.environment = ["CFFIXED_USER_HOME": root.path, "HOME": root.path]
+        disabled.arguments = ["--mcp"]
+        disabled.standardInput = FileHandle.nullDevice
+        let exited = expectation(description: "Disabled bridge exits without startup")
+        disabled.terminationHandler = { _ in exited.fulfill() }
+        try disabled.run()
+        await fulfillment(of: [exited], timeout: 3)
+        guard !disabled.isRunning else { disabled.terminate(); return }
+        XCTAssertEqual(disabled.terminationStatus, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: library.appendingPathComponent("Application Support/\(id)").path))
+
+        defaults.set(Date(), forKey: "agentHistoryStart")
+        defaults.synchronize()
+        defer {
+            defaults.removeObject(forKey: "agentHistoryStart")
+            defaults.synchronize()
+        }
+        let endpoint = try AgentEndpoint(bundleID: id, support: library.appendingPathComponent("Application Support"))
+        let prompted = expectation(description: "Consent uses the test host as the parent")
+        let center = ApprovalCenter(store: SessionOnlyStore()) { name, parent in
+            XCTAssertEqual(name, "Test Client")
+            XCTAssertEqual(parent.parentPID, getpid())
+            prompted.fulfill()
+            return .session
+        }
+        let source = CaptureSource(policy: { CapturePolicy(enabledSince: Date.distantPast) },
+                                   candidates: { [] }, read: { _ in throw AgentFailure.notFound }, recognize: { _ in [] })
+        let server = try AgentListener(endpoint: endpoint, approvals: center, tools: CaptureTools(source: source), version: "1")
+        defer { server.stop() }
+        let process = Process()
+        process.executableURL = try XCTUnwrap(Bundle.main.executableURL)
+        process.arguments = ["--mcp"]
+        process.environment = ["CFFIXED_USER_HOME": root.path, "HOME": root.path]
+        let input = Pipe(), output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        let finished = expectation(description: "CLI terminated at EOF")
+        process.terminationHandler = { _ in finished.fulfill() }
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        let requests = """
+        {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"Test Client","version":"1"},"capabilities":{}}}
+        {"jsonrpc":"2.0","method":"notifications/initialized"}
+        {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_captures","arguments":{}}}
+
+        """
+        try input.fileHandleForWriting.write(contentsOf: Data(requests.utf8))
+        try input.fileHandleForWriting.close()
+        await fulfillment(of: [finished, prompted], timeout: 12)
+        guard !process.isRunning else { return }
+        XCTAssertEqual(process.terminationStatus, 0)
+        let data = try XCTUnwrap(output.fileHandleForReading.readToEnd())
+        let replies = try data.split(separator: 10).map { try JSONDecoder().decode(JSON.self, from: $0) }
+        XCTAssertEqual(replies.map { $0["id"] }, [1, 2])
+        XCTAssertEqual(replies.last?["result"]?["isError"], false)
+    }
+}

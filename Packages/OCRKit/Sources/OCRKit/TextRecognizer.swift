@@ -31,13 +31,15 @@ public enum TextRecognizer {
         image: CGImage,
         languages: [String]? = nil,
         level: RecognitionLevel = .accurate,
-        detectURLs: Bool = true
+        detectURLs: Bool = true,
+        usesLanguageCorrection: Bool = true
     ) async throws -> [TextRegion] {
         try await recognize(
             image: image,
             languages: languages,
             level: level,
             detectURLs: detectURLs,
+            usesLanguageCorrection: usesLanguageCorrection,
             allowsFastFallback: fastReadsPreferredLanguages,
             run: recognizeWithVision
         )
@@ -50,11 +52,12 @@ public enum TextRecognizer {
         languages: [String]?,
         level: RecognitionLevel,
         detectURLs: Bool,
+        usesLanguageCorrection: Bool = true,
         allowsFastFallback: () -> Bool = { true },
-        run: @Sendable (CGImage, [String]?, RecognitionLevel, Bool) async throws -> [TextRegion]
+        run: @Sendable (CGImage, [String]?, RecognitionLevel, Bool, Bool) async throws -> [TextRegion]
     ) async throws -> [TextRegion] {
         try await withFastFallback(level: level, allowsFastFallback: allowsFastFallback) { level in
-            try await run(image, languages, level, detectURLs)
+            try await run(image, languages, level, detectURLs, usesLanguageCorrection)
         }
     }
 
@@ -104,9 +107,11 @@ public enum TextRecognizer {
         image: CGImage,
         languages: [String]?,
         level: RecognitionLevel,
-        detectURLs: Bool
+        detectURLs: Bool,
+        usesLanguageCorrection: Bool = true
     ) async throws -> [TextRegion] {
-        try await performRequest(image: image, languages: languages, level: level) { lines in
+        try await performRequest(image: image, languages: languages, level: level,
+                                 usesLanguageCorrection: usesLanguageCorrection) { lines in
             let urlPattern = try? NSRegularExpression(
                 pattern: #"https?://[^\s]+"#,
                 options: .caseInsensitive

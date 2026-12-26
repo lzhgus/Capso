@@ -117,8 +117,10 @@ final class OCRKitTests: XCTestCase {
             image: image,
             languages: nil,
             level: .accurate,
-            detectURLs: false
-        ) { _, _, level, _ in
+            detectURLs: false,
+            usesLanguageCorrection: false
+        ) { _, _, level, _, correction in
+            XCTAssertFalse(correction)
             levels.withLock { $0.append(level) }
             switch level {
             case .accurate:
@@ -145,7 +147,7 @@ final class OCRKitTests: XCTestCase {
                 level: .accurate,
                 detectURLs: false,
                 allowsFastFallback: { false }
-            ) { _, _, level, _ in
+            ) { _, _, level, _, _ in
                 levels.withLock { $0.append(level) }
                 throw Self.accurateEngineError
             }
@@ -176,7 +178,8 @@ final class OCRKitTests: XCTestCase {
             languages: nil,
             level: .accurate,
             detectURLs: false
-        ) { _, _, level, _ in
+        ) { _, _, level, _, correction in
+            XCTAssertTrue(correction)
             levels.withLock { $0.append(level) }
             return [accurateRegion]
         }
@@ -197,7 +200,7 @@ final class OCRKitTests: XCTestCase {
                 languages: nil,
                 level: .fast,
                 detectURLs: false
-            ) { _, _, level, _ in
+            ) { _, _, level, _, _ in
                 levels.withLock { $0.append(level) }
                 throw Self.accurateEngineError
             }
@@ -221,7 +224,7 @@ final class OCRKitTests: XCTestCase {
                 languages: nil,
                 level: .accurate,
                 detectURLs: false
-            ) { _, _, level, _ in
+            ) { _, _, level, _, _ in
                 levels.withLock { $0.append(level) }
                 if level == .fast {
                     throw NSError(domain: "TextRecognition.FastFailure", code: 7)
