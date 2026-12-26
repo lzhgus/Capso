@@ -188,6 +188,29 @@ private func refused(_ result: JSON, _ failure: RecordingFailure) throws {
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 
+    @Test func cleanupOnlyRemovesOwnedFilesAndNeverFollowsLinkedDirectories() throws {
+        let r = Recorder()
+        defer { r.cleanup() }
+        let fm = FileManager.default
+        let files = RecordingExports(directory: r.exports)
+        let stage = try files.stage()
+        try Data().write(to: stage)
+        #expect(throws: AgentFailure.storage) { try files.publish(stage, id: r.entry) }
+        let unrelated = r.exports.appendingPathComponent("other.mp4")
+        try Data([1]).write(to: unrelated)
+        files.delete(nil)
+        #expect(!fm.fileExists(atPath: stage.path))
+        #expect(fm.fileExists(atPath: unrelated.path))
+        let actual = r.directory.appendingPathComponent("unrelated")
+        try fm.moveItem(at: r.exports, to: actual)
+        let protected = actual.appendingPathComponent(r.entry.uuidString + ".mp4")
+        try Data([2]).write(to: protected)
+        try fm.createSymbolicLink(at: r.exports, withDestinationURL: actual)
+        let restarted = RecordingExports(directory: r.exports)
+        restarted.delete(nil)
+        #expect(fm.fileExists(atPath: protected.path))
+    }
+
     @Test func frameSelection() {
         let times = RecordingTools.times(marks: [1, 2, 3, 4, 5, 6, 7], duration: 10)
         #expect(times.count == 6)
@@ -466,6 +489,40 @@ private func refused(_ result: JSON, _ failure: RecordingFailure) throws {
         #expect(try body(await client.finish())["video"]?["status"] == "ready")
         r.hide.withLock { $0 = true }
         #expect(try body(await client.finish())["video"]?["status"] == "withheld")
+    }
+
+    @Test func switchingHidingOnDuringExportCannotPublishUncheckedVideo() async throws {
+        let r = Recorder()
+        defer { r.cleanup() }
+        r.hide.withLock { $0 = false }
+        r.failOCR.withLock { $0 = true }
+        r.render = { url, _ in
+            try Data([1]).write(to: url)
+            r.hide.withLock { $0 = true }
+        }
+        let client = try await r.client()
+        _ = try await client.tool()
+        try refused(await client.finish(), .policy)
+        let checked = try body(await client.finish())
+        #expect(checked["video"]?["status"] == "withheld")
+        #expect(checked["video"]?["path"] == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: r.exports.path).isEmpty)
+    }
+
+    @Test func failedExportDoesNotPublishPartialOrSourceFiles() async throws {
+        let r = Recorder()
+        defer { r.cleanup() }
+        r.render = { url, _ in
+            try Data([7]).write(to: url)
+            throw AgentFailure.storage
+        }
+        let client = try await r.client()
+        _ = try await client.tool()
+        let result = try await client.finish()
+        #expect(try body(result)["video"]?["status"] == "failed")
+        #expect(try body(result)["video"]?["path"] == nil)
+        #expect(try await client.finish() == result)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: r.exports.path).isEmpty)
     }
 
     @Test func renderingYieldsToUserAndRestartsWithoutPartialFiles() async throws {

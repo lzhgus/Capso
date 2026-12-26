@@ -151,6 +151,60 @@ final class AgentWindowRecordingTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(recovered.cursorTelemetryURL)), Data([3, 4]))
     }
 
+    func testRecoveryPrefersHistorySkipsAlreadyCommittedAndDropsCorruptFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = try HistoryStore(directory: root)
+        let settings = AppSettings(defaults: defaults)
+        settings.historyEnabled = true
+        let coordinator = RecordingCoordinator(settings: settings)
+        let history = HistoryCoordinator(settings: settings, store: store, sidebarDefaults: defaults)
+        coordinator.historyCoordinator = history
+        let target = root.appendingPathComponent("export.mp4")
+        let good = root.appendingPathComponent("valid.mov")
+        let bad = root.appendingPathComponent("broken.mov")
+        let duplicate = root.appendingPathComponent("duplicate.mov")
+        try FileManager.default.moveItem(at: await DualAudioFixture.make(audioTrackCount: 0), to: good)
+        try FileManager.default.copyItem(at: good, to: duplicate)
+        try Data([42]).write(to: bad)
+        for file in [good, bad] {
+            InterruptedRecording.mark(file, agentSource: source, defaults: defaults)
+            InterruptedRecording.awaitHistoryInsert(defaults: defaults)
+        }
+        var notices = 0
+        await coordinator.recoverAgentRecordings(InterruptedRecording.prepareAgentRecovery(defaults: defaults),
+                                                 destination: target, defaults: defaults) { _, _ in notices += 1 }
+        XCTAssertEqual(notices, 1)
+        let entry = try XCTUnwrap(store.fetchAll().first)
+        XCTAssertEqual(entry.agentName, source.agentName)
+        XCTAssertTrue(try history.containsRecording(entry.id))
+        let project = try XCTUnwrap(history.storedManifestURL(for: entry.id))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: project.path))
+        InterruptedRecording.mark(duplicate, agentSource: source, defaults: defaults)
+        InterruptedRecording.awaitHistoryInsert(defaults: defaults)
+        InterruptedRecording.associate(duplicate, with: entry.id, defaults: defaults)
+        await coordinator.recoverAgentRecordings(InterruptedRecording.prepareAgentRecovery(defaults: defaults),
+                                                 destination: target, defaults: defaults) { _, _ in XCTFail("Duplicate") }
+        XCTAssertEqual(try store.fetchAll().count, 1)
+        XCTAssertTrue(InterruptedRecording.prepareAgentRecovery(defaults: defaults).isEmpty)
+        for url in [good, bad, duplicate, target] { XCTAssertFalse(FileManager.default.fileExists(atPath: url.path)) }
+
+        let outcome = AgentWindowRecording.Outcome(reason: .stopped, recording: .failure(RecordingError.noFramesCaptured),
+                                                   cursorURL: nil)
+        var message = ""
+        do {
+            _ = try await coordinator.finalizeRecording(outcome, reason: .agent, id: UUID(), source: source,
+                                                        history: history, defaults: defaults) { _, text in message = text }
+            XCTFail("An empty stream must not produce a result")
+        } catch RecordingFailure.noFrames {}
+        XCTAssertEqual(message, String(localized: "No video frames were recorded."))
+    }
+
     func testPendingRecordingsSurviveFailedExportAndRetryWithoutOverwriting() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -169,6 +223,8 @@ final class AgentWindowRecordingTests: XCTestCase {
             videos.append(video)
             InterruptedRecording.mark(video, agentSource: source, defaults: defaults)
             InterruptedRecording.awaitHistoryInsert(defaults: defaults)
+            // Simulate a crash after an insert attempt with no database available at relaunch.
+            InterruptedRecording.associate(video, with: UUID(), defaults: defaults)
         }
         let folder = root.appendingPathComponent("exports")
         let target = folder.appendingPathComponent("Movie.mp4")

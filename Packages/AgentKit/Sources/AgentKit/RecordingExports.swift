@@ -21,17 +21,29 @@ final class RecordingExports {
         directory.appendingPathComponent(id.uuidString + ".mp4")
     }
 
+    private func isDirectory(_ url: URL) -> Bool {
+        let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+        return values?.isSymbolicLink == false && values?.isDirectory == true
+    }
+
+    private var hasExportDirectory: Bool {
+        isDirectory(directory.deletingLastPathComponent()) && isDirectory(directory)
+    }
+
     func stage() throws -> URL {
         let folder = directory.appendingPathComponent(".job-" + UUID().uuidString, isDirectory: true)
         for url in [directory.deletingLastPathComponent(), directory, folder] {
             try files.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
-            guard values.isSymbolicLink != true, values.isDirectory == true else { throw AgentFailure.storage }
+            guard isDirectory(url) else { throw AgentFailure.storage }
         }
         return folder.appendingPathComponent("video.mp4")
     }
 
     func publish(_ stage: URL, id: UUID) throws -> URL {
+        guard hasExportDirectory, isDirectory(stage.deletingLastPathComponent()) else { throw AgentFailure.storage }
+        let attributes = try files.attributesOfItem(atPath: stage.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = attributes[.size] as? NSNumber, size.intValue > 0 else { throw AgentFailure.storage }
         let url = destination(id)
         try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stage.path)
         try files.moveItem(at: stage, to: url)
@@ -41,34 +53,36 @@ final class RecordingExports {
     }
 
     func discard(_ stage: URL) {
+        guard hasExportDirectory else { return }
         try? files.removeItem(at: stage.deletingLastPathComponent())
     }
 
     func endAccess(_ id: UUID) {
-        guard delivered.remove(id) != nil else { return }
+        guard delivered.remove(id) != nil, hasExportDirectory else { return }
         try? files.setAttributes([.modificationDate: now()], ofItemAtPath: destination(id).path)
         sweep()
     }
 
     func delete(_ id: UUID?) {
+        guard hasExportDirectory else { return }
         if let id {
             delivered.remove(id)
             try? files.removeItem(at: destination(id))
         } else {
             delivered.removeAll()
-            cleanup?.cancel()
-            try? files.removeItem(at: directory)
+            sweep(startup: true, deleteAll: true)
         }
     }
 
-    func sweep(startup: Bool = false) {
+    func sweep(startup: Bool = false, deleteAll: Bool = false) {
         cleanup?.cancel()
-        guard let children = try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
+        guard hasExportDirectory, let children = try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
         else { return }
         let instant = now()
         var next: TimeInterval?
         for url in children {
-            if startup && url.lastPathComponent.hasPrefix(".job-") {
+            if startup, url.lastPathComponent.hasPrefix(".job-"),
+               UUID(uuidString: String(url.lastPathComponent.dropFirst(5))) != nil {
                 try? files.removeItem(at: url)
                 continue
             }
@@ -76,7 +90,7 @@ final class RecordingExports {
                   !delivered.contains(id),
                   let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { continue }
             let remaining = Self.lifetime + modified.timeIntervalSince(instant)
-            if remaining <= 0 { try? files.removeItem(at: url) }
+            if deleteAll || remaining <= 0 { try? files.removeItem(at: url) }
             else { next = min(remaining, next ?? remaining) }
         }
         if let next {

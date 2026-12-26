@@ -1091,15 +1091,22 @@ final class RecordingCoordinator {
                 InterruptedRecording.forget(url, defaults: defaults)
                 try? Self.discardRecording(video: url, cursor: recording.cursorTelemetryURL)
             }
+            var recoveryHistory = historyCoordinator
             if let id = recording.entryID, let historyCoordinator {
-                if (try? historyCoordinator.containsRecording(id)) == true { finishRecovery(); continue }
+                do {
+                    if try historyCoordinator.containsRecording(id) { finishRecovery(); continue }
+                } catch {
+                    // The previous insert may have succeeded. Prefer a visible copy to losing it.
+                    recoveryHistory = nil
+                }
             }
             guard let duration = try? await AVURLAsset(url: url).load(.duration).seconds,
                   duration.isFinite, duration > 0 else {
                 finishRecovery()
                 continue
             }
-            if let historyCoordinator, historyCoordinator.settings.historyEnabled, let source = recording.agentSource {
+            if let historyCoordinator = recoveryHistory, historyCoordinator.settings.historyEnabled,
+               let source = recording.agentSource {
                 let id = UUID()
                 InterruptedRecording.associate(url, with: id, defaults: defaults)
                 let size = recording.recordingAreaSize ?? .zero

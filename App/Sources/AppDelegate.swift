@@ -118,7 +118,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         performPendingImageFileOpen()
         performPendingPDFFileOpen()
         performPendingProjectFileOpen()
-        historyCoordinator?.runCleanup()
         if let historyCoordinator, let id = Bundle.main.bundleIdentifier {
             agentService = AgentService(history: historyCoordinator, bundleID: id, coordinator: recordingCoordinator, onEnable: {
                 ocrPrewarmer.prewarmForInteraction(forAgents: true)
@@ -127,6 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return captureCoordinator.blocksAgentCapture || recordingCoordinator.blocksAgentCapture
             }
         }
+
+        historyCoordinator?.runCleanup()
 
         NotificationCenter.default.addObserver(
             forName: .openScreenshotSettings,

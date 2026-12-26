@@ -215,7 +215,9 @@ public final class RecordingTools {
                 throw RecordingFailure.saved
             }
             run.stop(discard ? .discarded : .agent)
-            return try await result(run, captures: captures, connected: connected)
+            return try await result(run, captures: captures, connected: connected) {
+                try await approvals.stillApproved(session: session, identity: identity)
+            }
         }
     }
 
@@ -360,8 +362,8 @@ public final class RecordingTools {
         return Array(Set([0, last] + selected)).sorted()
     }
 
-    private func result(_ run: Run, captures: CaptureTools,
-                        connected: @escaping @Sendable () -> Bool) async throws -> JSON {
+    private func result(_ run: Run, captures: CaptureTools, connected: @escaping @Sendable () -> Bool,
+                        approved: () async throws -> Bool) async throws -> JSON {
         let deadline = ContinuousClock.now.advanced(by: responseLimit)
         while active === run {
             guard connected() else { throw AgentFailure.parentExited }
@@ -386,6 +388,7 @@ public final class RecordingTools {
             guard connected() else { disconnect(run.session); throw AgentFailure.parentExited }
             try await Task.sleep(for: .milliseconds(100))
         }
+        guard try await approved() else { throw AgentFailure.denied }
         guard try await captures.policy() == policy, !review.interrupted else { throw RecordingFailure.policy }
         guard connected(), !run.revoked, now() < expires, saved.available() else { throw RecordingFailure.expired }
         let metadata: JSON = [

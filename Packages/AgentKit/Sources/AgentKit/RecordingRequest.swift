@@ -9,6 +9,11 @@ enum RecordingRequest: Sendable {
     case mark(Double, Double, RecordingMark)
     case finish(UUID?, discard: Bool)
 
+    var finishes: Bool {
+        if case .finish = self { return true }
+        return false
+    }
+
     var starts: Bool {
         if case .start = self { return true }
         return false

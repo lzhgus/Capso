@@ -37,9 +37,9 @@ enum ToolCatalog {
          ["window_id": ["type": "integer", "minimum": 1, "maximum": 4294967295], "app": app,
           "max_seconds": ["type": "integer", "minimum": 1, "maximum": 300, "default": 120],
           "purpose": ["type": "string", "description": "Brief explanation shown to the user."]]),
-        ("mark_click", "Before an action, report its position relative to the recorded window, from the top left. Never send typed text. Up to 10 per second and 2000 per recording.",
+        ("mark_click", "Before an action, report its position relative to the recorded window, from the top left. Never send typed text. A single type mark does not trigger automatic zoom. Up to 10 per second and 2000 per recording.",
          ["x": coordinate, "y": coordinate, "kind": ["type": "string", "enum": ["click", "right_click", "type"], "default": "click"]]),
-        ("finish_recording", "Stop and inspect key frames. Each sampled action is shown just before the next mark, with the last action represented by the final frame. Video delivery is not supported. Only discard an active recording if requested. Retry with the same recording_id within 10 minutes.",
+        ("finish_recording", "Stop and inspect key frames. Each sampled action is shown just before the next mark, with the last action represented by the final frame. The finished H.264 MP4 includes cursor effects and automatic zoom. If rendering, retry. If withheld, ask the user to review it in History. Copy ready files promptly. Only discard an active recording if requested. Retry with the same recording_id within 10 minutes.",
          ["recording_id": ["type": "string", "format": "uuid"], "discard": ["type": "boolean", "default": false]])
     ]
 
@@ -215,7 +215,8 @@ actor AgentSession {
                 } else {
                     output = try await tools.call(name, arguments: args)
                 }
-                try await verifyApproval()
+                // Finish verifies approval immediately before releasing the reviewed video.
+                if recording?.finishes != true { try await verifyApproval() }
                 result = output
             } catch let failure as RecordingFailure {
                 result = ["isError": true, "content": [.text(failure.rawValue)]]

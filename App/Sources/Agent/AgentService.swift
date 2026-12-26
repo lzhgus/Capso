@@ -279,6 +279,7 @@ final class ConsentPanel: NSPanel, NSWindowDelegate {
         stack.alignment = .leading
         stack.spacing = 12
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 22, bottom: 20, right: 22)
+        stack.addArrangedSubview(label(String(localized: "Videos already shared can’t be recalled."), .systemFont(ofSize: 13)))
         if let purpose = consent.purpose {
             stack.addArrangedSubview(label(String(localized: "Purpose provided by the agent: \(purpose)"), .systemFont(ofSize: 13)))
         }

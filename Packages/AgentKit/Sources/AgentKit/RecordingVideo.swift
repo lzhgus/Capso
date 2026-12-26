@@ -14,7 +14,7 @@ final class FrameReview {
 
     static func samples(duration: Double) -> [Double] {
         let last = max(0, duration - 1.0 / 30)
-        if last > 117 { return (0..<40).map { Double($0) * last / 39 } }
+        if last > 117 { return (0..<39).map { Double($0) * last / 39 } + [last] }
         return Array(stride(from: 0, to: last, by: 3)) + [last]
     }
 

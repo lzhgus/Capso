@@ -1818,7 +1818,9 @@ final class HistoryCoordinator {
         guard let store else { return }
         let retention = HistoryRetention(rawValue: settings.historyRetention) ?? .oneMonth
         do {
-            let removed = try HistoryCleanup.enforce(store: store, retention: retention)
+            let removed = try HistoryCleanup.enforce(store: store, retention: retention) { entry in
+                if entry.isRecording { onRecordingRevoked?(entry.id, true) }
+            }
             if removed > 0 {
                 print("History cleanup: removed \(removed) expired entries")
                 loadEntries()
