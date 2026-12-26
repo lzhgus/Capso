@@ -2255,11 +2255,15 @@ final class CaptureCoordinator {
 
         inlineAnnotationWindow?.close()
         inlineAnnotationWindow = nil
-        let edit = entryID.flatMap { historyCoordinator?.beginAnnotationEdit(id: $0) }
-        let includeAnnotations = isCapture && historyCoordinator?.recordsAnnotations == true
+        var edit: HistoryEdit?
+        if let entryID {
+            // Quick Access owns the bitmap even if its history entry was deleted.
+            edit = historyCoordinator?.beginAnnotationEdit(id: entryID, onMissing: { edit = nil })
+        }
+        let includeAnnotations = isCapture && (edit != nil || historyCoordinator?.recordsAnnotations == true)
         let sequence = includeAnnotations && edit == nil ? HistoryExportSequence() : nil
         let record: (AnnotationExport) -> Void = { [weak self] export in
-            guard isCapture else { return }
+            guard isCapture, entryID == nil || edit != nil else { return }
             self?.recordEditorExport(export, from: result, edit: edit, sequence: sequence)
         }
         let window = AnnotationEditorWindow(

@@ -1047,13 +1047,19 @@ final class HistoryCoordinator {
         settings.aiAgentsEnabled && settings.historyEnabled && store != nil
     }
 
-    private func enqueueEdit(_ work: @escaping @Sendable (HistoryStore) throws -> Void) {
+    private func enqueueEdit(
+        onMissing: (@MainActor @Sendable () -> Void)? = nil,
+        _ work: @escaping @Sendable (HistoryStore) throws -> Void
+    ) {
         guard let store else { return }
         let previous = imageReplacement
         imageReplacement = Task.detached(priority: .utility) {
             _ = await previous?.value
             do {
                 try work(store)
+                return true
+            } catch AgentReadError.notFound where onMissing != nil {
+                await onMissing?()
                 return true
             } catch {
                 print("History edit failed: \(error)")
@@ -1062,13 +1068,16 @@ final class HistoryCoordinator {
         }
     }
 
-    func beginAnnotationEdit(id: UUID, sourceRevision: UUID? = nil) -> HistoryEdit? {
-        guard recordsAnnotations else { return nil }
+    func beginAnnotationEdit(
+        id: UUID, sourceRevision: UUID? = nil, onMissing: (@MainActor @Sendable () -> Void)? = nil
+    ) -> HistoryEdit? {
+        // A previously saved capture can become readable again when history is re-enabled.
+        guard settings.aiAgentsEnabled, store != nil else { return nil }
         let edit = HistoryEdit(entryID: id, sourceRevision: sourceRevision)
         if pendingCaptures[id] != nil {
             pendingCaptures[id]?.edit = edit
         } else {
-            enqueueEdit { try $0.beginEditing(edit) }
+            enqueueEdit(onMissing: onMissing) { try $0.beginEditing(edit) }
         }
         return edit
     }

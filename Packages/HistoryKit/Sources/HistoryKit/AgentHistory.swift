@@ -139,22 +139,32 @@ extension HistoryStore {
         let annotationsURL = folder.appendingPathComponent("annotations.json")
         // Keep encoding and hashing off the database queue. A rejected export needs no agent copy.
         let files: (png: Data, json: Data, digest: Data)?
-        if previous.agentState == .editing,
-           try Self.covers(previous.hiddenRegions.map { try JSONDecoder().decode([CGRect].self, from: $0) } ?? [],
-                           with: snapshot.hiddenRegions) {
+        let old = try previous.hiddenRegions.map { try JSONDecoder().decode([CGRect].self, from: $0) } ?? []
+        if previous.agentState == .editing, Self.covers(old, with: snapshot.hiddenRegions) {
             let png = try snapshot.agentPNG()
             let json = try JSONEncoder().encode(AnnotationFile(version: 1, annotations: snapshot.annotations))
             files = (png, json, Self.digest(png, json))
         } else {
             files = nil
         }
-        let hidden = try JSONEncoder().encode(flattened ? [] : snapshot.hiddenRegions)
+        let hasRedactions = snapshot.annotations.contains { $0.kind == .redaction }
+        let regions: [CGRect]
+        if flattened {
+            // Only a crop actually removes pixels. Filters and magnified masks may
+            // survive anywhere in the finished capture, including added margins.
+            // An uncovered prior mask must survive further replacements too.
+            let protect = hasRedactions || !snapshot.masks.isEmpty || (files == nil && !old.isEmpty)
+            regions = protect ? [CGRect(x: 0, y: 0, width: previous.imageWidth, height: previous.imageHeight)] : []
+        } else {
+            regions = snapshot.hiddenRegions
+        }
+        let hidden = try JSONEncoder().encode(regions)
         try changeEntry(edit.entryID) { entry in
             guard entry.editID == previous.editID, entry.agentState == previous.agentState,
                   entry.hiddenRegions == previous.hiddenRegions, entry.sourceRevision == previous.sourceRevision
             else { throw AgentReadError.unavailable }
             entry.hasAnnotations = !snapshot.annotations.isEmpty
-            entry.hasRedactions = snapshot.annotations.contains { $0.kind == .redaction }
+            entry.hasRedactions = hasRedactions
             entry.hiddenRegions = hidden
             entry.restoreState = nil
             if let files {

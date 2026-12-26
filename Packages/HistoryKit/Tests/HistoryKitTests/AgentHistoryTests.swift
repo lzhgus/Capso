@@ -131,6 +131,59 @@ import Testing
             try store.beginEditing(last)
             try store.prepareExport(last)
             try store.publish(snapshot(), for: last)
+            #expect(throws: AgentReadError.unavailable) { try store.agentCapture(id: row.id, enabledSince: start) }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func flattenedMasksProtectEverySourcePixelAcrossReplacements(loupeOnly: Bool) throws {
+        try withStore { store in
+            let row = entry()
+            try makeFolder(store, row)
+            let crop = CGRect(x: 2, y: 0, width: 8, height: 10)
+            let annotated = try #require(snapshot().annotatedImage.cropping(to: crop))
+            let first = AnnotationSnapshot(
+                annotatedImage: annotated,
+                annotations: [CaptureAnnotation(kind: loupeOnly ? .loupe : .redaction, bounds: mask)],
+                crop: crop, canvasOffset: .zero, hiddenRegions: [CGRect(x: 0, y: 0, width: 2, height: 10)],
+                masks: [mask]
+            )
+            try store.insert(row, exporting: first)
+            for width in [10, 8, 6] {
+                let current = try #require(store.fetchAll().first)
+                let data = try #require(current.hiddenRegions)
+                #expect(try JSONDecoder().decode([CGRect].self, from: data) == [
+                    CGRect(x: 0, y: 0, width: width, height: 10)
+                ])
+                if width == 10 {
+                    #expect(current.agentState == .annotated)
+                } else {
+                    try expectUnavailable(store, id: row.id, annotations: false, redactions: false)
+                }
+                guard width > 6 else { break }
+                let edit = HistoryEdit(entryID: row.id, sourceRevision: current.sourceRevision)
+                try store.beginEditing(edit)
+                try store.prepareExport(edit)
+                try store.replaceSource(id: row.id, width: width - 2, height: 10, fileSize: 1, cloudURL: nil)
+                try store.publish(snapshot(), for: edit, flattened: true)
+            }
+        }
+    }
+
+    @Test func flattenedCropWithoutMasksAllowsReediting() throws {
+        try withStore { store in
+            let row = entry()
+            try makeFolder(store, row)
+            let first = AnnotationSnapshot(
+                annotatedImage: try snapshot().annotatedImage, annotations: [],
+                crop: CGRect(x: 2, y: 0, width: 10, height: 10), canvasOffset: .zero,
+                hiddenRegions: [CGRect(x: 0, y: 0, width: 2, height: 10)], masks: []
+            )
+            try store.insert(row, exporting: first)
+            let edit = HistoryEdit(entryID: row.id)
+            try store.beginEditing(edit)
+            try store.prepareExport(edit)
+            try store.publish(snapshot(), for: edit)
             #expect(try store.agentCapture(id: row.id, enabledSince: start).annotations.isEmpty)
         }
     }

@@ -360,15 +360,16 @@ struct CropEditorView: View {
         }
     }
 
+    // Follow the actual bitmap pixels in top-left coordinates.
+    static func rotatedSourceTransform(_ transform: CGAffineTransform, in size: CGSize) -> CGAffineTransform {
+        transform.concatenating(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: size.height, ty: 0))
+    }
+
     private func rotateCCW() {
         guard let newImage = ImageTransforms.rotate90CCW(displayImage) else { return }
         let oldSize = imageSize
         displayImage = newImage
-        // The bitmap context rotates in bottom-left coordinates. Track its
-        // actual pixel mapping in top-left coordinates for hidden regions.
-        sourceTransform = sourceTransform.concatenating(
-            CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: oldSize.height, ty: 0)
-        )
+        sourceTransform = Self.rotatedSourceTransform(sourceTransform, in: oldSize)
         cropRect = RectTransforms.rotate90CCW(cropRect, in: oldSize)
         didTransformImage = true
         selectedCustom = nil
