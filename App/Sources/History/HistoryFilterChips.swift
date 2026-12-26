@@ -13,7 +13,7 @@ struct HistoryFilterChips: View {
                             row.remove(from: &coordinator.filterState)
                         } label: {
                             HStack(spacing: 5) {
-                                Text(verbatim: row.title)
+                                Text(verbatim: row.title(in: coordinator))
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                     .frame(maxWidth: 180)
@@ -24,8 +24,8 @@ struct HistoryFilterChips: View {
                             .background(Color.accentColor.opacity(0.13), in: Capsule())
                         }
                         .buttonStyle(.plain)
-                        .help(row.title)
-                        .accessibilityLabel(String(localized: "\(row.title), remove filter"))
+                        .help(row.title(in: coordinator))
+                        .accessibilityLabel(String(localized: "\(row.title(in: coordinator)), remove filter"))
                     }
                 }
             }
@@ -59,7 +59,7 @@ struct HistoryNoMatchesView: View {
                 .foregroundStyle(.secondary)
             Text("No matching captures")
                 .font(.system(size: 14, weight: .semibold))
-            let labels = HistorySidebarFilter.active(in: coordinator.filterState).map(\.title)
+            let labels = HistorySidebarFilter.active(in: coordinator.filterState).map { $0.title(in: coordinator) }
             Text(verbatim: labels.formatted(.list(type: .and)))
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)

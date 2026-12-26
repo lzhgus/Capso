@@ -31,11 +31,13 @@ final class HistorySidebarVisibility {
 enum HistorySidebarFilter: Hashable {
     case source(HistoryFilterState.Source)
     case time(HistoryFilterState.Time)
+    case dates
     case status(HistoryFilterState.Status)
 
-    static let times: [Self] = [.time(.any), .time(.today), .time(.yesterday), .time(.lastSevenDays)]
+    static let times: [Self] = [.time(.any), .time(.today), .time(.yesterday), .time(.lastSevenDays), .dates]
 
-    var title: String {
+    @MainActor
+    func title(in coordinator: HistoryCoordinator) -> String {
         switch self {
         case .source(.all): String(localized: "All")
         case .source(.me): String(localized: "My Captures")
@@ -43,7 +45,11 @@ enum HistorySidebarFilter: Hashable {
         case .time(.today): String(localized: "Today")
         case .time(.yesterday): String(localized: "Yesterday")
         case .time(.lastSevenDays): String(localized: "Last 7 Days")
-        case .time: String(localized: "Any Time")
+        case .time(.any): String(localized: "Any Time")
+        case .dates where !selected(in: coordinator.filterState): String(localized: "Choose Dates…")
+        case .dates, .time:
+            HistoryDateSelection.label(for: coordinator.filterState.time, calendar: coordinator.calendar,
+                                       now: coordinator.referenceDate)
         case .status(.annotated): String(localized: "Has Annotations")
         case .status(.redacted): String(localized: "Has Redactions")
         case .status: String(localized: "Has Link")
@@ -53,6 +59,7 @@ enum HistorySidebarFilter: Hashable {
     func count(in result: HistoryFiltering.Result) -> Int {
         switch self {
         case .source(let source): result.sources[source, default: 0]
+        case .dates: result.entries.count
         case .time(let time): result.times[time, default: 0]
         case .status(let status): result.statuses[status, default: 0]
         }
@@ -62,6 +69,7 @@ enum HistorySidebarFilter: Hashable {
         switch self {
         case .source(let source): state.source == source
         case .time(let time): state.time == time
+        case .dates: !Self.times.contains(.time(state.time))
         case .status(let status): state.status.contains(status)
         }
     }
@@ -69,6 +77,7 @@ enum HistorySidebarFilter: Hashable {
     func select(in state: inout HistoryFilterState) {
         switch self {
         case .source(let source): state.source = source
+        case .dates: break
         case .time(let time): state.time = time
         case .status(let status): state.status.formSymmetricDifference(status)
         }
@@ -77,7 +86,7 @@ enum HistorySidebarFilter: Hashable {
     func remove(from state: inout HistoryFilterState) {
         switch self {
         case .source: state.source = .all
-        case .time: state.time = .any
+        case .time, .dates: state.time = .any
         case .status(let status): state.status.remove(status)
         }
     }
@@ -114,12 +123,13 @@ struct HistorySidebarView: View {
     let coordinator: HistoryCoordinator
     @FocusState private var focused: Bool
     @State private var cursor: Row?
+    @State private var showDates = false
 
     private var rows: [Row] { coordinator.sidebarSources + Row.times + coordinator.sidebarStatuses }
 
     private var width: CGFloat {
         let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]
-        let longest = rows.map { ($0.title as NSString).size(withAttributes: attributes).width }.max() ?? 0
+        let longest = rows.map { ($0.title(in: coordinator) as NSString).size(withAttributes: attributes).width }.max() ?? 0
         return min(220, max(168, ceil(longest) + 82))
     }
 
@@ -160,7 +170,11 @@ struct HistorySidebarView: View {
     }
 
     private func activate(_ row: Row) {
-        row.select(in: &coordinator.filterState)
+        if row == .dates {
+            showDates = true
+        } else {
+            row.select(in: &coordinator.filterState)
+        }
         cursor = row
         focused = true
     }
@@ -174,7 +188,16 @@ struct HistorySidebarView: View {
                 .padding(.bottom, 3)
                 .accessibilityAddTraits(.isHeader)
             ForEach(options, id: \.self) { row in
-                filterButton(row).id(row)
+                if row == .dates {
+                    filterButton(row).id(row)
+                        .popover(isPresented: $showDates, arrowEdge: .trailing) {
+                            HistoryDateRangePicker(coordinator: coordinator) { showDates = false }
+                                .id(coordinator.calendar)
+                                .id(coordinator.calendar.startOfDay(for: coordinator.referenceDate))
+                        }
+                } else {
+                    filterButton(row).id(row)
+                }
             }
         }
     }
@@ -184,19 +207,23 @@ struct HistorySidebarView: View {
         let count = row.count(in: coordinator.filtered)
         let toggle = if case .status = row { true } else { false }
         let highlighted = selected && !toggle
-        let label = String(localized: "\(row.title), \(count) items")
+        let title = row.title(in: coordinator)
+        let showsCount = row != .dates || selected
+        let label = showsCount ? String(localized: "\(title), \(count) items") : title
         return Button {
             activate(row)
         } label: {
             HStack(spacing: 5) {
-                Text(verbatim: row.title)
+                Text(verbatim: title)
                     .truncationMode(.middle)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                Text(count.formatted())
-                    .font(.system(size: 11).monospacedDigit())
-                    .fixedSize()
-                    .opacity(highlighted ? 1 : 0.75)
+                if showsCount {
+                    Text(count.formatted())
+                        .font(.system(size: 11).monospacedDigit())
+                        .fixedSize()
+                        .opacity(highlighted ? 1 : 0.75)
+                }
                 if toggle && selected {
                     Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
                 }
@@ -212,11 +239,11 @@ struct HistorySidebarView: View {
                 }
             }
             .contentShape(Rectangle())
-            .opacity(count == 0 ? 0.58 : 1)
+            .opacity(showsCount && count == 0 ? 0.58 : 1)
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .help(row.title)
+        .help(title)
         .accessibilityRepresentation {
             if toggle {
                 Toggle(label, isOn: Binding(get: { selected }, set: { _ in activate(row) })).toggleStyle(.switch)

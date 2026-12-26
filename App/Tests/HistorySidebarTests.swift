@@ -189,6 +189,26 @@ final class HistorySidebarTests: XCTestCase {
         XCTAssertTrue(h.entries.isEmpty)
     }
 
+    func testCustomDatesAndShortcutsShareOneSidebarRow() throws {
+        let f = try fixture()
+        let h = f.history
+        try f.add()
+        try f.add(14 * 24 * 60)
+        h.loadEntries()
+        let row = HistorySidebarFilter.dates
+        XCTAssertFalse(row.selected(in: h.filterState))
+        let today = HistoryFilterState.Day(f.clock.now, calendar: f.clock.calendar)
+        for time in [HistoryFilterState.Time.custom(today, today), .lastWeek, .thisMonth, .lastMonth] {
+            h.filterState.time = time
+            XCTAssertTrue(row.selected(in: h.filterState))
+            XCTAssertEqual(row.count(in: h.filtered), h.entries.count)
+            let chip = try XCTUnwrap(HistorySidebarFilter.active(in: h.filterState).first)
+            XCTAssertEqual(chip.title(in: h), row.title(in: h))
+            chip.remove(from: &h.filterState)
+            XCTAssertFalse(h.filterState.isActive)
+        }
+    }
+
     func testDayTimezoneAndLocaleNotificationsRefreshResultsAndHeadings() throws {
         let f = try fixture()
         let h = f.history
