@@ -643,7 +643,13 @@ struct HistoryView: View {
             Spacer()
 
             let retention = HistoryRetention(rawValue: coordinator.settings.historyRetention) ?? .oneMonth
-            Text("Keeping \(retention.label.lowercased())")
+            let duration: LocalizedStringKey = switch retention {
+            case .oneWeek: "Keeping 1 week"
+            case .twoWeeks: "Keeping 2 weeks"
+            case .oneMonth: "Keeping 1 month"
+            case .unlimited: "Keeping indefinitely"
+            }
+            Text(duration)
                 .font(.system(size: 11))
                 .foregroundStyle(.quaternary)
         }
