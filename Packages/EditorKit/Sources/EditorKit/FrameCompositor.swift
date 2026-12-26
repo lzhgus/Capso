@@ -16,8 +16,16 @@ public final class FrameCompositor: Sendable {
     private static let defaultCursorHotspot = CGPoint(x: 0.12, y: 0.88)
 
     private let sourceSize: CGSize
-    private let backgroundStyle: BackgroundStyle
-    private let scale: CGFloat
+
+    // These immutable Core Image graphs depend only on the layout. A glass
+    // background, camera and all timeline effects still use the current frame.
+    private struct Decoration: @unchecked Sendable {
+        let mask: CIImage?
+        let shadow: CIImage?
+        let canvas: CIImage?
+    }
+
+    private let decoration: Decoration?
 
     // MARK: - Computed Properties
 
@@ -38,13 +46,23 @@ public final class FrameCompositor: Sendable {
     ///     radius values are multiplied by this factor before rendering.
     public init(sourceSize: CGSize, backgroundStyle: BackgroundStyle, outputScale: CGFloat) {
         self.sourceSize = sourceSize
-        self.backgroundStyle = backgroundStyle
-        self.scale = outputScale
         (outputSize, frameRect) = Self.canvasLayout(
             sourceSize: sourceSize,
             backgroundStyle: backgroundStyle,
             outputScale: outputScale
         )
+        guard backgroundStyle.enabled else {
+            decoration = nil
+            return
+        }
+        let rect = CGRect(origin: .zero, size: outputSize)
+        let radius = CGFloat(backgroundStyle.clampedCornerRadius(for: frameRect.size)) * outputScale
+        let mask = radius > 0 ? Self.makeRoundedRectMask(rect: frameRect, radius: radius) : nil
+        let shadow = backgroundStyle.shadowEnabled && backgroundStyle.shadowOpacity > 0
+            ? Self.buildShadow(mask: mask, frameRect: frameRect, style: backgroundStyle, scale: outputScale)
+                .cropped(to: rect)
+            : nil
+        decoration = Decoration(mask: mask, shadow: shadow, canvas: Self.fixedCanvas(in: rect, style: backgroundStyle))
     }
 
     // MARK: - Public API
@@ -124,8 +142,8 @@ public final class FrameCompositor: Sendable {
         result = applyMotionBlur(motionBlur, to: result)
 
         // 5. Background
-        if backgroundStyle.enabled {
-            result = applyBackground(to: result)
+        if let decoration {
+            result = applyBackground(decoration, to: result)
         }
 
         // 6. Camera
@@ -342,7 +360,7 @@ public final class FrameCompositor: Sendable {
         let outline = style.shape == .circle
             ? CGPath(ellipseIn: localRect, transform: nil)
             : Self.continuousRoundedRectPath(rect: localRect, cornerRadius: cornerRadius)
-        let mask = cornerRadius > 0 ? makeMask(rect: rect, path: outline) : nil
+        let mask = cornerRadius > 0 ? Self.makeMask(rect: rect, path: outline) : nil
         if let mask { overlay = overlay.masked(by: mask) }
 
         var result = background
@@ -362,34 +380,17 @@ public final class FrameCompositor: Sendable {
 
     // MARK: - Private: Background
 
-    private func applyBackground(to frame: CIImage) -> CIImage {
+    private func applyBackground(_ decoration: Decoration, to frame: CIImage) -> CIImage {
         let canvasRect = CGRect(origin: .zero, size: outputSize)
-
-        // 1. Position the frame on the canvas, optionally with rounded corners.
-        let cornerRadius = CGFloat(backgroundStyle.clampedCornerRadius(for: frameRect.size)) * scale
-        let mask = cornerRadius > 0 ? makeRoundedRectMask(rect: frameRect, radius: cornerRadius) : nil
         let positioned = frame.transformed(
             by: CGAffineTransform(translationX: frameRect.origin.x, y: frameRect.origin.y)
         )
-        let roundedFrame = mask.map { positioned.masked(by: $0) } ?? positioned
-
-        // 2. Optionally create a drop shadow underneath the frame.
-        var composite: CIImage
-
-        // 3. Build the background canvas.
-        let canvas = buildCanvas(in: canvasRect, sourceFrame: frame)
-
-        if backgroundStyle.shadowEnabled && backgroundStyle.shadowOpacity > 0 {
-            let shadow = buildShadow(mask: mask).cropped(to: canvasRect)
-            // shadow beneath canvas content, frame on top
-            composite = roundedFrame
-                .composited(over: shadow)
-                .composited(over: canvas)
-        } else {
-            composite = roundedFrame.composited(over: canvas)
+        var result = decoration.mask.map { positioned.masked(by: $0) } ?? positioned
+        if let shadow = decoration.shadow {
+            result = result.composited(over: shadow)
         }
-
-        return composite.cropped(to: canvasRect)
+        let canvas = decoration.canvas ?? buildLiquidGlassCanvas(in: canvasRect, sourceFrame: frame)
+        return result.composited(over: canvas).cropped(to: canvasRect)
     }
 
     /// Creates a white "squircle" (continuous-corner) `CIImage` alpha mask.
@@ -400,13 +401,13 @@ public final class FrameCompositor: Sendable {
     /// produce classic 90° circular arcs, so preview and export used to
     /// disagree at the same radius value. Draw the mask with a custom
     /// Bezier path instead so both paths converge.
-    private func makeRoundedRectMask(rect: CGRect, radius: CGFloat) -> CIImage {
+    private static func makeRoundedRectMask(rect: CGRect, radius: CGFloat) -> CIImage {
         let localRect = CGRect(origin: .zero, size: rect.size)
         return makeMask(rect: rect, path: Self.continuousRoundedRectPath(rect: localRect, cornerRadius: radius))
     }
 
     /// Fills `path`, given relative to `rect`'s origin, in white on black.
-    private func makeMask(rect: CGRect, path: CGPath) -> CIImage {
+    private static func makeMask(rect: CGRect, path: CGPath) -> CIImage {
         let w = Int(rect.width.rounded())
         let h = Int(rect.height.rounded())
         guard w > 0, h > 0 else { return CIImage.empty() }
@@ -498,9 +499,9 @@ public final class FrameCompositor: Sendable {
 
     /// A blurred silhouette of the frame. It must not be clamped before blurring:
     /// that would leave nothing to fade out into.
-    private func buildShadow(mask: CIImage?) -> CIImage {
-        let blurRadius = CGFloat(backgroundStyle.shadowRadius) * scale
-        let color = CIColor(red: 0, green: 0, blue: 0, alpha: CGFloat(backgroundStyle.shadowOpacity))
+    private static func buildShadow(mask: CIImage?, frameRect: CGRect, style: BackgroundStyle, scale: CGFloat) -> CIImage {
+        let blurRadius = CGFloat(style.shadowRadius) * scale
+        let color = CIColor(red: 0, green: 0, blue: 0, alpha: CGFloat(style.shadowOpacity))
         var silhouette = CIImage(color: color).cropped(to: frameRect)
         if let mask { silhouette = silhouette.masked(by: mask) }
         guard blurRadius > 0 else { return silhouette }
@@ -513,18 +514,18 @@ public final class FrameCompositor: Sendable {
 
     // MARK: - Private: Canvas
 
-    private func buildCanvas(in rect: CGRect, sourceFrame: CIImage) -> CIImage {
-        switch backgroundStyle.colorType {
+    private static func fixedCanvas(in rect: CGRect, style: BackgroundStyle) -> CIImage? {
+        switch style.colorType {
         case .solid:
-            let c = backgroundStyle.solidColor
+            let c = style.solidColor
             let color = CIColor(red: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
             return CIImage(color: color).cropped(to: rect)
 
         case .gradient:
-            return buildGradientCanvas(in: rect)
+            return buildGradientCanvas(in: rect, style: style)
 
         case .liquidGlass:
-            return buildLiquidGlassCanvas(in: rect, sourceFrame: sourceFrame)
+            return nil
         }
     }
 
@@ -566,14 +567,14 @@ public final class FrameCompositor: Sendable {
         return ci.cropped(to: rect)
     }
 
-    private func buildGradientCanvas(in rect: CGRect) -> CIImage {
+    private static func buildGradientCanvas(in rect: CGRect, style: BackgroundStyle) -> CIImage {
         // Unit points are y-down like the SwiftUI preview; Core Image is y-up.
-        let (start, end) = backgroundStyle.gradientUnitPoints
+        let (start, end) = style.gradientUnitPoints
         let point0 = CIVector(x: rect.minX + start.x * rect.width, y: rect.maxY - start.y * rect.height)
         let point1 = CIVector(x: rect.minX + end.x * rect.width, y: rect.maxY - end.y * rect.height)
 
-        let from = backgroundStyle.gradientFrom
-        let to   = backgroundStyle.gradientTo
+        let from = style.gradientFrom
+        let to   = style.gradientTo
         let color0 = CIColor(red: from.red, green: from.green, blue: from.blue, alpha: from.alpha)
         let color1 = CIColor(red: to.red,   green: to.green,   blue: to.blue,   alpha: to.alpha)
 
