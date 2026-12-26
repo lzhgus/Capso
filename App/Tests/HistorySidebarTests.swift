@@ -583,11 +583,17 @@ final class HistorySidebarTests: XCTestCase {
         }
     }
 
-    private func checkSearchInput(width: CGFloat, clickIcon: Bool = false) async throws {
+    private func checkSearchInput(width: CGFloat, clickIcon: Bool = false, tabFromWidth: CGFloat? = nil) async throws {
         try await withGridWindow { h, window in
-            window.setContentSize(NSSize(width: width, height: 710))
+            window.setContentSize(NSSize(width: tabFromWidth ?? width, height: 710))
             try await Task.sleep(for: .milliseconds(150))
             try await click(window, at: NSPoint(x: 500, y: 80))
+            if tabFromWidth != nil {
+                try await tabIntoGrid(h, window)
+                window.setContentSize(NSSize(width: width, height: 710))
+                try await Task.sleep(for: .milliseconds(150))
+                XCTAssertTrue(h.showsGridFocusRing)
+            }
             let grid = try XCTUnwrap(window.firstResponder)
             if clickIcon {
                 @MainActor func findButton(_ view: NSView) -> NSButton? {
@@ -619,6 +625,12 @@ final class HistorySidebarTests: XCTestCase {
             XCTAssertIdentical(window.firstResponder, grid)
             XCTAssertFalse(h.showsGridFocusRing)
         }
+    }
+
+    func testFindAfterResizingWithTabFocusedGrid() async throws {
+        // With Keyboard Navigation enabled, the grid can keep focus across a toolbar layout change.
+        try await checkSearchInput(width: 940, tabFromWidth: 730)
+        try await checkSearchInput(width: 730, tabFromWidth: 940)
     }
 
     func testNarrowFindAcceptsTypingImmediately() async throws {

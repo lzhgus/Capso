@@ -399,9 +399,15 @@ struct HistoryView: View {
                     .accessibilityHidden(true)
                     .onTapGesture { searchFocused = true }
             } else {
-                Button { searchFocused = true } label: { Image(systemName: "magnifyingglass") }
-                    .keyboardShortcut("f", modifiers: .command)
-                    .accessibilityLabel("Search apps and titles")
+                Button {
+                    // A Tab-focused grid can retain focus when resizing reveals the inline field.
+                    gridFocus = nil
+                    searchFocused = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .keyboardShortcut("f", modifiers: .command)
+                .accessibilityLabel("Search apps and titles")
             }
             TextField("Search apps and titles", text: Binding(
                 get: { coordinator.searchText }, set: { coordinator.updateSearch($0) }
