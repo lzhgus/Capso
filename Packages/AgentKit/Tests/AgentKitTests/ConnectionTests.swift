@@ -23,6 +23,7 @@ private final class Fixture {
         switch client {
         case .claude: root.appendingPathComponent(".claude.json")
         case .codex: root.appendingPathComponent(".codex/config.toml")
+        case .grok: root.appendingPathComponent(".grok/config.toml")
         case .cursor: root.appendingPathComponent(".cursor/mcp.json")
         }
     }
@@ -34,7 +35,7 @@ private final class Fixture {
     }
 
     func configure(_ client: AgentClient, path: String, args: String = #"["--mcp"]"#, custom: Bool = false) throws {
-        if client == .codex {
+        if client == .codex || client == .grok {
             try write(client, """
             [mcp_servers.other]
             command = "unrelated"
@@ -70,11 +71,11 @@ private final class Fixture {
     }
 
     @Test func readsOnlyNamedEntryAndPreservesCustomizations() async throws {
-        let f = try Fixture()
-        let target = f.target()
         for client in AgentClient.allCases {
+            let f = try Fixture()
+            let target = f.target()
             #expect(await target.status(client) == .absent)
-            try f.write(client, client == .codex ? "[mcp_servers.capso]\ncommand = 'other'" : #"{"mcpServers":{"capso":{}}}"#)
+            try f.write(client, client == .codex || client == .grok ? "[mcp_servers.capso]\ncommand = 'other'" : #"{"mcpServers":{"capso":{}}}"#)
             #expect(await target.status(client) == .absent)
             try f.configure(client, path: current)
             #expect(await target.status(client) == .connected)
@@ -97,9 +98,9 @@ private final class Fixture {
     }
 
     @Test func invalidOrUnsupportedFilesNeverReportConnected() async throws {
-        let f = try Fixture()
-        let target = f.target()
         for client in AgentClient.allCases {
+            let f = try Fixture()
+            let target = f.target()
             try f.write(client, "not a configuration")
             #expect(await target.status(client) == .unknown)
             let url = try await target.prepare(client, expected: .unknown)
@@ -147,6 +148,71 @@ private final class Fixture {
         #expect(await target.status(.codex) != .connected)
     }
 
+    @Test func grokDesktopOnlyUsesInstallerAndJSON() async throws {
+        let f = try Fixture()
+        let target = f.target()
+        let desktop = target.grokClient { $0.scheme == "cursor" }
+        #expect(desktop == .cursor)
+        #expect(target.copyCommand(desktop) == nil)
+        try f.configure(.grok, path: current)
+        #expect(await target.status(desktop) == .absent)
+        #expect(try await target.prepare(desktop, expected: .absent) == target.cursorURL)
+        try f.configure(.cursor, path: previous)
+        #expect(await target.status(desktop) == .reconnect(previous: previous))
+        #expect(try await target.prepare(desktop, expected: .reconnect(previous: previous)) == target.cursorURL)
+        #expect(await target.status(.grok) == .connected)
+    }
+
+    @Test func grokInheritsJSONUntilANativeEntryExists() async throws {
+        let f = try Fixture()
+        let target = f.target()
+        let cli = target.grokClient { _ in false }
+        #expect(cli == .grok)
+        #expect(target.copyCommand(cli) == #"grok mcp add capso-dev -- '/Applications/Capso Dev'\''s $HOME.app/Contents/MacOS/Capso' --mcp"#)
+        try f.write(cli, "[[plugins]]\nname = 'demo'\n[[plugins]]\nname = 'another'")
+        try f.configure(.cursor, path: current)
+        #expect(await target.status(cli) == .connected)
+        try f.configure(.cursor, path: previous)
+        let inherited = ConnectionState.reconnect(previous: previous, inherited: true)
+        #expect(await target.status(cli) == inherited)
+        let url = try await target.prepare(cli, expected: inherited)
+        let script = try String(contentsOf: url, encoding: .utf8)
+        #expect(script.contains("if ! \(try #require(target.copyCommand(cli))); then"))
+        #expect(!script.contains("remove") && !script.contains(".cursor") && !script.contains("echo old"))
+        try f.configure(cli, path: previous)
+        await #expect(throws: ConnectionError.failed) { try await target.prepare(cli, expected: inherited) }
+        try f.configure(.cursor, path: current)
+        #expect(await target.status(cli) == .reconnect(previous: previous))
+        try f.configure(cli, path: current, custom: true)
+        #expect(await target.status(cli) == .custom)
+    }
+
+    @Test func grokTableArraysAndUnreadableFiles() async throws {
+        let f = try Fixture()
+        let target = f.target()
+        let section = """
+        [[tools.sources]]
+        name = 'demo'
+        [mcp_servers.capso-dev]
+        command = "\(current)"
+        args = ["--mcp"]
+        [[tools.sources]] # another
+        name = 'two'
+        """
+        try f.write(.grok, section)
+        #expect(await target.status(.grok) == .connected)
+        try f.configure(.cursor, path: current)
+        for invalid in ["[[broken]", "[[mcp_servers.capso-dev]]", "[[", "[[]]", "invalid", section + "\n[[broken"] {
+            try f.write(.grok, invalid)
+            #expect(await target.status(.grok) == .unknown)
+        }
+        try f.write(.grok, #"mcp_servers = { capso-dev = { command = "custom" } }"#)
+        #expect(await target.status(.grok) == .unknown)
+        try f.write(.grok, "")
+        try f.write(.cursor, "{")
+        #expect(await target.status(.grok) == .unknown)
+    }
+
     @Test func commandBoundariesAndDevName() throws {
         let f = try Fixture()
         let target = f.target()
@@ -166,7 +232,7 @@ private final class Fixture {
     @Test func scriptsArePrivatePrintBeforeRunningAndPauseOnFailure() async throws {
         let f = try Fixture()
         let target = f.target()
-        for client in [AgentClient.claude, .codex] {
+        for client in [AgentClient.claude, .codex, .grok] {
             let url = try await target.prepare(client, expected: .absent)
             let another = try await target.prepare(client, expected: .absent)
             #expect(url.pathExtension == "command")
@@ -189,12 +255,12 @@ private final class Fixture {
     @Test func reconnectRechecksThenPrintsRecoveryWithoutRunningIt() async throws {
         let f = try Fixture()
         let target = f.target()
-        for client in [AgentClient.claude, .codex] {
+        for client in [AgentClient.claude, .codex, .grok] {
             try f.configure(client, path: previous)
             await #expect(throws: ConnectionError.failed) { try await target.prepare(client, expected: .absent) }
             let url = try await target.prepare(client, expected: .reconnect(previous: previous))
             let text = try String(contentsOf: url, encoding: .utf8)
-            let remove = client == .claude ? "claude mcp remove --scope user capso-dev" : "codex mcp remove capso-dev"
+            let remove = client == .claude ? "claude mcp remove --scope user capso-dev" : "\(client.rawValue) mcp remove capso-dev"
             let removeAt = try #require(text.range(of: "\n\(remove) || pause_on_error"))
             let command = try #require(target.copyCommand(client))
             let addAt = try #require(text.range(of: "\nif ! \(command); then"))

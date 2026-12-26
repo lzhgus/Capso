@@ -179,6 +179,8 @@ final class SettingsSearchTests: XCTestCase {
 
     func testAgentSearch() {
         XCTAssertEqual(labels("MCP Codex"), ["Codex"])
+        XCTAssertEqual(labels("MCP Cursor"), ["Grok Build (Cursor)"])
+        XCTAssertEqual(labels("Grok"), ["Grok Build (Cursor)"])
         XCTAssertEqual(labels("AI Agents credentials"), ["Hide Credentials"])
         XCTAssertEqual(labels("agent signer"), ["Approved Agents"])
         XCTAssertTrue(labels("copy configuration").contains("Other Clients"))

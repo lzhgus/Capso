@@ -77,7 +77,9 @@ struct AgentSettingsView: View {
             SettingCard {
                 SettingRow(label: "Claude Code") { control(.claude, "Claude Code") }
                 SettingRow(label: "Codex", showDivider: true) { control(.codex, "Codex") }
-                SettingRow(label: "Cursor (MCP)", showDivider: true) { control(.cursor, "Cursor") }
+                SettingRow(label: "Grok Build (Cursor)", showDivider: true) {
+                    control(.grok, "Grok Build (Cursor)")
+                }
                 SettingRow(label: "Other Clients", showDivider: true) {
                     CopyAgentText(title: "Copy Configuration", context: Text("Other Clients"),
                                   value: connections.configuration)
@@ -92,7 +94,7 @@ struct AgentSettingsView: View {
     }
 
     private func control(_ client: AgentClient, _ name: String) -> some View {
-        ClientControl(client: client, name: name, connections: connections,
+        ClientControl(requestedClient: client, name: name, connections: connections,
                       enabled: service.runtime.enabled && service.runtime.failure == nil && connections.installed)
     }
 
@@ -172,7 +174,9 @@ struct AgentSettingsView: View {
 }
 
 private struct ClientControl: View {
-    let client: AgentClient
+    let requestedClient: AgentClient
+    @State private var grokClient: AgentClient = .grok
+    private var client: AgentClient { requestedClient == .grok ? grokClient : requestedClient }
     let name: String
     let connections: AgentConnections
     let enabled: Bool
@@ -232,6 +236,9 @@ private struct ClientControl: View {
         .task(id: refresh) {
             guard enabled, !updating else { return }
             status = nil
+            if requestedClient == .grok {
+                grokClient = connections.grokClient { NSWorkspace.shared.urlForApplication(toOpen: $0) != nil }
+            }
             let result = await connections.status(client)
             if !Task.isCancelled && !updating { status = result }
         }

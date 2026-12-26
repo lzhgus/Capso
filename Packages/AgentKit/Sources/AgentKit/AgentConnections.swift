@@ -1,11 +1,12 @@
 import Foundation
 
 public enum AgentClient: String, CaseIterable, Sendable {
-    case claude, codex, cursor
+    case claude, codex, cursor, grok
 }
 
 public enum ConnectionState: Equatable, Sendable {
-    case unknown, absent, connected, custom, reconnect(previous: String)
+    case unknown, absent, connected, custom
+    case reconnect(previous: String, inherited: Bool = false)
 }
 
 public enum ConnectionError: Error {
@@ -52,6 +53,11 @@ public struct AgentConnections: Sendable {
         return URL(string: "cursor://anysphere.cursor-deeplink/mcp/install?name=\(name)&config=\(encoded)")
     }
 
+    public func grokClient(canOpen: (URL) -> Bool) -> AgentClient {
+        guard let cursorURL, canOpen(cursorURL) else { return .grok }
+        return .cursor
+    }
+
     private func arguments(_ client: AgentClient, _ action: String) -> [String] {
         ["mcp", action] + (client == .claude ? ["--scope", "user"] : []) + [name]
     }
@@ -84,7 +90,9 @@ public struct AgentConnections: Sendable {
         let previous: String?
         switch current {
         case .absent, .unknown: previous = nil
-        case .reconnect(let path): previous = path
+        case .reconnect(let path, let inherited):
+            // Adding a native entry shadows an inherited JSON entry. There is nothing to remove.
+            previous = inherited ? nil : path
         default: throw ConnectionError.failed
         }
         if client == .cursor {

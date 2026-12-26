@@ -155,7 +155,7 @@ enum SettingsSearch {
               "Read screenshots and annotations, and capture windows open on the current desktop", keywords: ["MCP"]),
         .init(.agents, "Connections", "Claude Code", keywords: ["MCP", "Connect"]),
         .init(.agents, "Connections", "Codex", keywords: ["MCP", "Connect"]),
-        .init(.agents, "Connections", "Cursor (MCP)", keywords: ["MCP", "Connect"]),
+        .init(.agents, "Connections", "Grok Build (Cursor)", keywords: ["MCP", "Connect", "Grok", "Cursor"]),
         .init(.agents, "Connections", "Other Clients", keywords: ["MCP", "Copy Configuration"]),
         .init(.agents, "Approved Agents", "Approved Agents", keywords: ["Remove", "Signer"], targetsGroup: true),
         .init(.agents, "Privacy", "Hide Credentials", "Try to hide credentials in images and text. Some may be missed."),
