@@ -1,9 +1,10 @@
 import AVFoundation
+import Dispatch
 import Foundation
 import Testing
 @testable import RecordingKit
 
-@Suite("Recording writer")
+@Suite("Recording writer", .serialized)
 struct RecordingWriterTests {
     private final class FirstFrame: @unchecked Sendable {
         var times: [TimeInterval] = []
@@ -146,8 +147,26 @@ struct RecordingWriterTests {
         try await checkMovie(url, duration: duration, frames: [(0, 64), (1, 200), (duration - 1.0 / 30, 200)])
     }
 
-    /// Check actual decoded frames and seek into the tail to rule out an empty edit.
+    // copyNextSampleBuffer can block waiting for the decoder. Keep the entire
+    // read on a dispatch queue, including resumptions after loading the track.
+    // DispatchQueue itself only conforms to TaskExecutor from macOS 15.4.
+    private final class MovieReaderExecutor: TaskExecutor {
+        private let queue = DispatchQueue(label: "RecordingWriterTests.reader")
+
+        func enqueue(_ job: consuming ExecutorJob) {
+            let pending = UnownedJob(job)
+            queue.async { pending.runSynchronously(on: self.asUnownedTaskExecutor()) }
+        }
+    }
+
     private func checkMovie(_ url: URL, duration: Double, frames: [(Double, Int)]) async throws {
+        try await withTaskExecutorPreference(MovieReaderExecutor()) {
+            try await Self.readMovie(url, duration: duration, frames: frames)
+        }
+    }
+
+    /// Check actual decoded frames and seek into the tail to rule out an empty edit.
+    private static func readMovie(_ url: URL, duration: Double, frames: [(Double, Int)]) async throws {
         let asset = AVURLAsset(url: url)
         let video = try #require(try await asset.loadTracks(withMediaType: .video).first)
         let range = try await video.load(.timeRange)
