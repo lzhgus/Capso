@@ -176,7 +176,7 @@ final class OCRProcessFallbackTests: XCTestCase {
         child.process.executableURL = URL(fileURLWithPath: "/bin/sleep")
         child.process.arguments = ["15"]
         let image = try makeImage()
-        let task = Task { try await Self.recognizeWithRetry(image: image, child: child) }
+        let task = Task { @Sendable in try await Self.recognizeWithRetry(image: image, child: child) }
         let start = SuspendingClock.now
         while !child.process.isRunning && SuspendingClock.now - start < .seconds(3) {
             try await Task.sleep(for: .milliseconds(10))
@@ -191,7 +191,7 @@ final class OCRProcessFallbackTests: XCTestCase {
         XCTAssertFalse(child.process.isRunning)
     }
 
-    /// Kept outside the task closure because Xcode 26 cannot check the nested form.
+    /// Swift 6.3 cannot check `Self` inside a task closure unless the closure is `@Sendable`.
     nonisolated private static func recognizeWithRetry(image: CGImage, child: ChildProcessExit) async throws {
         _ = try await OCRProcessFallback.recognize(
             image: image, languages: nil, level: .fast, detectURLs: false,
