@@ -55,8 +55,15 @@ public struct RecordingConfig: Sendable {
     public var cursorTelemetryURL: URL?
     /// Where the camera is being recorded separately, kept for recovery after a crash.
     public var cameraVideoURL: URL?
-    /// Whether the editor should draw a cursor; `nil` means the same as `showCursor`.
+    /// Whether the editor should draw a cursor from telemetry instead of the stream.
     public var showsCursorInEditor: Bool?
+
+    var drawsCursorOverlay: Bool { !showCursor && showsCursorInEditor == true }
+
+    public mutating func configureCursor(visible: Bool, openEditorAfterRecording: Bool) {
+        showCursor = visible && !openEditorAfterRecording
+        showsCursorInEditor = visible && openEditorAfterRecording
+    }
 
     public init(
         captureRect: CGRect,
@@ -98,8 +105,16 @@ public struct RecordingResult: Sendable {
     public let duration: TimeInterval
     public let format: RecordingFormat
     public let size: CGSize
+    public let showsCursorInEditor: Bool
 
-    public init(fileURL: URL, duration: TimeInterval, format: RecordingFormat, size: CGSize) {
+    init(fileURL: URL, duration: TimeInterval, config: RecordingConfig, size: CGSize) {
+        self.init(fileURL: fileURL, duration: duration, format: config.format, size: size,
+                  showsCursorInEditor: config.drawsCursorOverlay)
+    }
+
+    public init(fileURL: URL, duration: TimeInterval, format: RecordingFormat, size: CGSize,
+                showsCursorInEditor: Bool = false) {
+        self.showsCursorInEditor = showsCursorInEditor
         self.fileURL = fileURL
         self.duration = duration
         self.format = format

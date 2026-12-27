@@ -684,8 +684,7 @@ final class RecordingCoordinator {
         format: RecordingKit.RecordingFormat,
         fps: Int,
         captureSystemAudio: Bool,
-        captureMicrophone: Bool,
-        showCursor: Bool
+        captureMicrophone: Bool
     ) -> RecordingConfig {
         switch selectedTarget ?? .displayArea(displayID: selectedDisplayID, rect: selectedRect) {
         case .displayArea(let displayID, let rect):
@@ -695,8 +694,7 @@ final class RecordingCoordinator {
                 format: format,
                 fps: fps,
                 captureSystemAudio: captureSystemAudio,
-                captureMicrophone: captureMicrophone,
-                showCursor: showCursor
+                captureMicrophone: captureMicrophone
             )
         case .window(let windowID):
             return RecordingConfig(
@@ -704,8 +702,7 @@ final class RecordingCoordinator {
                 format: format,
                 fps: fps,
                 captureSystemAudio: captureSystemAudio,
-                captureMicrophone: captureMicrophone,
-                showCursor: showCursor
+                captureMicrophone: captureMicrophone
             )
         }
     }
@@ -750,11 +747,10 @@ final class RecordingCoordinator {
             format: format == .gif ? .gif : .video,
             fps: format == .gif ? 30 : settings.recordingFPS,
             captureSystemAudio: systemAudioEnabled,
-            captureMicrophone: micEnabled,
-            showCursor: rendersOverlaysInEditor ? false : settings.showCursor
+            captureMicrophone: micEnabled
         )
         config.exportDirectoryURL = settings.exportLocation
-        config.showsCursorInEditor = settings.showCursor
+        config.configureCursor(visible: settings.showCursor, openEditorAfterRecording: rendersOverlaysInEditor)
         config.cursorTelemetryURL = ScreenRecorder.recordingDirectory
             .appendingPathComponent("capso_recording_\(UUID().uuidString).cursor.json")
         if cameraEnabled, rendersOverlaysInEditor {
@@ -878,7 +874,7 @@ final class RecordingCoordinator {
                     cursorTelemetryURL: cursorTelemetryURL,
                     cameraVideoURL: cameraVideoURL,
                     info: HistoryRecordingInfo(
-                        showsCursor: settings.showCursor,
+                        showsCursor: result.showsCursorInEditor,
                         recordingAreaWidth: result.size.width,
                         recordingAreaHeight: result.size.height
                     )
@@ -894,7 +890,7 @@ final class RecordingCoordinator {
                         tempURL: tempURL,
                         cursorTelemetryURL: cursorTelemetryURL,
                         cameraVideoURL: cameraVideoURL,
-                        showsCursor: settings.showCursor,
+                        showsCursor: result.showsCursorInEditor,
                         recordingAreaSize: result.size,
                         outputFormat: EditorOutputFormat(recordingFormat: format),
                         persistenceTarget: historyCoordinator?.projectManifestURL(for: entryID)

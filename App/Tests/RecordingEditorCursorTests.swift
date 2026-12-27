@@ -18,7 +18,7 @@ final class RecordingEditorCursorTests: XCTestCase {
         )
     }
 
-    private func makeCoordinator(events: [CursorEvent]) throws -> EditorCoordinator {
+    private func makeCoordinator(events: [CursorEvent], showsCursor: Bool = true) throws -> EditorCoordinator {
         let telemetry = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
         addTeardownBlock { try? FileManager.default.removeItem(at: telemetry) }
         try JSONEncoder().encode(CursorTelemetryData(recordingAreaWidth: 1920, recordingAreaHeight: 1080, events: events))
@@ -26,11 +26,25 @@ final class RecordingEditorCursorTests: XCTestCase {
         return EditorCoordinator(
             project: RecordingProject(
                 sourceVideoURL: URL(fileURLWithPath: "/nonexistent.mov"), cursorTelemetryURL: telemetry,
-                videoDuration: 2, videoSize: CGSize(width: 3840, height: 2160),
+                showsCursor: showsCursor, videoDuration: 2, videoSize: CGSize(width: 3840, height: 2160),
                 recordingAreaSize: CGSize(width: 1920, height: 1080)
             ),
             outputFormat: .mp4
         )
+    }
+
+    func testBakedCursorStillDrivesAutoZoomWithoutDrawingAnotherArrow() throws {
+        let coordinator = try makeCoordinator(events: [
+            CursorEvent(timestamp: 0, x: 0.1, y: 0.2, type: .move),
+            CursorEvent(timestamp: 1, x: 0.8, y: 0.6, type: .leftClick)
+        ], showsCursor: false)
+        XCTAssertTrue(coordinator.canAutoZoom)
+        XCTAssertGreaterThan(coordinator.autoZoom(), 0)
+        XCTAssertNotNil(coordinator.cursorTimeline)
+        XCTAssertFalse(coordinator.shouldRenderCursorOverlay)
+        XCTAssertNil(coordinator.cursorSpriteBank)
+        XCTAssertNil(coordinator.cursorOverlayProvider)
+        XCTAssertNil(coordinator.cursorCIImage)
     }
 
     func testTelemetryWithoutEventsDrawsNoCursor() throws {

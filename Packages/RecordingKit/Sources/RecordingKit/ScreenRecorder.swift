@@ -187,7 +187,7 @@ public final class ScreenRecorder {
                 fileURL,
                 cursorTelemetryURL: config.cursorTelemetryURL,
                 cameraVideoURL: config.cameraVideoURL,
-                showsCursor: config.showsCursorInEditor ?? config.showCursor,
+                showsCursor: config.drawsCursorOverlay,
                 recordingAreaSize: streamSetup.sourceSize,
                 agentSource: config.agentSource
             )
@@ -235,7 +235,7 @@ public final class ScreenRecorder {
             let hasFrames = writer.hasWrittenFrames
             // Recovery takes ownership whether or not the writer manages to seal the movie.
             if hasFrames { outputFileURL = nil }
-            let result = RecordingResult(fileURL: url, duration: elapsedTime, format: cfg.format,
+            let result = RecordingResult(fileURL: url, duration: elapsedTime, config: cfg,
                                          size: recordingSourceSize ?? .zero)
             return try await AgentRecordingStop.finish(result, hasFrames: hasFrames, stopStream: { done in
                 guard let stream, !streamInterrupted else { return done(true) }
@@ -274,7 +274,7 @@ public final class ScreenRecorder {
         let result = RecordingResult(
             fileURL: Self.moveToTemporaryDirectory(url),
             duration: elapsedTime,
-            format: cfg.format,
+            config: cfg,
             size: recordingSourceSize ?? .zero
         )
         outputFileURL = nil
