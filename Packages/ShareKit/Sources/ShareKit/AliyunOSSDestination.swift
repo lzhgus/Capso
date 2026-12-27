@@ -19,14 +19,14 @@ public actor AliyunOSSDestination: ShareDestination {
         self.networkPolicy = networkPolicy
     }
 
-    public nonisolated func publicURL(for key: String) -> URL {
+    public nonisolated func publicURL(for key: String) -> URL? {
         config.publicURL(forObjectKey: config.objectKey(for: key))
     }
 
-    public func upload(file: URL, key: String, contentType: String) async throws -> URL {
+    public func upload(file: URL, key: String, contentType: String, events: UploadEvents) async throws -> URL {
         let objectKey = config.objectKey(for: key)
         let request = try signedRequest(method: "PUT", objectKey: objectKey, contentType: contentType)
-        try await ShareHTTP.upload(request: request, file: file, networkPolicy: networkPolicy)
+        try await ShareHTTP.upload(request: request, file: file, events: events, networkPolicy: networkPolicy)
         return config.publicURL(forObjectKey: objectKey)
     }
 

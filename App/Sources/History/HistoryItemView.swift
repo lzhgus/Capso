@@ -17,14 +17,14 @@ struct HistoryItemView: View {
     @State private var thumbnailImage: NSImage?
 
     // Cloud upload state for this item
-    @State private var isUploading = false
+    private var upload: UploadActivity? { coordinator.uploads[entry.id] }
     @State private var showReplaceConfirm = false
     @State private var deletePrevious = true
     @State private var hoveringProgress = false
 
     private var phase: HistoryRecordingExports.Phase? { coordinator.recordingExports.phases[entry.id] }
     private var stale: Bool { coordinator.hasOlderLink(entry) }
-    private var busy: Bool { phase != nil || isUploading }
+    private var busy: Bool { phase != nil || upload != nil }
     private var linkHelp: String { String(localized: "This link contains an earlier version.") }
 
     // Delete confirmation
@@ -125,7 +125,7 @@ struct HistoryItemView: View {
                 }
 
                 // Hover action buttons
-                if isHovered || phase != nil {
+                if isHovered || busy {
                     hoverActionButtons
                         .transition(.opacity.combined(with: .scale(scale: 0.9)))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -224,7 +224,7 @@ struct HistoryItemView: View {
                     Button("Cancel") { showReplaceConfirm = false }.keyboardShortcut(.cancelAction)
                     Button("Upload Current Version") {
                         showReplaceConfirm = false
-                        Task { await performUpload(deleteOld: deletePrevious) }
+                        performUpload(deleteOld: deletePrevious)
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -364,12 +364,10 @@ struct HistoryItemView: View {
             .help(label)
             .accessibilityLabel(String(localized: "Cancel Export"))
             .accessibilityValue(label)
-        } else if busy {
-            ProgressView()
-                .controlSize(.small)
-                .frame(width: 30, height: 30)
+        } else if let upload {
+            UploadProgressButton(activity: upload, size: CGSize(width: 30, height: 30))
+                .foregroundStyle(.white)
                 .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
-                .help(String(localized: "Uploading…"))
         } else if let cloudURL = entry.cloudURL {
             if stale {
                 Menu { linkActions(cloudURL) } label: {
@@ -385,23 +383,17 @@ struct HistoryItemView: View {
             }
         } else if coordinator.shareCoordinator != nil {
             actionButton("icloud.and.arrow.up") {
-                Task { await performUpload() }
+                performUpload()
             }
             .help(String(localized: "Upload to cloud"))
         }
     }
 
-    private func performUpload(deleteOld: Bool = false) async {
+    private func performUpload(deleteOld: Bool = false) {
         guard !busy else { return }
-        isUploading = true
-        defer { isUploading = false }
-        do {
-            _ = try await coordinator.uploadEntry(entry, deletePrevious: deleteOld)
-        } catch is CancellationError {
-        } catch let err as ShareError {
-            coordinator.recordingExports.notify(entry.id, shareErrorMessage(err))
-        } catch {
-            coordinator.recordingExports.notify(entry.id, error.localizedDescription)
+        coordinator.startUpload(entry, deleteOld: deleteOld) { error in
+            let message = (error as? ShareError).map(shareErrorMessage) ?? error.localizedDescription
+            coordinator.recordingExports.notify(entry.id, message)
         }
     }
 
@@ -511,7 +503,7 @@ struct HistoryItemView: View {
                 linkActions(cloudURL)
             } else if coordinator.shareCoordinator != nil {
                 Button(String(localized: "Upload to Cloud")) {
-                    Task { await performUpload() }
+                    performUpload()
                 }
                 .disabled(busy)
             }

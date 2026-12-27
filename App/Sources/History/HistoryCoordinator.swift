@@ -74,6 +74,8 @@ final class HistoryCoordinator {
     @ObservationIgnored
     var savePanelPresentation = SavePanelPresentation.live
     let recordingExports = HistoryRecordingExports()
+    // A card can leave the grid and be recreated while its upload is queued.
+    private(set) var uploads: [UUID: UploadActivity] = [:]
     /// A nil ID revokes every recording when history is cleared.
     @ObservationIgnored var onRecordingRevoked: ((UUID?, Bool) -> Void)?
     /// Opens a recording from history in the video editor.
@@ -741,10 +743,33 @@ final class HistoryCoordinator {
         return false
     }
 
-    func uploadEntry(_ entry: HistoryEntry, deletePrevious: Bool = false) async throws -> URL {
+    func startUpload(
+        _ entry: HistoryEntry, deleteOld: Bool = false, onFailure: @escaping (Error) -> Void
+    ) {
+        guard uploads[entry.id] == nil, recordingExports.phases[entry.id] == nil else { return }
+        let activity = UploadActivity()
+        uploads[entry.id] = activity
+        activity.task = Task {
+            defer { self.uploads[entry.id] = nil }
+            do {
+                try Task.checkCancellation()
+                _ = try await self.uploadEntry(entry, deletePrevious: deleteOld) {
+                    activity.progress = $0
+                }
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled { onFailure(error) }
+            }
+        }
+    }
+
+    func uploadEntry(
+        _ entry: HistoryEntry, deletePrevious: Bool = false,
+        progress: @escaping @MainActor (UploadProgress) -> Void = { _ in }
+    ) async throws -> URL {
         guard let coord = shareCoordinator else { throw ShareError.notConfigured }
         if entry.isRecording {
-            return try await uploadHistoryRecording(entry, using: coord, deletePrevious: deletePrevious)
+            return try await uploadHistoryRecording(entry, using: coord, deletePrevious: deletePrevious, progress: progress)
         }
         guard let sourceURL = fullImageURL(for: entry) else {
             throw ShareError.unknown("Source file not found")
@@ -754,7 +779,7 @@ final class HistoryCoordinator {
         let prepared = try await prepareUpload(sourceURL: sourceURL, mode: entry.captureMode)
         defer { prepared.removeTemporaryFile() }
 
-        let cloudURL = try await coord.upload(file: prepared.url, contentType: prepared.contentType)
+        let cloudURL = try await coord.upload(file: prepared.url, contentType: prepared.contentType, progress: progress)
         setCloudURL(id: entry.id, url: cloudURL.absoluteString, imageRevision: imageRevision)
         return cloudURL
     }
@@ -1122,6 +1147,7 @@ final class HistoryCoordinator {
     func deleteEntry(_ entry: HistoryEntry) {
         guard let store else { return }
         do {
+            uploads[entry.id]?.cancel()
             recordingExports.cancel(entry.id)
             try store.delete(id: entry.id)
             if entry.isRecording { onRecordingRevoked?(entry.id, true) }
@@ -1149,6 +1175,7 @@ final class HistoryCoordinator {
     func clearAll() {
         guard let store else { return }
         do {
+            for upload in uploads.values { upload.cancel() }
             recordingExports.cancelAll()
             try HistoryCleanup.clearAll(store: store)
             onRecordingRevoked?(nil, true)

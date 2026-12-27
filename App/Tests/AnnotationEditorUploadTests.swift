@@ -731,14 +731,14 @@ private struct StubDestination: ShareDestination {
     let fails: Bool
     var gate: PendingUpload?
 
-    func publicURL(for key: String) -> URL {
+    func publicURL(for key: String) -> URL? {
         URL(string: "https://example.com")!.appendingPathComponent(key)
     }
 
-    func upload(file: URL, key: String, contentType: String) async throws -> URL {
+    func upload(file: URL, key: String, contentType: String, events: UploadEvents) async throws -> URL {
         _ = await gate?.run()
         if fails { throw ShareError.invalidCredentials }
-        return publicURL(for: key)
+        return try XCTUnwrap(publicURL(for: key))
     }
 
     func delete(key: String) async throws {}

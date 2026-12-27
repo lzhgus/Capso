@@ -329,14 +329,15 @@ extension HistoryCoordinator {
     }
 
     func uploadHistoryRecording(
-        _ entry: HistoryEntry, using sharing: ShareCoordinator, deletePrevious: Bool
+        _ entry: HistoryEntry, using sharing: ShareCoordinator, deletePrevious: Bool,
+        progress: @escaping @MainActor (UploadProgress) -> Void
     ) async throws -> URL {
         let snapshot = try recordingSnapshot(entry, action: .upload)
         defer { recordingExports.finish(entry.id) }
         let file = try await recordingExports.render(snapshot, id: entry.id)
         defer { try? FileManager.default.removeItem(at: file) }
         try recordingExports.startUpload(entry.id)
-        let link = try await sharing.upload(file: file, contentType: snapshot.contentType)
+        let link = try await sharing.upload(file: file, contentType: snapshot.contentType, progress: progress)
         var warnings: [String] = []
         if let manifest = storedManifestURL(for: entry.id) {
             let saved = recordingExports.flush(manifest)

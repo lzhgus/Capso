@@ -56,6 +56,7 @@ struct QuickAccessView: View {
     @State private var hoveredAction: HoverAction?
     @State private var visualState: PanelUploadState = .idle
     @State private var uploadAttemptGate = UploadAttemptGate()
+    @State private var uploadActivity = UploadActivity()
     @State private var didStartAutoUpload = false
     @State private var dragFileStore = QuickAccessDragFileStore()
     @State private var dragFileID = UUID()
@@ -134,7 +135,7 @@ struct QuickAccessView: View {
         .overlay(alignment: .bottom) {
             if case .failed(let err) = visualState {
                 FailureToast(error: err, compact: cardSize == .small) {
-                    Task { await performUpload() }  // retry
+                    startUpload()  // retry
                 } onDismiss: {
                     visualState = .idle
                 }
@@ -375,12 +376,11 @@ struct QuickAccessView: View {
                 toolButton(
                     .upload,
                     icon: "icloud.and.arrow.up",
-                    action: { Task { await performUpload() } }
+                    action: { startUpload() }
                 )
             case .uploading:
-                ProgressView()
-                    .controlSize(.small)
-                    .frame(width: 28, height: 26)  // matches toolButton height
+                UploadProgressButton(activity: uploadActivity, size: CGSize(width: 28, height: 26))
+                    .foregroundStyle(Color.accentColor)
             case .succeeded:
                 toolButton(.linkCopied, icon: "checkmark.circle.fill", action: {})
                     .foregroundStyle(.green)
@@ -540,11 +540,20 @@ struct QuickAccessView: View {
         try? dragFileStore.removeFile(for: dragFileID)
     }
 
-    private func performUpload() async {
-        guard let coord = shareCoordinator else { return }
-        guard uploadAttemptGate.begin() else { return }
+    private func startUpload() {
+        guard let coord = shareCoordinator, uploadAttemptGate.begin() else { return }
         visualState = .uploading
-        defer { uploadAttemptGate.finish() }
+        uploadActivity.progress = nil
+        uploadActivity.task = Task {
+            defer {
+                uploadActivity.task = nil
+                uploadAttemptGate.finish()
+            }
+            await performUpload(using: coord)
+        }
+    }
+
+    private func performUpload(using coord: ShareCoordinator) async {
 
         let image = captureImage  // capture into local for the detached closure
         let pixelScale = pixelScale
@@ -567,20 +576,23 @@ struct QuickAccessView: View {
         }.value
 
         guard let tempURL else {
-            // Encode/write failed — show as failure
-            visualState = .failed(.unknown("Failed to encode capture for upload"))
+            visualState = Task.isCancelled ? .idle : .failed(.unknown("Failed to encode capture for upload"))
             return
         }
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         do {
-            let cloudURL = try await coord.upload(file: tempURL, contentType: output.format.mimeType)
+            let cloudURL = try await coord.upload(file: tempURL, contentType: output.format.mimeType) {
+                uploadActivity.progress = $0
+            }
             onUploadSucceeded?(cloudURL.absoluteString)
             visualState = .succeeded
             try? await Task.sleep(for: .seconds(3))
             if case .succeeded = visualState {
                 visualState = .idle
             }
+        } catch is CancellationError {
+            visualState = .idle
         } catch let err as ShareError {
             visualState = .failed(err)
         } catch {
@@ -591,7 +603,7 @@ struct QuickAccessView: View {
     private func startAutoUploadIfNeeded() {
         guard autoUpload, !didStartAutoUpload, shareCoordinator != nil else { return }
         didStartAutoUpload = true
-        Task { await performUpload() }
+        startUpload()
     }
 
     @ViewBuilder

@@ -36,12 +36,13 @@ enum ShareHTTP {
     static func upload(
         request: URLRequest,
         file: URL,
+        events: UploadEvents = UploadEvents(),
         networkPolicy: NetworkPolicy = .process
     ) async throws {
         guard !networkPolicy.isOffline else {
             throw ShareError.offline
         }
-        let (_, response) = try await URLSession.shared.upload(for: request, fromFile: file)
+        let (_, response) = try await URLSession.shared.upload(for: request, fromFile: file, delegate: UploadDelegate(events))
         try validate(response: response)
     }
 

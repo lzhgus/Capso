@@ -9,11 +9,10 @@ import Foundation
 /// safe to call from any actor, hence the `Sendable` requirement.
 public protocol ShareDestination: Sendable {
     /// Upload `file` under `key` and return the public URL.
-    func upload(file: URL, key: String, contentType: String) async throws -> URL
+    func upload(file: URL, key: String, contentType: String, events: UploadEvents) async throws -> URL
 
-    /// The public URL `upload(file:key:contentType:)` will return for `key`,
-    /// known before the upload starts.
-    nonisolated func publicURL(for key: String) -> URL
+    /// Return nil when only the server knows the final URL.
+    nonisolated func publicURL(for key: String) -> URL?
 
     /// Delete an object by key. No-op if it doesn't exist.
     func delete(key: String) async throws
@@ -21,4 +20,10 @@ public protocol ShareDestination: Sendable {
     /// Round-trip test: upload tiny file, fetch via public URL, delete.
     /// Throws if any step fails.
     func validateConfig() async throws
+}
+
+public extension ShareDestination {
+    func upload(file: URL, key: String, contentType: String) async throws -> URL {
+        try await upload(file: file, key: key, contentType: contentType, events: UploadEvents())
+    }
 }

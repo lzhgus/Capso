@@ -1,6 +1,7 @@
 // Packages/ShareKit/Tests/ShareKitTests/ShareCoordinatorTests.swift
 
 import Testing
+import Synchronization
 import Foundation
 import AppKit
 import SharedKit
@@ -15,7 +16,7 @@ struct ShareCoordinatorTests {
         var uploadCallCount = 0
         func setShouldFail(_ err: ShareError?) { shouldFail = err }
 
-        func upload(file: URL, key: String, contentType: String) async throws -> URL {
+        func upload(file: URL, key: String, contentType: String, events: UploadEvents) async throws -> URL {
             uploadCallCount += 1
             lastContentType = contentType
             if let err = shouldFail { throw err }
@@ -24,7 +25,7 @@ struct ShareCoordinatorTests {
         func delete(key: String) async throws {
             if let err = shouldFail { throw err }
         }
-        nonisolated func publicURL(for key: String) -> URL { URL(string: "https://stub/\(key)")! }
+        nonisolated func publicURL(for key: String) -> URL? { URL(string: "https://stub/\(key)")! }
         func validateConfig() async throws {
             if let err = shouldFail { throw err }
         }
@@ -41,7 +42,7 @@ struct ShareCoordinatorTests {
             self.failFirst = failFirst
         }
 
-        func upload(file: URL, key: String, contentType: String) async throws -> URL {
+        func upload(file: URL, key: String, contentType: String, events: UploadEvents) async throws -> URL {
             let callIndex = started.count
             started.append(file.lastPathComponent)
 
@@ -62,7 +63,7 @@ struct ShareCoordinatorTests {
 
         func delete(key: String) async throws {}
         func validateConfig() async throws {}
-        nonisolated func publicURL(for key: String) -> URL { URL(string: "https://stub/\(key)")! }
+        nonisolated func publicURL(for key: String) -> URL? { URL(string: "https://stub/\(key)")! }
 
         func waitUntilFirstStarts() async {
             if firstStarted { return }
@@ -292,7 +293,7 @@ struct ShareCoordinatorTests {
     ])
     func publicURLBeforeUpload(config: ShareConfig) throws {
         let destination = try ShareDestinationFactory.make(config: config, accessKey: "AK", secretKey: "SK")
-        #expect(destination.publicURL(for: "Ab3x9.png").absoluteString == "https://cdn.example.com/shots/Ab3x9.png")
+        #expect(destination.publicURL(for: "Ab3x9.png")?.absoluteString == "https://cdn.example.com/shots/Ab3x9.png")
     }
 
     @Test("Offline policy rejects uploads immediately without calling destination or changing clipboard")
@@ -393,5 +394,194 @@ struct ShareCoordinatorTests {
             try await stub.validateConfig(networkPolicy: offline)
         }
         #expect(await stub.uploadCallCount == 0)
+    }
+
+    private struct ReportingDestination: ShareDestination {
+        let transfer: @Sendable (UploadEvents) async throws -> URL
+
+        func publicURL(for key: String) -> URL? { nil }
+        func upload(file: URL, key: String, contentType: String, events: UploadEvents) async throws -> URL {
+            try await transfer(events)
+        }
+        func delete(key: String) async throws {}
+        func validateConfig() async throws {}
+    }
+
+    @Test("A cancelled queue slot returns before the active upload finishes and can be retried")
+    func cancelQueued() async throws {
+        let destination = BlockingDestination()
+        let coordinator = ShareCoordinator(destination: destination)
+        let first = Task { try await coordinator.upload(file: URL(filePath: "/first.png"), contentType: "image/png") }
+        await destination.waitUntilFirstStarts()
+        let file = URL(filePath: "/next.png")
+        let (ready, signal) = AsyncStream<Void>.makeStream()
+        let queued = Task {
+            signal.yield()
+            return try await coordinator.upload(file: file, contentType: "image/png")
+        }
+        for await _ in ready { break }
+        for _ in 0..<10 { queued.cancel() }
+        await #expect(throws: CancellationError.self) { try await queued.value }
+        if case .uploading = coordinator.state {} else { Issue.record("Lost active upload") }
+        #expect(await destination.startedFiles() == ["first.png"])
+        await destination.releaseFirst()
+        _ = try await first.value
+        try await coordinator.upload(file: file, contentType: "image/png")
+        #expect(await destination.startedFiles() == ["first.png", "next.png"])
+    }
+
+    @Test("Cancellation wins before publication, even if a delayed transfer returns success")
+    func cancelAtCompletion() async throws {
+        let destination = BlockingDestination()
+        let coordinator = ShareCoordinator(destination: destination)
+        let file = URL(filePath: "/retry.png")
+        let transfer = Task { try await coordinator.upload(file: file, contentType: "image/png") }
+        await destination.waitUntilFirstStarts()
+        let changes = NSPasteboard.general.changeCount
+        transfer.cancel()
+        await destination.releaseFirst()
+        await #expect(throws: CancellationError.self) { try await transfer.value }
+        #expect(NSPasteboard.general.changeCount == changes)
+        if case .idle = coordinator.state {} else { Issue.record("Cancelled upload was published") }
+        let retry = Task { try await coordinator.upload(file: file, contentType: "image/png") }
+        let url = try await retry.value
+        retry.cancel()
+        guard case .succeeded(let published) = coordinator.state else {
+            Issue.record("Late cancellation undid success")
+            return
+        }
+        #expect(published == url)
+    }
+
+    @Test("A link discovered during transfer is copied at most once", arguments: [true, false])
+    func discoveredLink(early: Bool) async throws {
+        let url = URL(string: "https://example.invalid/ready")!
+        let changes = NSPasteboard.general.changeCount
+        let destination = ReportingDestination { events in
+            await events.linkReady(url)
+            await MainActor.run {
+                if early {
+                    #expect(NSPasteboard.general.string(forType: .string) == url.absoluteString)
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString("new selection", forType: .string)
+                } else {
+                    #expect(NSPasteboard.general.changeCount == changes)
+                }
+            }
+            await events.linkReady(url)
+            return url
+        }
+        let coordinator = ShareCoordinator(destination: destination, copiesLinkWhenUploadStarts: { early })
+        let result = try await coordinator.upload(file: URL(filePath: "/shot.png"), contentType: "image/png")
+        #expect(result == url)
+        #expect(NSPasteboard.general.string(forType: .string) == (early ? "new selection" : url.absoluteString))
+    }
+
+    @Test("A failed transfer leaves an early link alone")
+    func failureAfterEarlyLink() async {
+        let url = URL(string: "https://example.invalid/early")!
+        let destination = ReportingDestination { events in
+            await events.linkReady(url)
+            throw ShareError.network(underlying: "Transfer failed")
+        }
+        let coordinator = ShareCoordinator(destination: destination, copiesLinkWhenUploadStarts: { true })
+        await #expect(throws: ShareError.self) {
+            try await coordinator.upload(file: URL(filePath: "/shot.png"), contentType: "image/png")
+        }
+        #expect(NSPasteboard.general.string(forType: .string) == url.absoluteString)
+    }
+
+    @Test("The file delegate reports cumulative bytes rather than the last chunk")
+    func byteProgress() {
+        let events = UploadEvents()
+        let delegate = UploadDelegate(events)
+        let task = URLSession.shared.dataTask(with: URL(string: "https://example.invalid/bytes")!)
+        delegate.urlSession(.shared, task: task, didSendBodyData: 32, totalBytesSent: 128,
+                            totalBytesExpectedToSend: 512)
+        #expect(events.latest?.sent == 128)
+        #expect(events.latest?.total == 512)
+        #expect(events.latest?.fraction == 0.25)
+    }
+
+    @Test("A link known only at completion is copied even when early copying is enabled")
+    func finalLink() async throws {
+        let url = URL(string: "https://example.invalid/final")!
+        let changes = NSPasteboard.general.changeCount
+        let destination = ReportingDestination { events in
+            await MainActor.run { #expect(NSPasteboard.general.changeCount == changes) }
+            events.report(sent: 20, total: 100)
+            events.report(sent: 100, total: 100)
+            return url
+        }
+        let coordinator = ShareCoordinator(destination: destination, copiesLinkWhenUploadStarts: { true })
+        var values = [Double]()
+        try await coordinator.upload(file: URL(filePath: "/shot.png"), contentType: "image/png") {
+            values.append($0.fraction)
+        }
+        #expect(values.last == 1)
+        #expect(values == values.sorted())
+        #expect(NSPasteboard.general.string(forType: .string) == url.absoluteString)
+    }
+
+    @Test("Byte progress rejects regressions and throttles updates before dispatch")
+    func progressSamples() {
+        let samples = Mutex<[Int64]>([])
+        let events = UploadEvents(progress: { value in samples.withLock { $0.append(value.sent) } })
+        let start = ContinuousClock.now
+        for sent in 1...99 {
+            events.report(sent: Int64(sent), total: 100, now: start + .milliseconds(sent))
+        }
+        events.report(sent: 55, total: 100, now: start + .milliseconds(101))
+        events.report(sent: 20, total: 100, now: start + .milliseconds(210))
+        events.report(sent: 90, total: 90, now: start + .milliseconds(220))
+        events.report(sent: 98, total: 100, now: start + .milliseconds(230))
+        events.report(sent: 100, total: 100, now: start + .milliseconds(231))
+        events.report(sent: 100, total: 100, now: start + .milliseconds(232))
+        #expect(samples.withLock { $0 } == [1, 55, 98, 100])
+    }
+
+    private final class StalledRequest: URLProtocol, @unchecked Sendable {
+        static let started = Mutex(false)
+        static let stopped = Mutex(false)
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() { Self.started.withLock { $0 = true } }
+        override func stopLoading() { Self.stopped.withLock { $0 = true } }
+    }
+
+    @Test("Cancelling in flight stops the underlying file request and keeps the early copy")
+    func cancelRequest() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StalledRequest.self]
+        configuration.timeoutIntervalForRequest = 5
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let url = URL(string: "https://example.invalid/early")!
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data(repeating: 42, count: 512).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let destination = ReportingDestination { events in
+            await events.linkReady(url)
+            var request = URLRequest(url: url)
+            request.httpMethod = "PUT"
+            _ = try await session.upload(for: request, fromFile: file, delegate: UploadDelegate(events))
+            return url
+        }
+        let coordinator = ShareCoordinator(destination: destination, copiesLinkWhenUploadStarts: { true })
+        let transfer = Task { try await coordinator.upload(file: file, contentType: "image/png") }
+        let startedDeadline = ContinuousClock.now + .seconds(2)
+        while !StalledRequest.started.withLock({ $0 }), ContinuousClock.now < startedDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(StalledRequest.started.withLock { $0 })
+        for _ in 0..<20 { transfer.cancel() }
+        await #expect(throws: CancellationError.self) { try await transfer.value }
+        let stoppedDeadline = ContinuousClock.now + .seconds(2)
+        while !StalledRequest.stopped.withLock({ $0 }), ContinuousClock.now < stoppedDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(StalledRequest.stopped.withLock { $0 })
+        if case .idle = coordinator.state {} else { Issue.record("Cancellation was reported as failure") }
+        #expect(NSPasteboard.general.string(forType: .string) == url.absoluteString)
     }
 }

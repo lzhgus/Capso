@@ -16,6 +16,8 @@ private actor StubDestination: ShareDestination {
     private(set) var deleted: [String] = []
     private(set) var file: URL?
     private(set) var type: String?
+    private var stall = false
+    func setStalled(_ value: Bool) { stall = value }
     private var deleteFails = false
     private var onUpload: (@Sendable () throws -> Void)?
 
@@ -26,14 +28,18 @@ private actor StubDestination: ShareDestination {
         self.onUpload = onUpload
     }
 
-    nonisolated func publicURL(for key: String) -> URL { URL(string: "https://example.invalid/\(key)")! }
-    func upload(file: URL, key: String, contentType: String) async throws -> URL {
+    nonisolated func publicURL(for key: String) -> URL? { URL(string: "https://example.invalid/\(key)")! }
+    func upload(file: URL, key: String, contentType: String, events: UploadEvents) async throws -> URL {
         uploads += 1
         self.file = file
         type = contentType
+        if stall {
+            events.report(sent: 30, total: 100)
+            try await Task.sleep(for: .seconds(10))
+        }
         try onUpload?()
         try FileManager.default.copyItem(at: file, to: output)
-        return publicURL(for: key)
+        return try XCTUnwrap(publicURL(for: key))
     }
     func delete(key: String) async throws {
         deleted.append(key)
@@ -477,6 +483,37 @@ final class HistoryRecordingExportTests: XCTestCase {
             let b = try XCTUnwrap(CGImageSourceCreateImageAtIndex(expected, index, nil))
             XCTAssertEqual(try rgba(a), try rgba(b))
         }
+    }
+
+    func testCancelHistoryTransferClearsStagingAndAllowsRetry() async throws {
+        let f = try await fixture()
+        let id = f.entry.id
+        try f.save()
+        f.history.recordingExports.renderFile = { _, url, _ in
+            try Data("rendered".utf8).write(to: url)
+        }
+        await f.stub.setStalled(true)
+        f.history.startUpload(f.entry) { XCTFail("Unexpected upload failure: \($0)") }
+        let activity = try XCTUnwrap(f.history.uploads[id])
+        let deadline = ContinuousClock.now + .seconds(3)
+        while activity.progress == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(activity.progress?.fraction, 0.3)
+        XCTAssertEqual(f.history.recordingExports.phases[id], .uploading)
+        activity.cancel()
+        activity.cancel()
+        await activity.task?.value
+        let file = await f.stub.file
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(file).path))
+        XCTAssertNil(f.history.uploads[id])
+        XCTAssertNil(f.history.recordingExports.phases[id])
+        XCTAssertNil(f.history.recordingExports.notices[id])
+        XCTAssertNil(f.history.entries.first?.cloudURL)
+        await f.stub.setStalled(false)
+        f.history.startUpload(f.entry) { XCTFail("Unexpected upload failure: \($0)") }
+        await f.history.uploads[id]?.task?.value
+        XCTAssertNotNil(f.history.entries.first?.cloudURL)
     }
 
     func testCancelActiveAndQueuedExportsLeaveNoFilesOrLinks() async throws {

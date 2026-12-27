@@ -68,11 +68,11 @@ final class CaptureSelectionActionTests: XCTestCase {
 }
 
 private struct UnusedShareDestination: ShareDestination {
-    func publicURL(for key: String) -> URL {
+    func publicURL(for key: String) -> URL? {
         URL(string: "https://example.invalid")!.appendingPathComponent(key)
     }
 
-    func upload(file: URL, key: String, contentType: String) async throws -> URL {
+    func upload(file: URL, key: String, contentType: String, events: UploadEvents) async throws -> URL {
         throw URLError(.unsupportedURL)
     }
 
