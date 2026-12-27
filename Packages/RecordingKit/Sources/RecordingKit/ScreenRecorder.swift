@@ -67,7 +67,7 @@ public final class ScreenRecorder {
     @ObservationIgnored
     public var onAudioIssue: (@MainActor (AudioIssue) -> Void)?
 
-    /// Called off the main thread with the host time, in seconds, of the frame the video starts on.
+    /// Called off the main thread with the video origin in host seconds, even if the first image arrives late.
     @ObservationIgnored
     public var onFirstVideoFrame: (@Sendable (TimeInterval) -> Void)?
 
@@ -130,7 +130,7 @@ public final class ScreenRecorder {
     private var recordingQueue: DispatchQueue?
     private let writer = RecordingWriter()
     private var elapsedTimer: Timer?
-    private var recordingStartTime: Date?
+    private var recordingStartTime: TimeInterval = 0
     @ObservationIgnored private var foreground: ForegroundMedia?
     private var outputFileURL: URL?
     var recordingConfig: RecordingConfig?
@@ -182,7 +182,13 @@ public final class ScreenRecorder {
                 }
             }
             try await stream?.startCapture()
-            writer.activate()
+            recordingStartTime = await withCheckedContinuation { continuation in
+                recordingQueue!.async {
+                    let now = CMClockGetTime(CMClockGetHostTimeClock())
+                    wr.activate(at: now)
+                    continuation.resume(returning: now.seconds)
+                }
+            }
             InterruptedRecording.mark(
                 fileURL,
                 cursorTelemetryURL: config.cursorTelemetryURL,
@@ -198,7 +204,6 @@ public final class ScreenRecorder {
             )
 
             state = .recording
-            recordingStartTime = Date()
             startElapsedTimer()
             capsoLog("Recording started")
         } catch {
@@ -229,7 +234,7 @@ public final class ScreenRecorder {
 
         state = .stopping
         stopElapsedTimer()
-        writer.deactivate()
+        elapsedTime = writer.deactivate() ?? elapsedTime
         if let cfg = recordingConfig, cfg.agentSource != nil, let url = outputFileURL {
             defer { cleanup(); state = .idle }
             let hasFrames = writer.hasWrittenFrames
@@ -451,18 +456,17 @@ public final class ScreenRecorder {
         }
         capsoLog("Stream stopped unexpectedly: \(error)")
         streamInterrupted = true
-        writer.deactivate()
+        elapsedTime = writer.deactivate() ?? elapsedTime
         stopElapsedTimer()
         onStreamInterrupted?(error)
     }
 
     private func startElapsedTimer() {
-        recordingStartTime = Date()
-        let base = elapsedTime
         elapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, let s = self.recordingStartTime else { return }
-                self.elapsedTime = base + Date().timeIntervalSince(s)
+                guard let self, self.elapsedTimer != nil else { return }
+                let now = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+                self.elapsedTime = now - self.recordingStartTime - self.pauseTimeline.totalPausedDuration(upTo: now)
                 self.checkDiskSpaceIfDue(elapsed: self.elapsedTime)
                 self.reportAudioIssues(at: Date())
             }
@@ -492,7 +496,7 @@ public final class ScreenRecorder {
     }
 
     private func stopElapsedTimer() {
-        elapsedTimer?.invalidate(); elapsedTimer = nil; recordingStartTime = nil
+        elapsedTimer?.invalidate(); elapsedTimer = nil
     }
 
     private func cleanup() {
@@ -553,7 +557,7 @@ enum RecordingVideoGeometry {
 /// - All inputs added before startWriting
 /// - .mov container
 /// - AAC 48kHz 256kbps with quality + strategy keys
-/// - startSession deferred to first frame PTS
+/// - The session starts at activation, independent of when the first complete frame arrives
 /// - Paused time is cut out by PTS, so buffers may arrive late without being lost
 final class RecordingWriter: @unchecked Sendable {
     private let lock = NSLock()
@@ -561,17 +565,17 @@ final class RecordingWriter: @unchecked Sendable {
     private var videoInput: AVAssetWriterInput?
     private var sysAudioInput: AVAssetWriterInput?
     private var micAudioInput: AVAssetWriterInput?
-    private var sessionStarted = false
-    private var active = false
-    private var _written = false
+    private var startPTS: CMTime?
+    private var endPTS: CMTime?
+    private var earlyFrame: CMSampleBuffer?
     private var pauseTimeline = PauseTimeline()
     private var onFirstVideoFrame: (@Sendable (TimeInterval) -> Void)?
-    private var firstVideoPTS: CMTime?
-    private var lastVideoPTS = CMTime.negativeInfinity
+    private var lastFrame: CMSampleBuffer?
+    private var frameDuration = CMTime.invalid
     private var lastSystemAudioPTS = CMTime.negativeInfinity
     private var lastMicAudioPTS = CMTime.negativeInfinity
 
-    var hasWrittenFrames: Bool { lock.lock(); defer { lock.unlock() }; return _written }
+    var hasWrittenFrames: Bool { lock.withLock { lastFrame != nil } }
     var error: Error? {
         lock.lock(); defer { lock.unlock() }
         return assetWriter?.status == .failed ? assetWriter?.error : nil
@@ -647,60 +651,69 @@ final class RecordingWriter: @unchecked Sendable {
         capsoLog("Writer started: \(videoWidth)x\(videoHeight), sysAudio=\(sysAudioInput != nil), mic=\(micAudioInput != nil)")
 
         resetTiming()
+        frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, config.fps)))
         self.pauseTimeline = pauseTimeline
         self.onFirstVideoFrame = onFirstVideoFrame
     }
 
     private func resetTiming() {
-        sessionStarted = false; active = false; _written = false
-        firstVideoPTS = nil; onFirstVideoFrame = nil
-        lastVideoPTS = .negativeInfinity; lastSystemAudioPTS = .negativeInfinity; lastMicAudioPTS = .negativeInfinity
+        startPTS = nil; endPTS = nil; earlyFrame = nil
+        onFirstVideoFrame = nil
+        lastFrame = nil; lastSystemAudioPTS = .negativeInfinity; lastMicAudioPTS = .negativeInfinity
     }
 
-    func activate() { lock.lock(); active = true; lock.unlock() }
-    func deactivate() { lock.lock(); active = false; lock.unlock() }
+    func activate(at time: CMTime) {
+        let callback: (@Sendable (TimeInterval) -> Void)? = lock.withLock {
+            guard startPTS == nil, let writer = assetWriter, writer.status == .writing else { return nil }
+            startPTS = time
+            writer.startSession(atSourceTime: time)
+            if let earlyFrame { writeVideo(earlyFrame) }
+            earlyFrame = nil
+            return onFirstVideoFrame
+        }
+        callback?(time.seconds)
+    }
+
+    func deactivate(at time: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) -> TimeInterval? {
+        lock.withLock {
+            guard let startPTS, endPTS == nil else { return nil }
+            let paused = pauseTimeline.totalPausedDuration(upTo: time.seconds)
+            let end = time - CMTime(seconds: paused, preferredTimescale: time.timescale)
+            endPTS = end
+            return (end - startPTS).seconds
+        }
+    }
 
     func appendVideo(_ buf: CMSampleBuffer) {
-        lock.lock()
-        let isFirstFrame = writeVideo(buf)
-        let callback = onFirstVideoFrame
-        let firstPTS = firstVideoPTS
-        lock.unlock()
-        if isFirstFrame, let firstPTS { callback?(firstPTS.seconds) }
+        lock.withLock {
+            // A static window may send its only complete frame before startCapture returns.
+            guard assetWriter != nil else { return }
+            guard startPTS != nil else {
+                earlyFrame = buf
+                return
+            }
+            writeVideo(buf)
+        }
     }
 
-    /// Returns whether this frame started the video.
-    private func writeVideo(_ buf: CMSampleBuffer) -> Bool {
-        guard active, let w = assetWriter, w.status == .writing,
-              let vi = videoInput, vi.isReadyForMoreMediaData else { return false }
-        let pts = CMSampleBufferGetPresentationTimeStamp(buf)
-        guard let adjusted = pauseTimeline.adjustedTime(for: pts), adjusted > lastVideoPTS,
-              let retimed = Self.copy(buf, presentationTime: adjusted) else { return false }
-
-        // Start session on first frame PTS
-        let isFirstFrame = !sessionStarted
-        if isFirstFrame {
-            w.startSession(atSourceTime: adjusted)
-            sessionStarted = true
-            firstVideoPTS = pts
-
-            if let pb = CMSampleBufferGetImageBuffer(buf) {
-                capsoLog("Session started: \(CVPixelBufferGetWidth(pb))x\(CVPixelBufferGetHeight(pb)) at \(pts.seconds)s")
-            }
-        }
-
+    private func writeVideo(_ buf: CMSampleBuffer) {
+        guard let startPTS, endPTS == nil, let w = assetWriter, w.status == .writing,
+              let vi = videoInput, vi.isReadyForMoreMediaData,
+              let adjusted = pauseTimeline.adjustedTime(for: buf.presentationTimeStamp) else { return }
+        if let lastFrame, adjusted <= lastFrame.presentationTimeStamp { return }
+        // Only the first image fills back to activation. Paused images were rejected above.
+        let pts = lastFrame == nil ? startPTS : adjusted
+        guard let retimed = Self.copy(buf, presentationTime: pts) else { return }
         if !vi.append(retimed) {
             capsoLog("Video append FAILED: \(String(describing: w.error))")
         } else {
-            lastVideoPTS = adjusted
-            _written = true
+            lastFrame = retimed
         }
-        return isFirstFrame
     }
 
-    private static func copy(_ buf: CMSampleBuffer, presentationTime: CMTime) -> CMSampleBuffer? {
+    private static func copy(_ buf: CMSampleBuffer, presentationTime: CMTime, duration: CMTime? = nil) -> CMSampleBuffer? {
         var timing = CMSampleTimingInfo(
-            duration: CMSampleBufferGetDuration(buf),
+            duration: duration ?? CMSampleBufferGetDuration(buf),
             presentationTimeStamp: presentationTime,
             decodeTimeStamp: .invalid
         )
@@ -733,7 +746,7 @@ final class RecordingWriter: @unchecked Sendable {
         logCount: inout Int,
         label: String
     ) {
-        guard active, sessionStarted, let input, let w = assetWriter, w.status == .writing,
+        guard let startPTS, endPTS == nil, let input, let w = assetWriter, w.status == .writing,
               let formatDesc = CMSampleBufferGetFormatDescription(buf),
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)?.pointee,
               asbd.mSampleRate > 0 else { return }
@@ -748,7 +761,7 @@ final class RecordingWriter: @unchecked Sendable {
             duration: CMTime(value: CMTimeValue(sampleCount), timescale: CMTimeScale(asbd.mSampleRate)),
             sampleCount: sampleCount
         )
-        for segment in segments where segment.presentationTime > lastPTS {
+        for segment in segments where segment.presentationTime >= startPTS && segment.presentationTime > lastPTS {
             guard input.isReadyForMoreMediaData,
                   let clean = Self.createCleanAudioBuffer(buf, segment: segment, formatDesc: formatDesc, asbd: asbd)
             else { continue }
@@ -823,10 +836,34 @@ final class RecordingWriter: @unchecked Sendable {
         return result
     }
 
-    private struct Refs: @unchecked Sendable { let w: AVAssetWriter?; let v: AVAssetWriterInput?; let sa: AVAssetWriterInput?; let ma: AVAssetWriterInput? }
+    private struct Refs: @unchecked Sendable {
+        let w: AVAssetWriter?
+        let v: AVAssetWriterInput?
+        let sa: AVAssetWriterInput?
+        let ma: AVAssetWriterInput?
+        let end: CMTime?
+        let lastFrame: CMSampleBuffer?
+        let frameDuration: CMTime
+
+        func finishInputs() {
+            if let end, let w, w.status == .writing, let v, let lastFrame {
+                // A duration marker alone can be ignored when audio inputs are present.
+                // Hold the last image with at most one extra sample, only at stop.
+                let tailPTS = end - frameDuration
+                if tailPTS - lastFrame.presentationTimeStamp >= frameDuration,
+                   let tail = RecordingWriter.copy(lastFrame, presentationTime: tailPTS, duration: frameDuration) {
+                    if !v.append(tail) { capsoLog("Final video append failed") }
+                }
+                w.endSession(atSourceTime: end)
+            }
+            v?.markAsFinished(); sa?.markAsFinished(); ma?.markAsFinished()
+        }
+    }
+
     private func refs() -> Refs {
         lock.lock(); defer { lock.unlock() }
-        return Refs(w: assetWriter, v: videoInput, sa: sysAudioInput, ma: micAudioInput)
+        return Refs(w: assetWriter, v: videoInput, sa: sysAudioInput, ma: micAudioInput,
+                    end: endPTS, lastFrame: lastFrame, frameDuration: frameDuration)
     }
 
     func finishAgentWriting(_ done: @escaping AgentRecordingStop.Completion) {
@@ -834,14 +871,14 @@ final class RecordingWriter: @unchecked Sendable {
         // Keep this session's writer alive independently of recorder cleanup.
         DispatchQueue.global(qos: .userInitiated).async {
             guard let writer = inputs.w, writer.status == .writing else { return done(false) }
-            inputs.v?.markAsFinished()
+            inputs.finishInputs()
             writer.finishWriting { done(inputs.w?.status == .completed) }
         }
     }
 
     func finalize() async {
         let r = refs()
-        r.v?.markAsFinished(); r.sa?.markAsFinished(); r.ma?.markAsFinished()
+        r.finishInputs()
         if let w = r.w, w.status == .writing { await w.finishWriting() }
     }
 

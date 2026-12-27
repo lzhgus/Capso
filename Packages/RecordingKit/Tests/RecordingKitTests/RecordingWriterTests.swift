@@ -9,13 +9,19 @@ struct RecordingWriterTests {
         var times: [TimeInterval] = []
     }
 
-    private func makeVideo(at pts: CMTime) throws -> CMSampleBuffer {
+    private func makeVideo(at pts: CMTime, luma: UInt8 = 64) throws -> CMSampleBuffer {
         var pixels: CVPixelBuffer?
         CVPixelBufferCreate(
             nil, 160, 120, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pixels
         )
         let image = try #require(pixels)
+        CVPixelBufferLockBaseAddress(image, [])
+        for plane in 0..<2 {
+            memset(CVPixelBufferGetBaseAddressOfPlane(image, plane), plane == 0 ? Int32(luma) : 128,
+                   CVPixelBufferGetBytesPerRowOfPlane(image, plane) * CVPixelBufferGetHeightOfPlane(image, plane))
+        }
+        CVPixelBufferUnlockBaseAddress(image, [])
         var format: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image, formatDescriptionOut: &format)
         var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: pts, decodeTimeStamp: .invalid)
@@ -85,8 +91,118 @@ struct RecordingWriterTests {
         #expect(samples == (planar ? [3, 4, 5, 10_003, 10_004, 10_005] : [3, 10_003, 4, 10_004, 5, 10_005]))
     }
 
-    @Test("A paused second is missing from video and both audio tracks of the file")
-    func pausedRecording() async throws {
+    @Test("Early and late images both cover a static recording from activation to stop", arguments: [true, false])
+    func stillWindow(early: Bool) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("still_\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let origin = FirstFrame()
+        let writer = RecordingWriter()
+        try writer.setup(
+            outputURL: url, config: RecordingConfig(windowID: 1, fps: 30, captureSystemAudio: false),
+            videoWidth: 160, videoHeight: 120, pauseTimeline: PauseTimeline(),
+            onFirstVideoFrame: { origin.times.append($0) }
+        )
+        let start = CMTime(value: 100, timescale: 1)
+        if early {
+            writer.appendVideo(try makeVideo(at: start - CMTime(value: 2, timescale: 1)))
+            writer.appendVideo(try makeVideo(at: start - CMTime(value: 1, timescale: 1), luma: 200))
+        }
+        #expect(!writer.hasWrittenFrames)
+        writer.activate(at: start)
+        #expect(origin.times == [100])
+        if !early { writer.appendVideo(try makeVideo(at: start + CMTime(value: 2, timescale: 1), luma: 200)) }
+        #expect(writer.hasWrittenFrames)
+        #expect(writer.deactivate(at: start + CMTime(value: 12, timescale: 1)) == 12)
+        let sealed = await withCheckedContinuation { continuation in
+            writer.finishAgentWriting { continuation.resume(returning: $0) }
+        }
+        #expect(sealed)
+        #expect(origin.times == [100])
+        try await checkMovie(url, duration: 12, frames: [(0, 200), (12 - 1.0 / 30, 200)])
+    }
+
+    @Test("The last change holds through a static tail and a stop during pause", arguments: [true, false], [true, false])
+    func staticTail(paused: Bool, audioEnabled: Bool) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("tail_\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let timeline = PauseTimeline()
+        let writer = RecordingWriter()
+        try writer.setup(
+            outputURL: url, config: RecordingConfig(windowID: 1, fps: 30, captureSystemAudio: audioEnabled),
+            videoWidth: 160, videoHeight: 120, pauseTimeline: timeline, onFirstVideoFrame: nil
+        )
+        func at(_ second: Int64) -> CMTime { CMTime(value: 100 + second, timescale: 1) }
+        writer.activate(at: at(0))
+        writer.appendVideo(try makeVideo(at: at(0)))
+        writer.appendVideo(try makeVideo(at: at(1), luma: 200))
+        if paused {
+            timeline.pause(at: at(5))
+            writer.appendVideo(try makeVideo(at: at(6)))
+        }
+        let duration = paused ? 5.0 : 9.0
+        #expect(writer.deactivate(at: at(9)) == duration)
+        writer.appendVideo(try makeVideo(at: at(10)))
+        await writer.finalize()
+        try await checkMovie(url, duration: duration, frames: [(0, 64), (1, 200), (duration - 1.0 / 30, 200)])
+    }
+
+    /// Check actual decoded frames and seek into the tail to rule out an empty edit.
+    private func checkMovie(_ url: URL, duration: Double, frames: [(Double, Int)]) async throws {
+        let asset = AVURLAsset(url: url)
+        let video = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let range = try await video.load(.timeRange)
+        #expect(range.start == .zero)
+        #expect(abs(range.duration.seconds - duration) < 0.01)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: video, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        ])
+        reader.add(output)
+        try #require(reader.startReading())
+        for (time, luma) in frames {
+            let sample = try #require(output.copyNextSampleBuffer())
+            #expect(abs(sample.presentationTimeStamp.seconds - time) < 0.01)
+            let image = try #require(sample.imageBuffer)
+            CVPixelBufferLockBaseAddress(image, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+            let base = try #require(CVPixelBufferGetBaseAddressOfPlane(image, 0))
+            #expect(abs(Int(base.load(as: UInt8.self)) - luma) < 5)
+        }
+        #expect(output.copyNextSampleBuffer() == nil)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        _ = try await generator.image(at: CMTime(seconds: duration - 0.05, preferredTimescale: 600))
+    }
+
+    @Test("An activated recording without a complete image still fails with noFramesCaptured")
+    func emptyStream() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("empty_\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = RecordingWriter()
+        let timeline = PauseTimeline()
+        try writer.setup(
+            outputURL: url, config: RecordingConfig(windowID: 1, fps: 30, captureSystemAudio: false),
+            videoWidth: 160, videoHeight: 120, pauseTimeline: timeline, onFirstVideoFrame: nil
+        )
+        writer.activate(at: .zero)
+        timeline.pause(at: CMTime(value: 1, timescale: 1))
+        writer.appendVideo(try makeVideo(at: CMTime(value: 2, timescale: 1)))
+        _ = writer.deactivate(at: CMTime(value: 3, timescale: 1))
+        #expect(!writer.hasWrittenFrames)
+        let result = RecordingResult(fileURL: url, duration: 1, format: .video, size: .zero)
+        do {
+            _ = try await AgentRecordingStop.finish(result, hasFrames: writer.hasWrittenFrames,
+                stopStream: { $0(true) }, finishWriter: { done in
+                    Issue.record("An empty recording must not be finalized")
+                    done(false)
+                })
+            Issue.record("Expected noFramesCaptured")
+        } catch RecordingError.noFramesCaptured {}
+    }
+
+    @Test("Video and both audio tracks share the same origin and skip the same pause", arguments: [false, true])
+    func pausedRecording(lateStaticImage: Bool) async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("writer_\(UUID().uuidString).mov")
         defer { try? FileManager.default.removeItem(at: url) }
         let start = CMTime(value: 1_000 * 48_000, timescale: 48_000)
@@ -104,18 +220,20 @@ struct RecordingWriterTests {
             outputURL: url, config: config, videoWidth: 160, videoHeight: 120,
             pauseTimeline: timeline, onFirstVideoFrame: { firstFrame.times.append($0) }
         )
-        writer.activate()
+        writer.activate(at: start)
 
-        // Audio from before the first frame must not start the file.
+        // Audio from before activation must not start the file.
         writer.appendSystemAudio(try makeAudio(at: at(-1600), frames: 1600, planar: true))
         for frame in 0..<90 {
             let pts = at(frame * 1600)
-            writer.appendVideo(try makeVideo(at: pts))
+            if !lateStaticImage || frame == 15 {
+                writer.appendVideo(try makeVideo(at: pts))
+            }
             writer.appendSystemAudio(try makeAudio(at: pts, frames: 1600, planar: true))
             writer.appendMicAudio(try makeAudio(at: pts, frames: 1600, planar: false))
             try await Task.sleep(for: .milliseconds(5))
         }
-        writer.deactivate()
+        _ = writer.deactivate(at: at(144_000))
         await writer.finalize()
         #expect(writer.error == nil)
         #expect(firstFrame.times == [1000])
@@ -127,8 +245,9 @@ struct RecordingWriterTests {
         let audio = try await asset.loadTracks(withMediaType: .audio)
         #expect(audio.count == 2)
         for track in audio {
-            let duration = try await track.load(.timeRange).duration.seconds
-            #expect(abs(duration - 2) < 0.1)
+            let range = try await track.load(.timeRange)
+            #expect(abs(range.start.seconds) < 0.05)
+            #expect(abs(range.duration.seconds - 2) < 0.1)
         }
         #expect(try await titles(of: audio) == ["System Audio", "Microphone"])
     }
