@@ -173,7 +173,7 @@ final class AgentWindowRecordingTests: XCTestCase {
         driver.stopAction = { _ in
             let movie = RecordingResult(fileURL: video, duration: 0.5, format: .video, size: CGSize(width: 160, height: 120))
             return try await AgentRecordingStop.finish(movie, hasFrames: true, limit: .milliseconds(40),
-                defaults: defaults, stopStream: { late = $0 }, finishWriter: { $0(true) })
+                defaults: defaults, stopStream: { late = $0 }, finishWriter: { $0(.sealed) })
         }
         let first = try await start(owner)
         InterruptedRecording.mark(video, cursorTelemetryURL: driver.config?.cursorTelemetryURL,
@@ -186,8 +186,9 @@ final class AgentWindowRecordingTests: XCTestCase {
         XCTAssertNotNil(saved)
         driver.stopAction = nil
         let next = try await start(owner)
-        late?(true)
-        late?(false)
+        let completeStream = try XCTUnwrap(late)
+        completeStream(true)
+        completeStream(false)
         first.stop()
         await Task.yield()
         XCTAssertTrue(owner.isRecording)
@@ -221,7 +222,7 @@ final class AgentWindowRecordingTests: XCTestCase {
         let owner = RecordingCoordinator(settings: settings)
         let video = root.appendingPathComponent("movie.mov")
         try FileManager.default.moveItem(at: await DualAudioFixture.make(audioTrackCount: 0), to: video)
-        var late: AgentRecordingStop.Completion?
+        var late: AgentRecordingStop.WriterCompletion?
         driver.stopAction = { result in
             let movie = RecordingResult(fileURL: video, duration: result.duration, format: .video, size: result.size)
             return try await AgentRecordingStop.finish(movie, hasFrames: true, limit: .milliseconds(40),
@@ -248,7 +249,8 @@ final class AgentWindowRecordingTests: XCTestCase {
             XCTFail("Unsealed movie delivered")
         } catch RecordingFailure.save {}
         XCTAssertEqual(notices, 1)
-        late?(true)
+        let completeWriter = try XCTUnwrap(late)
+        completeWriter(.sealed)
         await Task.yield()
         XCTAssertTrue(try store.fetchAll().isEmpty)
         let recovery = InterruptedRecording.prepareAgentRecovery(defaults: defaults)
@@ -400,16 +402,47 @@ final class AgentWindowRecordingTests: XCTestCase {
         XCTAssertEqual(try store.fetchAll().count, 1)
         XCTAssertTrue(InterruptedRecording.prepareAgentRecovery(defaults: defaults).isEmpty)
         for url in [good, bad, duplicate, target] { XCTAssertFalse(FileManager.default.fileExists(atPath: url.path)) }
+    }
 
-        let outcome = AgentWindowRecording.Outcome(reason: .stopped, recording: .failure(RecordingError.noFramesCaptured),
-                                                   cursorURL: nil)
-        var message = ""
+    func testWriterWithoutVideoReportsNoFramesAndSkipsHistoryAndRecovery() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = try HistoryStore(directory: root)
+        let settings = AppSettings(defaults: defaults)
+        settings.historyEnabled = true
+        let history = HistoryCoordinator(settings: settings, store: store, sidebarDefaults: defaults)
+        let coordinator = RecordingCoordinator(settings: settings)
+        let session = try await start(coordinator)
+        // Keep a file present so a stray recovery marker cannot go unnoticed.
+        let video = root.appendingPathComponent("empty.mov")
+        try Data().write(to: video)
+        InterruptedRecording.mark(video, agentSource: source, defaults: defaults)
+        driver.stopAction = { result in
+            let movie = RecordingResult(fileURL: video, duration: result.duration, format: .video, size: result.size)
+            return try await AgentRecordingStop.finish(movie, hasFrames: true, defaults: defaults,
+                stopStream: { $0(true) }, finishWriter: { $0(.noFrames) })
+        }
+        session.stop()
+        let outcome = try await finished()
+        guard case .failure(RecordingError.noFramesCaptured) = outcome.recording else {
+            return XCTFail("The writer accepted no video frames")
+        }
+        XCTAssertNil(outcome.cursorURL)
+        XCTAssertFalse(coordinator.blocksAgentCapture)
+        var messages: [String] = []
         do {
             _ = try await coordinator.finalizeRecording(outcome, reason: .agent, id: UUID(), source: source,
-                                                        history: history, defaults: defaults) { _, text in message = text }
+                                                        history: history, defaults: defaults) { _, text in messages.append(text) }
             XCTFail("An empty stream must not produce a result")
         } catch RecordingFailure.noFrames {}
-        XCTAssertEqual(message, String(localized: "No video frames were recorded."))
+        XCTAssertEqual(messages, [String(localized: "No video frames were recorded.")])
+        XCTAssertTrue(try store.fetchAll().isEmpty)
+        XCTAssertTrue(InterruptedRecording.prepareAgentRecovery(defaults: defaults).isEmpty)
     }
 
     func testPendingRecordingsSurviveFailedExportAndRetryWithoutOverwriting() async throws {
