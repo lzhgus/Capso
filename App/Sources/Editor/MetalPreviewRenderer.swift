@@ -48,6 +48,8 @@ final class MetalPreviewRenderer: NSObject {
     private var lastKeystrokeDisplay: ActiveKeystrokeDisplay?
     private var captionTimeline = CaptionTimeline(cues: [])
     private var captionStyle = CaptionStyle.default
+    private var settleMotionBlur = false
+    private var lastPointer: PointerFrame?
     private var lastCaptionText: String?
     /// The newest camera frame, kept for when the camera is paused or has ended.
     private var lastCameraFrame: CIImage?
@@ -219,9 +221,14 @@ final class MetalPreviewRenderer: NSObject {
             rawFrame = CIImage(cvPixelBuffer: pixelBuffer)
             lastRawFrame = rawFrame
             needsRecomposite = true // new frame always needs compositing
-        } else if needsRecomposite {
-            // Settings changed while paused — re-composite from cached raw frame
-            rawFrame = lastRawFrame
+            lastPointer = nil
+        } else if let lastRawFrame, currentTime.isNumeric {
+            let pointer = PointerFrame(
+                at: currentTime.seconds, timeline: cursorTimeline, overlay: cursorOverlayProvider, zoom: zoomInterpolator
+            )
+            if needsRecomposite || lastPointer != pointer || settleMotionBlur { rawFrame = lastRawFrame }
+            settleMotionBlur = motionBlur != .off && lastPointer != pointer
+            lastPointer = pointer
         }
 
         let frameImage: CIImage

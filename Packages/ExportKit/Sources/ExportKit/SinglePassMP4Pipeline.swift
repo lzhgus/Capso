@@ -200,14 +200,14 @@ enum SinglePassMP4Pipeline {
 
         let contentSize = effects?.compositor.outputSize ?? video.displaySize
         let targetSize = ExportEncodingProfile.targetDimensions(sourceSize: contentSize, quality: quality)
-        let fps = effects?.frameRate(for: video, timeline: timeline)
-            ?? (timeline.hasSpeedChanges ? video.steadyFPS : video.fps)
+        let timing = await effects?.timing(for: video, timeline: timeline)
+        let fps = timing?.fps ?? (timeline.hasSpeedChanges ? video.steadyFPS : video.fps)
         let output: AVAssetReaderOutput
         var encodedSize = targetSize
         var transform = CGAffineTransform.identity
         var colorProperties: [String: Any]?
 
-        if let effects {
+        if let effects, let timing {
             let compositionOutput = AVAssetReaderVideoCompositionOutput(
                 videoTracks: [videoTrack],
                 videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
@@ -216,7 +216,7 @@ enum SinglePassMP4Pipeline {
                 for: workingAsset,
                 timeline: timeline,
                 targetSize: targetSize,
-                fps: fps
+                timing: timing
             )
             output = compositionOutput
             colorProperties = FrameEffects.outputColorProperties
@@ -257,6 +257,7 @@ enum SinglePassMP4Pipeline {
             readRange: nil,
             sessionRange: CMTimeRange(start: .zero, duration: totalDuration),
             video: (output, input),
+            timing: timing,
             audioTracks: workingAudio,
             normalizationGain: normalizeAudio
                 ? normalizationGain(for: workingAsset, audioTracks: workingAudio, timeRange: nil) : nil,
@@ -302,6 +303,7 @@ enum SinglePassMP4Pipeline {
         readRange: CMTimeRange?,
         sessionRange: CMTimeRange,
         video: (output: AVAssetReaderOutput, input: AVAssetWriterInput),
+        timing: FrameEffects.Timing? = nil,
         audioTracks: [MixTrack],
         normalizationGain: Float?,
         quality: ExportQuality,
@@ -339,7 +341,8 @@ enum SinglePassMP4Pipeline {
         }
 
         let job = TranscodeJob(
-            reader: reader, writer: writer, lanes: lanes, sessionRange: sessionRange, audioGain: normalizationGain
+            reader: reader, writer: writer, lanes: lanes, sessionRange: sessionRange, audioGain: normalizationGain,
+            timing: timing
         )
         try await job.run { fraction in
             progress?(fraction)
@@ -483,6 +486,7 @@ private final class TranscodeJob: @unchecked Sendable {
     private let writer: AVAssetWriter
     /// The video lane comes first; its timestamps drive progress.
     private let lanes: [Lane]
+    private let timing: FrameEffects.Timing?
     private let sessionRange: CMTimeRange
     /// Applied, with limiting, to every lane but the video's.
     private let audioGain: Float?
@@ -491,8 +495,10 @@ private final class TranscodeJob: @unchecked Sendable {
     private let inputReady = DispatchSemaphore(value: 0)
 
     init(
-        reader: AVAssetReader, writer: AVAssetWriter, lanes: [Lane], sessionRange: CMTimeRange, audioGain: Float?
+        reader: AVAssetReader, writer: AVAssetWriter, lanes: [Lane], sessionRange: CMTimeRange, audioGain: Float?,
+        timing: FrameEffects.Timing?
     ) {
+        self.timing = timing
         self.reader = reader
         self.writer = writer
         self.lanes = lanes
@@ -573,6 +579,9 @@ private final class TranscodeJob: @unchecked Sendable {
                     guard let sample = lane.output.copyNextSampleBuffer() else {
                         lane.input.markAsFinished()
                         active.remove(index)
+                        return
+                    }
+                    if index == 0, timing?.holdsPreviousFrame(at: sample.presentationTimeStamp.seconds) == true {
                         return
                     }
                     if index > 0, let audioGain { try applyGainAndLimiter(to: sample, gain: audioGain) }

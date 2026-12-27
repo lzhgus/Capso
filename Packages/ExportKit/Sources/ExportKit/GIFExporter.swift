@@ -130,7 +130,8 @@ enum GIFExporter {
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ]
         let frameOutput: AVAssetReaderOutput
-        if let effects {
+        let timing = await effects?.timing(for: video, timeline: timeline)
+        if let effects, let timing {
             let output = AVAssetReaderVideoCompositionOutput(videoTracks: [videoTrack], videoSettings: outputSettings)
             output.videoComposition = try await effects.makeVideoComposition(
                 for: workingAsset,
@@ -139,7 +140,7 @@ enum GIFExporter {
                     sourceSize: effects.compositor.outputSize,
                     quality: .maximum
                 ),
-                fps: effects.frameRate(for: video, timeline: timeline)
+                timing: timing
             )
             frameOutput = output
         } else {
@@ -159,6 +160,7 @@ enum GIFExporter {
             try writeFrames(
                 from: reader,
                 output: frameOutput,
+                timing: timing,
                 totalSeconds: totalSeconds,
                 targetFps: targetFps,
                 estimatedFrameCount: estimatedFrameCount,
@@ -175,6 +177,7 @@ enum GIFExporter {
     private static func writeFrames(
         from reader: AVAssetReader,
         output: AVAssetReaderOutput,
+        timing: FrameEffects.Timing?,
         totalSeconds: Double,
         targetFps: Double,
         estimatedFrameCount: Int,
@@ -209,6 +212,7 @@ enum GIFExporter {
         // duration always matches the source).
         let targetInterval = 1.0 / targetFps
         var nextSampleTime: Double = 0
+        var pendingChange = false
         var pendingImage: CGImage?
         var emittedCount = 0
         var emittedCentiseconds = 0
@@ -238,7 +242,13 @@ enum GIFExporter {
                 // Subsample to target fps using `+= interval` (drift-tolerant
                 // greedy keep). For dense sources this gives an even subsample;
                 // for sparse sources it always emits the next available frame.
+                // A change may fall between GIF ticks. Keep it until the next emitted frame.
+                if timing?.holdsPreviousFrame(at: pts) != true { pendingChange = true }
                 if pts < nextSampleTime { return }
+                if !pendingChange {
+                    nextSampleTime += targetInterval
+                    return
+                }
 
                 guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
                 guard let cgImage = makeStandaloneCGImage(
@@ -253,6 +263,7 @@ enum GIFExporter {
                 }
 
                 pendingImage = cgImage
+                pendingChange = false
                 nextSampleTime += targetInterval
                 onProgress(min(0.99, pts / totalSeconds))
             }
