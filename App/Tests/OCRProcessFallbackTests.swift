@@ -176,16 +176,7 @@ final class OCRProcessFallbackTests: XCTestCase {
         child.process.executableURL = URL(fileURLWithPath: "/bin/sleep")
         child.process.arguments = ["15"]
         let image = try makeImage()
-        let task = Task {
-            try await OCRProcessFallback.recognize(
-                image: image, languages: nil, level: .fast, detectURLs: false,
-                run: { _, _, _, _, _ in throw Self.engineError },
-                retry: { _, _, _, _, _ in
-                    try await OCRProcessFallback.runRecognitionHelper(child)
-                    return []
-                }
-            )
-        }
+        let task = Task { try await Self.recognizeWithRetry(image: image, child: child) }
         let start = SuspendingClock.now
         while !child.process.isRunning && SuspendingClock.now - start < .seconds(3) {
             try await Task.sleep(for: .milliseconds(10))
@@ -198,6 +189,18 @@ final class OCRProcessFallbackTests: XCTestCase {
         } catch is CancellationError {}
         XCTAssertLessThan(SuspendingClock.now - start, .seconds(5))
         XCTAssertFalse(child.process.isRunning)
+    }
+
+    /// Kept outside the task closure because Xcode 26 cannot check the nested form.
+    nonisolated private static func recognizeWithRetry(image: CGImage, child: ChildProcessExit) async throws {
+        _ = try await OCRProcessFallback.recognize(
+            image: image, languages: nil, level: .fast, detectURLs: false,
+            run: { _, _, _, _, _ in throw engineError },
+            retry: { _, _, _, _, _ in
+                try await OCRProcessFallback.runRecognitionHelper(child)
+                return []
+            }
+        )
     }
 
     private func makeImage() throws -> CGImage {
