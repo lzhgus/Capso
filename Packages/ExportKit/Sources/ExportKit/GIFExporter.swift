@@ -118,6 +118,9 @@ enum GIFExporter {
         let estimatedFrameCount = max(1, Int(ceil(totalSeconds * targetFps)))
         status?(ExportStatus(stage: .encoding, fractionCompleted: 0.08))
 
+        let timing = await effects?.timing(for: video, timeline: timeline)
+        timing?.extendShortTail(of: videoTrack, duration: totalSeconds)
+
         // AVAssetReader for sequential decoding into BGRA pixel buffers.
         let reader: AVAssetReader
         do {
@@ -130,7 +133,6 @@ enum GIFExporter {
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ]
         let frameOutput: AVAssetReaderOutput
-        let timing = await effects?.timing(for: video, timeline: timeline)
         if let effects, let timing {
             let output = AVAssetReaderVideoCompositionOutput(videoTracks: [videoTrack], videoSettings: outputSettings)
             output.videoComposition = try await effects.makeVideoComposition(

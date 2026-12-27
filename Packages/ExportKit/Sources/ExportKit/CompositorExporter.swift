@@ -240,6 +240,19 @@ struct FrameEffects: Sendable {
         var joins: [Int: Double] = [:]
         var sourceMasks: [RecordingEffectSegment]?
 
+        // If the last piece ends before its first grid tick, let the reader
+        // sample that piece once. Its output PTS and the session end stay exact.
+        func extendShortTail(of track: AVAssetTrack, duration: Double) {
+            guard fixed, !joins.isEmpty, let last = joins.keys.max(),
+                  Double(last) / fps >= duration, let start = joins[last],
+                  let video = track as? AVMutableCompositionTrack else { return }
+            let range = CMTimeRange(
+                start: CMTime(seconds: start, preferredTimescale: 90_000),
+                end: CMTime(seconds: duration, preferredTimescale: 90_000)
+            )
+            video.scaleTimeRange(range, toDuration: CMTime(fps: fps))
+        }
+
         func join(at time: Double) -> Double? {
             guard !joins.isEmpty, time.isFinite else { return nil }
             return joins[Int((time * fps).rounded())]
@@ -382,9 +395,13 @@ struct FrameEffects: Sendable {
             applyingCIFiltersWithHandler: { request in
                 let pts = request.compositionTime.seconds
                 let time = joins.isEmpty ? pts : joins[Int((pts * fps).rounded())] ?? pts
+                // A stretched sub-frame tail still samples its original source interval.
+                let sample = pts >= timeline.totalDuration && time < pts
+                    ? time + (pts - time) * fps * (timeline.totalDuration - time) : pts
                 let image = render(
                     request.sourceImage,
                     at: timeline.sourceTime(forCompositionTime: time),
+                    sampleTime: time == pts ? nil : timeline.sourceTime(forCompositionTime: sample),
                     previousTime: timeline.previousSourceTime(forCompositionTime: time, frameDuration: frameDuration),
                     targetSize: targetSize,
                     masks: masks
@@ -429,6 +446,7 @@ struct FrameEffects: Sendable {
     private func render(
         _ frame: CIImage,
         at time: TimeInterval,
+        sampleTime: TimeInterval?,
         previousTime: TimeInterval,
         targetSize: CGSize,
         masks: [RecordingEffectSegment]
@@ -458,6 +476,7 @@ struct FrameEffects: Sendable {
             clickRipple: ripple,
             blurEffects: masks,
             time: time,
+            sampleTime: sampleTime,
             motionBlur: blurParams,
             cameraFrame: camera?.frame(at: time),
             cameraOverlay: cameraOverlay,

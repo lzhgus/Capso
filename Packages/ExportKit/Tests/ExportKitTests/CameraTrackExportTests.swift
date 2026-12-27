@@ -114,18 +114,24 @@ struct CameraTrackExportTests {
         )
     }
 
-    enum Join: CaseIterable { case middle, head, multiple, speed, lastHold, start, end, fractional, rounded }
+    enum Join: CaseIterable { case middle, head, multiple, speed, lastHold, start, end, fractional, rounded, continuous, shortTail }
 
-    @Test("A cut into a held frame presents the correct mask from the first displayed frame",
+    @Test("A cut presents the correct mask from the first displayed frame",
           arguments: Join.allCases, [ExportFormat.mp4, .gif])
     func heldCut(join: Join, format: ExportFormat) async throws {
         let source = try await DualAudioFixture.make(
             audioTrackCount: 0, durationSeconds: 12, width: 320, height: 240,
-            frameTimes: join == .lastHold ? [0, 0.033, 0.062] : [0, 0.033, 0.062, 11.967], centerStripe: true
+            frameTimes: join == .continuous ? (0..<720).map { Double($0) / 60 }
+                : join == .lastHold ? [0, 0.033, 0.062] : [0, 0.033, 0.062, 11.967], centerStripe: true
         )
         defer { try? FileManager.default.removeItem(at: source) }
-        let cut = join == .head ? 0.0 : join == .fractional ? 2.06 : 2.0
-        let resume = join == .rounded ? 5.1013 : 5
+        let cut: Double = switch join {
+        case .continuous, .shortTail: 2.01
+        case .head: 0
+        case .fractional: 2.06
+        default: 2
+        }
+        let resume = join == .shortTail ? 11.99 : join == .rounded ? 5.1013 : 5
         var trims = [TrimRegion(startTime: cut, endTime: resume)]
         if join == .multiple {
             trims += [TrimRegion(startTime: 6, endTime: 8), TrimRegion(startTime: 9, endTime: 10)]
@@ -134,7 +140,8 @@ struct CameraTrackExportTests {
             sourceVideoURL: source, showsCursor: false, videoDuration: 12, videoSize: Self.size,
             recordingAreaSize: Self.size, trimRegions: trims, backgroundStyle: BackgroundStyle(enabled: false)
         )
-        project.effectSegments = [.init(startTime: join == .start || join == .rounded ? resume : 3,
+        project.effectSegments = [.init(startTime: join == .continuous ? 5.006
+                                            : join == .start || join == .rounded ? resume : 3,
                                         endTime: join == .end ? 5 : join == .multiple ? 7 : 12,
                                         payload: .blur(.init()))]
         if join == .multiple {
@@ -177,6 +184,11 @@ struct CameraTrackExportTests {
         try #require(!frames.isEmpty)
         let length = try await duration(of: output)
         #expect(abs(length - (join == .speed ? 4.5 : join == .multiple ? 6 : 12 - resume + cut)) < 0.05)
+        if join == .continuous || join == .shortTail {
+            // The edit can round down by one 600 Hz unit. Check the actual image on screen.
+            let displayed = try #require(frames.last { $0.pts <= boundary + 0.0001 })
+            #expect(displayed.center < 180)
+        }
         for (i, frame) in frames.enumerated() {
             let end = i + 1 < frames.count ? frames[i + 1].pts : length
             let middle = (frame.pts + end) / 2

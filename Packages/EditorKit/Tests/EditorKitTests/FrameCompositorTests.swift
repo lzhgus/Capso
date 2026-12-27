@@ -317,6 +317,15 @@ struct FrameCompositorTests {
             time: 2
         )
 
+        // A pending seek can still show the old pixels after the effects clock jumped.
+        let cut = TrimRegion(startTime: 2, endTime: 5)
+        for clock in [2.0, 2.05, 2.08] {
+            let seek = compositor.compose(
+                frame: source, zoomTransform: .identity, cursorPosition: nil, cursorImage: nil,
+                blurEffects: [effect], time: TrimRegion.playbackTime(clock, skipping: [cut]), sampleTime: clock
+            )
+            #expect(renderedBytes(seek, width: 120, height: 80) == renderedBytes(active, width: 120, height: 80))
+        }
         #expect(inactive.extent == source.extent)
         #expect(active.extent == source.extent)
         #expect(
