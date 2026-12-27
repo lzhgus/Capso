@@ -59,7 +59,7 @@ enum RecordingDeliveryError: LocalizedError {
             "\(String(localized: "Couldn’t save your latest edits.")) \(action.stopped)"
         case .originalStopped(let detail):
             "\(detail) \(String(localized: "The original recording’s upload was also stopped."))"
-        case .cannotSaveLink: String(localized: "Uploaded, but the link couldn’t be saved in history.")
+        case .cannotSaveLink: String(localized: "The link couldn’t be saved in history. Capso will try to remove the uploaded file.")
         case .copyFailed: String(localized: "Nothing was copied.")
         case .formatChanged: String(localized: "The export format changed. Try saving again.")
         case .missing: String(localized: "The recording file is missing.")
