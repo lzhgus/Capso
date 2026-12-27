@@ -6,10 +6,10 @@
     <description>Open-source screenshot and screen recording for macOS</description>
     <language>en</language>
     <item>
-      <title>Version 1.6.0</title>
-      <pubDate>Sun, 27 Dec 2026 06:42:49 +0000</pubDate>
-      <sparkle:version>84</sparkle:version>
-      <sparkle:shortVersionString>1.6.0</sparkle:shortVersionString>
+      <title>Version 1.6.1</title>
+      <pubDate>Sun, 27 Dec 2026 19:14:33 +0000</pubDate>
+      <sparkle:version>85</sparkle:version>
+      <sparkle:shortVersionString>1.6.1</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <description>&lt;style&gt;
   :root { color-scheme: light dark; }
@@ -28,27 +28,19 @@
     .footer { color: #a1a1a6; }
   }
 &lt;/style&gt;
-&lt;h2&gt;What&amp;#x27;s New&lt;/h2&gt;
+&lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;Let an AI agent record a window for you.&lt;/strong&gt; Ask Claude Code or Codex for a demo, and it gets a finished video with automatic zoom and a cursor. Capso asks you before every recording, and you can stop it at any time. This is off by default. Turn it on in Settings → AI Agents.
-&lt;ul&gt;
-&lt;li&gt;One window at a time, no sound, up to 5 minutes.
+&lt;li&gt;fix: soften agent labels in History and show new captures as now by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/555"&gt;#555&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;With Hide Credentials on, Capso checks frames across the video and keeps it on your Mac if it finds a credential.
+&lt;li&gt;fix: show one pointer when editing a recording from History by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/556"&gt;#556&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;If you start your own recording, the agent&amp;#x27;s recording stops and is saved.
+&lt;li&gt;fix: keep still recordings complete and their effects on time by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/554"&gt;#554&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;chore: release 1.6.1 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/558"&gt;#558&lt;/a&gt;
 &lt;/li&gt;&lt;/ul&gt;
-&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Grok Build can now be connected&lt;/strong&gt; from its command line version.
-&lt;/li&gt;&lt;/ul&gt;
-&lt;h2&gt;Fixes&lt;/h2&gt;
-&lt;ul&gt;
-&lt;li&gt;Memory no longer keeps growing when you export several edited videos after using text recognition.
-&lt;/li&gt;
-&lt;li&gt;Fixed a rare case where text recognition could wait forever.
-&lt;/li&gt;&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.6.0...v1.6.1"&gt;https://github.com/lzhgus/Capso/compare/v1.6.0...v1.6.1&lt;/a&gt;&lt;/p&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://macward.lzhgus.com/"&gt;MacWard&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
-      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.6.0/Capso-1.6.0.dmg" type="application/octet-stream" sparkle:edSignature="DwWMZ9XrTqIsnBUPeceAnswSVJI00zncNSZtkkwXRC/LijJgI7sy7SuaGDSDuy2ZtKGsx3tIf9FyJ4j6lKMDBQ==" length="13996221" />
+      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.6.1/Capso-1.6.1.dmg" type="application/octet-stream" sparkle:edSignature="PvBqn//BgbQtkILhjtRH1FTs3Mp0QkY+utdguV57i0STzP15vvC87k961a411y6JXjeoQj37hz5JIK7LtdipBg==" length="14051127" />
     </item>
   </channel>
 </rss>
