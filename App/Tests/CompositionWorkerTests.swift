@@ -108,6 +108,41 @@ final class CompositionWorkerTests: XCTestCase {
         }
     }
 
+    private func workerExitingNormally(lines: [String]) -> CompositionWorker.Launch {
+        CompositionWorker.Launch { process, stage in
+            try Data("worker output".utf8).write(to: stage)
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", #"/bin/cat >/dev/null; printf '%s\n' "$@""#, "worker"] + lines
+            try process.run()
+        }
+    }
+
+    func testUnexpectedOutputBetweenProgressAndCompletionPreservesWorkerResult() async throws {
+        let project = try await makeProject()
+        let directory = project.sourceVideoURL.deletingLastPathComponent()
+        let destination = directory.appendingPathComponent("result.mp4")
+        let encoder = JSONEncoder()
+        let launch = workerExitingNormally(lines: [
+            String(decoding: try encoder.encode(CompositionWorker.Event.progress(0.5)), as: UTF8.self),
+            "framework diagnostic",
+            String(decoding: try encoder.encode(CompositionWorker.Event.complete), as: UTF8.self)
+        ])
+        try await export(project, to: destination, launch: launch)
+        XCTAssertEqual(try Data(contentsOf: destination), Data("worker output".utf8))
+        try assertClean(directory)
+    }
+
+    func testNormalExitWithOnlyUnrecognizedOutputFallsBack() async throws {
+        let project = try await makeProject()
+        let directory = project.sourceVideoURL.deletingLastPathComponent()
+        let destination = directory.appendingPathComponent("result.mp4")
+        let launch = workerExitingNormally(lines: ["framework diagnostic", #"{"event":"complete"}"#])
+        try await export(project, to: destination, launch: launch)
+        let tracks = try await AVURLAsset(url: destination).loadTracks(withMediaType: .video)
+        XCTAssertEqual(tracks.count, 1)
+        try assertClean(directory)
+    }
+
     private func failingWorker(_ event: CompositionWorker.Event) throws -> CompositionWorker.Launch {
         let line = String(decoding: try JSONEncoder().encode(event), as: UTF8.self)
         return CompositionWorker.Launch { process, stage in

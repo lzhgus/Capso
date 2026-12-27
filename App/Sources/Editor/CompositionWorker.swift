@@ -124,9 +124,17 @@ struct CompositionWorker: Codable, Sendable {
 
                 var complete = false
                 var exportError: ExportError?
+                var loggedUnexpectedOutput = false
+                let decoder = JSONDecoder()
                 for try await line in output.fileHandleForReading.bytes.lines {
                     try Task.checkCancellation()
-                    let event = try JSONDecoder().decode(Event.self, from: Data(line.utf8))
+                    guard let event = try? decoder.decode(Event.self, from: Data(line.utf8)) else {
+                        if !loggedUnexpectedOutput {
+                            Self.logger.debug("Ignored unrecognized worker output")
+                            loggedUnexpectedOutput = true
+                        }
+                        continue
+                    }
                     receivedEvent = true
                     switch event {
                     case .progress(let fraction):
