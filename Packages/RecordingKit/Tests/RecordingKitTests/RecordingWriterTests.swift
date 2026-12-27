@@ -118,7 +118,7 @@ struct RecordingWriterTests {
         let sealed = await withCheckedContinuation { continuation in
             writer.finishAgentWriting { continuation.resume(returning: $0) }
         }
-        #expect(sealed)
+        #expect(sealed == .sealed)
         #expect(origin.times == [100])
         try await checkMovie(url, duration: 12, frames: [(0, 200), (12 - 1.0 / 30, 200)])
     }
@@ -144,8 +144,93 @@ struct RecordingWriterTests {
         let duration = paused ? 5.0 : 9.0
         #expect(writer.deactivate(at: at(9)) == duration)
         writer.appendVideo(try makeVideo(at: at(10)))
-        await writer.finalize()
+        try await writer.finalize()
         try await checkMovie(url, duration: duration, frames: [(0, 64), (1, 200), (duration - 1.0 / 30, 200)])
+    }
+
+    @Test("The first accepted image fills back to activation after repeated pressure", arguments: [2, 5])
+    func startupPressure(count: Int) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let gate = Backpressure()
+        let writer = try movie(gate, at: url)
+        writer.activate(at: at(0))
+        gate.block(100)
+        for index in 0..<count {
+            writer.appendVideo(try makeVideo(at: at(Int64(index)), luma: index == count - 1 ? 160 : 64))
+        }
+        #expect(!writer.hasWrittenFrames)
+        gate.block(0)
+        writer.appendVideo(try makeVideo(at: at(6), luma: 200))
+        _ = writer.deactivate(at: at(9))
+        try await writer.finalize()
+        try await checkMovie(url, duration: 9, frames: [(0, 160), (6, 200), (9 - 1.0 / 30, 200)])
+    }
+
+    private func unwritableMovie(at url: URL) throws -> RecordingWriter {
+        let gate = Backpressure()
+        gate.block(.max)
+        let writer = try movie(gate, at: url, audio: true)
+        writer.activate(at: at(0))
+        writer.appendVideo(try makeVideo(at: at(1)))
+        writer.appendSystemAudio(try makeAudio(at: at(0), frames: 4800, planar: false))
+        _ = writer.deactivate(at: at(9))
+        return writer
+    }
+
+    @Test("A user recording without an accepted video frame cannot go to the editor")
+    func userPressureWithoutVideo() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try unwritableMovie(at: url)
+        do {
+            try await writer.finalize()
+            Issue.record("An audio-only movie was accepted")
+        } catch RecordingError.noFramesCaptured {}
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @MainActor
+    @Test("An agent recording without an accepted video frame cannot enter history or recovery")
+    func agentPressureWithoutVideo() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: url)
+        }
+        let writer = try unwritableMovie(at: url)
+        let source = AgentRecordingSource(agentName: "Atlas", appName: "Canvas",
+                                          bundleID: "test.canvas", windowTitle: "Drawing")
+        InterruptedRecording.mark(url, agentSource: source, defaults: defaults)
+        let result = RecordingResult(fileURL: url, duration: 9, format: .video, size: .zero)
+        do {
+            _ = try await AgentRecordingStop.finish(result, hasFrames: writer.hasVideoFrames, defaults: defaults,
+                stopStream: { $0(true) }, finishWriter: writer.finishAgentWriting)
+            Issue.record("An audio-only movie was accepted")
+        } catch RecordingError.noFramesCaptured {}
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(defaults.string(forKey: InterruptedRecording.key) == nil)
+        #expect(defaults.dictionary(forKey: "pendingAgentRecordingSaves") == nil)
+    }
+
+    @Test("Cancelling the caller does not discard the pending change or the hold")
+    func cancelledPressure() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let gate = Backpressure()
+        let writer = try movie(gate, at: url)
+        writer.activate(at: at(0))
+        writer.appendVideo(try makeVideo(at: at(0)))
+        gate.block(4)
+        writer.appendVideo(try makeVideo(at: at(1), luma: 200))
+        _ = writer.deactivate(at: at(9))
+        try await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await writer.finalize()
+        }.value
+        try await checkMovie(url, duration: 9, frames: [(0, 64), (1, 200), (9 - 1.0 / 30, 200)])
     }
 
     /// Simulate backpressure without bypassing the encoder's own readiness.
@@ -191,7 +276,7 @@ struct RecordingWriterTests {
         let sealed = await withCheckedContinuation { continuation in
             writer.finishAgentWriting { continuation.resume(returning: $0) }
         }
-        try #require(sealed)
+        try #require(sealed == .sealed)
         try await checkMovie(url, duration: 9, frames: [(0, 200), (9 - 1.0 / 30, 200)])
     }
 
@@ -212,7 +297,7 @@ struct RecordingWriterTests {
         if nextImage { writer.appendVideo(try makeVideo(at: at(4), luma: 200)) }
         _ = writer.deactivate(at: at(9))
         writer.appendVideo(try makeVideo(at: at(10), luma: 32))
-        await writer.finalize()
+        try await writer.finalize()
         var frames: [(Double, Int)] = [(0, 64), (2, 160)]
         if nextImage { frames.append((4, 200)) }
         frames.append((9 - 1.0 / 30, nextImage ? 200 : 160))
@@ -230,7 +315,7 @@ struct RecordingWriterTests {
         writer.appendVideo(try makeVideo(at: at(1), luma: 200))
         _ = writer.deactivate(at: at(9))
         gate.block(3)
-        await writer.finalize()
+        try await writer.finalize()
         try await checkMovie(url, duration: 9, frames: [(0, 64), (1, 200), (9 - 1.0 / 30, 200)])
     }
 
@@ -253,7 +338,7 @@ struct RecordingWriterTests {
         let elapsed = start.duration(to: .now)
         #expect(elapsed >= .seconds(2))
         #expect(elapsed < .seconds(5))
-        #expect(sealed)
+        #expect(sealed == .sealed)
         let asset = AVURLAsset(url: url)
         #expect(try await asset.loadTracks(withMediaType: .video).count == 1)
     }
@@ -326,7 +411,7 @@ struct RecordingWriterTests {
             _ = try await AgentRecordingStop.finish(result, hasFrames: writer.hasVideoFrames,
                 stopStream: { $0(true) }, finishWriter: { done in
                     Issue.record("An empty recording must not be finalized")
-                    done(false)
+                    done(.noFrames)
                 })
             Issue.record("Expected noFramesCaptured")
         } catch RecordingError.noFramesCaptured {}
@@ -365,7 +450,7 @@ struct RecordingWriterTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         _ = writer.deactivate(at: at(144_000))
-        await writer.finalize()
+        try await writer.finalize()
         #expect(writer.error == nil)
         #expect(firstFrame.times == [1000])
 

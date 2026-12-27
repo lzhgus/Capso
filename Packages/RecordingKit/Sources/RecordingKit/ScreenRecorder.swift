@@ -239,7 +239,7 @@ public final class ScreenRecorder {
         if let cfg = recordingConfig, cfg.agentSource != nil, let url = outputFileURL {
             defer { cleanup(); state = .idle }
             let hasFrames = writer.hasVideoFrames
-            // Recovery takes ownership whether or not the writer manages to seal the movie.
+            // The writer discards empty files. Only movies with video can pass to recovery.
             if hasFrames { outputFileURL = nil }
             let result = RecordingResult(fileURL: url, duration: elapsedTime, format: cfg.format,
                                          size: recordingSourceSize ?? .zero)
@@ -261,16 +261,10 @@ public final class ScreenRecorder {
             }
         }
 
-        guard writer.hasVideoFrames else {
-            capsoLog("No frames written"); cleanup(); state = .idle
-            throw RecordingError.noFramesCaptured
-        }
-
-        await writer.finalize()
-
-        if let e = writer.error {
-            capsoLog("Writer error: \(e)"); cleanup(); state = .idle
-            throw RecordingError.writerFailed(e)
+        do { try await writer.finalize() }
+        catch {
+            cleanup(); state = .idle
+            throw error
         }
 
         guard let url = outputFileURL, let cfg = recordingConfig else {
@@ -717,7 +711,8 @@ final class RecordingWriter: @unchecked Sendable {
         // Try the previous change first, without waiting on the capture queue.
         // Under sustained pressure only the newest change survives.
         let canAppend = !needsAppend || appendLatest(to: vi)
-        let pts = latestFrame == nil ? startPTS : adjusted
+        // A replacement still covers activation until the first append succeeds.
+        let pts = lastWrittenPTS == nil ? startPTS : adjusted
         guard let retimed = Self.copy(buf, presentationTime: pts) else { return }
         latestFrame = retimed
         if canAppend { _ = appendLatest(to: vi) }
@@ -868,6 +863,7 @@ final class RecordingWriter: @unchecked Sendable {
         let frameDuration: CMTime
         let videoReady: @Sendable (AVAssetWriterInput) -> Bool
         let pending: Bool
+        let hasWrittenFrames: Bool
 
         private func append(_ sample: CMSampleBuffer, by deadline: ContinuousClock.Instant) async -> Bool {
             guard let w, let v else { return false }
@@ -886,8 +882,9 @@ final class RecordingWriter: @unchecked Sendable {
             return false
         }
 
-        func finishInputs() async {
-            guard let w, w.status == .writing else { return }
+        func finishInputs() async -> Bool {
+            guard let w, w.status == .writing else { return hasWrittenFrames }
+            var hasVideo = hasWrittenFrames
             // Let the interleaver drain video even when an audio track is empty.
             sa?.markAsFinished()
             ma?.markAsFinished()
@@ -895,15 +892,30 @@ final class RecordingWriter: @unchecked Sendable {
                 // Both writes share one deadline. Never append the hold ahead of a pending change.
                 let deadline = ContinuousClock.now + .seconds(2)
                 let ready = pending ? await append(lastFrame, by: deadline) : true
+                if pending && ready { hasVideo = true }
                 let tailPTS = end - frameDuration
                 if ready, tailPTS - lastFrame.presentationTimeStamp >= frameDuration,
                    let tail = RecordingWriter.copy(lastFrame, presentationTime: tailPTS, duration: frameDuration) {
                     _ = await append(tail, by: deadline)
                 }
-                guard w.status == .writing else { return }
-                w.endSession(atSourceTime: end)
+                guard w.status == .writing else { return hasVideo }
+                if hasVideo { w.endSession(atSourceTime: end) }
             }
-            v?.markAsFinished()
+            if hasVideo { v?.markAsFinished() }
+            return hasVideo
+        }
+
+        func seal() async -> AgentRecordingStop.WriterResult {
+            guard await finishInputs() else {
+                if let w {
+                    if w.status == .writing { w.cancelWriting() }
+                    try? FileManager.default.removeItem(at: w.outputURL)
+                }
+                return .noFrames
+            }
+            guard let w, w.status == .writing else { return .unfinished }
+            await w.finishWriting()
+            return w.status == .completed ? .sealed : .unfinished
         }
     }
 
@@ -911,23 +923,26 @@ final class RecordingWriter: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return Refs(w: assetWriter, v: videoInput, sa: sysAudioInput, ma: micAudioInput,
                     end: endPTS, lastFrame: latestFrame, frameDuration: frameDuration,
-                    videoReady: videoReady, pending: needsAppend)
+                    videoReady: videoReady, pending: needsAppend, hasWrittenFrames: lastWrittenPTS != nil)
     }
 
-    func finishAgentWriting(_ done: @escaping AgentRecordingStop.Completion) {
+    func finishAgentWriting(_ done: @escaping AgentRecordingStop.WriterCompletion) {
         let inputs = refs()
         // Keep this session's writer alive independently of recorder cleanup.
         Task.detached(priority: .userInitiated) {
-            await inputs.finishInputs()
-            guard let writer = inputs.w, writer.status == .writing else { return done(false) }
-            writer.finishWriting { done(inputs.w?.status == .completed) }
+            done(await inputs.seal())
         }
     }
 
-    func finalize() async {
-        let r = refs()
-        await r.finishInputs()
-        if let w = r.w, w.status == .writing { await w.finishWriting() }
+    func finalize() async throws {
+        let inputs = refs()
+        // A cancelled caller must still drain the last image within the same deadline.
+        let result = await Task.detached { await inputs.seal() }.value
+        switch result {
+        case .sealed: return
+        case .noFrames: throw RecordingError.noFramesCaptured
+        case .unfinished: throw RecordingError.writerFailed(inputs.w?.error)
+        }
     }
 
     func reset() {
