@@ -132,6 +132,74 @@ final class OCRProcessFallbackTests: XCTestCase {
         XCTAssertTrue(regions.isEmpty)
     }
 
+    func testRecognitionHelperHandlesRapidExitsAndRejectsNonzeroStatus() async throws {
+        for _ in 0..<20 {
+            let child = ChildProcessExit()
+            child.process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+            try await OCRProcessFallback.runRecognitionHelper(child)
+            XCTAssertFalse(child.process.isRunning)
+        }
+        let child = ChildProcessExit()
+        child.process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        child.process.arguments = ["-c", "exit 7"]
+        do {
+            try await OCRProcessFallback.runRecognitionHelper(child)
+            XCTFail("Accepted a failed helper")
+        } catch {
+            XCTAssertEqual(child.process.terminationStatus, 7)
+        }
+    }
+
+    func testRecognitionTimeoutDoesNotAcceptLateSuccessOrLeaveAHelper() async throws {
+        for command in ["trap 'exit 0' TERM; while :; do :; done", "trap '' TERM; exec /bin/sleep 20"] {
+            let child = ChildProcessExit()
+            child.process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            child.process.arguments = ["-c", command]
+            let start = SuspendingClock.now
+            do {
+                try await OCRProcessFallback.runRecognitionHelper(child, timeout: .milliseconds(200))
+                XCTFail("A timeout must not return recognition results")
+            } catch {
+                XCTAssertFalse(error is CancellationError)
+            }
+            XCTAssertLessThan(SuspendingClock.now - start, .seconds(5))
+            XCTAssertFalse(child.process.isRunning)
+            let pid = child.process.processIdentifier
+            XCTAssertGreaterThan(pid, 1)
+            XCTAssertEqual(kill(pid, 0), -1)
+            XCTAssertEqual(errno, ESRCH)
+        }
+    }
+
+    func testCancellingRecognitionWaitsForTheRetryToExit() async throws {
+        let child = ChildProcessExit()
+        child.process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.process.arguments = ["15"]
+        let image = try makeImage()
+        let task = Task {
+            try await OCRProcessFallback.recognize(
+                image: image, languages: nil, level: .fast, detectURLs: false,
+                run: { _, _, _, _, _ in throw Self.engineError },
+                retry: { _, _, _, _, _ in
+                    try await OCRProcessFallback.runRecognitionHelper(child)
+                    return []
+                }
+            )
+        }
+        let start = SuspendingClock.now
+        while !child.process.isRunning && SuspendingClock.now - start < .seconds(3) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(child.process.isRunning)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled retry returned results")
+        } catch is CancellationError {}
+        XCTAssertLessThan(SuspendingClock.now - start, .seconds(5))
+        XCTAssertFalse(child.process.isRunning)
+    }
+
     private func makeImage() throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
             data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
