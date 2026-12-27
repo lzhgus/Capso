@@ -59,7 +59,6 @@ final class RecordingEditorWindow: NSPanel {
     }
 
     override func close() {
-        coordinator.cancelPreviewSeek()
         coordinator.flushPendingProjectSave()
         super.close()
     }

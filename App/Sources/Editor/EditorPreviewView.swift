@@ -112,7 +112,6 @@ struct EditorPreviewView: View {
                 cursorCIImage: coordinator.cursorCIImage,
                 cursorSpriteBank: coordinator.cursorSpriteBank,
                 cursorOverlayProvider: coordinator.cursorOverlayProvider,
-                previewSeek: coordinator.previewSeek,
                 cuts: coordinator.project.trimRegions,
                 motionBlur: coordinator.project.motionBlur,
                 sourceFPS: coordinator.sourceFPS,

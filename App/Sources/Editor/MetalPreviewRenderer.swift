@@ -5,48 +5,6 @@ import Metal
 import MetalKit
 @preconcurrency import EditorKit
 
-/// The playback clock may lag the playhead or become invalid during an exact seek.
-/// Share the target directly with Metal instead of waiting for a SwiftUI update.
-@MainActor
-final class PreviewSeek {
-    private var generation = 0
-    private(set) var target: TimeInterval?
-    var redraw: (() -> Void)?
-
-    func begin(at time: TimeInterval) -> Int {
-        generation += 1
-        target = time
-        redraw?()
-        return generation
-    }
-
-    func finish(_ id: Int) -> Bool {
-        guard generation == id, target != nil else { return false }
-        target = nil
-        return true
-    }
-
-    func cancel() {
-        target = nil
-        redraw = nil
-    }
-
-    // A static source can keep the same pixel buffer across the entire seek.
-    static func maskChanged(_ effects: [RecordingEffectSegment],
-                            from old: (effect: TimeInterval, sample: TimeInterval),
-                            to new: (effect: TimeInterval, sample: TimeInterval)) -> Bool {
-        effects.blurChanges(from: old.effect, to: new.effect)
-            || ((new.effect != new.sample || old.effect != old.sample)
-                && effects.blurChanges(from: old.sample, to: new.sample))
-    }
-
-    static func times(clock: CMTime, target: TimeInterval?, cuts: [TrimRegion])
-        -> (effect: TimeInterval, sample: TimeInterval)? {
-        guard let sample = clock.isNumeric ? clock.seconds : target else { return nil }
-        return (target ?? TrimRegion.playbackTime(sample, skipping: cuts), sample)
-    }
-}
-
 /// Real-time Metal-backed preview renderer for the recording editor.
 ///
 /// Implements `MTKViewDelegate` to drive frame compositing on every display-refresh tick.
@@ -77,8 +35,6 @@ final class MetalPreviewRenderer: NSObject {
     private var zoomInterpolator: ZoomInterpolator?
     private var zoomSegments: [ZoomSegment] = []
     private var zoomFrameSize: CGSize = .zero
-    weak var previewSeek: PreviewSeek?
-    var hasMasks: Bool { !blurEffects.isEmpty }
     private var cuts: [TrimRegion] = []
     private var blurEffects: [RecordingEffectSegment] = []
     private var cursorTimeline: SmoothedCursorTimeline?
@@ -248,9 +204,9 @@ final class MetalPreviewRenderer: NSObject {
         // 2. Pull a fresh CVPixelBuffer from the video output, if one is available.
         pullCameraFrame()
         let clock = player.currentTime()
-        guard let (time, sample) = PreviewSeek.times(clock: clock, target: previewSeek?.target, cuts: cuts)
-        else { return }
-        let currentTime = clock.isNumeric && time == sample ? clock : CMTime(seconds: time, preferredTimescale: 600)
+        guard clock.isNumeric else { return }
+        let time = TrimRegion.playbackTime(clock.seconds, skipping: cuts)
+        let currentTime = time == clock.seconds ? clock : CMTime(seconds: time, preferredTimescale: 600)
 
         // Keystrokes and captions also come and go while the recording has no new frames.
         let keystrokeDisplay = keystrokeOverlay.enabled
@@ -289,8 +245,10 @@ final class MetalPreviewRenderer: NSObject {
 
         let frameImage: CIImage
         if let raw = lastRawFrame, needsRecomposite || lastPointer != pointer || lastMotionBlur != blurParams
-            || PreviewSeek.maskChanged(blurEffects, from: (lastCompositedTime, lastSampleTime), to: (time, sample)) {
-            lastSampleTime = sample
+            || blurEffects.blurChanges(from: lastCompositedTime, to: time)
+            || ((time != clock.seconds || lastSampleTime != lastCompositedTime)
+                && blurEffects.blurChanges(from: lastSampleTime, to: clock.seconds)) {
+            lastSampleTime = clock.seconds
             lastCompositedTime = time
             lastPointer = pointer
             lastMotionBlur = blurParams
@@ -309,7 +267,7 @@ final class MetalPreviewRenderer: NSObject {
                     clickRipple: ripple,
                     blurEffects: blurEffects,
                     time: time,
-                    sampleTime: sample,
+                    sampleTime: clock.seconds,
                     motionBlur: blurParams,
                     cameraFrame: lastCameraFrame,
                     cameraOverlay: cameraOverlay,
@@ -363,14 +321,8 @@ final class MetalPreviewRenderer: NSObject {
             colorSpace: CGColorSpaceCreateDeviceRGB()
         )
 
-        if (view.layer as? CAMetalLayer)?.presentsWithTransaction == true {
-            commandBuffer.commit()
-            commandBuffer.waitUntilScheduled()
-            drawable.present()
-        } else {
-            commandBuffer.present(drawable)
-            commandBuffer.commit()
-        }
+        commandBuffer.present(drawable)
+        commandBuffer.commit()
     }
 }
 

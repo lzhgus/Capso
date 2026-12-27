@@ -1,6 +1,5 @@
 import AppKit
 import AVFoundation
-import CoreImage
 import EditorKit
 import XCTest
 @testable import Capso
@@ -43,73 +42,6 @@ final class EditorSpeedSegmentTests: XCTestCase {
 
     private func speeds(_ coordinator: EditorCoordinator) -> [[TimeInterval]] {
         coordinator.project.effectSegments.speedSegments.map { [$0.startTime, $0.endTime] }
-    }
-
-    func testPendingCutMasksPixelsBeforeThePlayerClockCatchesUp() throws {
-        let cut = TrimRegion(startTime: 2, endTime: 5)
-        let mask = RecordingEffectSegment(startTime: 3, endTime: 8, payload: .blur(.init()))
-        let bounds = CGRect(x: 0, y: 0, width: 320, height: 240)
-        let frame = CIImage(color: .white).cropped(to: CGRect(x: 158, y: 0, width: 4, height: 240))
-            .composited(over: CIImage(color: .black).cropped(to: bounds))
-        let comp = FrameCompositor(sourceSize: bounds.size, backgroundStyle: .init(enabled: false), outputScale: 1)
-        let context = CIContext()
-        func center(_ clock: CMTime, _ target: Double?) throws -> UInt8 {
-            let times = try XCTUnwrap(PreviewSeek.times(clock: clock, target: target, cuts: [cut]))
-            let result = comp.compose(frame: frame, zoomTransform: .identity, cursorPosition: nil, cursorImage: nil,
-                                      blurEffects: [mask], time: times.effect, sampleTime: times.sample)
-            var rgba = [UInt8](repeating: 0, count: 4)
-            context.render(result, toBitmap: &rgba, rowBytes: 4, bounds: CGRect(x: 160, y: 120, width: 1, height: 1),
-                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
-            return rgba[0]
-        }
-        let before = CMTime(seconds: 1.99, preferredTimescale: 600)
-        XCTAssertGreaterThan(try center(before, nil), 220)
-        XCTAssertLessThan(try center(before, 5), 180)
-        // No new screen sample. The completion can precede the next display refresh.
-        let arrived = CMTime(seconds: 5, preferredTimescale: 600)
-        let times = try XCTUnwrap(PreviewSeek.times(clock: arrived, target: nil, cuts: [cut]))
-        XCTAssertTrue(PreviewSeek.maskChanged([mask], from: (1.99, 1.99), to: times))
-        XCTAssertLessThan(try center(arrived, nil), 180)
-        XCTAssertFalse(PreviewSeek.maskChanged([mask], from: times, to: (5.1, 5.1)))
-        XCTAssertLessThan(try center(.invalid, 5), 180)
-        XCTAssertLessThan(try center(CMTime(seconds: 6, preferredTimescale: 600), 1), 180)
-        XCTAssertNil(PreviewSeek.times(clock: .invalid, target: nil, cuts: [cut]))
-    }
-
-    func testOnlyCurrentSeekCanClearMaskIncludingCancelledCompletions() {
-        let seek = PreviewSeek()
-        let old = seek.begin(at: 1)
-        let newer = seek.begin(at: 5)
-        XCTAssertFalse(seek.finish(old))
-        XCTAssertEqual(seek.target, 5)
-        XCTAssertTrue(seek.finish(newer))
-        XCTAssertNil(seek.target)
-        XCTAssertFalse(seek.finish(newer))
-        let last = seek.begin(at: 7)
-        seek.cancel()
-        XCTAssertFalse(seek.finish(last))
-        XCTAssertNil(seek.target)
-    }
-
-    func testPausedScrubsPublishTheTargetBeforeThePlayheadAndCloseClearsIt() {
-        let coordinator = makeCoordinator()
-        coordinator.mutateProject { $0.trimRegions = [.init(startTime: 2, endTime: 5)] }
-        var targets: [Double] = []
-        var playheads: [Double] = []
-        coordinator.previewSeek.redraw = { [weak coordinator] in
-            if let coordinator, let target = coordinator.previewSeek.target {
-                targets.append(target)
-                playheads.append(coordinator.currentTime)
-            }
-        }
-        coordinator.seek(to: 3)
-        coordinator.seek(to: 9)
-        XCTAssertEqual(targets, [5, 9])
-        XCTAssertEqual(playheads, [0, 5])
-        XCTAssertFalse(coordinator.isPlaying)
-        coordinator.closeEditor()
-        XCTAssertNil(coordinator.previewSeek.target)
-        XCTAssertNil(coordinator.previewSeek.redraw)
     }
 
     // MARK: - Undo
