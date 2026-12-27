@@ -449,21 +449,87 @@ final class CompositionWorkerTests: XCTestCase {
         XCTAssertEqual(completed.terminationStatus, 0)
         try await export(project, to: localURL, launch: .init { _, _ in throw POSIXError(.ENOENT) })
 
+        try await checkEncoderInputs(project, in: directory)
+
         let first = try await decodedFrames(workerURL)
         let second = try await decodedFrames(localURL)
         XCTAssertEqual(first.count, 30)
         XCTAssertEqual(first.count, second.count)
         for (index, pair) in zip(first, second).enumerated() {
             XCTAssertEqual(pair.0.time, pair.1.time)
-            XCTAssertEqual(pair.0.pixels, pair.1.pixels, "Frame \(index)")
+            XCTAssertEqual(pair.0.time, CMTime(value: Int64(index), timescale: 30))
+            checkDecodedPixels(pair.0.pixels, pair.1.pixels, frame: index)
         }
+        // Check both independently. A shared regression could drop a layer in both exports.
+        for movie in [first, second] where movie.count == 30 {
+            checkOverlays(movie[15].pixels)
+        }
+    }
+
+    private func checkEncoderInputs(_ project: RecordingProject, in directory: URL) async throws {
+        try JSONEncoder().encode(project).write(to: directory.appendingPathComponent("project.json"))
+        let child = ChildProcessExit()
+        child.process.executableURL = Bundle.main.bundleURL.deletingLastPathComponent()
+            .appendingPathComponent("CompositionProbe")
+        child.process.currentDirectoryURL = directory
+        try child.process.run()
+        let exited = await child.wait(timeout: .seconds(60))
+        guard exited, child.process.terminationReason == .exit, child.process.terminationStatus == 0 else {
+            return XCTFail("The frame probe did not finish successfully")
+        }
+
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(files.filter { $0.hasSuffix(".bgra") }.count, 60)
+        for index in 0..<30 {
+            // The probe names each sample by presentation time in 60,000ths of a second.
+            let suffix = "-\(index * 2000).bgra"
+            let worker = try Data(contentsOf: directory.appendingPathComponent("worker" + suffix))
+            let local = try Data(contentsOf: directory.appendingPathComponent("local" + suffix))
+            XCTAssertEqual(worker.count, 320 * 240 * 4)
+            XCTAssertEqual(worker, local, "Encoder input at frame \(index)")
+        }
+    }
+
+    private func checkDecodedPixels(_ a: Data, _ b: Data, frame: Int) {
+        guard a.count == b.count else { return XCTFail("Different frame sizes at \(frame)") }
+        guard a != b else { return }
+        var peak = 0, total = 0
+        for (left, right) in zip(a, b) {
+            let difference = abs(Int(left) - Int(right))
+            peak = max(peak, difference)
+            total += difference
+        }
+        // 1,080 paired H.264 frames peaked at 5 per channel and 1,355 summed
+        // over a frame. Allow twice each maximum, never averaged across frames.
+        XCTAssertLessThanOrEqual(peak, 10, "Peak channel error at frame \(frame)")
+        XCTAssertLessThanOrEqual(total, 2710, "Total channel error at frame \(frame)")
+    }
+
+    private func checkOverlays(_ pixels: Data) {
+        guard pixels.count == 320 * 240 * 4 else { return XCTFail("Unexpected frame size") }
+        // At 0.5 s all overlays are visible. The source is black outside the center stripe.
+        func brightPixels(_ xs: Range<Int>, _ ys: Range<Int>) -> Int {
+            var count = 0
+            for y in ys {
+                for x in xs where pixels[(y * 320 + x) * 4 + 1] > 90 { count += 1 }
+            }
+            return count
+        }
+        XCTAssertGreaterThan(brightPixels(105..<150, 24..<48), 80, "Caption at top")
+        XCTAssertGreaterThan(brightPixels(20..<56, 196..<224), 60, "Shortcut at bottom left")
+        XCTAssertEqual(brightPixels(210..<302, 130..<222), 92 * 92, "Camera at bottom right")
     }
 
     private func decodedFrames(_ file: URL) async throws -> [(time: CMTime, pixels: Data)] {
         let asset = AVURLAsset(url: file)
         let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let duration = try await asset.load(.duration)
+        let size = try await track.load(.naturalSize)
+        XCTAssertEqual(duration, CMTime(seconds: 1, preferredTimescale: 600))
+        XCTAssertEqual(size, CGSize(width: 320, height: 240))
         let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: try XCTUnwrap(tracks.first), outputSettings: [
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
         ])
         reader.add(output)
