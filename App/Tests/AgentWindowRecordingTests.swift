@@ -201,6 +201,11 @@ final class AgentWindowRecordingTests: XCTestCase {
         XCTAssertFalse(owner.isRecording)
     }
 
+    func testHandoffAllowsBothStopPhasesAndTimeToReleaseTheRecorder() {
+        XCTAssertEqual(ScreenRecorder.agentHandoffLimit, .seconds(12))
+        XCTAssertEqual(ScreenRecorder.agentHandoffLimit - AgentRecordingStop.phaseLimit * 2, .seconds(2))
+    }
+
     func testWriterTimeoutYieldsToUserAndKeepsRecoveryFiles() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = UUID().uuidString
@@ -227,7 +232,7 @@ final class AgentWindowRecordingTests: XCTestCase {
                                   agentSource: source, defaults: defaults)
         session.stop()
         var resumed = 0
-        XCTAssertTrue(owner.yieldToUser(timeout: .seconds(2)) {
+        XCTAssertTrue(owner.yieldToUser {
             XCTAssertFalse(owner.blocksAgentCapture)
             resumed += 1
         })

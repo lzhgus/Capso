@@ -51,7 +51,8 @@ final class RecordingCoordinator {
     private var interruptedAgentStop = false
     private(set) var recordingBusyToast: ToastWindow?
 
-    func yieldToUser(timeout: Duration = .seconds(10), _ resume: @escaping @MainActor () -> Void) -> Bool {
+    func yieldToUser(timeout: Duration = ScreenRecorder.agentHandoffLimit,
+                     _ resume: @escaping @MainActor () -> Void) -> Bool {
         if waitingForAgent { return true }
         if agentTools?.isBusy == true { agentTools?.interrupt(.user) }
         // Once the recorder is free, history insertion need not delay the user's shortcut.

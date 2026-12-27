@@ -6,6 +6,11 @@ public struct UnfinishedAgentRecording: Error {
     public let fileURL: URL
 }
 
+extension ScreenRecorder {
+    /// Allow both stop phases to time out, then leave room for cursor data and the UI handoff.
+    public static let agentHandoffLimit: Duration = AgentRecordingStop.phaseLimit * 2 + .seconds(2)
+}
+
 @MainActor
 final class AgentRecordingStop {
     static let phaseLimit: Duration = .seconds(5)
