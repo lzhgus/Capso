@@ -6,10 +6,10 @@
     <description>Open-source screenshot and screen recording for macOS</description>
     <language>en</language>
     <item>
-      <title>Version 1.5.0</title>
-      <pubDate>Sat, 26 Dec 2026 20:40:21 +0000</pubDate>
-      <sparkle:version>83</sparkle:version>
-      <sparkle:shortVersionString>1.5.0</sparkle:shortVersionString>
+      <title>Version 1.6.0</title>
+      <pubDate>Sun, 27 Dec 2026 06:42:49 +0000</pubDate>
+      <sparkle:version>84</sparkle:version>
+      <sparkle:shortVersionString>1.6.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <description>&lt;style&gt;
   :root { color-scheme: light dark; }
@@ -28,33 +28,21 @@
     .footer { color: #a1a1a6; }
   }
 &lt;/style&gt;
-&lt;h2&gt;What&amp;#x27;s New&lt;/h2&gt;
+&lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;Let AI agents see your screenshots, if you choose to.&lt;/strong&gt; Agents such as Claude Code and Codex can read your screenshots and annotations, and capture a window when you ask. This is off by default, and every agent needs your approval first. Turn it on in Settings → AI Agents.
-&lt;ul&gt;
-&lt;li&gt;Capso shares screenshots only with agents on your Mac. An agent may send what it reads to its own AI service.
+&lt;li&gt;feat: add the groundwork for agent window recording by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/549"&gt;#549&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;After you redact a screenshot, agents only get the redacted version.
+&lt;li&gt;fix: connect Capso to Grok Build from the command line by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/550"&gt;#550&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;Cursor can be connected too, but we have not tested it yet.
+&lt;li&gt;feat: add the window recording tools for agents (not enabled yet) by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/551"&gt;#551&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;feat: give agents a finished video of the window they recorded by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/552"&gt;#552&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;chore: release 1.6.0 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/553"&gt;#553&lt;/a&gt;
 &lt;/li&gt;&lt;/ul&gt;
-&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;A new history window.&lt;/strong&gt; Filter by source, date, status and app, or search app names and window titles. Previews are larger when there are only a few items, and Clear History now asks first.
-&lt;/li&gt;&lt;/ul&gt;
-&lt;h2&gt;Fixes&lt;/h2&gt;
-&lt;ul&gt;
-&lt;li&gt;Sharing, copying or saving an edited recording from history now keeps your edits, such as blurred areas.
-&lt;/li&gt;
-&lt;li&gt;Rotating an image while cropping now turns the crop box the same way.
-&lt;/li&gt;
-&lt;li&gt;Recordings show their real size in history.
-&lt;/li&gt;&lt;/ul&gt;
-&lt;h2&gt;Also Changed&lt;/h2&gt;
-&lt;ul&gt;
-&lt;li&gt;Update checks and download links now go through &lt;code&gt;dl.lzhgus.com&lt;/code&gt;, which counts them anonymously.
-&lt;/li&gt;&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.5.0...v1.6.0"&gt;https://github.com/lzhgus/Capso/compare/v1.5.0...v1.6.0&lt;/a&gt;&lt;/p&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://macward.lzhgus.com/"&gt;MacWard&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
-      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.5.0/Capso-1.5.0.dmg" type="application/octet-stream" sparkle:edSignature="C4XeZWhvjNQ/XJak63WCHgYGh5JaGodxqqkMtXinpJ7p1TI4i5kQVgjNwUblGOOVSfglCQ9Drnuh2vwVAB3tAQ==" length="13514090" />
+      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.6.0/Capso-1.6.0.dmg" type="application/octet-stream" sparkle:edSignature="DwWMZ9XrTqIsnBUPeceAnswSVJI00zncNSZtkkwXRC/LijJgI7sy7SuaGDSDuy2ZtKGsx3tIf9FyJ4j6lKMDBQ==" length="13996221" />
     </item>
   </channel>
 </rss>
