@@ -248,8 +248,11 @@ struct FrameEffects: Sendable {
         let source = Timing(fps: video.fps)
         let animated = Timing(fps: max(30, video.steadyFPS), fixed: true)
         if keystrokeTimeline != nil || captionTimeline != nil { return animated }
-        if timeline.hasSpeedChanges { return Timing(fps: video.steadyFPS, fixed: true) }
-        guard cursorTimeline != nil || zoomInterpolator != nil else { return source }
+        let needsIndependentFrames = !blurEffects.isEmpty || camera != nil
+        if timeline.hasSpeedChanges && !needsIndependentFrames {
+            return Timing(fps: video.steadyFPS, fixed: true)
+        }
+        guard cursorTimeline != nil || zoomInterpolator != nil || needsIndependentFrames else { return source }
         // Sample cursors use media time. The track edit can offset that time
         // (for example, to accommodate frame reordering).
         guard let edits = try? await video.track.load(.segments).filter({ !$0.isEmpty }),
@@ -262,16 +265,18 @@ struct FrameEffects: Sendable {
         guard shift.isFinite, lastTime.isFinite else { return animated }
 
         // Preserve source timing through jitter and isolated dropped frames.
-        // Only sustained gaps warrant switching the entire composition to a fixed clock.
         let gapThreshold: TimeInterval = 0.1
-        var result = Timing(fps: animated.fps.rounded())
+        var result = Timing(fps: animated.fps.rounded(), fixed: timeline.hasSpeedChanges)
         repeat {
             let start = cursor.presentationTimeStamp.seconds + shift
             let advanced = cursor.stepInPresentationOrder(byCount: 1) == 1
             let end = advanced ? cursor.presentationTimeStamp.seconds + shift : lastTime
             guard start.isFinite, end.isFinite else { return animated }
             if start >= lastTime { break }
-            if end - start > gapThreshold {
+            // A mask boundary matters even in a gap shorter than the pointer threshold.
+            if end - start > gapThreshold || blurEffects.contains(where: {
+                (start < $0.startTime && $0.startTime < end) || (start <= $0.endTime && $0.endTime < end)
+            }) {
                 inspectGap(start..<end, timeline: timeline, timing: &result)
             }
             if !advanced { break }
@@ -283,22 +288,34 @@ struct FrameEffects: Sendable {
     private func inspectGap(_ gap: Range<Double>, timeline: CompositionTimeline, timing: inout Timing) {
         for piece in timeline.segments {
             let lower = max(gap.lowerBound, piece.sourceStart)
-            let upper = min(gap.upperBound, piece.sourceStart + piece.duration)
+            let upper = min(gap.upperBound, piece.sourceStart + piece.sourceDuration)
             guard lower < upper else { continue }
-            let offset = piece.compositionStart - piece.sourceStart
-            let first = max(0, Int(ceil((lower + offset) * timing.fps)))
-            let limit = Int(ceil((upper + offset) * timing.fps))
-            guard limit > first + 1 else { continue }
+            func tick(_ sourceTime: Double) -> Int {
+                let time = piece.compositionStart + (sourceTime - piece.sourceStart) / piece.speed
+                return Int(ceil(time * timing.fps))
+            }
+            let first = max(0, tick(lower))
+            let limit = tick(upper)
+            guard limit > first else { continue }
+            // The camera has its own clock. Never hold it just because the screen is still.
+            if camera != nil {
+                if limit > first + 1 { timing.fixed = true }
+                continue
+            }
+            var previousTime = lower
             var previous = pointer(at: lower)
             var changed = true
             for tick in first..<limit {
-                let frame = pointer(at: Double(tick) / timing.fps - offset)
+                let time = timeline.sourceTime(forCompositionTime: Double(tick) / timing.fps)
+                let frame = pointer(at: time)
+                let maskChanged = blurEffects.blurChanges(from: previousTime, to: time)
                 // Keep a settling tick for motion blur and both edges of the gap.
-                if frame != previous {
+                if frame != previous || maskChanged {
                     timing.fixed = true
-                } else if !changed && camera == nil && blurEffects.isEmpty && tick + 1 < limit {
+                } else if !changed && tick + 1 < limit {
                     timing.holds.insert(tick)
                 }
+                previousTime = time
                 changed = frame != previous
                 previous = frame
             }

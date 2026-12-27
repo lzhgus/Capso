@@ -211,6 +211,11 @@ public struct SpeedEffectPayload: Codable, Sendable, Equatable {
 }
 
 public extension Array where Element == RecordingEffectSegment {
+    /// Compare membership, not just the number of masks. One may replace another.
+    func blurChanges(from previous: TimeInterval, to current: TimeInterval) -> Bool {
+        contains { $0.kind == .blur && $0.contains(previous) != $0.contains(current) }
+    }
+
     var speedSegments: [RecordingEffectSegment] {
         filter { $0.kind == .speed }
             .sorted { ($0.startTime, $0.endTime) < ($1.startTime, $1.endTime) }

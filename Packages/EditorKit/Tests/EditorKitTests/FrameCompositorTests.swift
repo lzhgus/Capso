@@ -8,6 +8,20 @@ import CoreGraphics
 
 @Suite("FrameCompositor")
 struct FrameCompositorTests {
+    @Test("Held frames update when the active mask changes, including on a backwards seek")
+    func maskTransitions() {
+        let masks = [
+            RecordingEffectSegment(startTime: 3, endTime: 5, payload: .blur(.init())),
+            RecordingEffectSegment(startTime: 5, endTime: 8, payload: .blur(.init(radius: 25)))
+        ]
+        #expect(masks.blurChanges(from: 2.99, to: 3))
+        #expect(!masks.blurChanges(from: 3, to: 4.99))
+        #expect(masks.blurChanges(from: 4, to: 6))
+        #expect(!masks.blurChanges(from: 6, to: 8))
+        #expect(masks.blurChanges(from: 8, to: 8.01))
+        #expect(masks.blurChanges(from: 9, to: 4))
+    }
+
 
     private func makeTestImage(width: Int = 1920, height: Int = 1080, color: CIColor = .red) -> CIImage {
         CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))

@@ -34,12 +34,12 @@ struct CameraTrackExportTests {
         case .mp4:
             return try await CompositorExporter.export(
                 source: project.sourceVideoURL, project: project, cursorTimeline: nil, zoomInterpolator: nil,
-                destination: destination, quality: .maximum
+                blurEffects: project.effectSegments.filter { $0.kind == .blur }, destination: destination, quality: .maximum
             )
         case .gif:
             return try await CompositorExporter.exportGIF(
                 source: project.sourceVideoURL, project: project, cursorTimeline: nil, zoomInterpolator: nil,
-                destination: destination, quality: .maximum
+                blurEffects: project.effectSegments.filter { $0.kind == .blur }, destination: destination, quality: .maximum
             )
         }
     }
@@ -112,6 +112,73 @@ struct CameraTrackExportTests {
                 audioTrackCount: 0, durationSeconds: cameraDuration, width: 320, height: 240, color: camera
             )
         )
+    }
+
+    enum Edit: CaseIterable { case none, nextSampleInsideBlur, cut, doubleSpeed }
+
+    @Test("Blur starts and clears on a held screen without cursor or zoom",
+          arguments: Edit.allCases, [ExportFormat.mp4, .gif])
+    func sparseBlur(edit: Edit, format: ExportFormat) async throws {
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 0, durationSeconds: 10, width: 320, height: 240,
+            frameTimes: edit == .nextSampleInsideBlur ? [0, 6, 9.967] : [0, 9.967], centerStripe: true
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+        let cuts = edit == .cut ? [TrimRegion(startTime: 1, endTime: 2)] : []
+        var project = RecordingProject(
+            sourceVideoURL: source, showsCursor: false, videoDuration: 10,
+            videoSize: Self.size, recordingAreaSize: Self.size, trimRegions: cuts,
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        project.effectSegments = [.init(startTime: 3, endTime: 8, payload: .blur(.init()))]
+        if edit == .doubleSpeed {
+            project.effectSegments.append(.init(startTime: 0, endTime: 10, payload: .speed(.init(rate: 2))))
+        }
+        let output = try await export(project, as: format)
+        defer { try? FileManager.default.removeItem(at: output) }
+        // The two edges need frames. A stationary mask needs no repeated writes.
+        if format == .gif {
+            let gif = try #require(CGImageSourceCreateWithURL(output as CFURL, nil))
+            #expect(CGImageSourceGetCount(gif) < 15)
+        } else {
+            let track = try #require(try await AVURLAsset(url: output).loadTracks(withMediaType: .video).first)
+            let cursor = try #require(track.makeSampleCursorAtFirstSampleInDecodeOrder())
+            #expect(cursor.stepInDecodeOrder(byCount: 15) < 14)
+        }
+
+        // A white stripe on black crosses the mask. Check both sides of each boundary
+        // and a point on the same stripe outside the mask, in source coordinates.
+        for time in [2.6, 3.4, 5.5, 7.6, 8.4] {
+            let pts = edit == .cut ? time - 1 : edit == .doubleSpeed ? time / 2 : time
+            let frame = try await image(in: output, at: pts)
+            let center = try color(of: frame, x: 160, y: 120)[0]
+            let outside = try color(of: frame, x: 160, y: 20)[0]
+            #expect(outside > 220)
+            if (3...8).contains(time) {
+                #expect(center < 180, "Clear at source time \(time): \(center)")
+            } else {
+                #expect(center > 220, "Blurred at source time \(time): \(center)")
+            }
+        }
+    }
+
+    @Test("The camera keeps playing on a held screen", arguments: [ExportFormat.mp4, .gif])
+    func sparseCamera(format: ExportFormat) async throws {
+        let screen = try await DualAudioFixture.make(
+            audioTrackCount: 0, durationSeconds: 2, width: 320, height: 240, frameTimes: [0, 1.967]
+        ) { _ in (0, 1, 0) }
+        defer { try? FileManager.default.removeItem(at: screen) }
+        let camera = try await DualAudioFixture.make(
+            audioTrackCount: 0, durationSeconds: 2, width: 320, height: 240
+        ) { $0 < 1 ? (1, 0, 0) : (0, 0, 1) }
+        defer { try? FileManager.default.removeItem(at: camera) }
+        let output = try await export(project(source: screen, camera: camera), as: format)
+        defer { try? FileManager.default.removeItem(at: output) }
+        let first = try await colors(in: output, at: 0.5)
+        let second = try await colors(in: output, at: 1.5)
+        #expect(isGreen(first.screen) && isGreen(second.screen))
+        #expect(isRed(first.camera))
+        #expect(isBlue(second.camera))
     }
 
     @Test("The camera appears in its corner, unless it's hidden", arguments: [ExportFormat.mp4, .gif])

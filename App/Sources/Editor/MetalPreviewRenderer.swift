@@ -50,6 +50,7 @@ final class MetalPreviewRenderer: NSObject {
     private var captionStyle = CaptionStyle.default
     private var lastMotionBlur = MotionBlurParameters.none
     private var lastPointer: PointerFrame?
+    private var lastCompositedTime: TimeInterval = 0
     private var lastCaptionText: String?
     /// The newest camera frame, kept for when the camera is paused or has ended.
     private var lastCameraFrame: CIImage?
@@ -239,7 +240,9 @@ final class MetalPreviewRenderer: NSObject {
         }
 
         let frameImage: CIImage
-        if let raw = lastRawFrame, needsRecomposite || lastPointer != pointer || lastMotionBlur != blurParams {
+        if let raw = lastRawFrame, needsRecomposite || lastPointer != pointer || lastMotionBlur != blurParams
+            || blurEffects.blurChanges(from: lastCompositedTime, to: time) {
+            lastCompositedTime = time
             lastPointer = pointer
             lastMotionBlur = blurParams
             if let comp = compositor {
