@@ -3,6 +3,8 @@ import EffectsKit
 import ExportKit
 import Foundation
 import SharedKit
+import Synchronization
+import os
 
 /// Core Image can accumulate a Metal program per composed frame on a device
 /// kept alive by Vision. Scope that device to one export. The parent owns the
@@ -16,7 +18,16 @@ struct CompositionWorker: Codable, Sendable {
     let background: Bool
 
     private static let argument = "--compose-recording"
-    private enum Event: Codable {
+    private static let logger = Logger(subsystem: "com.awesomemacapps.capso", category: "CompositionWorker")
+
+    struct Launch: Sendable {
+        var idleLimit: Duration = .seconds(60)
+        var start: @Sendable (Process, URL) throws -> Void = { process, _ in try process.run() }
+    }
+
+    struct Unavailable: Error {}
+
+    enum Event: Codable {
         case progress(Double)
         case status(String, Double)
         case failure(ExportError)
@@ -33,15 +44,15 @@ struct CompositionWorker: Codable, Sendable {
     static func runIfRequested() {
         guard CommandLine.arguments.dropFirst().first == argument else { return }
         let parent = getppid()
-        guard parent > 1, let path = executable(parent), path == executable(getpid()),
+        guard parent > 1, let path = executable(parent), path == executable(getpid()) else { exit(EXIT_FAILURE) }
+        let monitor = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .global())
+        monitor.setEventHandler { exit(EXIT_FAILURE) }
+        monitor.resume()
+        guard getppid() == parent,
               let data = try? FileHandle.standardInput.readToEnd(),
               let job = try? JSONDecoder().decode(Self.self, from: data),
               let quality = ExportQuality(rawValue: job.quality),
               let codec = VideoCodec(rawValue: job.codec) else { exit(EXIT_FAILURE) }
-        let monitor = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .global())
-        monitor.setEventHandler { exit(EXIT_FAILURE) }
-        monitor.resume()
-        guard getppid() == parent else { exit(EXIT_FAILURE) }
         Task.detached(priority: job.background ? .utility : .userInitiated) {
             defer { withExtendedLifetime(monitor) {} }
             do {
@@ -67,7 +78,7 @@ struct CompositionWorker: Codable, Sendable {
         return String(decoding: path.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
     }
 
-    func run(progress: @escaping @Sendable (Double) -> Void,
+    func run(launch: Launch, progress: @escaping @Sendable (Double) -> Void,
              status: @escaping @Sendable (ExportStatus) -> Void) async throws {
         let process = Process()
         let input = Pipe(), output = Pipe()
@@ -77,40 +88,178 @@ struct CompositionWorker: Codable, Sendable {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        // Only the private pipes carry project data. Do not inherit launch
-        // arguments or injection settings from the application host.
         process.environment = [:]
         let data = try JSONEncoder().encode(self)
         try Task.checkCancellation()
-        try process.run()
-        try await withTaskCancellationHandler {
-            defer {
-                if process.isRunning { process.terminate() }
+        do {
+            try launch.start(process, destination)
+        } catch {
+            if Task.isCancelled || error is CancellationError || Self.isCancelledExport(error) {
+                Self.log(CancellationError(), process: nil, fallback: false)
+                throw CancellationError()
+            }
+            Self.log(error, process: nil, fallback: true)
+            throw Unavailable()
+        }
+
+        let watchdog = Watchdog(limit: launch.idleLimit)
+        let timeout = Task.detached { await watchdog.monitor(process) }
+        defer { timeout.cancel() }
+        var receivedEvent = false
+        do {
+            try await withTaskCancellationHandler {
+                defer {
+                    if process.isRunning { process.terminate() }
+                    process.waitUntilExit()
+                }
+                try Task.checkCancellation()
+                let writer = input.fileHandleForWriting
+                _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+                // Even on EPIPE, stdout may already contain progress or a real
+                // export failure. Drain it before deciding whether to retry.
+                var writeError: Error?
+                do { try writer.write(contentsOf: data) }
+                catch { writeError = error }
+                try? writer.close()
+
+                var complete = false
+                var exportError: ExportError?
+                for try await line in output.fileHandleForReading.bytes.lines {
+                    try Task.checkCancellation()
+                    let event = try JSONDecoder().decode(Event.self, from: Data(line.utf8))
+                    receivedEvent = true
+                    switch event {
+                    case .progress(let fraction):
+                        watchdog.advance(fraction)
+                        progress(fraction)
+                    case .status(let stage, let fraction):
+                        if let stage = ExportStage(rawValue: stage) {
+                            watchdog.advance(fraction, stage: stage)
+                            status(ExportStatus(stage: stage, fractionCompleted: fraction))
+                        }
+                    case .failure(let error): exportError = error
+                    case .complete: complete = true
+                    }
+                }
                 process.waitUntilExit()
+                if let exportError { throw exportError }
+                if let writeError { throw writeError }
+                guard complete, process.terminationReason == .exit, process.terminationStatus == 0 else {
+                    throw ExportError.frameExtractionFailed
+                }
+            } onCancel: {
+                if process.isRunning { process.terminate() }
             }
             try Task.checkCancellation()
-            let writer = input.fileHandleForWriting
-            _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
-            try writer.write(contentsOf: data)
-            try writer.close()
-            var complete = false
-            for try await line in output.fileHandleForReading.bytes.lines {
-                try Task.checkCancellation()
-                switch try JSONDecoder().decode(Event.self, from: Data(line.utf8)) {
-                case .progress(let fraction): progress(fraction)
-                case .status(let stage, let fraction):
-                    if let stage = ExportStage(rawValue: stage) {
-                        status(ExportStatus(stage: stage, fractionCompleted: fraction))
-                    }
-                case .failure(let error): throw error
-                case .complete: complete = true
+        } catch {
+            let failure: Error
+            if Task.isCancelled {
+                failure = CancellationError()
+            } else if watchdog.expired {
+                failure = WorkerTimeout()
+            } else {
+                failure = error
+            }
+            let fallback = !receivedEvent && !(failure is WorkerTimeout) && !(failure is CancellationError)
+            Self.log(failure, process: process, fallback: fallback)
+            if fallback { throw Unavailable() }
+            if failure is WorkerTimeout { throw ExportError.frameExtractionFailed }
+            throw failure
+        }
+    }
+
+    private static func isCancelledExport(_ error: Error) -> Bool {
+        if case ExportError.cancelled = error { return true }
+        return false
+    }
+
+    private struct WorkerTimeout: Error {}
+
+    private static func log(_ error: Error, process: Process?, fallback: Bool) {
+        let reason: String
+        if let process {
+            let kind = process.terminationReason == .exit ? "exit" : "signal"
+            reason = "\(kind)=\(process.terminationStatus)"
+        } else {
+            reason = "not launched"
+        }
+        let type: String
+        if let export = error as? ExportError {
+            type = switch export {
+            case .cancelled: "cancelled"
+            case .sourceFileNotFound: "sourceFileNotFound"
+            case .exportSessionFailed: "exportSessionFailed"
+            case .frameExtractionFailed: "frameExtractionFailed"
+            case .gifCreationFailed: "gifCreationFailed"
+            }
+        } else {
+            // Restrict diagnostics to type names and numeric codes. An error's
+            // description, userInfo and even custom domains can contain paths.
+            let nsError = error as NSError
+            let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+            if let underlying, underlying.domain == NSPOSIXErrorDomain {
+                type = "POSIX(\(underlying.code))"
+            } else if nsError.domain == NSPOSIXErrorDomain {
+                type = "POSIX(\(nsError.code))"
+            } else if nsError.domain == NSCocoaErrorDomain {
+                type = "Cocoa(\(nsError.code))"
+            } else {
+                type = String(describing: Swift.type(of: error))
+            }
+        }
+        logger.error("Worker failure: \(type, privacy: .public) \(reason, privacy: .public) fallback=\(fallback, privacy: .public)")
+    }
+
+    /// Only an advance in stage or fraction resets the idle deadline.
+    /// SuspendingClock excludes time the Mac spends asleep.
+    final class Watchdog: Sendable {
+        private struct State {
+            var deadline: SuspendingClock.Instant
+            var fraction = -1.0
+            var stage: ExportStage?
+            var expired = false
+        }
+
+        private let state: Mutex<State>
+        private let limit: Duration
+
+        init(limit: Duration) {
+            self.limit = limit
+            state = Mutex(State(deadline: .now.advanced(by: limit)))
+        }
+
+        var expired: Bool { state.withLock { $0.expired } }
+        var deadline: SuspendingClock.Instant { state.withLock { $0.deadline } }
+
+        func advance(_ fraction: Double, stage: ExportStage? = nil, now: SuspendingClock.Instant = .now) {
+            state.withLock { state in
+                guard fraction > state.fraction || (stage != nil && stage != state.stage) else { return }
+                if let stage { state.stage = stage }
+                state.fraction = max(fraction, state.fraction)
+                // Audio analysis and finishWriting have no intermediate progress.
+                let extraTime = stage == .preparing || stage == .trimming || fraction >= 0.95
+                state.deadline = now.advanced(by: extraTime ? limit * 3 : limit)
+            }
+        }
+
+        func monitor(_ process: Process) async {
+            while !Task.isCancelled {
+                // A transition from preparation to encoding can shorten the deadline.
+                let wake = min(deadline, SuspendingClock.now.advanced(by: limit))
+                do { try await Task.sleep(until: wake, clock: .suspending) }
+                catch { return }
+                guard process.isRunning else { return }
+                let stalled = state.withLock { state in
+                    guard state.deadline <= .now else { return false }
+                    state.expired = true
+                    return true
+                }
+                if stalled {
+                    // Also unblock a full stdin pipe or a worker ignoring SIGTERM.
+                    if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                    return
                 }
             }
-            process.waitUntilExit()
-            try Task.checkCancellation()
-            guard complete, process.terminationStatus == 0 else { throw ExportError.frameExtractionFailed }
-        } onCancel: {
-            if process.isRunning { process.terminate() }
         }
     }
 }

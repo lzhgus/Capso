@@ -507,6 +507,7 @@ private final class TranscodeJob: @unchecked Sendable {
                     continuation.resume(with: Result { try self.drain(onProgress: onProgress) })
                 }
             }
+            onProgress(0.95)
             await writer.finishWriting()
             try checkCancelled()
             guard writer.status == .completed else { throw writerError() }
@@ -557,6 +558,7 @@ private final class TranscodeJob: @unchecked Sendable {
 
         var active = Set(lanes.indices)
         var reported = 0.0
+        var lastReport = SuspendingClock.now
         while !active.isEmpty {
             try checkCancelled()
             // A failed writer never becomes ready again, so waiting on it would hang.
@@ -578,7 +580,11 @@ private final class TranscodeJob: @unchecked Sendable {
                     guard index == 0 else { return }
                     let elapsed = CMSampleBufferGetPresentationTimeStamp(sample) - sessionRange.start
                     let fraction = 0.05 + 0.9 * elapsed.seconds / sessionRange.duration.seconds
-                    if fraction.isFinite, fraction >= reported + 0.01 {
+                    // One percent can take minutes on long projects. Report actual
+                    // advances during slow encodes, never while the writer is stuck.
+                    if fraction.isFinite, fraction > reported,
+                       fraction >= reported + 0.01 || lastReport.duration(to: .now) >= .seconds(10) {
+                        lastReport = .now
                         reported = min(0.95, fraction)
                         onProgress(reported)
                     }

@@ -7,6 +7,7 @@ import SharedKit
 /// The export snapshot has no dependency on the editor's player or preview caches.
 struct RecordingProjectExporter: Sendable {
     let project: RecordingProject
+    var workerLaunch = CompositionWorker.Launch()
 
     static func needsCompositor(
         _ project: RecordingProject, cursor: Bool, keystrokes: Bool, captions: Bool
@@ -47,13 +48,19 @@ struct RecordingProjectExporter: Sendable {
         }
 
         if format == .mp4, worker == nil {
-            try await ExportStaging.write(to: destination) { url in
-                try await CompositionWorker(
-                    project: project, telemetry: data, quality: quality.rawValue, codec: codec.rawValue,
-                    destination: url, background: ForegroundMedia.backgroundExport
-                ).run(progress: progress, status: status)
+            do {
+                try await ExportStaging.write(to: destination) { url in
+                    try await CompositionWorker(
+                        project: project, telemetry: data, quality: quality.rawValue, codec: codec.rawValue,
+                        destination: url, background: ForegroundMedia.backgroundExport
+                    ).run(launch: workerLaunch, progress: progress, status: status)
+                }
+                return destination
+            } catch is CompositionWorker.Unavailable {
+                // The worker has exited and its staging folder has been removed.
+                // Continue with the same snapshot, task priority and cancellation.
+                try Task.checkCancellation()
             }
-            return destination
         }
 
         let cursorTimeline = (!project.zoomSegments.isEmpty || shouldRenderCursorOverlay)

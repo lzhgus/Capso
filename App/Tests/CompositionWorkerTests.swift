@@ -1,0 +1,339 @@
+import AVFoundation
+import EditorKit
+import EffectsKit
+import ExportKit
+import SharedKit
+import Synchronization
+import XCTest
+@testable import Capso
+
+@MainActor
+final class CompositionWorkerTests: XCTestCase {
+    private func makeProject() async throws -> RecordingProject {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let clip = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 1,
+                                                  width: 320, height: 240, centerStripe: true)
+        let source = folder.appendingPathComponent("source.mov")
+        try FileManager.default.moveItem(at: clip, to: source)
+        let size = CGSize(width: 320, height: 240)
+        return RecordingProject(
+            sourceVideoURL: source, showsCursor: false, videoDuration: 1, videoSize: size,
+            recordingAreaSize: size, backgroundStyle: BackgroundStyle(enabled: true)
+        )
+    }
+
+    @discardableResult
+    private func export(_ project: RecordingProject, to url: URL,
+                        launch: CompositionWorker.Launch,
+                        status: @escaping @Sendable (ExportStatus) -> Void = { _ in }) async throws -> URL {
+        try await RecordingProjectExporter(project: project, workerLaunch: launch).export(
+            format: .mp4, quality: .maximum, codec: .h264, destination: url,
+            progress: { _ in }, status: status
+        )
+    }
+
+    private func assertClean(_ directory: URL) throws {
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertFalse(files.contains { $0.hasPrefix(".capso-export-") })
+    }
+
+    func testLaunchFailureFallsBackWithBackgroundPolicyAndCleansBeforeRendering() async throws {
+        let project = try await makeProject()
+        let directory = project.sourceVideoURL.deletingLastPathComponent()
+        let destination = directory.appendingPathComponent("result.mp4")
+        let launch = CompositionWorker.Launch { process, stage in
+            try Data("partial".utf8).write(to: stage)
+            process.executableURL = directory.appendingPathComponent("missing")
+            try process.run()
+        }
+        try await ForegroundMedia.$backgroundExport.withValue(true) {
+            _ = try await export(project, to: destination, launch: launch) { status in
+                XCTAssertFalse(ForegroundMedia.active)
+                if status.stage == .preparing {
+                    XCTAssertTrue(ForegroundMedia.backgroundExport)
+                    let files = try? FileManager.default.contentsOfDirectory(atPath: directory.path)
+                    XCTAssertEqual(files?.filter { $0.hasPrefix(".capso-export-") }, [])
+                }
+            }
+        }
+        let duration = try await AVURLAsset(url: destination).load(.duration)
+        XCTAssertGreaterThan(duration.seconds, 0.9)
+        try assertClean(directory)
+    }
+
+    func testCancellingFallbackPreservesExistingFileAndRemovesBothStages() async throws {
+        let project = try await makeProject()
+        let directory = project.sourceVideoURL.deletingLastPathComponent()
+        let destination = directory.appendingPathComponent("existing.mp4")
+        let original = Data("original".utf8)
+        try original.write(to: destination)
+        let task = Task {
+            let launch = CompositionWorker.Launch { _, stage in
+                try Data("partial".utf8).write(to: stage)
+                throw POSIXError(.ENOENT)
+            }
+            try await export(project, to: destination, launch: launch) { status in
+                if status.stage == .preparing { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        do {
+            try await task.value
+            XCTFail("Cancelled fallback published its output")
+        } catch is CancellationError {
+        } catch ExportError.cancelled {}
+        XCTAssertTrue(task.isCancelled)
+        XCTAssertEqual(try Data(contentsOf: destination), original)
+        try assertClean(directory)
+    }
+
+    func testExitWithoutEventsIncludingBrokenInputPipeFallsBack() async throws {
+        let project = try await makeProject()
+        let directory = project.sourceVideoURL.deletingLastPathComponent()
+        let destination = directory.appendingPathComponent("result.mp4")
+        for closeEarly in [false, true] {
+            let launch = CompositionWorker.Launch { process, stage in
+                try Data("partial".utf8).write(to: stage)
+                process.executableURL = URL(fileURLWithPath: "/bin/sh")
+                process.arguments = ["-c", closeEarly ? "exit 9" : "/bin/cat >/dev/null; exit 9"]
+                try process.run()
+                // Make the write to stdin deterministically hit EPIPE.
+                if closeEarly { process.waitUntilExit() }
+            }
+            try await export(project, to: destination, launch: launch)
+            let tracks = try await AVURLAsset(url: destination).loadTracks(withMediaType: .video)
+            XCTAssertEqual(tracks.count, 1)
+            try assertClean(directory)
+        }
+    }
+
+    private func failingWorker(_ event: CompositionWorker.Event) throws -> CompositionWorker.Launch {
+        let line = String(decoding: try JSONEncoder().encode(event), as: UTF8.self)
+        return CompositionWorker.Launch { process, stage in
+            try Data("partial".utf8).write(to: stage)
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", #"printf '%s\n' "$1"; kill -KILL "$$""#, "worker", line]
+            try process.run()
+            // stdout is buffered even though the worker has closed stdin.
+            process.waitUntilExit()
+        }
+    }
+
+    func testExplicitExportErrorWinsOverBrokenPipe() async throws {
+        let project = try await makeProject()
+        let directory = project.sourceVideoURL.deletingLastPathComponent()
+        let destination = directory.appendingPathComponent("result.mp4")
+        do {
+            try await export(project, to: destination, launch: failingWorker(.failure(.sourceFileNotFound)))
+            XCTFail("An explicit failure must not retry the valid project")
+        } catch ExportError.sourceFileNotFound {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+        try assertClean(directory)
+    }
+
+    func testCrashAfterProgressOrStatusDoesNotRetryOrPublish() async throws {
+        let project = try await makeProject()
+        let directory = project.sourceVideoURL.deletingLastPathComponent()
+        let destination = directory.appendingPathComponent("result.mp4")
+        for event in [CompositionWorker.Event.progress(0.2), .status("preparing", 0)] {
+            do {
+                try await export(project, to: destination, launch: failingWorker(event))
+                XCTFail("Retried a worker that had already started")
+            } catch {
+                XCTAssertFalse(error is CompositionWorker.Unavailable)
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+            try assertClean(directory)
+        }
+    }
+
+    func testCancellationBeforeFirstEventDoesNotStartFallback() async throws {
+        let project = try await makeProject()
+        let directory = project.sourceVideoURL.deletingLastPathComponent()
+        let destination = directory.appendingPathComponent("result.mp4")
+        let task = Task {
+            let launch = CompositionWorker.Launch { process, _ in
+                process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+                process.arguments = ["15"]
+                try process.run()
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            try await export(project, to: destination, launch: launch) { _ in XCTFail("Unexpected retry") }
+        }
+        do {
+            try await task.value
+            XCTFail("Cancelled export succeeded")
+        } catch is CancellationError {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+        try assertClean(directory)
+    }
+
+    func testOnlyAdvancingProgressExtendsDeadlineAndSlowPhasesGetExtraTime() {
+        let watchdog = CompositionWorker.Watchdog(limit: .seconds(60))
+        let start = SuspendingClock.now
+        watchdog.advance(0, stage: .preparing, now: start)
+        XCTAssertEqual(watchdog.deadline, start.advanced(by: .seconds(180)))
+        watchdog.advance(0.05, stage: .compositing, now: start.advanced(by: .seconds(100)))
+        XCTAssertEqual(watchdog.deadline, start.advanced(by: .seconds(160)))
+        watchdog.advance(0.05, stage: .compositing, now: start.advanced(by: .seconds(150)))
+        XCTAssertEqual(watchdog.deadline, start.advanced(by: .seconds(160)))
+        watchdog.advance(0.051, now: start.advanced(by: .seconds(155)))
+        XCTAssertEqual(watchdog.deadline, start.advanced(by: .seconds(215)))
+        watchdog.advance(0.95, now: start.advanced(by: .seconds(210)))
+        XCTAssertEqual(watchdog.deadline, start.advanced(by: .seconds(390)))
+    }
+
+    func testStalledWorkerIsKilledWithoutRetryEvenBeforeFirstEvent() async throws {
+        let project = try await makeProject()
+        let directory = project.sourceVideoURL.deletingLastPathComponent()
+        let destination = directory.appendingPathComponent("result.mp4")
+        let launch = CompositionWorker.Launch(idleLimit: .milliseconds(200)) { process, _ in
+            process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            process.arguments = ["15"]
+            try process.run()
+        }
+        let start = SuspendingClock.now
+        do {
+            try await export(project, to: destination, launch: launch)
+            XCTFail("A timeout must not trigger another export")
+        } catch ExportError.frameExtractionFailed {}
+        XCTAssertLessThan(SuspendingClock.now - start, .seconds(5))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+        try assertClean(directory)
+    }
+
+    func testParentExitStopsActualWorkerEvenWithInputStillOpen() async throws {
+        let executable = try XCTUnwrap(Bundle.main.executableURL)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fifo = directory.appendingPathComponent("input")
+        let pidFile = directory.appendingPathComponent("child")
+        guard mkfifo(fifo.path, 0o600) == 0 else { throw POSIXError(.EIO) }
+        let fd = open(fifo.path, O_RDWR | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw POSIXError(.EIO) }
+        let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? input.close() }
+
+        // Both processes exec the test host in worker mode. Hold the child at
+        // the gate until its parent has the executable identity it expects.
+        let parent = Process()
+        parent.executableURL = URL(fileURLWithPath: "/bin/sh")
+        parent.arguments = ["-c", """
+            (read gate || exit 1; exec "$1" --compose-recording) < "$2" &
+            echo $! > "$3"
+            exec "$1" --compose-recording
+            """, "parent", executable.path, fifo.path, pidFile.path]
+        parent.environment = [:]
+        let parentInput = Pipe()
+        defer { try? parentInput.fileHandleForWriting.close() }
+        parent.standardInput = parentInput
+        parent.standardOutput = FileHandle.nullDevice
+        parent.standardError = FileHandle.nullDevice
+        try parent.run()
+        defer { if parent.isRunning { parent.terminate() } }
+
+        @MainActor func waitUntil(_ condition: () -> Bool) async throws {
+            let deadline = SuspendingClock.now.advanced(by: .seconds(5))
+            while !condition() {
+                if SuspendingClock.now >= deadline { throw POSIXError(.ETIMEDOUT) }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        func isHost(_ pid: pid_t) -> Bool {
+            var path = [CChar](repeating: 0, count: 4096)
+            guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return false }
+            let name = String(decoding: path.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+            return URL(fileURLWithPath: name).resolvingSymlinksInPath() == executable.resolvingSymlinksInPath()
+        }
+
+        try await waitUntil { isHost(parent.processIdentifier) }
+        let pidText = try String(contentsOf: pidFile, encoding: .utf8)
+        let child = try XCTUnwrap(pid_t(pidText.trimmingCharacters(in: .whitespacesAndNewlines)))
+        try input.write(contentsOf: Data("go\n".utf8))
+        try await waitUntil { isHost(child) }
+        // Consuming a partial job proves the monitor is installed. Do not
+        // close the FIFO: EOF would let the worker exit without its monitor.
+        try input.write(contentsOf: Data("{".utf8))
+        try await waitUntil {
+            var item = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            return poll(&item, 1, 0) == 0
+        }
+        guard parent.isRunning, isHost(parent.processIdentifier), isHost(child) else {
+            return XCTFail("Expected two live worker processes")
+        }
+        XCTAssertEqual(kill(parent.processIdentifier, SIGTERM), 0)
+        try await waitUntil { !parent.isRunning && kill(child, 0) == -1 && errno == ESRCH }
+    }
+
+    func testWorkerAndInProcessMatchEveryFrameWithCaptionsKeysAndCamera() async throws {
+        var project = try await makeProject()
+        let directory = project.sourceVideoURL.deletingLastPathComponent()
+        project.backgroundStyle.enabled = false
+        project.captions = [CaptionCue(startTime: 0, endTime: 1, text: "Save changes")]
+        project.captionStyle = CaptionStyle(position: .top, size: .large)
+        project.keystrokeOverlay = KeystrokeOverlayStyle(position: .bottomLeft, size: .large)
+        let telemetry = CursorTelemetryData(
+            recordingAreaWidth: 320, recordingAreaHeight: 240, events: [],
+            keystrokes: [KeystrokeEvent(timestamp: 0.1, label: "⌘S", isCommand: true)]
+        )
+        let cursor = directory.appendingPathComponent("cursor.json")
+        try JSONEncoder().encode(telemetry).write(to: cursor)
+        project.cursorTelemetryURL = cursor
+        let camera = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 1,
+                                                     color: { @Sendable t in (0, 1 - t / 2, 0) })
+        defer { try? FileManager.default.removeItem(at: camera) }
+        project.cameraVideoURL = camera
+        project.cameraOverlay = CameraOverlayStyle(shape: .square, sizeFraction: 0.3, shadowEnabled: false)
+
+        let workerURL = directory.appendingPathComponent("worker.mp4")
+        let localURL = directory.appendingPathComponent("local.mp4")
+        let launchedProcess = Mutex<Process?>(nil)
+        let launch = CompositionWorker.Launch { process, _ in
+            try process.run()
+            // Keep the real process so an accidental fallback cannot pass this comparison.
+            launchedProcess.withLock { $0 = process }
+        }
+        try await export(project, to: workerURL, launch: launch)
+        let completed = try XCTUnwrap(launchedProcess.withLock { $0 })
+        XCTAssertEqual(completed.terminationReason, .exit)
+        XCTAssertEqual(completed.terminationStatus, 0)
+        try await export(project, to: localURL, launch: .init { _, _ in throw POSIXError(.ENOENT) })
+
+        let first = try await decodedFrames(workerURL)
+        let second = try await decodedFrames(localURL)
+        XCTAssertEqual(first.count, 30)
+        XCTAssertEqual(first.count, second.count)
+        for (index, pair) in zip(first, second).enumerated() {
+            XCTAssertEqual(pair.0.time, pair.1.time)
+            XCTAssertEqual(pair.0.pixels, pair.1.pixels, "Frame \(index)")
+        }
+    }
+
+    private func decodedFrames(_ file: URL) async throws -> [(time: CMTime, pixels: Data)] {
+        let asset = AVURLAsset(url: file)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: try XCTUnwrap(tracks.first), outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ])
+        reader.add(output)
+        guard reader.startReading() else { throw ExportError.frameExtractionFailed }
+        var result: [(CMTime, Data)] = []
+        while let sample = output.copyNextSampleBuffer() {
+            let image = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+            CVPixelBufferLockBaseAddress(image, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+            let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(image))
+            var pixels = Data()
+            for row in 0..<CVPixelBufferGetHeight(image) {
+                let address = base.advanced(by: row * CVPixelBufferGetBytesPerRow(image))
+                pixels.append(address.assumingMemoryBound(to: UInt8.self), count: CVPixelBufferGetWidth(image) * 4)
+            }
+            result.append((CMSampleBufferGetPresentationTimeStamp(sample), pixels))
+        }
+        XCTAssertEqual(reader.status, .completed)
+        return result
+    }
+}
