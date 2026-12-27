@@ -8,6 +8,21 @@ import CoreGraphics
 
 @Suite("FrameCompositor")
 struct FrameCompositorTests {
+    @Test("While the player seeks, effects already follow the first retained instant")
+    func cutPreview() {
+        let cuts = [TrimRegion(startTime: 0, endTime: 1), TrimRegion(startTime: 2.06, endTime: 4),
+                    TrimRegion(startTime: 3, endTime: 5.1), TrimRegion(startTime: 5.1, endTime: 6)]
+        let mask = RecordingEffectSegment(startTime: 3, endTime: 7, payload: .blur(.init()))
+        #expect(TrimRegion.playbackTime(0, skipping: cuts) == 1)
+        #expect(TrimRegion.playbackTime(2.05, skipping: cuts) == 2.05)
+        for clock in [2.06, 2.067, 4.0, 5.999, 6.0] {
+            let time = TrimRegion.playbackTime(clock, skipping: cuts)
+            #expect(time == 6)
+            #expect([mask].blurChanges(from: 2.05, to: time))
+        }
+        #expect(TrimRegion.playbackTime(7.1, skipping: cuts) == 7.1)
+    }
+
     @Test("Held frames update when the active mask changes, including on a backwards seek")
     func maskTransitions() {
         let masks = [

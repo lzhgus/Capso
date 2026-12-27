@@ -107,6 +107,28 @@ struct CursorShapeExportTests {
         }
     }
 
+    @Test("An off-grid blur on continuous 60 fps footage keeps every source presentation time")
+    func continuousMask() async throws {
+        let samples = [0.0] + (0..<117).map { 0.036667 + Double($0) / 60 }
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 0, durationSeconds: 2, width: 320, height: 240,
+            frameTimes: samples, centerStripe: true
+        )
+        let project = RecordingProject(sourceVideoURL: source, videoDuration: 2, videoSize: Self.size,
+            recordingAreaSize: Self.size, backgroundStyle: BackgroundStyle(enabled: false))
+        let dest = temporaryURL("mp4")
+        defer { [source, dest].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let motion = SmoothedCursorTimeline(xs: [0.1, 0.9], ys: [0.5, 0.5], sampleInterval: 2, duration: 2)
+        _ = try await CompositorExporter.export(
+            source: source, project: project, cursorTimeline: motion, zoomInterpolator: nil,
+            blurEffects: [.init(startTime: 0.432, endTime: 1.432, payload: .blur(.init()))],
+            destination: dest, quality: .maximum
+        )
+        let expected = try await times(in: source)
+        let actual = try await times(in: dest)
+        #expect(actual == expected)
+    }
+
     @Test("Isolated dropped frames keep their source timing with a moving pointer at 60 fps")
     func droppedFrame() async throws {
         let samples = (0..<120).filter { $0 != 30 && $0 != 90 }.map { Double($0) / 60 }

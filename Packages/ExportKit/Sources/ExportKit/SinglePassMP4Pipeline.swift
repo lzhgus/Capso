@@ -562,6 +562,7 @@ private final class TranscodeJob: @unchecked Sendable {
         }
         defer { observations.forEach { $0.invalidate() } }
 
+        var pendingJoins = Set(timing?.joins.values.map { $0 } ?? [])
         var active = Set(lanes.indices)
         var reported = 0.0
         var lastReport = SuspendingClock.now
@@ -585,7 +586,25 @@ private final class TranscodeJob: @unchecked Sendable {
                         return
                     }
                     if index > 0, let audioGain { try applyGainAndLimiter(to: sample, gain: audioGain) }
-                    guard lane.input.append(sample) else { throw writerError() }
+                    var frame = sample
+                    if index == 0, !pendingJoins.isEmpty, let join = timing?.join(at: sample.presentationTimeStamp.seconds) {
+                        pendingJoins.remove(join)
+                        // Do not hold the pre-cut picture until the next grid tick.
+                        let start = CMTime(seconds: join, preferredTimescale: 600_000)
+                        if start != sample.presentationTimeStamp {
+                            var info = CMSampleTimingInfo(
+                                duration: sample.duration + (sample.presentationTimeStamp - start),
+                                presentationTimeStamp: start, decodeTimeStamp: .invalid
+                            )
+                            var copy: CMSampleBuffer?
+                            guard CMSampleBufferCreateCopyWithNewTiming(
+                                allocator: nil, sampleBuffer: sample, sampleTimingEntryCount: 1,
+                                sampleTimingArray: &info, sampleBufferOut: &copy
+                            ) == noErr, let copy else { throw ExportError.frameExtractionFailed }
+                            frame = copy
+                        }
+                    }
+                    guard lane.input.append(frame) else { throw writerError() }
                     guard index == 0 else { return }
                     let elapsed = CMSampleBufferGetPresentationTimeStamp(sample) - sessionRange.start
                     let fraction = 0.05 + 0.9 * elapsed.seconds / sessionRange.duration.seconds
@@ -604,6 +623,8 @@ private final class TranscodeJob: @unchecked Sendable {
                 _ = inputReady.wait(timeout: .now() + .milliseconds(50))
             }
         }
+        // A missing final tick must never prolong a clear frame across a cut.
+        guard pendingJoins.isEmpty else { throw ExportError.frameExtractionFailed }
     }
 
     /// Changes the Float32 samples in place, keeping the buffer's timing and format.

@@ -712,14 +712,8 @@ final class EditorCoordinator {
     }
 
     func skipTrimRegions(from time: TimeInterval) -> TimeInterval {
-        var result = time
         let sorted = project.trimRegions.sorted { $0.startTime < $1.startTime }
-        for trim in sorted {
-            if result >= trim.startTime && result < trim.endTime {
-                result = trim.endTime
-            }
-        }
-        return min(result, duration)
+        return min(TrimRegion.playbackTime(time, skipping: sorted), duration)
     }
 
     // MARK: - Silences

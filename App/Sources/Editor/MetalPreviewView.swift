@@ -25,6 +25,7 @@ struct MetalPreviewView: NSViewRepresentable {
     let cursorCIImage: CIImage?
     var cursorSpriteBank: CursorSpriteBank?
     let cursorOverlayProvider: CursorOverlayProvider?
+    var cuts: [TrimRegion] = []
     var motionBlur: MotionBlurLevel = .off
     var sourceFPS: Double = 30
     var cameraPlayer: AVPlayer?
@@ -103,7 +104,7 @@ struct MetalPreviewView: NSViewRepresentable {
         if let renderer = MetalPreviewRenderer(player: player, videoOutput: videoOutput, camera: camera) {
             renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle)
             renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
-            renderer.updateEffects(effectSegments)
+            renderer.updateEffects(effectSegments, cuts: cuts)
             renderer.updateCursorTimeline(cursorTimeline)
             renderer.updateCursor(image: cursorCIImage, sprites: cursorSpriteBank, provider: cursorOverlayProvider)
             renderer.updateMotionBlur(motionBlur, sourceFPS: sourceFPS)
@@ -134,7 +135,7 @@ struct MetalPreviewView: NSViewRepresentable {
         guard let renderer = context.coordinator.renderer else { return }
         renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle)
         renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
-        renderer.updateEffects(effectSegments)
+        renderer.updateEffects(effectSegments, cuts: cuts)
         renderer.updateCursorTimeline(cursorTimeline)
         renderer.updateCursor(image: cursorCIImage, sprites: cursorSpriteBank, provider: cursorOverlayProvider)
         renderer.updateMotionBlur(motionBlur, sourceFPS: sourceFPS)

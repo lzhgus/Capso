@@ -31,6 +31,16 @@ public struct TrimRegion: Codable, Sendable, Identifiable, Equatable {
     /// Duration of the trimmed region in seconds.
     public var duration: TimeInterval { endTime - startTime }
 
+    /// The player can still report a removed time while an exact seek is in flight.
+    public static func playbackTime(_ time: TimeInterval, skipping sortedCuts: [TrimRegion]) -> TimeInterval {
+        var result = time
+        for cut in sortedCuts {
+            if result < cut.startTime { break }
+            result = max(result, cut.endTime)
+        }
+        return result
+    }
+
     public static func keptRanges(
         duration: TimeInterval,
         removing regions: [TrimRegion]

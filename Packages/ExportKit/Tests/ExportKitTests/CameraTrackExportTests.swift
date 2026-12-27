@@ -114,6 +114,86 @@ struct CameraTrackExportTests {
         )
     }
 
+    enum Join: CaseIterable { case middle, head, multiple, speed, lastHold, start, end, fractional, rounded }
+
+    @Test("A cut into a held frame presents the correct mask from the first displayed frame",
+          arguments: Join.allCases, [ExportFormat.mp4, .gif])
+    func heldCut(join: Join, format: ExportFormat) async throws {
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 0, durationSeconds: 12, width: 320, height: 240,
+            frameTimes: join == .lastHold ? [0, 0.033, 0.062] : [0, 0.033, 0.062, 11.967], centerStripe: true
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+        let cut = join == .head ? 0.0 : join == .fractional ? 2.06 : 2.0
+        let resume = join == .rounded ? 5.1013 : 5
+        var trims = [TrimRegion(startTime: cut, endTime: resume)]
+        if join == .multiple {
+            trims += [TrimRegion(startTime: 6, endTime: 8), TrimRegion(startTime: 9, endTime: 10)]
+        }
+        var project = RecordingProject(
+            sourceVideoURL: source, showsCursor: false, videoDuration: 12, videoSize: Self.size,
+            recordingAreaSize: Self.size, trimRegions: trims, backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        project.effectSegments = [.init(startTime: join == .start || join == .rounded ? resume : 3,
+                                        endTime: join == .end ? 5 : join == .multiple ? 7 : 12,
+                                        payload: .blur(.init()))]
+        if join == .multiple {
+            project.effectSegments.append(.init(startTime: 9.5, endTime: 12, payload: .blur(.init())))
+        }
+        if join == .speed {
+            project.effectSegments.append(.init(startTime: 0, endTime: 12, payload: .speed(.init(rate: 2))))
+        }
+        let output = try await export(project, as: format)
+        defer { try? FileManager.default.removeItem(at: output) }
+        let boundary = join == .speed ? cut / 2 : cut
+        // Inspect the held image too. Looking only at PTS >= boundary can miss seconds of exposure.
+        var frames: [(pts: Double, center: Int)] = []
+        if format == .gif {
+            let gif = try #require(CGImageSourceCreateWithURL(output as CFURL, nil))
+            var pts = 0.0
+            for index in 0..<CGImageSourceGetCount(gif) {
+                let frame = try #require(CGImageSourceCreateImageAtIndex(gif, index, nil))
+                frames.append((pts, try color(of: frame, x: 160, y: 120)[0]))
+                pts += try delay(of: index, in: gif)
+            }
+        } else {
+            let asset = AVURLAsset(url: output)
+            let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+            let reader = try AVAssetReader(asset: asset)
+            let video = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ])
+            reader.add(video)
+            try #require(reader.startReading())
+            while let sample = video.copyNextSampleBuffer() {
+                let buffer = try #require(sample.imageBuffer)
+                CVPixelBufferLockBaseAddress(buffer, .readOnly)
+                defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+                let bytes = try #require(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
+                frames.append((sample.presentationTimeStamp.seconds, Int(bytes[120 * CVPixelBufferGetBytesPerRow(buffer) + 160 * 4])))
+            }
+            #expect(reader.status == .completed)
+        }
+        try #require(!frames.isEmpty)
+        let length = try await duration(of: output)
+        #expect(abs(length - (join == .speed ? 4.5 : join == .multiple ? 6 : 12 - resume + cut)) < 0.05)
+        for (i, frame) in frames.enumerated() {
+            let end = i + 1 < frames.count ? frames[i + 1].pts : length
+            let middle = (frame.pts + end) / 2
+            // A mask includes its end instant. The next sample must clear it.
+            let masked = (join == .end && abs(frame.pts - boundary) < 0.0001)
+                || (middle >= boundary && join != .end && !(join == .multiple && (3..<4).contains(middle)))
+            if masked {
+                #expect(frame.center < 180, "Clear from \(frame.pts) to \(end)")
+            } else {
+                #expect(frame.center > 220, "Unexpected mask at \(frame.pts)")
+            }
+            if join != .end && frame.pts < boundary - 0.0001 && end > boundary + 0.0001 {
+                #expect(frame.center < 180, "Held clear frame across \(boundary) until \(end)")
+            }
+        }
+    }
+
     enum Edit: CaseIterable { case none, nextSampleInsideBlur, cut, doubleSpeed }
 
     @Test("Blur starts and clears on a held screen without cursor or zoom",
@@ -212,7 +292,7 @@ struct CameraTrackExportTests {
         )
         defer { try? FileManager.default.removeItem(at: result) }
         #expect(abs(try await duration(of: result) - 1.3) < 0.05)
-        for (time, isExpected) in [(0.1, isRed), (0.4, isRed), (0.6, isBlue), (1.2, isBlue)] {
+        for (time, isExpected) in [(0.1, isRed), (0.4, isRed), (0.501, isBlue), (0.6, isBlue), (1.2, isBlue)] {
             let colors = try await colors(in: result, at: time)
             #expect(isExpected(colors.camera), "\(time) \(colors)")
             #expect(isGreen(colors.screen), "\(time) \(colors)")

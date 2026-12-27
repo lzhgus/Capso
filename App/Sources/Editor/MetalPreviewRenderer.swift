@@ -35,6 +35,7 @@ final class MetalPreviewRenderer: NSObject {
     private var zoomInterpolator: ZoomInterpolator?
     private var zoomSegments: [ZoomSegment] = []
     private var zoomFrameSize: CGSize = .zero
+    private var cuts: [TrimRegion] = []
     private var blurEffects: [RecordingEffectSegment] = []
     private var cursorTimeline: SmoothedCursorTimeline?
     private var cursorCIImage: CIImage?
@@ -115,7 +116,8 @@ final class MetalPreviewRenderer: NSObject {
         needsRecomposite = true
     }
 
-    func updateEffects(_ effects: [RecordingEffectSegment]) {
+    func updateEffects(_ effects: [RecordingEffectSegment], cuts: [TrimRegion]) {
+        self.cuts = cuts.sorted { $0.startTime < $1.startTime }
         blurEffects = effects.filter { $0.kind == .blur }
         needsRecomposite = true
     }
@@ -200,9 +202,10 @@ final class MetalPreviewRenderer: NSObject {
 
         // 2. Pull a fresh CVPixelBuffer from the video output, if one is available.
         pullCameraFrame()
-        let currentTime = player.currentTime()
-        guard currentTime.isNumeric else { return }
-        let time = currentTime.seconds
+        let clock = player.currentTime()
+        guard clock.isNumeric else { return }
+        let time = TrimRegion.playbackTime(clock.seconds, skipping: cuts)
+        let currentTime = time == clock.seconds ? clock : CMTime(seconds: time, preferredTimescale: 600)
 
         // Keystrokes and captions also come and go while the recording has no new frames.
         let keystrokeDisplay = keystrokeOverlay.enabled
@@ -230,7 +233,7 @@ final class MetalPreviewRenderer: NSObject {
         )
         var blurParams = MotionBlurParameters.none
         if motionBlur != .off, let interp = zoomInterpolator {
-            let prevTime = max(0, time - 1.0 / max(1, sourceFPS))
+            let prevTime = TrimRegion.playbackTime(max(0, time - 1.0 / max(1, sourceFPS)), skipping: cuts)
             blurParams = .compute(
                 from: interp.transform(at: prevTime, cursorPosition: cursorTimeline?.position(at: prevTime)),
                 to: pointer.zoom,
