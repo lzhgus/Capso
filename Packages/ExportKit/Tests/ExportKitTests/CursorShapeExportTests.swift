@@ -107,6 +107,49 @@ struct CursorShapeExportTests {
         }
     }
 
+    @Test("Isolated dropped frames keep their source timing with a moving pointer at 60 fps")
+    func droppedFrame() async throws {
+        let samples = (0..<120).filter { $0 != 30 && $0 != 90 }.map { Double($0) / 60 }
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 0, durationSeconds: 2, width: 320, height: 240, frameTimes: samples
+        ) { _ in (1, 1, 1) }
+        defer { try? FileManager.default.removeItem(at: source) }
+        let motion = SmoothedCursorTimeline(xs: [0.1, 0.9], ys: [0.5, 0.5], sampleInterval: 2, duration: 2)
+        let result = try await export(source, as: .mp4, scale: 1, events: [], motion: motion)
+        defer { try? FileManager.default.removeItem(at: result) }
+
+        let frames = try await times(in: result)
+        // Compare actual presentation timestamps, including the container's timebase rounding.
+        let reference = try await export(source, as: .mp4, scale: 1, events: [])
+        defer { try? FileManager.default.removeItem(at: reference) }
+        let sourceTiming = try await times(in: reference)
+        #expect(frames.count == samples.count)
+        #expect(frames == sourceTiming)
+    }
+
+    @Test("A held sample longer than a tenth of a second still animates at 60 fps")
+    func heldFrame() async throws {
+        let samples = (0..<120).filter { !(30...39).contains($0) }.map { Double($0) / 60 }
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 0, durationSeconds: 2, width: 320, height: 240, frameTimes: samples
+        ) { _ in (1, 1, 1) }
+        defer { try? FileManager.default.removeItem(at: source) }
+        let motion = SmoothedCursorTimeline(xs: [0.1, 0.9], ys: [0.5, 0.5], sampleInterval: 2, duration: 2)
+        let result = try await export(source, as: .mp4, scale: 1, events: [], motion: motion)
+        defer { try? FileManager.default.removeItem(at: result) }
+
+        let frames = try await times(in: result)
+        try #require(frames.count == 120)
+        for (index, time) in frames.enumerated() {
+            #expect(abs(time - Double(index) / 60) < 0.000_001)
+        }
+        let left = try await darkPixels(in: result, at: 0.50)
+        let right = try await darkPixels(in: result, at: 0.65)
+        let start = try #require(left.map(\.x).min())
+        let end = try #require(right.map(\.x).min())
+        #expect(end - start > 15)
+    }
+
     @Test("An unmoving cursor keeps sparse source timing, but a moving one crosses the gap")
     func sparseMotion() async throws {
         let source = try await DualAudioFixture.make(

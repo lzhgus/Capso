@@ -3,8 +3,8 @@ import Foundation
 
 /// All pointer and zoom inputs that can change independently of a screen sample.
 public struct PointerFrame: Equatable, Sendable {
-    private let position: CGPoint?
-    private let zoom: FrameTransform
+    public let position: CGPoint?
+    public let zoom: FrameTransform
     private let shape: CursorShape?
     private let scale: Double?
     private let opacity: Double?

@@ -261,8 +261,9 @@ struct FrameEffects: Sendable {
         let lastTime = mapping.target.end.seconds
         guard shift.isFinite, lastTime.isFinite else { return animated }
 
-        // Inspect timestamps only. Ordinary frame jitter does not need another clock.
-        let gapThreshold = 1.5 / max(30, video.fps)
+        // Preserve source timing through jitter and isolated dropped frames.
+        // Only sustained gaps warrant switching the entire composition to a fixed clock.
+        let gapThreshold: TimeInterval = 0.1
         var result = Timing(fps: animated.fps.rounded())
         repeat {
             let start = cursor.presentationTimeStamp.seconds + shift

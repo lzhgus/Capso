@@ -48,7 +48,7 @@ final class MetalPreviewRenderer: NSObject {
     private var lastKeystrokeDisplay: ActiveKeystrokeDisplay?
     private var captionTimeline = CaptionTimeline(cues: [])
     private var captionStyle = CaptionStyle.default
-    private var settleMotionBlur = false
+    private var lastMotionBlur = MotionBlurParameters.none
     private var lastPointer: PointerFrame?
     private var lastCaptionText: String?
     /// The newest camera frame, kept for when the camera is paused or has ended.
@@ -200,7 +200,8 @@ final class MetalPreviewRenderer: NSObject {
         // 2. Pull a fresh CVPixelBuffer from the video output, if one is available.
         pullCameraFrame()
         let currentTime = player.currentTime()
-        var rawFrame: CIImage?
+        guard currentTime.isNumeric else { return }
+        let time = currentTime.seconds
 
         // Keystrokes and captions also come and go while the recording has no new frames.
         let keystrokeDisplay = keystrokeOverlay.enabled
@@ -218,50 +219,30 @@ final class MetalPreviewRenderer: NSObject {
 
         if videoOutput.hasNewPixelBuffer(forItemTime: currentTime),
            let pixelBuffer = videoOutput.copyPixelBuffer(forItemTime: currentTime, itemTimeForDisplay: nil) {
-            rawFrame = CIImage(cvPixelBuffer: pixelBuffer)
-            lastRawFrame = rawFrame
-            needsRecomposite = true // new frame always needs compositing
-            lastPointer = nil
-        } else if let lastRawFrame, currentTime.isNumeric {
-            let pointer = PointerFrame(
-                at: currentTime.seconds, timeline: cursorTimeline, overlay: cursorOverlayProvider, zoom: zoomInterpolator
+            lastRawFrame = CIImage(cvPixelBuffer: pixelBuffer)
+            needsRecomposite = true
+        }
+
+        // Remember what was drawn even when a fresh screen sample triggered the draw.
+        let pointer = PointerFrame(
+            at: time, timeline: cursorTimeline, overlay: cursorOverlayProvider, zoom: zoomInterpolator
+        )
+        var blurParams = MotionBlurParameters.none
+        if motionBlur != .off, let interp = zoomInterpolator {
+            let prevTime = max(0, time - 1.0 / max(1, sourceFPS))
+            blurParams = .compute(
+                from: interp.transform(at: prevTime, cursorPosition: cursorTimeline?.position(at: prevTime)),
+                to: pointer.zoom,
+                frameSize: zoomFrameSize,
+                level: motionBlur
             )
-            if needsRecomposite || lastPointer != pointer || settleMotionBlur { rawFrame = lastRawFrame }
-            settleMotionBlur = motionBlur != .off && lastPointer != pointer
-            lastPointer = pointer
         }
 
         let frameImage: CIImage
-        if let raw = rawFrame {
-            // Composite via FrameCompositor
+        if let raw = lastRawFrame, needsRecomposite || lastPointer != pointer || lastMotionBlur != blurParams {
+            lastPointer = pointer
+            lastMotionBlur = blurParams
             if let comp = compositor {
-                let time = currentTime.seconds
-
-                var cursorPos: CGPoint? = nil
-                if let timeline = cursorTimeline {
-                    let pos = timeline.position(at: time)
-                    cursorPos = CGPoint(x: pos.x, y: pos.y)
-                }
-
-                let zoomTransform: FrameTransform
-                var blurParams = MotionBlurParameters.none
-                if let interp = zoomInterpolator {
-                    let cursorTuple = cursorPos.map { (x: Double($0.x), y: Double($0.y)) }
-                    zoomTransform = interp.transform(at: time, cursorPosition: cursorTuple)
-                    if motionBlur != .off {
-                        let prevTime = max(0, time - 1.0 / max(1, sourceFPS))
-                        let prevCursor = cursorTimeline?.position(at: prevTime)
-                        blurParams = .compute(
-                            from: interp.transform(at: prevTime, cursorPosition: prevCursor.map { (x: $0.x, y: $0.y) }),
-                            to: zoomTransform,
-                            frameSize: zoomFrameSize,
-                            level: motionBlur
-                        )
-                    }
-                } else {
-                    zoomTransform = .identity
-                }
-
                 let cursor = cursor(at: time)
                 let ripple = (cursorSpriteBank?.targetHeight ?? cursorCIImage?.extent.height).flatMap {
                     cursorOverlayProvider?.rippleImage(at: time, fullRadius: $0 * 1.3)
@@ -269,8 +250,8 @@ final class MetalPreviewRenderer: NSObject {
 
                 frameImage = comp.compose(
                     frame: raw,
-                    zoomTransform: zoomTransform,
-                    cursorPosition: cursorPos,
+                    zoomTransform: pointer.zoom,
+                    cursorPosition: pointer.position,
                     cursorImage: cursor?.image,
                     cursorHotspot: cursor?.hotspot,
                     clickRipple: ripple,
