@@ -97,9 +97,13 @@ final class CompositionWorkerTests: XCTestCase {
                 try Data("partial".utf8).write(to: stage)
                 process.executableURL = URL(fileURLWithPath: "/bin/sh")
                 process.arguments = ["-c", closeEarly ? "exit 9" : "/bin/cat >/dev/null; exit 9"]
-                try process.run()
                 // Make the write to stdin deterministically hit EPIPE.
-                if closeEarly { process.waitUntilExit() }
+                if closeEarly {
+                    let input = try XCTUnwrap(process.standardInput as? Pipe)
+                    process.standardInput = FileHandle.nullDevice
+                    try input.fileHandleForReading.close()
+                }
+                try process.run()
             }
             try await export(project, to: destination, launch: launch)
             let tracks = try await AVURLAsset(url: destination).loadTracks(withMediaType: .video)
@@ -149,9 +153,10 @@ final class CompositionWorkerTests: XCTestCase {
             try Data("partial".utf8).write(to: stage)
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
             process.arguments = ["-c", #"printf '%s\n' "$1"; kill -KILL "$$""#, "worker", line]
+            let input = try XCTUnwrap(process.standardInput as? Pipe)
+            process.standardInput = FileHandle.nullDevice
+            try input.fileHandleForReading.close()
             try process.run()
-            // stdout is buffered even though the worker has closed stdin.
-            process.waitUntilExit()
         }
     }
 
@@ -217,6 +222,114 @@ final class CompositionWorkerTests: XCTestCase {
         XCTAssertEqual(watchdog.deadline, start.advanced(by: .seconds(215)))
         watchdog.advance(0.95, now: start.advanced(by: .seconds(210)))
         XCTAssertEqual(watchdog.deadline, start.advanced(by: .seconds(390)))
+    }
+
+    func testExitBeforeWaitIsRemembered() async throws {
+        let child = ChildProcessExit()
+        child.process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try child.process.run()
+        let deadline = SuspendingClock.now + .seconds(3)
+        while child.process.isRunning && SuspendingClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(child.process.isRunning)
+        let natural = await child.wait(timeout: .seconds(1))
+        XCTAssertTrue(natural)
+        XCTAssertEqual(child.process.terminationStatus, 0)
+    }
+
+    func testCompleteCannotPublishAfterBadExitOrExitTimeout() async throws {
+        let project = try await makeProject()
+        let directory = project.sourceVideoURL.deletingLastPathComponent()
+        let destination = directory.appendingPathComponent("existing.mp4")
+        let original = Data("original".utf8)
+        try original.write(to: destination)
+        let complete = String(decoding: try JSONEncoder().encode(CompositionWorker.Event.complete), as: UTF8.self)
+        for ending in ["exit 9", "kill -KILL $$", "trap 'exit 0' TERM; exec 1>&-; while :; do :; done",
+                       "trap '' TERM; exec 1>&-; exec /bin/sleep 15"] {
+            let worker = Mutex<Process?>(nil)
+            let launch = CompositionWorker.Launch(exitLimit: .milliseconds(150)) { process, stage in
+                try Data("partial".utf8).write(to: stage)
+                process.executableURL = URL(fileURLWithPath: "/bin/sh")
+                process.arguments = ["-c", #"/bin/cat >/dev/null; printf '%s\n' "$1"; "# + ending, "worker", complete]
+                try process.run()
+                worker.withLock { $0 = process }
+            }
+            let start = SuspendingClock.now
+            do {
+                try await export(project, to: destination, launch: launch)
+                XCTFail("Published without a timely clean exit")
+            } catch ExportError.frameExtractionFailed {}
+            XCTAssertLessThan(SuspendingClock.now - start, .seconds(5))
+            let process = try XCTUnwrap(worker.withLock { $0 })
+            XCTAssertFalse(process.isRunning)
+            XCTAssertEqual(kill(process.processIdentifier, 0), -1)
+            XCTAssertEqual(errno, ESRCH)
+            XCTAssertEqual(try Data(contentsOf: destination), original)
+            try assertClean(directory)
+        }
+    }
+
+    func testMissingExitNotificationCannotPublishOrRetry() async throws {
+        let project = try await makeProject()
+        let directory = project.sourceVideoURL.deletingLastPathComponent()
+        let destination = directory.appendingPathComponent("result.mp4")
+        let complete = String(decoding: try JSONEncoder().encode(CompositionWorker.Event.complete), as: UTF8.self)
+        let lateNotification = Mutex<(@Sendable () -> Void)?>(nil)
+        let launch = CompositionWorker.Launch(exitLimit: .milliseconds(100)) { process, stage in
+            let handler = try XCTUnwrap(process.terminationHandler)
+            lateNotification.withLock { $0 = { handler(process) } }
+            process.terminationHandler = nil
+            try Data("partial".utf8).write(to: stage)
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", #"/bin/cat >/dev/null; printf '%s\n' "$1""#, "worker", complete]
+            try process.run()
+        }
+        let start = SuspendingClock.now
+        do {
+            try await export(project, to: destination, launch: launch)
+            XCTFail("Missing exit confirmation")
+        } catch ExportError.frameExtractionFailed {}
+        XCTAssertLessThan(SuspendingClock.now - start, .seconds(5))
+        // A delayed handler must not resume a continuation that already timed out.
+        let notify = try XCTUnwrap(lateNotification.withLock { $0 })
+        notify()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+        try assertClean(directory)
+    }
+
+    func testCancellationKillsUnresponsiveWorkerBeforeRemovingStaging() async throws {
+        let project = try await makeProject()
+        let directory = project.sourceVideoURL.deletingLastPathComponent()
+        let destination = directory.appendingPathComponent("cancelled.mp4")
+        let progress = String(decoding: try JSONEncoder().encode(CompositionWorker.Event.progress(0.5)), as: UTF8.self)
+        let worker = Mutex<Process?>(nil)
+        let launch = CompositionWorker.Launch { process, stage in
+            try Data("partial".utf8).write(to: stage)
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", #"/bin/cat >/dev/null; trap '' TERM; printf '%s\n' "$1"; exec /bin/sleep 15"#,
+                                 "worker", progress]
+            try process.run()
+            worker.withLock { $0 = process }
+        }
+        let start = SuspendingClock.now
+        let task = Task {
+            try await RecordingProjectExporter(project: project, workerLaunch: launch).export(
+                format: .mp4, quality: .maximum, codec: .h264, destination: destination,
+                progress: { _ in withUnsafeCurrentTask { $0?.cancel() } }, status: { _ in }
+            )
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Published after cancellation")
+        } catch is CancellationError {}
+        XCTAssertLessThan(SuspendingClock.now - start, .seconds(5))
+        let process = try XCTUnwrap(worker.withLock { $0 })
+        XCTAssertFalse(process.isRunning)
+        XCTAssertEqual(process.terminationReason, .uncaughtSignal)
+        XCTAssertEqual(process.terminationStatus, SIGKILL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+        try assertClean(directory)
     }
 
     func testStalledWorkerIsKilledWithoutRetryEvenBeforeFirstEvent() async throws {

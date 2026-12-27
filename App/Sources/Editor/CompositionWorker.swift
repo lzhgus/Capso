@@ -22,6 +22,7 @@ struct CompositionWorker: Codable, Sendable {
 
     struct Launch: Sendable {
         var idleLimit: Duration = .seconds(60)
+        var exitLimit: Duration = .seconds(5)
         var start: @Sendable (Process, URL) throws -> Void = { process, _ in try process.run() }
     }
 
@@ -78,9 +79,9 @@ struct CompositionWorker: Codable, Sendable {
         return String(decoding: path.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
     }
 
-    func run(launch: Launch, progress: @escaping @Sendable (Double) -> Void,
+    func run(child: ChildProcessExit, launch: Launch, progress: @escaping @Sendable (Double) -> Void,
              status: @escaping @Sendable (ExportStatus) -> Void) async throws {
-        let process = Process()
+        let process = child.process
         let input = Pipe(), output = Pipe()
         process.executableURL = Bundle.main.executableURL
         process.arguments = [Self.argument]
@@ -94,6 +95,14 @@ struct CompositionWorker: Codable, Sendable {
         do {
             try launch.start(process, destination)
         } catch {
+            if process.isRunning {
+                child.stop()
+                _ = await child.wait(timeout: launch.exitLimit)
+                guard !process.isRunning else {
+                    Self.log(error, process: process, fallback: false)
+                    throw ExportError.frameExtractionFailed
+                }
+            }
             if Task.isCancelled || error is CancellationError || Self.isCancelledExport(error) {
                 Self.log(CancellationError(), process: nil, fallback: false)
                 throw CancellationError()
@@ -103,27 +112,16 @@ struct CompositionWorker: Codable, Sendable {
         }
 
         let watchdog = Watchdog(limit: launch.idleLimit)
-        let timeout = Task.detached { await watchdog.monitor(process) }
-        defer { timeout.cancel() }
+        let timeout = Task.detached { await watchdog.monitor(child) }
         var receivedEvent = false
-        do {
-            try await withTaskCancellationHandler {
-                defer {
-                    if process.isRunning { process.terminate() }
-                    process.waitUntilExit()
-                }
+        var complete = false
+        var exportError: ExportError?
+        var ioError: Error?
+        await withTaskCancellationHandler {
+            do {
                 try Task.checkCancellation()
-                let writer = input.fileHandleForWriting
-                _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
-                // Even on EPIPE, stdout may already contain progress or a real
-                // export failure. Drain it before deciding whether to retry.
-                var writeError: Error?
-                do { try writer.write(contentsOf: data) }
-                catch { writeError = error }
-                try? writer.close()
-
-                var complete = false
-                var exportError: ExportError?
+                // Drain stdout even on EPIPE. It may already contain a real failure.
+                ioError = await Self.write(data, to: input.fileHandleForWriting)
                 var loggedUnexpectedOutput = false
                 let decoder = JSONDecoder()
                 for try await line in output.fileHandleForReading.bytes.lines {
@@ -149,30 +147,48 @@ struct CompositionWorker: Codable, Sendable {
                     case .complete: complete = true
                     }
                 }
-                process.waitUntilExit()
-                if let exportError { throw exportError }
-                if let writeError { throw writeError }
-                guard complete, process.terminationReason == .exit, process.terminationStatus == 0 else {
-                    throw ExportError.frameExtractionFailed
-                }
-            } onCancel: {
-                if process.isRunning { process.terminate() }
+            } catch {
+                ioError = error
+                child.stop()
             }
-            try Task.checkCancellation()
-        } catch {
-            let failure: Error
-            if Task.isCancelled {
-                failure = CancellationError()
-            } else if watchdog.expired {
-                failure = WorkerTimeout()
-            } else {
-                failure = error
+        } onCancel: {
+            child.stop()
+        }
+
+        timeout.cancel()
+        // EOF starts a separate, short deadline. A complete message alone
+        // cannot publish a file if the writer hangs or exits abnormally.
+        let confirmed = await child.wait(timeout: launch.exitLimit)
+        let failure: Error
+        if Task.isCancelled {
+            failure = CancellationError()
+        } else if watchdog.expired || !confirmed {
+            failure = WorkerTimeout()
+        } else if let exportError {
+            failure = exportError
+        } else if let ioError {
+            failure = ioError
+        } else if complete, process.terminationReason == .exit, process.terminationStatus == 0 {
+            return
+        } else {
+            failure = ExportError.frameExtractionFailed
+        }
+        let fallback = !receivedEvent && !(failure is WorkerTimeout) && !(failure is CancellationError)
+        Self.log(failure, process: process, fallback: fallback)
+        if fallback { throw Unavailable() }
+        if failure is WorkerTimeout { throw ExportError.frameExtractionFailed }
+        throw failure
+    }
+
+    /// Large projects can fill the pipe before the child starts reading.
+    private static func write(_ data: Data, to writer: FileHandle) async -> Error? {
+        _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+        let bytes = data.withUnsafeBytes { DispatchData(bytes: $0) }
+        return await withCheckedContinuation { continuation in
+            DispatchIO.write(toFileDescriptor: writer.fileDescriptor, data: bytes, runningHandlerOn: .global()) { _, code in
+                try? writer.close()
+                continuation.resume(returning: code == 0 ? nil : POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO))
             }
-            let fallback = !receivedEvent && !(failure is WorkerTimeout) && !(failure is CancellationError)
-            Self.log(failure, process: process, fallback: fallback)
-            if fallback { throw Unavailable() }
-            if failure is WorkerTimeout { throw ExportError.frameExtractionFailed }
-            throw failure
         }
     }
 
@@ -185,7 +201,9 @@ struct CompositionWorker: Codable, Sendable {
 
     private static func log(_ error: Error, process: Process?, fallback: Bool) {
         let reason: String
-        if let process {
+        if let process, process.isRunning {
+            reason = "exit unconfirmed"
+        } else if let process {
             let kind = process.terminationReason == .exit ? "exit" : "signal"
             reason = "\(kind)=\(process.terminationStatus)"
         } else {
@@ -250,13 +268,13 @@ struct CompositionWorker: Codable, Sendable {
             }
         }
 
-        func monitor(_ process: Process) async {
+        func monitor(_ child: ChildProcessExit) async {
             while !Task.isCancelled {
                 // A transition from preparation to encoding can shorten the deadline.
                 let wake = min(deadline, SuspendingClock.now.advanced(by: limit))
                 do { try await Task.sleep(until: wake, clock: .suspending) }
                 catch { return }
-                guard process.isRunning else { return }
+                guard child.process.isRunning else { return }
                 let stalled = state.withLock { state in
                     guard state.deadline <= .now else { return false }
                     state.expired = true
@@ -264,7 +282,7 @@ struct CompositionWorker: Codable, Sendable {
                 }
                 if stalled {
                     // Also unblock a full stdin pipe or a worker ignoring SIGTERM.
-                    if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                    child.stop()
                     return
                 }
             }

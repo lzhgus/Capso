@@ -48,12 +48,13 @@ struct RecordingProjectExporter: Sendable {
         }
 
         if format == .mp4, worker == nil {
+            let child = ChildProcessExit()
             do {
-                try await ExportStaging.write(to: destination) { url in
+                try await ExportStaging.write(to: destination, cleanup: child.removeAfterExit) { url in
                     try await CompositionWorker(
                         project: project, telemetry: data, quality: quality.rawValue, codec: codec.rawValue,
                         destination: url, background: ForegroundMedia.backgroundExport
-                    ).run(launch: workerLaunch, progress: progress, status: status)
+                    ).run(child: child, launch: workerLaunch, progress: progress, status: status)
                 }
                 return destination
             } catch is CompositionWorker.Unavailable {
