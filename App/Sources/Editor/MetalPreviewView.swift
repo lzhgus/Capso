@@ -116,8 +116,13 @@ struct MetalPreviewView: NSViewRepresentable {
             view.delegate = renderer
             renderer.previewSeek = previewSeek
             previewSeek?.redraw = { [weak view, weak renderer] in
-                // Submit the protected frame before publishing the new playhead.
-                if renderer?.hasMasks == true { view?.draw() }
+                guard let view, renderer?.hasMasks == true else { return }
+                // Present this draw in the playhead's Core Animation transaction.
+                let layer = view.layer as? CAMetalLayer
+                let previous = layer?.presentsWithTransaction ?? false
+                layer?.presentsWithTransaction = true
+                defer { layer?.presentsWithTransaction = previous }
+                view.draw()
             }
             context.coordinator.renderer = renderer
         }

@@ -65,6 +65,12 @@ final class EditorSpeedSegmentTests: XCTestCase {
         let before = CMTime(seconds: 1.99, preferredTimescale: 600)
         XCTAssertGreaterThan(try center(before, nil), 220)
         XCTAssertLessThan(try center(before, 5), 180)
+        // No new screen sample. The completion can precede the next display refresh.
+        let arrived = CMTime(seconds: 5, preferredTimescale: 600)
+        let times = try XCTUnwrap(PreviewSeek.times(clock: arrived, target: nil, cuts: [cut]))
+        XCTAssertTrue(PreviewSeek.maskChanged([mask], from: (1.99, 1.99), to: times))
+        XCTAssertLessThan(try center(arrived, nil), 180)
+        XCTAssertFalse(PreviewSeek.maskChanged([mask], from: times, to: (5.1, 5.1)))
         XCTAssertLessThan(try center(.invalid, 5), 180)
         XCTAssertLessThan(try center(CMTime(seconds: 6, preferredTimescale: 600), 1), 180)
         XCTAssertNil(PreviewSeek.times(clock: .invalid, target: nil, cuts: [cut]))

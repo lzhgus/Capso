@@ -31,6 +31,15 @@ final class PreviewSeek {
         redraw = nil
     }
 
+    // A static source can keep the same pixel buffer across the entire seek.
+    static func maskChanged(_ effects: [RecordingEffectSegment],
+                            from old: (effect: TimeInterval, sample: TimeInterval),
+                            to new: (effect: TimeInterval, sample: TimeInterval)) -> Bool {
+        effects.blurChanges(from: old.effect, to: new.effect)
+            || ((new.effect != new.sample || old.effect != old.sample)
+                && effects.blurChanges(from: old.sample, to: new.sample))
+    }
+
     static func times(clock: CMTime, target: TimeInterval?, cuts: [TrimRegion])
         -> (effect: TimeInterval, sample: TimeInterval)? {
         guard let sample = clock.isNumeric ? clock.seconds : target else { return nil }
@@ -280,9 +289,7 @@ final class MetalPreviewRenderer: NSObject {
 
         let frameImage: CIImage
         if let raw = lastRawFrame, needsRecomposite || lastPointer != pointer || lastMotionBlur != blurParams
-            || blurEffects.blurChanges(from: lastCompositedTime, to: time)
-            || ((time != sample || lastSampleTime != lastCompositedTime)
-                && blurEffects.blurChanges(from: lastSampleTime, to: sample)) {
+            || PreviewSeek.maskChanged(blurEffects, from: (lastCompositedTime, lastSampleTime), to: (time, sample)) {
             lastSampleTime = sample
             lastCompositedTime = time
             lastPointer = pointer
@@ -356,8 +363,14 @@ final class MetalPreviewRenderer: NSObject {
             colorSpace: CGColorSpaceCreateDeviceRGB()
         )
 
-        commandBuffer.present(drawable)
-        commandBuffer.commit()
+        if (view.layer as? CAMetalLayer)?.presentsWithTransaction == true {
+            commandBuffer.commit()
+            commandBuffer.waitUntilScheduled()
+            drawable.present()
+        } else {
+            commandBuffer.present(drawable)
+            commandBuffer.commit()
+        }
     }
 }
 
