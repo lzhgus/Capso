@@ -20,6 +20,9 @@ public final class ShareCoordinator {
     public private(set) var state: UploadState = .idle
     public let destination: ShareDestination
     private let networkPolicy: NetworkPolicy
+    @ObservationIgnored var cleanupDelay: @Sendable (Duration) async throws -> Void = {
+        try await Task.sleep(for: $0)
+    }
     /// Read when each upload starts; when `true` the link is copied right away
     /// instead of after the upload finishes.
     private let copiesLinkWhenUploadStarts: @MainActor () -> Bool
@@ -35,6 +38,20 @@ public final class ShareCoordinator {
         self.networkPolicy = networkPolicy
         self.copiesLinkWhenUploadStarts = copiesLinkWhenUploadStarts
     }
+
+    #if canImport(AppKit)
+    @ObservationIgnored private lazy var pasteboard = NSPasteboard.general
+
+    convenience init(
+        pasteboard: NSPasteboard,
+        destination: ShareDestination,
+        networkPolicy: NetworkPolicy = .process,
+        copiesLinkWhenUploadStarts: @escaping @MainActor () -> Bool = { false }
+    ) {
+        self.init(destination: destination, networkPolicy: networkPolicy, copiesLinkWhenUploadStarts: copiesLinkWhenUploadStarts)
+        self.pasteboard = pasteboard
+    }
+    #endif
 
     /// Cancelling the caller cancels its queue slot or the active transfer.
     /// An already copied link stays on the clipboard even if the upload fails.
@@ -54,6 +71,7 @@ public final class ShareCoordinator {
         let name = IDGenerator.shortID()
         let key = file.pathExtension.isEmpty ? name : "\(name).\(file.pathExtension)"
         let early = copiesLinkWhenUploadStarts()
+        var acknowledged = false
         var copiedAt: Int?
         var last: Int64 = 0
         let publish: @MainActor @Sendable (UploadProgress) -> Void = { [weak self] value in
@@ -75,6 +93,7 @@ public final class ShareCoordinator {
                 copyEarly(url)
             }
             let url = try await destination.upload(file: file, key: key, contentType: contentType, events: events)
+            acknowledged = true
             events.markRequestSent()
             if let value = events.latest { publish(value) }
             // Commit success once, without suspending between this check and publication.
@@ -85,15 +104,22 @@ public final class ShareCoordinator {
         } catch {
             if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
                 #if canImport(AppKit)
-                if let copiedAt, NSPasteboard.general.changeCount == copiedAt {
-                    NSPasteboard.general.clearContents()
+                if let copiedAt, pasteboard.changeCount == copiedAt {
+                    pasteboard.clearContents()
                 }
                 #endif
                 // Wait for the upload to unwind before deleting its generated key.
                 // Cleanup must not hold the queue slot or inherit cancellation.
                 if events.requestWasSent {
-                    Task.detached(priority: .utility) { [destination] in
+                    Task.detached(priority: .utility) { [destination, cleanupDelay, acknowledged] in
                         try? await destination.delete(key: key)
+                        // Disconnecting can hide a late server commit, even after a successful
+                        // delete. Follow-ups are best effort and cannot survive process exit.
+                        guard !acknowledged else { return }
+                        for delay in [Duration.seconds(5), .seconds(25)] {
+                            do { try await cleanupDelay(delay) } catch { return }
+                            try? await destination.delete(key: key)
+                        }
                     }
                 }
                 state = .idle
@@ -133,7 +159,7 @@ public final class ShareCoordinator {
     @discardableResult
     private func copyToClipboard(_ url: URL) -> Int? {
         #if canImport(AppKit)
-        let board = NSPasteboard.general
+        let board = pasteboard
         let change = board.clearContents()
         return board.setString(url.absoluteString, forType: .string) ? change : nil
         #else

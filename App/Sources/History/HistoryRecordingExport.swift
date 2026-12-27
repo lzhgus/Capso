@@ -320,7 +320,8 @@ extension HistoryCoordinator {
     func recordingSnapshot(
         _ entry: HistoryEntry, action: RecordingDeliveryError.Action
     ) throws -> HistoryRecordingExport {
-        guard recordingExports.phases[entry.id] == nil else { throw CancellationError() }
+        guard recordingExports.phases[entry.id] == nil ||
+                (action == .upload && replaceableRecordingTransfer(entry) != nil) else { throw CancellationError() }
         guard entry.isRecording, let manifest = storedManifestURL(for: entry.id),
               let video = fullImageURL(for: entry) else { throw RecordingDeliveryError.missing }
         guard recordingExports.flush(manifest) else { throw RecordingDeliveryError.cannotSave(action) }
@@ -330,16 +331,16 @@ extension HistoryCoordinator {
     }
 
     func uploadHistoryRecording(
-        _ entry: HistoryEntry, using sharing: ShareCoordinator, deletePrevious: Bool,
+        _ entry: HistoryEntry, snapshot: HistoryRecordingExport, using sharing: ShareCoordinator, deletePrevious: Bool,
         progress: @escaping @MainActor (UploadProgress) -> Void
     ) async throws -> URL {
-        let snapshot = try recordingSnapshot(entry, action: .upload)
         defer { recordingExports.finish(entry.id) }
         let staging = try UploadStaging()
         defer { withExtendedLifetime(staging) {} }
         let file = try await recordingExports.render(snapshot, id: entry.id, in: staging.directory)
         try recordingExports.startUpload(entry.id)
         let link = try await sharing.upload(file: file, contentType: snapshot.contentType, progress: progress)
+        try Task.checkCancellation()
         var warnings: [String] = []
         if let manifest = storedManifestURL(for: entry.id) {
             let saved = recordingExports.flush(manifest)

@@ -3,7 +3,7 @@ import AnnotationKit
 import CaptureKit
 import ExportKit
 import HistoryKit
-import ShareKit
+@testable import ShareKit
 import SharedKit
 import SQLite3
 import XCTest
@@ -84,6 +84,99 @@ final class AnnotationEditorUploadTests: XCTestCase {
         gate.finish(true)
         _ = try await second.value()
         XCTAssertNotNil(try fixture.store.fetchAll().first?.cloudURL)
+    }
+
+    func testSavedRevisionAndEditorDraftRetireOnlyTheInFlightOriginal() async throws {
+        for draft in [false, true] {
+            let destination = DelayedUploadDestination()
+            let fixture = try Fixture(destination: destination)
+            defer { destination.releaseAll(); fixture.tearDown() }
+            let history = fixture.history
+            let entry = try await savedEntry(in: fixture)
+            let source = history.uploadHandle(for: entry.id)
+            let editor = EditorUploads(source: source)
+            let originalCoordinator = ShareCoordinator(pasteboard: fixture.board, destination: destination, copiesLinkWhenUploadStarts: { true })
+            history.shareCoordinator = originalCoordinator
+            let capture = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
+            fixture.capture.performShareAfterCapture(result: capture, entryID: entry.id, coord: originalCoordinator)
+            let original = try XCTUnwrap(source.activity)
+            try await destination.waitFor { destination.keys.count == 1 }
+            let replacement = ShareCoordinator(pasteboard: fixture.board, destination: destination)
+            history.shareCoordinator = replacement
+            let image = try makeImage(width: 45)
+            let edited: UploadActivity
+            if draft {
+                let handle = editor.handle(edited: true)
+                XCTAssertFalse(try XCTUnwrap(original.task).isCancelled)
+                edited = handle.start { activity in
+                    try await EditedImageUpload.upload(
+                        image, pixelScale: 1, output: .init(format: .png, quality: 1),
+                        using: replacement, progress: activity.report
+                    )
+                }
+                XCTAssertTrue(edited === handle.start { _ in throw CancellationError() })
+                XCTAssertTrue(edited === history.uploadActivity(for: entry))
+            } else {
+                let saved = await history.replaceImage(for: entry, with: image, pixelScale: 1).value
+                XCTAssertTrue(saved)
+                XCTAssertFalse(try XCTUnwrap(original.task).isCancelled)
+                XCTAssertNil(history.uploadActivity(for: entry))
+                history.startUpload(entry) { XCTFail("Unexpected error: \($0)") }
+                edited = try XCTUnwrap(history.uploadActivity(for: entry))
+            }
+            XCTAssertTrue(try XCTUnwrap(original.task).isCancelled)
+            try await destination.waitFor { destination.keys.count == 2 }
+            destination.finish(1)
+            let url = try await edited.value()
+            destination.finish(0)
+            do { _ = try await original.value(); XCTFail("Original was published") }
+            catch is CancellationError {}
+            try await destination.waitFor { !destination.deleted.isEmpty }
+            XCTAssertEqual(destination.deleted, [destination.keys[0]])
+            XCTAssertEqual(destination.keys.count, 2)
+            XCTAssertEqual(url.lastPathComponent, destination.keys[1])
+            XCTAssertEqual(fixture.board.string(forType: .string), url.absoluteString)
+            XCTAssertEqual(try fixture.store.fetchAll().first?.cloudURL, draft ? nil : url.absoluteString)
+        }
+    }
+
+    func testFinishedImageIsDeletedOnlyWhenDraftOrRevisionSucceeds() async throws {
+        for draft in [false, true] {
+            let destination = DelayedUploadDestination()
+            let fixture = try Fixture(destination: destination)
+            defer { destination.releaseAll(); fixture.tearDown() }
+            let history = fixture.history
+            history.shareCoordinator = fixture.capture.shareCoordinator
+            let entry = try await savedEntry(in: fixture)
+            let editor = EditorUploads(source: history.uploadHandle(for: entry.id))
+            history.startUpload(entry) { XCTFail("Unexpected error: \($0)") }
+            let first = try XCTUnwrap(editor.source.activity)
+            try await destination.waitFor { destination.keys.count == 1 }
+            destination.finish(0)
+            let original = try await first.value()
+            XCTAssertEqual(try fixture.store.fetchAll().first?.cloudURL, original.absoluteString)
+            let failed = editor.draft.start { _ in throw ShareError.notConfigured }
+            _ = await failed.task?.value
+            XCTAssertTrue(destination.deleted.isEmpty)
+            XCTAssertEqual(try fixture.store.fetchAll().first?.cloudURL, original.absoluteString)
+            if draft {
+                let task = editor.draft.start { _ in URL(string: "https://example.invalid/edited.png")! }
+                _ = try await task.value()
+                try await waitUntil { try fixture.store.fetchAll().first?.cloudURL == nil }
+            } else {
+                let saved = await history.replaceImage(for: entry, with: try makeImage(width: 45), pixelScale: 1).value
+                XCTAssertTrue(saved)
+                XCTAssertTrue(destination.deleted.isEmpty)
+                history.startUpload(entry) { XCTFail("Unexpected error: \($0)") }
+                let task = try XCTUnwrap(history.uploadActivity(for: entry))
+                try await destination.waitFor { destination.keys.count == 2 }
+                destination.finish(1)
+                let link = try await task.value()
+                XCTAssertEqual(try fixture.store.fetchAll().first?.cloudURL, link.absoluteString)
+            }
+            try await destination.waitFor { !destination.deleted.isEmpty }
+            XCTAssertEqual(destination.deleted, [original.lastPathComponent])
+        }
     }
 
     func testStoredVersionTakesPriorityOverAnIndependentDraft() async throws {
@@ -282,7 +375,7 @@ final class AnnotationEditorUploadTests: XCTestCase {
             history.settings.setExportLocation(fixture.store.storageDirectory)
             let source = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
             let id = history.saveCapture(result: source)
-            let preview = fixture.capture.showQuickAccess(for: source, entryID: id, autoUpload: false)
+            let preview = fixture.capture.showQuickAccess(for: source, entryID: id, autoUpload: false, pasteboard: fixture.board)
             preview.onAnnotate?()
             let editor = try XCTUnwrap(fixture.capture.annotationWindow)
             defer { editor.close() }
@@ -340,7 +433,7 @@ final class AnnotationEditorUploadTests: XCTestCase {
 
     private func openPreviewEditor(_ fixture: Fixture, entry: HistoryEntry) throws -> AnnotationEditorWindow {
         let source = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
-        let preview = fixture.capture.showQuickAccess(for: source, entryID: entry.id, autoUpload: false)
+        let preview = fixture.capture.showQuickAccess(for: source, entryID: entry.id, autoUpload: false, pasteboard: fixture.board)
         preview.onAnnotate?()
         return try XCTUnwrap(fixture.capture.annotationWindow)
     }
@@ -829,9 +922,9 @@ private struct Fixture {
     let capture: CaptureCoordinator
     private let directory: URL
     private let suite: String
-    private let clipboard = NSPasteboard.general.string(forType: .string)
+    let board: NSPasteboard
 
-    init(destination: StubDestination, offline: Bool = false) throws {
+    init(destination: any ShareDestination, offline: Bool = false) throws {
         suite = "AnnotationEditorUploadTests.\(UUID().uuidString)"
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
@@ -841,16 +934,15 @@ private struct Fixture {
         history = HistoryCoordinator(settings: settings, store: store, networkPolicy: policy)
         capture = CaptureCoordinator(settings: settings, networkPolicy: policy)
         capture.historyCoordinator = history
-        capture.shareCoordinator = ShareCoordinator(destination: destination, networkPolicy: policy)
+        board = .withUniqueName()
+        capture.editorPasteboard = board
+        capture.shareCoordinator = ShareCoordinator(pasteboard: board, destination: destination, networkPolicy: policy)
     }
 
     func tearDown() {
         UserDefaults().removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: directory)
-        if let clipboard {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(clipboard, forType: .string)
-        }
+        board.releaseGlobally()
     }
 }
 

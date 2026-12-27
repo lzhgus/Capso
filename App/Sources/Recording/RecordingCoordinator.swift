@@ -1879,7 +1879,8 @@ final class RecordingCoordinator {
     func startAutomaticUploadIfNeeded(
         url: URL,
         format: RecordingKit.RecordingFormat,
-        entryID: UUID
+        entryID: UUID,
+        pasteboard: NSPasteboard = .general
     ) {
         guard settings.cloudShareAutoUploadEnabled,
               let historyCoordinator,
@@ -1888,7 +1889,7 @@ final class RecordingCoordinator {
         }
 
         let mode: HistoryCaptureMode = format == .gif ? .gif : .recording
-        let handle = historyCoordinator.uploadHandle(for: entryID)
+        let handle = historyCoordinator.recordingUploadHandle(for: entryID, version: "raw")
         guard handle.activity == nil else { return }
         let sourceTask = Task.detached(priority: .utility) { () -> (UploadStaging, URL)? in
             guard let staging = try? UploadStaging() else { return nil }
@@ -1915,8 +1916,9 @@ final class RecordingCoordinator {
                 )
                 if let copyTask = self?.automaticClipboardCopyTasks[url] {
                     _ = await copyTask.value
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(link.absoluteString, forType: .string)
+                    try Task.checkCancellation()
+                    pasteboard.clearContents()
+                    pasteboard.setString(link.absoluteString, forType: .string)
                 }
                 CaptureCoordinator.postNotification(
                     title: String(localized: "Cloud share ready"),

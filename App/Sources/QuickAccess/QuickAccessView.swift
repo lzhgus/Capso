@@ -541,6 +541,7 @@ struct QuickAccessView: View {
                 captureImage, pixelScale: pixelScale, output: screenshotOutput,
                 using: coord, progress: activity.report
             )
+            try Task.checkCancellation()
             onUploadSucceeded?(url.absoluteString)
             return url
         }

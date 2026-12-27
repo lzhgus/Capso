@@ -2553,13 +2553,16 @@ final class CaptureCoordinator {
         pinnedControllers.forEach { $0.setHidden(hide) }
     }
 
+    @ObservationIgnored lazy var editorPasteboard = NSPasteboard.general
+
     private func copyRenderedScreenshotToClipboard(_ image: CGImage, pixelScale: CGFloat) {
         let temporaryFileStore = QuickAccessDragFileStore()
         ScreenshotClipboard.copy(
             image,
             content: settings.screenshotClipboardContent,
             imageFormat: settings.screenshotClipboardFormat,
-            pixelScale: pixelScale
+            pixelScale: pixelScale,
+            pasteboard: editorPasteboard
         ) {
             try temporaryFileStore.fileURL(
                 for: image,
@@ -2775,6 +2778,7 @@ final class CaptureCoordinator {
                     result.image, pixelScale: result.pixelScale, output: output,
                     using: coord, progress: activity.report
                 )
+                try Task.checkCancellation()
                 historyCoordinator?.setCloudURL(id: entryID, url: url.absoluteString)
                 Self.postNotification(
                     title: String(localized: "Cloud share ready"),

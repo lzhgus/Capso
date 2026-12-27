@@ -99,14 +99,18 @@ struct ShareCoordinatorTests {
 
     @Test("starts idle")
     func startsIdle() {
-        let coord = ShareCoordinator(destination: StubDestination())
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let coord = ShareCoordinator(pasteboard: board, destination: StubDestination())
         if case .idle = coord.state {} else { Issue.record("expected idle, got \(coord.state)") }
     }
 
     @Test("upload success transitions idle → uploading → succeeded")
     func successPath() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let stub = StubDestination()
-        let coord = ShareCoordinator(destination: stub)
+        let coord = ShareCoordinator(pasteboard: board, destination: stub)
 
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test.png")
         try Data([0x89, 0x50, 0x4E, 0x47]).write(to: tmp)
@@ -121,9 +125,11 @@ struct ShareCoordinatorTests {
 
     @Test("upload network failure transitions to failed")
     func failurePath() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let stub = StubDestination()
         await stub.setShouldFail(.network(underlying: "boom"))
-        let coord = ShareCoordinator(destination: stub)
+        let coord = ShareCoordinator(pasteboard: board, destination: stub)
 
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test.png")
         try Data([0]).write(to: tmp)
@@ -139,8 +145,10 @@ struct ShareCoordinatorTests {
 
     @Test("reset from succeeded returns to idle")
     func resetFromSucceeded() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let stub = StubDestination()
-        let coord = ShareCoordinator(destination: stub)
+        let coord = ShareCoordinator(pasteboard: board, destination: stub)
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test.png")
         try Data([0x89]).write(to: tmp)
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -158,9 +166,11 @@ struct ShareCoordinatorTests {
 
     @Test("reset from failed returns to idle")
     func resetFromFailed() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let stub = StubDestination()
         await stub.setShouldFail(.network(underlying: "boom"))
-        let coord = ShareCoordinator(destination: stub)
+        let coord = ShareCoordinator(pasteboard: board, destination: stub)
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test.png")
         try Data([0]).write(to: tmp)
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -178,8 +188,10 @@ struct ShareCoordinatorTests {
 
     @Test("contentType is forwarded to destination")
     func contentTypeIsForwarded() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let stub = StubDestination()
-        let coord = ShareCoordinator(destination: stub)
+        let coord = ShareCoordinator(pasteboard: board, destination: stub)
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test.png")
         try Data([0x89]).write(to: tmp)
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -191,8 +203,10 @@ struct ShareCoordinatorTests {
 
     @Test("concurrent uploads are processed in FIFO order")
     func concurrentUploadsAreSerialized() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let destination = BlockingDestination()
-        let coord = ShareCoordinator(destination: destination)
+        let coord = ShareCoordinator(pasteboard: board, destination: destination)
         let firstURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("first-\(UUID().uuidString).png")
         let secondURL = FileManager.default.temporaryDirectory
@@ -222,8 +236,10 @@ struct ShareCoordinatorTests {
 
     @Test("a failed upload does not block the next queued upload")
     func failedUploadDoesNotBlockQueue() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let destination = BlockingDestination(failFirst: true)
-        let coord = ShareCoordinator(destination: destination)
+        let coord = ShareCoordinator(pasteboard: board, destination: destination)
         let firstURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("first-failure-\(UUID().uuidString).png")
         let secondURL = FileManager.default.temporaryDirectory
@@ -265,39 +281,43 @@ struct ShareCoordinatorTests {
 
     @Test("Copy-when-upload-starts puts the link on the clipboard while the upload is still running")
     func copiesLinkWhenUploadStarts() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let destination = BlockingDestination()
-        let coord = ShareCoordinator(destination: destination) { true }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("before", forType: .string)
+        let coord = ShareCoordinator(pasteboard: board, destination: destination) { true }
+        board.clearContents()
+        board.setString("before", forType: .string)
 
         let upload = Task { @MainActor in
             try await coord.upload(file: URL(fileURLWithPath: "/tmp/shot.png"), contentType: "image/png")
         }
         await destination.waitUntilFirstStarts()
-        let early = try #require(NSPasteboard.general.string(forType: .string))
+        let early = try #require(board.string(forType: .string))
         #expect(early.hasPrefix("https://stub/") && early.hasSuffix(".png"))
 
         await destination.releaseFirst()
         _ = try await upload.value
-        #expect(NSPasteboard.general.string(forType: .string) == early)
+        #expect(board.string(forType: .string) == early)
     }
 
     @Test("By default the link is only copied once the upload finishes")
     func copiesLinkAfterUploadByDefault() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let destination = BlockingDestination()
-        let coord = ShareCoordinator(destination: destination)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("before", forType: .string)
+        let coord = ShareCoordinator(pasteboard: board, destination: destination)
+        board.clearContents()
+        board.setString("before", forType: .string)
 
         let upload = Task { @MainActor in
             try await coord.upload(file: URL(fileURLWithPath: "/tmp/shot.png"), contentType: "image/png")
         }
         await destination.waitUntilFirstStarts()
-        #expect(NSPasteboard.general.string(forType: .string) == "before")
+        #expect(board.string(forType: .string) == "before")
 
         await destination.releaseFirst()
         let url = try await upload.value
-        #expect(NSPasteboard.general.string(forType: .string) == url.absoluteString)
+        #expect(board.string(forType: .string) == url.absoluteString)
     }
 
     @Test("Every provider knows its public URL before uploading", arguments: [
@@ -313,21 +333,24 @@ struct ShareCoordinatorTests {
 
     @Test("Offline policy rejects uploads immediately without calling destination or changing clipboard")
     func offlinePolicyBlocksUpload() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let stub = StubDestination()
         let coord = ShareCoordinator(
+            pasteboard: board,
             destination: stub,
             networkPolicy: NetworkPolicy(isOffline: true),
             copiesLinkWhenUploadStarts: { true }
         )
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("untouched", forType: .string)
+        board.clearContents()
+        board.setString("untouched", forType: .string)
 
         await #expect(throws: ShareError.offline) {
             try await coord.upload(file: URL(fileURLWithPath: "/tmp/nonexistent.png"), contentType: "image/png")
         }
 
         #expect(await stub.uploadCallCount == 0)
-        #expect(NSPasteboard.general.string(forType: .string) == "untouched")
+        #expect(board.string(forType: .string) == "untouched")
         if case .failed(.offline) = coord.state {} else {
             Issue.record("expected failed(.offline), got \(coord.state)")
         }
@@ -425,8 +448,10 @@ struct ShareCoordinatorTests {
 
     @Test("A cancelled queue slot returns before the active upload finishes and can be retried")
     func cancelQueued() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let destination = BlockingDestination()
-        let coordinator = ShareCoordinator(destination: destination)
+        let coordinator = ShareCoordinator(pasteboard: board, destination: destination)
         let first = Task { try await coordinator.upload(file: URL(filePath: "/first.png"), contentType: "image/png") }
         await destination.waitUntilFirstStarts()
         let file = URL(filePath: "/next.png")
@@ -449,14 +474,16 @@ struct ShareCoordinatorTests {
 
     @Test("Cancellation wins before publication, even if a delayed transfer returns success")
     func cancelAtCompletion() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let (gate, release) = AsyncStream<Void>.makeStream()
         defer { release.finish() }
         let destination = BlockingDestination(deletionGate: gate)
-        let coordinator = ShareCoordinator(destination: destination)
+        let coordinator = ShareCoordinator(pasteboard: board, destination: destination)
         let file = URL(filePath: "/retry.png")
         let transfer = Task { try await coordinator.upload(file: file, contentType: "image/png") }
         await destination.waitUntilFirstStarts()
-        let changes = NSPasteboard.general.changeCount
+        let changes = board.changeCount
         for _ in 0..<10 { transfer.cancel() }
         #expect(await destination.deleted.isEmpty)
         await destination.releaseFirst()
@@ -469,7 +496,7 @@ struct ShareCoordinatorTests {
             return
         }
         await #expect(throws: CancellationError.self) { try await transfer.value }
-        #expect(NSPasteboard.general.changeCount == changes)
+        #expect(board.changeCount == changes)
         let retry = Task { try await coordinator.upload(file: file, contentType: "image/png") }
         let url = try await retry.value
         let keys = await destination.keys
@@ -488,20 +515,24 @@ struct ShareCoordinatorTests {
 
     @Test("Cancellation before transmission does not delete anything")
     func cancelBeforeSending() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let destination = ReportingDestination { events in
             events.report(sent: 0, total: 100)
             #expect(!events.requestWasSent)
             throw CancellationError()
         }
-        let coordinator = ShareCoordinator(destination: destination)
+        let coordinator = ShareCoordinator(pasteboard: board, destination: destination)
         await #expect(throws: CancellationError.self) {
             try await coordinator.upload(file: URL(filePath: "/shot.png"), contentType: "image/png")
         }
         if case .idle = coordinator.state {} else { Issue.record("Cancellation was reported as failure") }
     }
 
-    @Test("A cancelled request gets one best-effort cleanup even when deletion fails")
+    @Test("Deletion errors do not interrupt bounded cleanup after a disconnect")
     func cancelAfterSending() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let attempts = Mutex(0)
         let destination = ReportingDestination(onDelete: { _ in
             attempts.withLock { $0 += 1 }
@@ -510,25 +541,77 @@ struct ShareCoordinatorTests {
             events.report(sent: 1, total: 2)
             throw URLError(.cancelled)
         }
-        let coordinator = ShareCoordinator(destination: destination)
+        let coordinator = ShareCoordinator(pasteboard: board, destination: destination)
+        coordinator.cleanupDelay = { _ in }
         await #expect(throws: CancellationError.self) {
             try await coordinator.upload(file: URL(filePath: "/shot.png"), contentType: "image/png")
         }
         let deadline = ContinuousClock.now + .seconds(2)
-        while attempts.withLock({ $0 }) == 0, ContinuousClock.now < deadline {
+        while attempts.withLock({ $0 }) < 3, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(attempts.withLock { $0 } == 1)
+        #expect(attempts.withLock { $0 } == 3)
         if case .idle = coordinator.state {} else { Issue.record("Cleanup failure changed upload state") }
+    }
+
+    @Test("A server commit after either delete is removed without touching the retry", arguments: [1, 2])
+    func lateCommit(after attempt: Int) async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let server = Mutex((deleted: [String](), stored: Set(["unrelated"])))
+        let waits = Mutex<[Duration]>([])
+        let (gate, resume) = AsyncStream<Void>.makeStream()
+        defer { resume.finish() }
+        let calls = Mutex(0)
+        let destination = ReportingDestination(onDelete: { key in
+            server.withLock { state in
+                state.deleted.append(key)
+                state.stored.remove(key)
+                if state.deleted.count == attempt { state.stored.insert(key) }
+            }
+        }) { events in
+            if calls.withLock({ $0 += 1; return $0 == 1 }) {
+                events.report(sent: 100, total: 100)
+                throw URLError(.cancelled)
+            }
+            return URL(string: "https://example.invalid/retry.png")!
+        }
+        let coordinator = ShareCoordinator(pasteboard: board, destination: destination)
+        coordinator.cleanupDelay = { delay in
+            waits.withLock { $0.append(delay) }
+            if delay == .seconds(5) { for await _ in gate { break } }
+        }
+        let file = URL(filePath: "/shot.png")
+        await #expect(throws: CancellationError.self) {
+            try await coordinator.upload(file: file, contentType: "image/png")
+        }
+        let retry = try await coordinator.upload(file: file, contentType: "image/png")
+        server.withLock { _ = $0.stored.insert(retry.lastPathComponent) }
+        resume.finish()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while server.withLock({ $0.deleted.count }) < 3, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(waits.withLock { $0 } == [.seconds(5), .seconds(25)])
+        let deleted = server.withLock { $0.deleted }
+        #expect(deleted.count == 3)
+        #expect(Set(deleted).count == 1)
+        #expect(server.withLock { $0.stored } == Set(["unrelated", "retry.png"]))
+        guard case .succeeded(let link) = coordinator.state else {
+            Issue.record("Cleanup interfered with the retry")
+            return
+        }
+        #expect(link == retry)
     }
 
     @Test("Cancelling clears only the original early copy", arguments: [nil, "other", "same"] as [String?])
     func cancelEarlyCopy(replacement: String?) async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let destination = BlockingDestination()
-        let coordinator = ShareCoordinator(destination: destination, copiesLinkWhenUploadStarts: { true })
+        let coordinator = ShareCoordinator(pasteboard: board, destination: destination, copiesLinkWhenUploadStarts: { true })
         let transfer = Task { try await coordinator.upload(file: URL(filePath: "/shot.png"), contentType: "image/png") }
         await destination.waitUntilFirstStarts()
-        let board = NSPasteboard.general
         let link = board.string(forType: .string)
         let key = await destination.keys.first
         #expect(link == key.map { "https://stub/" + $0 })
@@ -545,40 +628,45 @@ struct ShareCoordinatorTests {
 
     @Test("A link discovered during transfer is copied at most once", arguments: [true, false])
     func discoveredLink(early: Bool) async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let url = URL(string: "https://example.invalid/ready")!
-        let changes = NSPasteboard.general.changeCount
+        let changes = board.changeCount
+        let checkCopy: @MainActor @Sendable () -> Void = {
+            if early {
+                #expect(board.string(forType: .string) == url.absoluteString)
+                board.clearContents()
+                board.setString("new selection", forType: .string)
+            } else {
+                #expect(board.changeCount == changes)
+            }
+        }
         let destination = ReportingDestination { events in
             await events.linkReady(url)
-            await MainActor.run {
-                if early {
-                    #expect(NSPasteboard.general.string(forType: .string) == url.absoluteString)
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString("new selection", forType: .string)
-                } else {
-                    #expect(NSPasteboard.general.changeCount == changes)
-                }
-            }
+            await checkCopy()
             await events.linkReady(url)
             return url
         }
-        let coordinator = ShareCoordinator(destination: destination, copiesLinkWhenUploadStarts: { early })
+        let coordinator = ShareCoordinator(pasteboard: board, destination: destination, copiesLinkWhenUploadStarts: { early })
         let result = try await coordinator.upload(file: URL(filePath: "/shot.png"), contentType: "image/png")
         #expect(result == url)
-        #expect(NSPasteboard.general.string(forType: .string) == (early ? "new selection" : url.absoluteString))
+        #expect(board.string(forType: .string) == (early ? "new selection" : url.absoluteString))
     }
 
     @Test("A failed transfer leaves an early link alone")
     func failureAfterEarlyLink() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let url = URL(string: "https://example.invalid/early")!
         let destination = ReportingDestination { events in
             await events.linkReady(url)
             throw ShareError.network(underlying: "Transfer failed")
         }
-        let coordinator = ShareCoordinator(destination: destination, copiesLinkWhenUploadStarts: { true })
+        let coordinator = ShareCoordinator(pasteboard: board, destination: destination, copiesLinkWhenUploadStarts: { true })
         await #expect(throws: ShareError.self) {
             try await coordinator.upload(file: URL(filePath: "/shot.png"), contentType: "image/png")
         }
-        #expect(NSPasteboard.general.string(forType: .string) == url.absoluteString)
+        #expect(board.string(forType: .string) == url.absoluteString)
     }
 
     @Test("The file delegate reports cumulative bytes rather than the last chunk")
@@ -607,22 +695,25 @@ struct ShareCoordinatorTests {
 
     @Test("A link known only at completion is copied even when early copying is enabled")
     func finalLink() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let url = URL(string: "https://example.invalid/final")!
-        let changes = NSPasteboard.general.changeCount
+        let changes = board.changeCount
+        let checkCopy: @MainActor @Sendable () -> Void = { #expect(board.changeCount == changes) }
         let destination = ReportingDestination { events in
-            await MainActor.run { #expect(NSPasteboard.general.changeCount == changes) }
+            await checkCopy()
             events.report(sent: 20, total: 100)
             events.report(sent: 100, total: 100)
             return url
         }
-        let coordinator = ShareCoordinator(destination: destination, copiesLinkWhenUploadStarts: { true })
+        let coordinator = ShareCoordinator(pasteboard: board, destination: destination, copiesLinkWhenUploadStarts: { true })
         var values = [Double]()
         try await coordinator.upload(file: URL(filePath: "/shot.png"), contentType: "image/png") {
             values.append($0.fraction)
         }
         #expect(values.last == 1)
         #expect(values == values.sorted())
-        #expect(NSPasteboard.general.string(forType: .string) == url.absoluteString)
+        #expect(board.string(forType: .string) == url.absoluteString)
     }
 
     @Test("Byte progress rejects regressions and throttles updates before dispatch")
@@ -653,6 +744,8 @@ struct ShareCoordinatorTests {
 
     @Test("Cancelling in flight stops the underlying file request and clears the early copy")
     func cancelRequest() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StalledRequest.self]
         configuration.timeoutIntervalForRequest = 5
@@ -671,14 +764,14 @@ struct ShareCoordinatorTests {
             _ = try await session.upload(for: request, fromFile: file, delegate: UploadDelegate(events))
             return url
         }
-        let coordinator = ShareCoordinator(destination: destination, copiesLinkWhenUploadStarts: { true })
+        let coordinator = ShareCoordinator(pasteboard: board, destination: destination, copiesLinkWhenUploadStarts: { true })
         let transfer = Task { try await coordinator.upload(file: file, contentType: "image/png") }
         let startedDeadline = ContinuousClock.now + .seconds(2)
         while !StalledRequest.started.withLock({ $0 }), ContinuousClock.now < startedDeadline {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(StalledRequest.started.withLock { $0 })
-        #expect(NSPasteboard.general.string(forType: .string) == url.absoluteString)
+        #expect(board.string(forType: .string) == url.absoluteString)
         for _ in 0..<20 { transfer.cancel() }
         await #expect(throws: CancellationError.self) { try await transfer.value }
         let stoppedDeadline = ContinuousClock.now + .seconds(2)
@@ -687,6 +780,6 @@ struct ShareCoordinatorTests {
         }
         #expect(StalledRequest.stopped.withLock { $0 })
         if case .idle = coordinator.state {} else { Issue.record("Cancellation was reported as failure") }
-        #expect(NSPasteboard.general.string(forType: .string) == nil)
+        #expect(board.string(forType: .string) == nil)
     }
 }

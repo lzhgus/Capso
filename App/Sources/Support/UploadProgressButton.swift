@@ -28,7 +28,17 @@ final class UploadActivity {
 final class UploadRegistry {
     private enum Version: Equatable {
         case stored(Int)
-        case draft(UUID)
+        case draft(UUID, source: Int)
+        case recording(String)
+
+        func replaces(_ earlier: Version) -> Bool {
+            switch (self, earlier) {
+            case (.stored(let next), .stored(let previous)): next > previous
+            case (.draft(_, let source), .stored(let original)): original <= source
+            case (.recording(let next), .recording("raw")): next != "raw"
+            default: false
+            }
+        }
     }
     private struct Transfer {
         let version: Version
@@ -36,16 +46,29 @@ final class UploadRegistry {
     }
 
     private var active: [UUID: [Transfer]] = [:]
+    // Only links produced here can race a later image revision. Never infer a
+    // deletion target from arbitrary links imported into history.
+    @ObservationIgnored private var images: [UUID: (version: Version, link: URL)] = [:]
+    @ObservationIgnored var removeReplacedImage: ((UUID, URL) -> Void)?
+
+    func draftActivity(_ id: UUID) -> UploadActivity? {
+        active[id]?.first {
+            if case .draft = $0.version { return true }
+            return false
+        }?.activity
+    }
 
     subscript(id: UUID) -> UploadActivity? {
         active[id]?.first?.activity
     }
 
     func cancel(_ id: UUID) {
+        images[id] = nil
         for transfer in active[id] ?? [] { transfer.activity.cancel() }
     }
 
     func cancelAll() {
+        images.removeAll()
         for id in active.keys { cancel(id) }
     }
 
@@ -61,19 +84,33 @@ final class UploadRegistry {
             version = .stored(revision)
         }
 
+        init(_ registry: UploadRegistry, id: UUID, recordingVersion: String) {
+            self.registry = registry
+            self.id = id
+            version = .recording(recordingVersion)
+        }
+
         var activity: UploadActivity? {
             registry.active[id]?.first { $0.version == version }?.activity
         }
 
         func draft() -> Handle {
             var copy = self
-            copy.version = .draft(UUID())
+            guard case .stored(let revision) = version else { return self }
+            copy.version = .draft(UUID(), source: revision)
             return copy
         }
 
         @discardableResult
         func start(_ perform: @escaping @MainActor (UploadActivity) async throws -> URL) -> UploadActivity {
             if let activity { return activity }
+            // Saving a project never gets here. Only an explicit upload of
+            // the replacement retires the original, even if rendering fails.
+            registry.active[id]?.removeAll { earlier in
+                guard version.replaces(earlier.version) else { return false }
+                earlier.activity.cancel()
+                return true
+            }
             let activity = UploadActivity()
             registry.active[id, default: []].append(Transfer(version: version, activity: activity))
             activity.task = Task {
@@ -82,7 +119,16 @@ final class UploadRegistry {
                     if registry.active[id]?.isEmpty == true { registry.active[id] = nil }
                 }
                 do {
-                    return .success(try await perform(activity))
+                    let link = try await perform(activity)
+                    try Task.checkCancellation()
+                    if let old = registry.images[id], version.replaces(old.version) {
+                        registry.images[id] = nil
+                        if old.link != link { registry.removeReplacedImage?(id, old.link) }
+                    }
+                    if case .stored = version {
+                        registry.images[id] = (version, link)
+                    }
+                    return .success(link)
                 } catch {
                     return .failure(error)
                 }

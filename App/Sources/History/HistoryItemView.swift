@@ -17,7 +17,7 @@ struct HistoryItemView: View {
     @State private var thumbnailImage: NSImage?
 
     // Cloud upload state for this item
-    private var upload: UploadActivity? { coordinator.uploadActivity(for: entry.id) }
+    private var upload: UploadActivity? { coordinator.uploadActivity(for: entry) }
     @State private var showReplaceConfirm = false
     @State private var deletePrevious = true
     @State private var hoveringProgress = false
@@ -25,6 +25,7 @@ struct HistoryItemView: View {
     private var phase: HistoryRecordingExports.Phase? { coordinator.recordingExports.phases[entry.id] }
     private var stale: Bool { coordinator.hasOlderLink(entry) }
     private var busy: Bool { phase != nil || upload != nil }
+    private var uploadBusy: Bool { busy && coordinator.replaceableRecordingTransfer(entry) == nil }
     private var linkHelp: String { String(localized: "This link contains an earlier version.") }
 
     // Delete confirmation
@@ -326,7 +327,7 @@ struct HistoryItemView: View {
                 deletePrevious = true
                 showReplaceConfirm = true
             }
-            .disabled(busy || coordinator.shareCoordinator == nil)
+            .disabled(uploadBusy || coordinator.shareCoordinator == nil)
         }
         Button(stale ? String(localized: "Copy Old Link") : String(localized: "Copy Cloud Link")) {
             copyLink(url)
@@ -390,7 +391,7 @@ struct HistoryItemView: View {
     }
 
     private func performUpload(deleteOld: Bool = false) {
-        guard !busy else { return }
+        guard !uploadBusy else { return }
         coordinator.startUpload(entry, deleteOld: deleteOld) { error in
             let message = (error as? ShareError).map(shareErrorMessage) ?? error.localizedDescription
             coordinator.recordingExports.notify(entry.id, message)
@@ -499,13 +500,16 @@ struct HistoryItemView: View {
         }
 
         if onRemoveFromCollection == nil {
+            if upload == nil, let earlier = coordinator.uploads[entry.id] {
+                Button("Cancel Upload") { earlier.cancel() }
+            }
             if let cloudURL = entry.cloudURL {
                 linkActions(cloudURL)
             } else if coordinator.shareCoordinator != nil {
                 Button(String(localized: "Upload to Cloud")) {
                     performUpload()
                 }
-                .disabled(busy)
+                .disabled(uploadBusy)
             }
         }
 

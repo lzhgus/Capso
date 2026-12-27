@@ -5,7 +5,7 @@ import EditorKit
 import ExportKit
 import HistoryKit
 import SharedKit
-import ShareKit
+@testable import ShareKit
 import Synchronization
 import XCTest
 @testable import Capso
@@ -50,6 +50,48 @@ private actor StubDestination: ShareDestination {
     func validateConfig() async throws {}
 }
 
+/// A remote write can finish even after its caller has been cancelled.
+@MainActor
+final class DelayedUploadDestination: ShareDestination {
+    private(set) var keys: [String] = []
+    private(set) var deleted: [String] = []
+    private var requests: [Int: CheckedContinuation<Void, Error>] = [:]
+
+    nonisolated func publicURL(for key: String) -> URL? {
+        URL(string: "https://example.invalid/\(key)")
+    }
+
+    func upload(file: URL, key: String, contentType: String, events: UploadEvents) async throws -> URL {
+        let index = keys.count
+        keys.append(key)
+        events.report(sent: 100, total: 100)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            requests[index] = continuation
+        }
+        return try XCTUnwrap(publicURL(for: key))
+    }
+
+    func delete(key: String) async throws { deleted.append(key) }
+    func validateConfig() async throws {}
+
+    func finish(_ index: Int) {
+        requests.removeValue(forKey: index)?.resume()
+    }
+
+    func releaseAll() {
+        for request in requests.values { request.resume(throwing: CancellationError()) }
+        requests.removeAll()
+    }
+
+    func waitFor(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(8)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+}
+
 @MainActor
 final class HistoryRecordingExportTests: XCTestCase {
     private struct Fixture {
@@ -59,6 +101,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         let output: URL
         var project: RecordingProject
 
+        let board: NSPasteboard
         let stub: StubDestination
         var backup: URL { manifest.deletingLastPathComponent().appendingPathComponent("project-unreadable.json") }
         func file(_ name: String) -> URL { output.deletingLastPathComponent().appendingPathComponent(name) }
@@ -103,7 +146,9 @@ final class HistoryRecordingExportTests: XCTestCase {
         let history = HistoryCoordinator(settings: settings, store: store, networkPolicy: policy)
         let output = root.appendingPathComponent("upload.mp4")
         let stub = StubDestination(output: output)
-        history.shareCoordinator = ShareCoordinator(destination: stub, networkPolicy: policy)
+        let board = NSPasteboard.withUniqueName()
+        addTeardownBlock { @MainActor in board.releaseGlobally() }
+        history.shareCoordinator = ShareCoordinator(pasteboard: board, destination: stub, networkPolicy: policy)
         let size = CGSize(width: 160, height: 120)
         let project = RecordingProject(
             sourceVideoURL: source, showsCursor: false, videoDuration: 2, videoSize: size,
@@ -111,7 +156,7 @@ final class HistoryRecordingExportTests: XCTestCase {
             audioTracks: [AudioTrackMix(id: 0, label: "Audio")]
         )
         return Fixture(history: history, entry: entry, manifest: folder.appendingPathComponent("project.json"),
-                       output: output, project: project, stub: stub)
+                       output: output, project: project, board: board, stub: stub)
     }
 
     private func pixel(_ asset: AVURLAsset, at time: Double, x: Int) async throws -> NSColor {
@@ -494,7 +539,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         recorder.historyCoordinator = f.history
         await f.stub.setStalled(true)
         let source = f.project.sourceVideoURL
-        recorder.startAutomaticUploadIfNeeded(url: source, format: .video, entryID: f.entry.id)
+        recorder.startAutomaticUploadIfNeeded(url: source, format: .video, entryID: f.entry.id, pasteboard: f.board)
         let activity = try XCTUnwrap(f.history.uploads[f.entry.id])
         f.history.startUpload(f.entry) { XCTFail("Duplicate upload: \($0)") }
         XCTAssertTrue(f.history.uploads[f.entry.id] === activity)
@@ -517,6 +562,178 @@ final class HistoryRecordingExportTests: XCTestCase {
         XCTAssertNil(f.history.entries.first?.cloudURL)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    func testEditedRecordingCancelsRawAndKeepsOnlyTheEditedResultInEitherCompletionOrder() async throws {
+        for originalFirst in [true, false] {
+            var f = try await fixture()
+            let destination = DelayedUploadDestination()
+            defer { destination.releaseAll() }
+            let id = f.entry.id
+            f.history.settings.cloudShareAutoUploadEnabled = true
+            let recorder = RecordingCoordinator(settings: f.history.settings)
+            recorder.historyCoordinator = f.history
+            f.history.shareCoordinator = ShareCoordinator(pasteboard: f.board, destination: destination, copiesLinkWhenUploadStarts: { true })
+            recorder.startAutomaticUploadIfNeeded(url: f.project.sourceVideoURL, format: .video, entryID: id, pasteboard: f.board)
+            let original = try XCTUnwrap(f.history.uploadActivity(for: f.entry))
+            try await destination.waitFor { destination.keys.count == 1 }
+            let board = f.board
+            let old = try XCTUnwrap(destination.publicURL(for: destination.keys[0]))
+            XCTAssertEqual(board.string(forType: .string), old.absoluteString)
+            f.history.startUpload(f.entry) { XCTFail("Duplicate: \($0)") }
+            XCTAssertTrue(original === f.history.uploadActivity(for: f.entry))
+            f.project.effectSegments = [.init(startTime: 0, endTime: 1, payload: .blur(.init()))]
+            try f.save()
+            let version = HistoryRecordingExport.digest(try Data(contentsOf: f.manifest))
+            XCTAssertFalse(try XCTUnwrap(original.task).isCancelled)
+            XCTAssertNil(f.history.uploadActivity(for: f.entry))
+
+            // Independent queues let us deliver the cancelled response last.
+            let editedCoordinator = ShareCoordinator(pasteboard: f.board, destination: destination)
+            f.history.shareCoordinator = editedCoordinator
+            var renders = 0
+            f.history.recordingExports.renderFile = { snapshot, file, _ in
+                renders += 1
+                XCTAssertEqual(snapshot.version, version)
+                XCTAssertEqual(snapshot.project?.effectSegments.count, 1)
+                try Data("edited".utf8).write(to: file)
+            }
+            f.history.startUpload(f.entry) { XCTFail("Unexpected failure: \($0)") }
+            let edited = try XCTUnwrap(f.history.uploadActivity(for: f.entry))
+            XCTAssertFalse(original === edited)
+            XCTAssertTrue(try XCTUnwrap(original.task).isCancelled)
+            f.history.startUpload(f.entry) { XCTFail("Duplicate: \($0)") }
+            XCTAssertTrue(edited === f.history.uploadActivity(for: f.entry))
+            try await destination.waitFor { destination.keys.count == 2 }
+            let current = try XCTUnwrap(destination.publicURL(for: destination.keys[1]))
+            for index in originalFirst ? [0, 1] : [1, 0] {
+                destination.finish(index)
+                if index == 0 {
+                    do { _ = try await original.value(); XCTFail("Published original") }
+                    catch is CancellationError {}
+                    if originalFirst { XCTAssertNil(board.string(forType: .string)) }
+                } else {
+                    let link = try await edited.value()
+                    XCTAssertEqual(link, current)
+                }
+            }
+            try await destination.waitFor { !destination.deleted.isEmpty }
+            XCTAssertEqual(destination.deleted, [old.lastPathComponent])
+            XCTAssertEqual(destination.keys.count, 2)
+            XCTAssertEqual(renders, 1)
+            XCTAssertEqual(board.string(forType: .string), current.absoluteString)
+            guard case .succeeded(let final) = editedCoordinator.state else { return XCTFail("Lost success") }
+            XCTAssertEqual(final, current)
+            let row = try XCTUnwrap(f.history.entries.first)
+            XCTAssertEqual(row.cloudURL, current.absoluteString)
+            XCTAssertEqual(row.cloudVersion, version)
+            XCTAssertFalse(f.history.hasOlderLink(row))
+            XCTAssertNil(f.history.uploads[id])
+        }
+    }
+
+    func testHistoryOriginalReleasesItsRenderSlotToTheEditedRecording() async throws {
+        let f = try await fixture()
+        let destination = DelayedUploadDestination()
+        defer { destination.releaseAll() }
+        f.history.shareCoordinator = ShareCoordinator(pasteboard: f.board, destination: destination)
+        var versions: [String] = []
+        f.history.recordingExports.renderFile = { snapshot, file, _ in
+            versions.append(snapshot.version)
+            try Data(snapshot.version.utf8).write(to: file)
+        }
+        f.history.startUpload(f.entry) { XCTFail("Unexpected failure: \($0)") }
+        let first = try XCTUnwrap(f.history.uploadActivity(for: f.entry))
+        try await destination.waitFor { destination.keys.count == 1 }
+        try f.save()
+        XCTAssertTrue(f.history.replaceableRecordingTransfer(f.entry) === first)
+        f.history.startUpload(f.entry) { XCTFail("Unexpected failure: \($0)") }
+        let edited = try XCTUnwrap(f.history.uploadActivity(for: f.entry))
+        XCTAssertTrue(try XCTUnwrap(first.task).isCancelled)
+        destination.finish(0)
+        try await destination.waitFor { destination.keys.count == 2 }
+        destination.finish(1)
+        let url = try await edited.value()
+        try await destination.waitFor { !destination.deleted.isEmpty }
+        XCTAssertEqual(destination.deleted, [destination.keys[0]])
+        XCTAssertEqual(versions, ["raw", HistoryRecordingExport.digest(try Data(contentsOf: f.manifest))])
+        XCTAssertEqual(f.history.entries.first?.cloudURL, url.absoluteString)
+        XCTAssertNil(f.history.recordingExports.phases[f.entry.id])
+    }
+
+    func testRawLinkThatBeatTheCardUpdateIsRemovedOnlyAfterSuccessfulReplacement() async throws {
+        let f = try await fixture()
+        let old = try await f.history.uploadRecording(
+            url: f.project.sourceVideoURL, mode: .recording, entryID: f.entry.id
+        )
+        try FileManager.default.removeItem(at: f.output)
+        try f.save()
+        f.history.recordingExports.renderFile = { _, _, _ in throw ShareError.notConfigured }
+        do { _ = try await f.history.uploadEntry(f.entry); XCTFail("Unexpected success") }
+        catch RecordingDeliveryError.exportFailed(_) {}
+        let before = await f.stub.deleted
+        XCTAssertTrue(before.isEmpty)
+        XCTAssertEqual(f.history.entries.first?.cloudURL, old.absoluteString)
+        f.history.recordingExports.renderFile = { _, file, _ in try Data("edited".utf8).write(to: file) }
+        f.history.startUpload(f.entry) { XCTFail("Unexpected failure: \($0)") }
+        let activity = try XCTUnwrap(f.history.uploadActivity(for: f.entry))
+        let link = try await activity.value()
+        let deleted = await f.stub.deleted
+        XCTAssertEqual(deleted, [old.lastPathComponent])
+        XCTAssertEqual(f.history.entries.first?.cloudURL, link.absoluteString)
+        XCTAssertNotEqual(link, old)
+    }
+
+    func testExplicitlyKeepingAnAlreadyShownLinkDoesNotDeleteIt() async throws {
+        let f = try await fixture()
+        let old = "https://example.invalid/old.mp4"
+        f.history.setCloudURL(id: f.entry.id, url: old, version: "raw")
+        let shown = try XCTUnwrap(f.history.entries.first)
+        try f.save()
+        f.history.recordingExports.renderFile = { _, file, _ in try Data("edited".utf8).write(to: file) }
+        f.history.startUpload(shown, deleteOld: false) { XCTFail("Unexpected failure: \($0)") }
+        let activity = try XCTUnwrap(f.history.uploadActivity(for: shown))
+        let link = try await activity.value()
+        let deleted = await f.stub.deleted
+        XCTAssertTrue(deleted.isEmpty)
+        XCTAssertEqual(f.history.entries.first?.cloudURL, link.absoluteString)
+    }
+
+    func testFailedEditedExportDoesNotResumeOriginalOrClearNewClipboardContents() async throws {
+        let f = try await fixture()
+        let destination = DelayedUploadDestination()
+        defer { destination.releaseAll() }
+        let id = f.entry.id
+        f.history.settings.cloudShareAutoUploadEnabled = true
+        let recorder = RecordingCoordinator(settings: f.history.settings)
+        recorder.historyCoordinator = f.history
+        f.history.shareCoordinator = ShareCoordinator(pasteboard: f.board, destination: destination, copiesLinkWhenUploadStarts: { true })
+        recorder.startAutomaticUploadIfNeeded(url: f.project.sourceVideoURL, format: .video, entryID: id, pasteboard: f.board)
+        let original = try XCTUnwrap(f.history.uploadActivity(for: f.entry))
+        try await destination.waitFor { destination.keys.count == 1 }
+        let board = f.board
+        board.clearContents()
+        board.setString("later copy", forType: .string)
+        defer { f.history.recordingExports.flushEdits = { _ in true } }
+        f.history.recordingExports.flushEdits = { _ in
+            try? f.save()
+            return true
+        }
+        f.history.recordingExports.renderFile = { _, _, _ in throw ShareError.notConfigured }
+        var failed = false
+        f.history.startUpload(f.entry) { _ in failed = true }
+        let replacement = try XCTUnwrap(f.history.uploadActivity(for: f.entry))
+        XCTAssertTrue(try XCTUnwrap(original.task).isCancelled)
+        _ = await replacement.task?.value
+        XCTAssertTrue(failed)
+        destination.finish(0)
+        _ = await original.task?.value
+        try await destination.waitFor { !destination.deleted.isEmpty }
+        XCTAssertEqual(destination.keys, destination.deleted)
+        XCTAssertEqual(destination.keys.count, 1)
+        XCTAssertNil(f.history.entries.first?.cloudURL)
+        XCTAssertNil(f.history.uploads[id])
+        XCTAssertEqual(board.string(forType: .string), "later copy")
     }
 
     func testCancelHistoryTransferClearsStagingAndAllowsRetry() async throws {
