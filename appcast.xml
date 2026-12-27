@@ -28,17 +28,22 @@
     .footer { color: #a1a1a6; }
   }
 &lt;/style&gt;
-&lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
+&lt;h2&gt;What&amp;#x27;s New&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;fix: soften agent labels in History and show new captures as now by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/555"&gt;#555&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;fix: show one pointer when editing a recording from History by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/556"&gt;#556&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;fix: keep still recordings complete and their effects on time by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/554"&gt;#554&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;chore: release 1.6.1 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/558"&gt;#558&lt;/a&gt;
+&lt;li&gt;Agent labels in History are now a quiet gray, and new captures show &amp;quot;now&amp;quot;.
 &lt;/li&gt;&lt;/ul&gt;
-&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.6.0...v1.6.1"&gt;https://github.com/lzhgus/Capso/compare/v1.6.0...v1.6.1&lt;/a&gt;&lt;/p&gt;
+&lt;h2&gt;Fixes&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;Recordings of a window that doesn&amp;#x27;t change now save correctly and keep their full length. Before, they could come out too short or not be saved at all.
+&lt;/li&gt;
+&lt;li&gt;The last change on screen is kept when you stop recording, even on a busy Mac.
+&lt;/li&gt;
+&lt;li&gt;Click effects, zooms and blur now stay on time while the picture is still.
+&lt;/li&gt;
+&lt;li&gt;Cutting off the start of a blur no longer shows the hidden content in the exported video.
+&lt;/li&gt;
+&lt;li&gt;New recordings show only one pointer when you edit them from History.
+&lt;/li&gt;&lt;/ul&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://macward.lzhgus.com/"&gt;MacWard&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
       <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.6.1/Capso-1.6.1.dmg" type="application/octet-stream" sparkle:edSignature="PvBqn//BgbQtkILhjtRH1FTs3Mp0QkY+utdguV57i0STzP15vvC87k961a411y6JXjeoQj37hz5JIK7LtdipBg==" length="14051127" />
     </item>
