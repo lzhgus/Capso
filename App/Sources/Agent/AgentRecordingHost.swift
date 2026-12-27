@@ -113,6 +113,16 @@ extension RecordingCoordinator {
             notify(String(localized: "Couldn't save recording"), String(localized: "No video frames were recorded."))
             throw RecordingFailure.noFrames
         }
+        if case .failure(let error as UnfinishedAgentRecording) = outcome.recording {
+            if reason == .discarded {
+                InterruptedRecording.forget(error.fileURL, defaults: defaults)
+                try Self.discardRecording(video: error.fileURL, cursor: outcome.cursorURL)
+                return nil
+            }
+            notify(String(localized: "Couldn't save recording"),
+                   String(localized: "The recording couldn’t be saved to History. The file is still here. Reopen Capso to recover it."))
+            throw RecordingFailure.save
+        }
         let result = try outcome.recording.get()
         if reason == .discarded {
             InterruptedRecording.forget(result.fileURL, defaults: defaults)

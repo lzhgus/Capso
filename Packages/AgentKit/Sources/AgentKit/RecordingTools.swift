@@ -95,7 +95,7 @@ public final class RecordingTools {
         var failure: RecordingFailure?
         var expires: ContinuousClock.Instant?
         var video: RecordingVideo?
-        var waiters: [CheckedContinuation<Void, Never>] = []
+        var finalizing = false
         var revoked = false
 
         init(_ session: UUID) { self.session = session }
@@ -264,11 +264,18 @@ public final class RecordingTools {
     }
 
     private func complete(_ run: Run, end: RecordingEnd, finalize: @escaping Finalize) {
+        guard active === run, !run.finalizing else { return }
+        run.finalizing = true
         run.monitor?.cancel()
         run.timer?.cancel()
         run.handle = nil
         let expiry = now().advanced(by: .seconds(600))
-        let reason = run.reason ?? end
+        // An interrupted seal overrides a normal stop, but never changes the
+        // user's storage/discard decision or restores revoked access.
+        let reason: RecordingEnd = switch run.reason {
+        case .discarded, .historyOff, .disconnected, .disabled, .quit: run.reason ?? end
+        default: end == .interrupted ? .interrupted : run.reason ?? end
+        }
         run.reason = reason
         Task { [self, run] in
             do {
@@ -290,9 +297,7 @@ public final class RecordingTools {
     }
 
     private func release(_ run: Run) {
-        active = nil
-        for waiter in run.waiters { waiter.resume() }
-        run.waiters.removeAll()
+        if active === run { active = nil }
     }
 
     public func foregroundChanged() {
@@ -348,16 +353,13 @@ public final class RecordingTools {
         active?.stop(reason)
     }
 
-    public func stopAndWait(_ reason: RecordingEnd, timeout: Duration? = nil) async {
+    public func stopAndWait(_ reason: RecordingEnd, timeout: Duration = .seconds(10)) async {
         interrupt(reason)
         guard let run = active else { return }
-        if let timeout {
-            let deadline = ContinuousClock.now.advanced(by: timeout)
-            while active === run && ContinuousClock.now < deadline {
-                do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
-            }
-        } else {
-            await withCheckedContinuation { run.waiters.append($0) }
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while active === run && ContinuousClock.now < deadline {
+            let wake = min(deadline, ContinuousClock.now.advanced(by: .milliseconds(25)))
+            do { try await Task.sleep(until: wake, clock: .continuous) } catch { return }
         }
     }
 

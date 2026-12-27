@@ -93,6 +93,7 @@ public struct RecordingConfig: Sendable {
 }
 
 public struct RecordingResult: Sendable {
+    public internal(set) var stopInterrupted = false
     public let fileURL: URL
     public let duration: TimeInterval
     public let format: RecordingFormat

@@ -98,6 +98,7 @@ final class AgentWindowRecordingTests: XCTestCase {
         var config: RecordingConfig?
         var failStart = false
         var failStop = false
+        var stopAction: ((RecordingResult) async throws -> RecordingResult)?
         var stops = 0
         var exists = true
         var hasPermission = true
@@ -115,7 +116,8 @@ final class AgentWindowRecordingTests: XCTestCase {
             stops += 1
             if failStop { throw RecordingError.noFramesCaptured }
             let url = try XCTUnwrap(config?.cursorTelemetryURL).appendingPathExtension("mov")
-            return RecordingResult(fileURL: url, duration: 1, format: .video, size: CGSize(width: 400, height: 300))
+            let result = RecordingResult(fileURL: url, duration: 1, format: .video, size: CGSize(width: 400, height: 300))
+            return try await stopAction?(result) ?? result
         }
     }
 
@@ -150,6 +152,153 @@ final class AgentWindowRecordingTests: XCTestCase {
         XCTAssertEqual(driver.stops, 1)
         XCTAssertEqual(outcomes.count, 1)
         return try XCTUnwrap(outcomes.first)
+    }
+
+    func testLateStreamStopCannotAffectNextSessionOrDuplicateHistory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = try HistoryStore(directory: root)
+        let settings = AppSettings(defaults: defaults)
+        settings.historyEnabled = true
+        let history = HistoryCoordinator(settings: settings, store: store, sidebarDefaults: defaults)
+        let owner = RecordingCoordinator(settings: settings)
+        let video = root.appendingPathComponent("movie.mov")
+        try FileManager.default.moveItem(at: await DualAudioFixture.make(audioTrackCount: 0), to: video)
+        var late: AgentRecordingStop.Completion?
+        driver.stopAction = { _ in
+            let movie = RecordingResult(fileURL: video, duration: 0.5, format: .video, size: CGSize(width: 160, height: 120))
+            return try await AgentRecordingStop.finish(movie, hasFrames: true, limit: .milliseconds(40),
+                defaults: defaults, stopStream: { late = $0 }, finishWriter: { $0(true) })
+        }
+        let first = try await start(owner)
+        InterruptedRecording.mark(video, cursorTelemetryURL: driver.config?.cursorTelemetryURL,
+                                  agentSource: source, defaults: defaults)
+        first.stop()
+        let outcome = try await finished()
+        guard case .interrupted = outcome.reason else { return XCTFail("Expected interruption") }
+        let saved = try await owner.finalizeRecording(outcome, reason: .interrupted, id: UUID(), source: source,
+                                                      history: history, defaults: defaults) { _, _ in XCTFail() }
+        XCTAssertNotNil(saved)
+        driver.stopAction = nil
+        let next = try await start(owner)
+        late?(true)
+        late?(false)
+        first.stop()
+        await Task.yield()
+        XCTAssertTrue(owner.isRecording)
+        XCTAssertEqual(outcomes.count, 1)
+        XCTAssertEqual(try store.fetchAll().count, 1)
+        XCTAssertTrue(InterruptedRecording.prepareAgentRecovery(defaults: defaults).isEmpty)
+        next.stop()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while owner.isRecording && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(outcomes.count, 2)
+        XCTAssertFalse(owner.isRecording)
+    }
+
+    func testWriterTimeoutYieldsToUserAndKeepsRecoveryFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = try HistoryStore(directory: root)
+        let settings = AppSettings(defaults: defaults)
+        settings.historyEnabled = true
+        let history = HistoryCoordinator(settings: settings, store: store, sidebarDefaults: defaults)
+        let owner = RecordingCoordinator(settings: settings)
+        let video = root.appendingPathComponent("movie.mov")
+        try FileManager.default.moveItem(at: await DualAudioFixture.make(audioTrackCount: 0), to: video)
+        var late: AgentRecordingStop.Completion?
+        driver.stopAction = { result in
+            let movie = RecordingResult(fileURL: video, duration: result.duration, format: .video, size: result.size)
+            return try await AgentRecordingStop.finish(movie, hasFrames: true, limit: .milliseconds(40),
+                defaults: defaults, stopStream: { _ in }, finishWriter: { late = $0 })
+        }
+        let session = try await start(owner)
+        InterruptedRecording.mark(video, cursorTelemetryURL: driver.config?.cursorTelemetryURL,
+                                  agentSource: source, defaults: defaults)
+        session.stop()
+        var resumed = 0
+        XCTAssertTrue(owner.yieldToUser(timeout: .seconds(2)) {
+            XCTAssertFalse(owner.blocksAgentCapture)
+            resumed += 1
+        })
+        let outcome = try await finished()
+        guard case .interrupted = outcome.reason else { return XCTFail("Expected interruption") }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while resumed == 0 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(resumed, 1)
+        var notices = 0
+        do {
+            _ = try await owner.finalizeRecording(outcome, reason: .interrupted, id: UUID(), source: source,
+                                                   history: history, defaults: defaults) { _, _ in notices += 1 }
+            XCTFail("Unsealed movie delivered")
+        } catch RecordingFailure.save {}
+        XCTAssertEqual(notices, 1)
+        late?(true)
+        await Task.yield()
+        XCTAssertTrue(try store.fetchAll().isEmpty)
+        let recovery = InterruptedRecording.prepareAgentRecovery(defaults: defaults)
+        XCTAssertEqual(recovery.map(\.videoURL), [video])
+        XCTAssertNotNil(try XCTUnwrap(recovery.first).cursorTelemetryURL)
+        owner.historyCoordinator = history
+        await owner.recoverAgentRecordings(recovery, destination: root.appendingPathComponent("export.mp4"),
+                                          defaults: defaults) { _, _ in }
+        XCTAssertEqual(try store.fetchAll().count, 1)
+        XCTAssertTrue(InterruptedRecording.prepareAgentRecovery(defaults: defaults).isEmpty)
+    }
+
+    func testDiscardDoesNotRecoverAnUnsealedMovie() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = try HistoryStore(directory: root)
+        let settings = AppSettings(defaults: defaults)
+        let history = HistoryCoordinator(settings: settings, store: store, sidebarDefaults: defaults)
+        let video = root.appendingPathComponent("movie.mov")
+        let cursor = root.appendingPathComponent("cursor.json")
+        try Data([1]).write(to: video)
+        try Data([2]).write(to: cursor)
+        InterruptedRecording.mark(video, cursorTelemetryURL: cursor, agentSource: source, defaults: defaults)
+        InterruptedRecording.awaitHistoryInsert(defaults: defaults)
+        let error = UnfinishedAgentRecording(fileURL: video)
+        let outcome = AgentWindowRecording.Outcome(reason: .interrupted(error), recording: .failure(error), cursorURL: cursor)
+        let owner = RecordingCoordinator(settings: settings)
+        let saved = try await owner.finalizeRecording(outcome, reason: .discarded, id: UUID(), source: source,
+                                                       history: history, defaults: defaults) { _, _ in XCTFail() }
+        XCTAssertNil(saved)
+        XCTAssertTrue(try store.fetchAll().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: video.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cursor.path))
+        XCTAssertTrue(InterruptedRecording.prepareAgentRecovery(defaults: defaults).isEmpty)
+    }
+
+    func testHandoffDeadlineWarnsOnceAndDoesNotResumeLater() async throws {
+        let owner = try coordinator()
+        let session = try await start(owner)
+        var resumed = false
+        XCTAssertTrue(owner.yieldToUser(timeout: .milliseconds(30)) { resumed = true })
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while owner.recordingBusyToast == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(owner.recordingBusyToast?.isVisible == true)
+        owner.recordingBusyToast?.close()
+        session.stop()
+        _ = try await finished()
+        XCTAssertFalse(resumed)
     }
 
     func testCountdownReservesRecordingSlot() async throws {

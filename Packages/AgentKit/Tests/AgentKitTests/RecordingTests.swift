@@ -45,6 +45,9 @@ private final class Recorder {
         try Data([42]).write(to: url)
     }
     var delaySave = false
+    var holdStop = false
+    var endReason = RecordingEnd.agent
+    var completion: RecordingTools.Completion?
 
     func cleanup() { try? FileManager.default.removeItem(at: directory) }
     var foreground = false
@@ -79,10 +82,12 @@ private final class Recorder {
                                    start: { _, stop, end in
         self.started += 1
         self.stop = stop
+        self.completion = end
         if self.disconnectedOnStart { self.connected.withLock { $0 = false } }
         return RecordingHandle(pixels: CGSize(width: 1000, height: 800), noPicture: { self.noPicture },
                                mark: { _, _, kind in self.mark = kind; return 0.5 }, stop: {
-            end(.agent) { reason, _ in
+            if self.holdStop { return }
+            end(self.endReason) { reason, _ in
                 self.stops.append(reason)
                 if self.delaySave { try await Task.sleep(for: .milliseconds(300)) }
                 if reason == .discarded || reason == .historyOff { return nil }
@@ -688,6 +693,63 @@ private func refused(_ result: JSON, _ failure: RecordingFailure) throws {
             let files = try? FileManager.default.contentsOfDirectory(atPath: r.exports.path)
             #expect(files?.isEmpty != false)
         }
+    }
+
+    @Test func interruptedStopCanStartAgainAndIgnoresLateCompletion() async throws {
+        let r = Recorder()
+        defer { r.cleanup() }
+        let client = try await r.client()
+        _ = try await client.tool()
+        let oldCompletion = try #require(r.completion)
+        r.endReason = .interrupted
+        #expect(try body(await client.finish())["reason"] == "interrupted")
+        #expect(!r.tools.isBusy)
+        r.endReason = .agent
+        _ = try await client.tool()
+        oldCompletion(.agent) { _, _ in
+            Issue.record("Late stop must not insert another history entry")
+            return nil
+        }
+        await Task.yield()
+        #expect(r.tools.isBusy)
+        #expect(try body(await client.finish())["reason"] == "agent")
+        #expect(r.stops == [.interrupted, .agent])
+    }
+
+    @Test func cancelledWaitAndQuitStillFinishJustOnce() async throws {
+        let r = Recorder()
+        defer { r.cleanup() }
+        r.holdStop = true
+        let client = try await r.client()
+        _ = try await client.tool()
+        let wait = Task { await r.tools.stopAndWait(.user) }
+        wait.cancel()
+        await wait.value
+        let complete = try #require(r.completion)
+        r.tools.interrupt(.quit)
+        #expect(r.tools.isBusy)
+        complete(.interrupted) { reason, _ in
+            r.stops.append(reason)
+            return SavedRecording(id: r.entry, duration: 1) { _ in nil }
+        }
+        complete(.agent) { _, _ in
+            Issue.record("Duplicate completion after quit")
+            return nil
+        }
+        await r.tools.stopAndWait(.quit)
+        #expect(!r.tools.isBusy)
+        #expect(r.stops == [.interrupted])
+        try refused(await client.finish(), .expired)
+    }
+
+    @Test func discardedInterruptedRecordingIsStillDiscarded() async throws {
+        let r = Recorder()
+        defer { r.cleanup() }
+        r.endReason = .interrupted
+        let client = try await r.client()
+        _ = try await client.tool()
+        #expect(try body(await client.finish(discard: true))["reason"] == "discarded")
+        #expect(r.stops == [.discarded])
     }
 
     @Test func stalledShutdownReturnsBeforeSavingEnds() async throws {

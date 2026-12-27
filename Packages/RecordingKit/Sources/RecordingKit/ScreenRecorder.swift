@@ -1,7 +1,6 @@
 // Packages/RecordingKit/Sources/RecordingKit/ScreenRecorder.swift
 
 import Foundation
-import os
 import SharedKit
 import AVFoundation
 import CoreMedia
@@ -230,10 +229,24 @@ public final class ScreenRecorder {
 
         state = .stopping
         stopElapsedTimer()
-        let timing = recordingConfig?.agentSource == nil ? nil
-            : OSSignposter(subsystem: "com.awesomemacapps.capso", category: "AgentRecording")
-        timing?.emitEvent("Stop requested")
         writer.deactivate()
+        if let cfg = recordingConfig, cfg.agentSource != nil, let url = outputFileURL {
+            defer { cleanup(); state = .idle }
+            let hasFrames = writer.hasWrittenFrames
+            // Recovery takes ownership whether or not the writer manages to seal the movie.
+            if hasFrames { outputFileURL = nil }
+            let result = RecordingResult(fileURL: url, duration: elapsedTime, format: cfg.format,
+                                         size: recordingSourceSize ?? .zero)
+            return try await AgentRecordingStop.finish(result, hasFrames: hasFrames, stopStream: { done in
+                guard let stream, !streamInterrupted else { return done(true) }
+                // Only this stop request can use the detached stream. A blocked
+                // system call must not block the main actor or its deadline.
+                nonisolated(unsafe) let stopping = stream
+                DispatchQueue.global(qos: .userInitiated).async {
+                    stopping.stopCapture { error in done(error == nil) }
+                }
+            }, finishWriter: writer.finishAgentWriting)
+        }
         if let s = stream, !streamInterrupted {
             do {
                 try await s.stopCapture()
@@ -242,14 +255,12 @@ public final class ScreenRecorder {
             }
         }
 
-        timing?.emitEvent("Stream stopped")
         guard writer.hasWrittenFrames else {
             capsoLog("No frames written"); cleanup(); state = .idle
             throw RecordingError.noFramesCaptured
         }
 
         await writer.finalize()
-        timing?.emitEvent("File finalized")
 
         if let e = writer.error {
             capsoLog("Writer error: \(e)"); cleanup(); state = .idle
@@ -261,12 +272,11 @@ public final class ScreenRecorder {
         }
 
         let result = RecordingResult(
-            fileURL: cfg.agentSource == nil ? Self.moveToTemporaryDirectory(url) : url,
+            fileURL: Self.moveToTemporaryDirectory(url),
             duration: elapsedTime,
             format: cfg.format,
             size: recordingSourceSize ?? .zero
         )
-        if cfg.agentSource != nil { InterruptedRecording.awaitHistoryInsert() }
         outputFileURL = nil
         capsoLog("Done: \(url.lastPathComponent) \(elapsedTime)s")
         cleanup(); state = .idle
@@ -813,10 +823,20 @@ final class RecordingWriter: @unchecked Sendable {
         return result
     }
 
-    private struct Refs { let w: AVAssetWriter?; let v: AVAssetWriterInput?; let sa: AVAssetWriterInput?; let ma: AVAssetWriterInput? }
+    private struct Refs: @unchecked Sendable { let w: AVAssetWriter?; let v: AVAssetWriterInput?; let sa: AVAssetWriterInput?; let ma: AVAssetWriterInput? }
     private func refs() -> Refs {
         lock.lock(); defer { lock.unlock() }
         return Refs(w: assetWriter, v: videoInput, sa: sysAudioInput, ma: micAudioInput)
+    }
+
+    func finishAgentWriting(_ done: @escaping AgentRecordingStop.Completion) {
+        let inputs = refs()
+        // Keep this session's writer alive independently of recorder cleanup.
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let writer = inputs.w, writer.status == .writing else { return done(false) }
+            inputs.v?.markAsFinished()
+            writer.finishWriting { done(inputs.w?.status == .completed) }
+        }
     }
 
     func finalize() async {

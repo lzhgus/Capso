@@ -47,13 +47,34 @@ final class RecordingCoordinator {
     private var agentRecording: AgentWindowRecording?
     weak var agentTools: RecordingTools?
 
-    private func yieldToUser(_ resume: @escaping @MainActor () -> Void) -> Bool {
-        guard let agentTools, agentTools.isBusy else { return false }
+    private var waitingForAgent = false
+    private var interruptedAgentStop = false
+    private(set) var recordingBusyToast: ToastWindow?
+
+    func yieldToUser(timeout: Duration = .seconds(10), _ resume: @escaping @MainActor () -> Void) -> Bool {
+        if waitingForAgent { return true }
+        if agentTools?.isBusy == true { agentTools?.interrupt(.user) }
+        // Once the recorder is free, history insertion need not delay the user's shortcut.
+        guard let session = agentRecording else { return false }
+        waitingForAgent = true
+        let deadline = ContinuousClock.now.advanced(by: timeout)
         Task {
-            await agentTools.stopAndWait(.user)
+            while agentRecording === session && ContinuousClock.now < deadline {
+                let wake = min(deadline, ContinuousClock.now.advanced(by: .milliseconds(25)))
+                try? await Task.sleep(until: wake, clock: .continuous)
+            }
+            waitingForAgent = false
+            guard !isRecording else { return showRecordingBusyToast() }
             resume()
         }
         return true
+    }
+
+    private func showRecordingBusyToast() {
+        recordingBusyToast?.close()
+        let message = String(localized: "Capso couldn’t start recording. Wait a moment and try again.")
+        recordingBusyToast = ToastWindow(message: message, icon: "exclamationmark.triangle.fill", iconColor: .systemOrange)
+        recordingBusyToast?.show(autoDismissAfter: 4, withoutActivation: true)
     }
 
     var isRecording: Bool {
@@ -61,7 +82,7 @@ final class RecordingCoordinator {
     }
 
     var blocksAgentCapture: Bool {
-        isRecording || activeSelectionMode != nil || windowSelectionTask != nil || !overlayWindows.isEmpty
+        isRecording || waitingForAgent || activeSelectionMode != nil || windowSelectionTask != nil || !overlayWindows.isEmpty
             || toolbarWindow != nil || countdownWindow != nil || borderWindow != nil
     }
 
@@ -147,13 +168,15 @@ final class RecordingCoordinator {
         let session = AgentWindowRecording(size: size, driver: driver)
         agentRecording = session
         do {
-            try await session.start(windowID: windowID, source: source) { [weak self] outcome in
-                self?.agentRecording = nil
+            try await session.start(windowID: windowID, source: source) { [weak self, weak session] outcome in
+                guard let self, self.agentRecording === session else { return }
+                self.agentRecording = nil
+                if case .interrupted = outcome.reason { self.interruptedAgentStop = true }
                 onFinish(outcome)
             }
             return session
         } catch {
-            agentRecording = nil
+            if agentRecording === session { agentRecording = nil }
             throw error
         }
     }
@@ -791,10 +814,15 @@ final class RecordingCoordinator {
                         self.cameraManager.startRecording(to: cameraVideoURL)
                     }
                     try await self.recorder.startRecording(config: config, excludeWindowIDs: excludeIDs)
+                    self.interruptedAgentStop = false
                     self.startClickHighlight()
                     self.showRecordingControls()
                 } catch {
                     print("Recording failed to start: \(error)")
+                    if self.interruptedAgentStop {
+                        self.showRecordingBusyToast()
+                        self.interruptedAgentStop = false
+                    }
                     self.stopKeyPressOverlay()
                     self.discardCursorTelemetry()
                     self.cameraManager.discardRecording()

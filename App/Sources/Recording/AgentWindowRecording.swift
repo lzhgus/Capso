@@ -115,9 +115,16 @@ final class AgentWindowRecording {
         self.completion = nil
         windowCheck?.cancel()
         Task {
-            let result: RecordingResult
+            let recording: Result<RecordingResult, Error>
+            var end = reason
             do {
-                result = try await driver.stopRecording()
+                let result = try await driver.stopRecording()
+                if result.stopInterrupted { end = .interrupted(POSIXError(.ETIMEDOUT)) }
+                recording = .success(result)
+            } catch let error as UnfinishedAgentRecording {
+                // Save the final cursor data alongside the recoverable movie fragments.
+                end = .interrupted(error)
+                recording = .failure(error)
             } catch {
                 telemetry.stop()
                 try? FileManager.default.removeItem(at: cursorURL)
@@ -129,7 +136,7 @@ final class AgentWindowRecording {
                 (try? telemetry.save(to: cursorURL)) != nil
             }.value
             let cursor = saved || FileManager.default.fileExists(atPath: cursorURL.path) ? cursorURL : nil
-            completion(Outcome(reason: reason, recording: .success(result), cursorURL: cursor))
+            completion(Outcome(reason: end, recording: recording, cursorURL: cursor))
         }
     }
 }
