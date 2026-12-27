@@ -1879,8 +1879,7 @@ final class RecordingCoordinator {
     func startAutomaticUploadIfNeeded(
         url: URL,
         format: RecordingKit.RecordingFormat,
-        entryID: UUID,
-        pasteboard: NSPasteboard = .general
+        entryID: UUID
     ) {
         guard settings.cloudShareAutoUploadEnabled,
               let historyCoordinator,
@@ -1911,15 +1910,11 @@ final class RecordingCoordinator {
                 }
                 defer { withExtendedLifetime(staging) {} }
                 try Task.checkCancellation()
+                let copyTask = self?.automaticClipboardCopyTasks[url]
                 let link = try await historyCoordinator.uploadRecording(
-                    url: stagedURL, mode: mode, entryID: entryID, progress: activity.report
+                    url: stagedURL, mode: mode, entryID: entryID, progress: activity.report,
+                    waitForCopy: { _ = await copyTask?.value }
                 )
-                if let copyTask = self?.automaticClipboardCopyTasks[url] {
-                    _ = await copyTask.value
-                    try Task.checkCancellation()
-                    pasteboard.clearContents()
-                    pasteboard.setString(link.absoluteString, forType: .string)
-                }
                 CaptureCoordinator.postNotification(
                     title: String(localized: "Cloud share ready"),
                     body: String(localized: "Link copied to clipboard.")

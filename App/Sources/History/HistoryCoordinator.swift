@@ -114,9 +114,6 @@ final class HistoryCoordinator {
         self.settings = settings
         self.networkPolicy = networkPolicy
         self.store = store ?? (try? HistoryStore())
-        uploads.removeReplacedImage = { [weak self] id, url in
-            self?.removeReplacedImage(id, url: url)
-        }
         for name in [Notification.Name.NSCalendarDayChanged, .NSSystemTimeZoneDidChange,
                      NSLocale.currentLocaleDidChangeNotification, .NSSystemClockDidChange] {
             NotificationCenter.default.addObserver(self, selector: #selector(clockChanged), name: name, object: nil)
@@ -729,7 +726,8 @@ final class HistoryCoordinator {
     /// `imageRevision` is the revision that was uploaded; 0 is the image as captured.
     /// The link is dropped if the image was replaced since.
     @discardableResult
-    func setCloudURL(id: UUID, url: String, imageRevision: Int = 0, version: String? = nil) -> Bool {
+    func setCloudURL(id: UUID, url: String, imageRevision: Int = 0, version: String? = nil,
+                     allowPendingInsert: Bool = true) -> Bool {
         guard let store, imageRevisions[id, default: 0] == imageRevision else { return false }
         do {
             if try store.setCloudURL(id: id, url: url, version: version) {
@@ -742,7 +740,7 @@ final class HistoryCoordinator {
             print("Failed to persist cloud URL: \(error)")
         }
         // A fast upload can finish before the detached history insert.
-        pendingCloudURLs.hold(url: url, for: id, version: version)
+        if allowPendingInsert { pendingCloudURLs.hold(url: url, for: id, version: version) }
         return false
     }
 
@@ -774,27 +772,6 @@ final class HistoryCoordinator {
         return original
     }
 
-    private func removeReplacedImage(_ id: UUID, url: URL) {
-        guard let destination = shareCoordinator?.destination else { return }
-        let key = url.lastPathComponent
-        guard !key.isEmpty, destination.publicURL(for: key) == url else { return }
-        // Quick Access keeps the original entry when an edit gets its own row.
-        Task { [weak self] in
-            do { try await destination.delete(key: key) }
-            catch { return }
-            guard let self else { return }
-            if self.pendingCloudURLs.heldURL(for: id) == url.absoluteString {
-                self.pendingCloudURLs.completePersistence(id: id)
-            }
-            // A replacement may have committed while the delete was in flight.
-            _ = await self.imageReplacement?.value
-            if self.timeline.contains(where: { $0.id == id && $0.cloudURL == url.absoluteString }) {
-                _ = try? self.store?.setCloudURL(id: id, url: nil)
-                self.loadEntries()
-            }
-        }
-    }
-
     func startUpload(
         _ entry: HistoryEntry, deleteOld: Bool = false, onFailure: @escaping (Error) -> Void
     ) {
@@ -807,8 +784,12 @@ final class HistoryCoordinator {
             snapshot = entry.isRecording ? try recordingSnapshot(entry, action: .upload) : nil
         } catch {
             // An unreadable edit must not leave its original uploading instead.
-            recordingUploadHandle(for: entry.id, version: "raw").activity?.cancel()
-            onFailure(error)
+            if let original = recordingUploadHandle(for: entry.id, version: "raw").activity {
+                original.cancel()
+                onFailure(RecordingDeliveryError.originalStopped(error.localizedDescription))
+            } else {
+                onFailure(error)
+            }
             return
         }
         let handle = snapshot.map { recordingUploadHandle(for: entry.id, version: $0.version) }
@@ -855,17 +836,22 @@ final class HistoryCoordinator {
         let prepared = try await prepareUpload(sourceURL: sourceURL, mode: entry.captureMode)
         defer { withExtendedLifetime(prepared) {} }
 
-        let cloudURL = try await coord.upload(file: prepared.url, contentType: prepared.contentType, progress: progress)
-        try Task.checkCancellation()
-        setCloudURL(id: entry.id, url: cloudURL.absoluteString, imageRevision: imageRevision)
-        return cloudURL
+        var saved = false
+        let link = try await coord.upload(file: prepared.url, contentType: prepared.contentType, progress: progress) { url in
+            saved = self.setCloudURL(id: entry.id, url: url.absoluteString, imageRevision: imageRevision)
+        }
+        if saved && deletePrevious, let warning = await deletePreviousFile(entry, replacingWith: link, using: coord) {
+            recordingExports.notify(entry.id, warning)
+        }
+        return link
     }
 
     /// Upload a just-completed recording without waiting for its asynchronous
     /// history insert. The pending-entry bridge above persists the URL once the
     /// row exists, while history-disabled users still get the share link.
     func uploadRecording(url: URL, mode: HistoryCaptureMode, entryID: UUID,
-                         progress: @escaping @MainActor (UploadProgress) -> Void = { _ in }) async throws -> URL {
+                         progress: @escaping @MainActor (UploadProgress) -> Void = { _ in },
+                         waitForCopy: @MainActor () async -> Void = {}) async throws -> URL {
         guard let coord = shareCoordinator else {
             throw ShareError.notConfigured
         }
@@ -873,10 +859,26 @@ final class HistoryCoordinator {
         let prepared = try await prepareUpload(sourceURL: url, mode: mode)
         defer { withExtendedLifetime(prepared) {} }
 
-        let cloudURL = try await coord.upload(file: prepared.url, contentType: prepared.contentType, progress: progress)
-        try Task.checkCancellation()
-        setCloudURL(id: entryID, url: cloudURL.absoluteString, version: "raw")
-        return cloudURL
+        // Prepare both files in parallel, but let the automatic file copy
+        // finish before the transfer can put its link on the clipboard.
+        await waitForCopy()
+        return try await coord.upload(file: prepared.url, contentType: prepared.contentType, progress: progress) { url in
+            self.setCloudURL(id: entryID, url: url.absoluteString, version: "raw")
+        }
+    }
+
+    func deletePreviousFile(_ entry: HistoryEntry, replacingWith link: URL, using sharing: ShareCoordinator) async -> String? {
+        guard let old = entry.cloudURL.flatMap(URL.init(string:)), old != link else { return nil }
+        let key = old.lastPathComponent
+        do {
+            guard !key.isEmpty, sharing.destination.publicURL(for: key) == old else {
+                throw ShareError.notConfigured
+            }
+            try await sharing.destination.delete(key: key)
+            return nil
+        } catch {
+            return String(localized: "Couldn’t delete the previous cloud file.")
+        }
     }
 
     private struct PreparedUpload {

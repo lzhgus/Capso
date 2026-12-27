@@ -481,7 +481,11 @@ struct ShareCoordinatorTests {
         let destination = BlockingDestination(deletionGate: gate)
         let coordinator = ShareCoordinator(pasteboard: board, destination: destination)
         let file = URL(filePath: "/retry.png")
-        let transfer = Task { try await coordinator.upload(file: file, contentType: "image/png") }
+        let transfer = Task {
+            try await coordinator.upload(file: file, contentType: "image/png", progress: { _ in }) { _ in
+                Issue.record("Cancelled transfer reached the commit callback")
+            }
+        }
         await destination.waitUntilFirstStarts()
         let changes = board.changeCount
         for _ in 0..<10 { transfer.cancel() }
@@ -511,6 +515,72 @@ struct ShareCoordinatorTests {
             return
         }
         #expect(published == url)
+    }
+
+    @Test("A cancellation after commit cannot undo publication", arguments: ["png", "mp4"])
+    func cancellationAfterCommit(_ ext: String) async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let destination = BlockingDestination()
+        let coordinator = ShareCoordinator(pasteboard: board, destination: destination)
+        let task = Task {
+            var committed: [URL] = []
+            let link = try await coordinator.upload(
+                file: URL(filePath: "/capture.\(ext)"), contentType: ext == "png" ? "image/png" : "video/mp4",
+                progress: { _ in }
+            ) { url in
+                committed.append(url)
+                // Cancel in the same turn, before the caller can resume.
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            #expect(Task.isCancelled)
+            #expect(committed == [link])
+            return link
+        }
+        await destination.waitUntilFirstStarts()
+        await destination.releaseFirst()
+        let link = try await task.value
+        guard case .succeeded(let published) = coordinator.state else {
+            Issue.record("Commit was lost")
+            return
+        }
+        #expect(published == link)
+        #expect(board.string(forType: .string) == link.absoluteString)
+        #expect(await destination.deleted.isEmpty)
+    }
+
+    @Test("A rejected commit cleans up only its own file and early copy", arguments: [false, true])
+    func rejectedCommit(_ copiedAgain: Bool) async throws {
+        enum Rejection: Error { case declined }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let destination = BlockingDestination()
+        let coordinator = ShareCoordinator(pasteboard: board, destination: destination) { true }
+        let task = Task {
+            try await coordinator.upload(
+                file: URL(filePath: "/capture.mp4"), contentType: "video/mp4", progress: { _ in }
+            ) { _ in throw Rejection.declined }
+        }
+        await destination.waitUntilFirstStarts()
+        let keys = await destination.keys
+        #expect(keys.count == 1)
+        #expect(board.string(forType: .string) == keys.first.flatMap { destination.publicURL(for: $0)?.absoluteString })
+        if copiedAgain {
+            board.clearContents()
+            board.setString("new copy", forType: .string)
+        }
+        await destination.releaseFirst()
+        await #expect(throws: Rejection.self) { try await task.value }
+        guard case .failed = coordinator.state else {
+            Issue.record("Rejected commit did not report failure")
+            return
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await destination.deleted.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await destination.deleted == keys)
+        #expect(board.string(forType: .string) == (copiedAgain ? "new copy" : nil))
     }
 
     @Test("Cancellation before transmission does not delete anything")

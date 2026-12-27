@@ -13,7 +13,8 @@ enum EditedImageUpload {
         pixelScale: CGFloat,
         output: ScreenshotOutputOptions,
         using coordinator: ShareCoordinator,
-        progress: @escaping @MainActor (UploadProgress) -> Void = { _ in }
+        progress: @escaping @MainActor (UploadProgress) -> Void = { _ in },
+        commit: @MainActor (URL) -> Void = { _ in }
     ) async throws -> URL {
         // Encode + write off the main actor so large images don't block the UI.
         try Task.checkCancellation()
@@ -38,7 +39,7 @@ enum EditedImageUpload {
             throw ShareError.unknown(String(localized: "Couldn't encode capture for upload."))
         }
         try Task.checkCancellation()
-        return try await coordinator.upload(file: tempURL, contentType: output.format.mimeType, progress: progress)
+        return try await coordinator.upload(file: tempURL, contentType: output.format.mimeType, progress: progress, commit: commit)
     }
 
     /// Uploads from an annotation editor and reports the outcome in a toast above it.

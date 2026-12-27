@@ -537,13 +537,12 @@ struct QuickAccessView: View {
         guard let coord = shareCoordinator, uploadHandle.activity == nil, visualState != .succeeded else { return }
         visualState = .idle
         let activity = uploadHandle.start { activity in
-            let url = try await EditedImageUpload.upload(
+            try await EditedImageUpload.upload(
                 captureImage, pixelScale: pixelScale, output: screenshotOutput,
                 using: coord, progress: activity.report
-            )
-            try Task.checkCancellation()
-            onUploadSucceeded?(url.absoluteString)
-            return url
+            ) { url in
+                onUploadSucceeded?(url.absoluteString)
+            }
         }
         Task {
             do {

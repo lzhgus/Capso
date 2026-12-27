@@ -46,10 +46,6 @@ final class UploadRegistry {
     }
 
     private var active: [UUID: [Transfer]] = [:]
-    // Only links produced here can race a later image revision. Never infer a
-    // deletion target from arbitrary links imported into history.
-    @ObservationIgnored private var images: [UUID: (version: Version, link: URL)] = [:]
-    @ObservationIgnored var removeReplacedImage: ((UUID, URL) -> Void)?
 
     func draftActivity(_ id: UUID) -> UploadActivity? {
         active[id]?.first {
@@ -63,12 +59,10 @@ final class UploadRegistry {
     }
 
     func cancel(_ id: UUID) {
-        images[id] = nil
         for transfer in active[id] ?? [] { transfer.activity.cancel() }
     }
 
     func cancelAll() {
-        images.removeAll()
         for id in active.keys { cancel(id) }
     }
 
@@ -119,16 +113,8 @@ final class UploadRegistry {
                     if registry.active[id]?.isEmpty == true { registry.active[id] = nil }
                 }
                 do {
-                    let link = try await perform(activity)
-                    try Task.checkCancellation()
-                    if let old = registry.images[id], version.replaces(old.version) {
-                        registry.images[id] = nil
-                        if old.link != link { registry.removeReplacedImage?(id, old.link) }
-                    }
-                    if case .stored = version {
-                        registry.images[id] = (version, link)
-                    }
-                    return .success(link)
+                    // Once the destination has committed, cancellation cannot undo success.
+                    return .success(try await perform(activity))
                 } catch {
                     return .failure(error)
                 }

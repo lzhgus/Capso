@@ -60,6 +60,17 @@ public final class ShareCoordinator {
         file: URL, contentType: String,
         progress: @escaping @MainActor (UploadProgress) -> Void = { _ in }
     ) async throws -> URL {
+        try await upload(file: file, contentType: contentType, progress: progress, commit: { _ in })
+    }
+
+    /// Commit synchronously after the last cancellation check. Throw before
+    /// publishing any local changes to reject the result and remove this upload.
+    @discardableResult
+    public func upload(
+        file: URL, contentType: String,
+        progress: @escaping @MainActor (UploadProgress) -> Void,
+        commit: @MainActor (URL) throws -> Void
+    ) async throws -> URL {
         try Task.checkCancellation()
         guard !networkPolicy.isOffline else {
             state = .failed(.offline)
@@ -98,11 +109,13 @@ public final class ShareCoordinator {
             if let value = events.latest { publish(value) }
             // Commit success once, without suspending between this check and publication.
             try Task.checkCancellation()
+            try commit(url)
             state = .succeeded(url)
             if copiedAt == nil { copyToClipboard(url) }
             return url
         } catch {
-            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+            let cancelled = Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled
+            if cancelled || acknowledged {
                 #if canImport(AppKit)
                 if let copiedAt, pasteboard.changeCount == copiedAt {
                     pasteboard.clearContents()
@@ -122,11 +135,14 @@ public final class ShareCoordinator {
                         }
                     }
                 }
-                state = .idle
-                throw CancellationError()
+                if cancelled {
+                    state = .idle
+                    throw CancellationError()
+                }
             }
             let mapped = error as? ShareError ?? .unknown(error.localizedDescription)
             state = .failed(mapped)
+            if acknowledged { throw error }
             throw mapped
         }
     }

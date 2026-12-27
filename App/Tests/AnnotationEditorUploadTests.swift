@@ -140,7 +140,31 @@ final class AnnotationEditorUploadTests: XCTestCase {
         }
     }
 
-    func testFinishedImageIsDeletedOnlyWhenDraftOrRevisionSucceeds() async throws {
+    func testImageCommitSurvivesImmediateCancellationAndRespectsPreviousLinkChoice() async throws {
+        for removeOld in [false, true] {
+            let destination = DelayedUploadDestination()
+            let fixture = try Fixture(destination: destination)
+            defer { destination.releaseAll(); fixture.tearDown() }
+            let history = fixture.history
+            history.shareCoordinator = fixture.capture.shareCoordinator
+            var entry = try await savedEntry(in: fixture)
+            entry.cloudURL = "https://example.invalid/previous.png"
+            let activity = history.uploadHandle(for: entry.id).start { transfer in
+                let link = try await history.uploadEntry(entry, deletePrevious: removeOld, progress: transfer.report)
+                transfer.cancel()
+                return link
+            }
+            try await destination.waitFor { destination.keys.count == 1 }
+            destination.finish(0)
+            let link = try await activity.value()
+            XCTAssertTrue(try XCTUnwrap(activity.task).isCancelled)
+            XCTAssertEqual(try fixture.store.fetchAll().first?.cloudURL, link.absoluteString)
+            XCTAssertEqual(fixture.board.string(forType: .string), link.absoluteString)
+            XCTAssertEqual(destination.deleted, removeOld ? ["previous.png"] : [])
+        }
+    }
+
+    func testFinishedImageSurvivesSuccessfulDraftAndRevisionUploads() async throws {
         for draft in [false, true] {
             let destination = DelayedUploadDestination()
             let fixture = try Fixture(destination: destination)
@@ -162,20 +186,22 @@ final class AnnotationEditorUploadTests: XCTestCase {
             if draft {
                 let task = editor.draft.start { _ in URL(string: "https://example.invalid/edited.png")! }
                 _ = try await task.value()
-                try await waitUntil { try fixture.store.fetchAll().first?.cloudURL == nil }
+                XCTAssertEqual(try fixture.store.fetchAll().first?.cloudURL, original.absoluteString)
             } else {
                 let saved = await history.replaceImage(for: entry, with: try makeImage(width: 45), pixelScale: 1).value
                 XCTAssertTrue(saved)
+                let edited = try XCTUnwrap(fixture.store.fetchAll().first)
+                XCTAssertNil(edited.cloudURL)
+                XCTAssertFalse(history.hasOlderLink(edited))
                 XCTAssertTrue(destination.deleted.isEmpty)
-                history.startUpload(entry) { XCTFail("Unexpected error: \($0)") }
+                history.startUpload(edited) { XCTFail("Unexpected error: \($0)") }
                 let task = try XCTUnwrap(history.uploadActivity(for: entry))
                 try await destination.waitFor { destination.keys.count == 2 }
                 destination.finish(1)
                 let link = try await task.value()
                 XCTAssertEqual(try fixture.store.fetchAll().first?.cloudURL, link.absoluteString)
             }
-            try await destination.waitFor { !destination.deleted.isEmpty }
-            XCTAssertEqual(destination.deleted, [original.lastPathComponent])
+            XCTAssertTrue(destination.deleted.isEmpty)
         }
     }
 

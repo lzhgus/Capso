@@ -686,6 +686,68 @@ final class HistorySidebarTests: XCTestCase {
         }
     }
 
+    func testFocusedCancelUploadHandlesSpaceAndReturnBeforeQuickLook() async throws {
+        final class TestWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
+        struct Card: View {
+            let activity: UploadActivity
+            let preview: () -> Void
+            let focusButton: Bool
+            @FocusState private var grid: Bool
+            @FocusState private var focused: Bool
+
+            var body: some View {
+                VStack {
+                    UploadProgressButton(activity: activity, size: CGSize(width: 30, height: 30))
+                        // The host must accept focus even with keyboard navigation turned off.
+                        .focusable()
+                        .cardActionKeys(activity.cancel)
+                        .focused($focused)
+                }
+                .focusable()
+                .focused($grid)
+                .historyQuickLook(preview)
+                .onAppear {
+                    if focusButton { focused = true } else { grid = true }
+                }
+            }
+        }
+        _ = NSApplication.shared
+        for (text, code, button) in [(" ", UInt16(49), true), ("\r", UInt16(36), true), (" ", UInt16(49), false)] {
+            let activity = UploadRegistry.Handle().start { _ in
+                try await Task.sleep(for: .seconds(10))
+                throw CancellationError()
+            }
+            defer { activity.cancel() }
+            let window = TestWindow(contentRect: NSRect(x: 0, y: 0, width: 160, height: 100),
+                                    styleMask: .titled, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            var previews = 0
+            let host = NSHostingView(rootView: Card(
+                activity: activity, preview: { previews += 1 }, focusButton: button
+            ))
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                    with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                    isARepeat: false, keyCode: code
+                )))
+            }
+            if button {
+                XCTAssertTrue(try XCTUnwrap(activity.task).isCancelled, "key \(code)")
+                XCTAssertEqual(previews, 0)
+            } else {
+                XCTAssertFalse(try XCTUnwrap(activity.task).isCancelled)
+                XCTAssertEqual(previews, 1)
+            }
+        }
+    }
+
     func testFindThenEscapeTwiceReturnsKeyboardControlToGrid() async throws {
         final class TestWindow: NSWindow {
             override var isKeyWindow: Bool { true }

@@ -2774,17 +2774,16 @@ final class CaptureCoordinator {
         let output = settings.screenshotOutputOptions
         handle.start { [weak historyCoordinator] activity in
             do {
-                let url = try await EditedImageUpload.upload(
+                return try await EditedImageUpload.upload(
                     result.image, pixelScale: result.pixelScale, output: output,
                     using: coord, progress: activity.report
-                )
-                try Task.checkCancellation()
-                historyCoordinator?.setCloudURL(id: entryID, url: url.absoluteString)
-                Self.postNotification(
-                    title: String(localized: "Cloud share ready"),
-                    body: String(localized: "Link copied to clipboard.")
-                )
-                return url
+                ) { url in
+                    historyCoordinator?.setCloudURL(id: entryID, url: url.absoluteString)
+                    Self.postNotification(
+                        title: String(localized: "Cloud share ready"),
+                        body: String(localized: "Link copied to clipboard.")
+                    )
+                }
             } catch {
                 if let message = Self.uploadFailureMessage(error) {
                     Self.postNotification(title: String(localized: "Cloud share failed"), body: message)

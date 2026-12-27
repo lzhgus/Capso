@@ -46,7 +46,7 @@ enum RecordingDeliveryError: LocalizedError {
     }
 
     case unreadable(Action), cannotSave(Action), missing, exportFailed(String)
-    case cannotSaveLink, copyFailed, formatChanged
+    case cannotSaveLink, copyFailed, formatChanged, originalStopped(String)
 
     static var recovery: String {
         String(localized: "Edits can’t be read. Open the recording in the editor and edit it again.")
@@ -57,6 +57,8 @@ enum RecordingDeliveryError: LocalizedError {
         case .unreadable(let action): "\(action.stopped) \(Self.recovery)"
         case .cannotSave(let action):
             "\(String(localized: "Couldn’t save your latest edits.")) \(action.stopped)"
+        case .originalStopped(let detail):
+            "\(detail) \(String(localized: "The original recording’s upload was also stopped."))"
         case .cannotSaveLink: String(localized: "Uploaded, but the link couldn’t be saved in history.")
         case .copyFailed: String(localized: "Nothing was copied.")
         case .formatChanged: String(localized: "The export format changed. Try saving again.")
@@ -339,29 +341,22 @@ extension HistoryCoordinator {
         defer { withExtendedLifetime(staging) {} }
         let file = try await recordingExports.render(snapshot, id: entry.id, in: staging.directory)
         try recordingExports.startUpload(entry.id)
-        let link = try await sharing.upload(file: file, contentType: snapshot.contentType, progress: progress)
-        try Task.checkCancellation()
         var warnings: [String] = []
-        if let manifest = storedManifestURL(for: entry.id) {
-            let saved = recordingExports.flush(manifest)
-            recordingExports.invalidate(manifest)
-            if !saved || recordingExports.version(at: manifest) != snapshot.version {
-                warnings.append(String(localized: "The link includes only edits made before the upload started."))
-            }
-        }
-        guard setCloudURL(id: entry.id, url: link.absoluteString, version: snapshot.version) else {
-            throw RecordingDeliveryError.cannotSaveLink
-        }
-        if deletePrevious, let old = entry.cloudURL.flatMap(URL.init(string:)), old != link {
-            let key = old.lastPathComponent
-            do {
-                guard !key.isEmpty, sharing.destination.publicURL(for: key) == old else {
-                    throw ShareError.notConfigured
+        let link = try await sharing.upload(file: file, contentType: snapshot.contentType, progress: progress) { url in
+            if let manifest = self.storedManifestURL(for: entry.id) {
+                let saved = self.recordingExports.flush(manifest)
+                self.recordingExports.invalidate(manifest)
+                if !saved || self.recordingExports.version(at: manifest) != snapshot.version {
+                    warnings.append(String(localized: "The link includes only edits made before the upload started."))
                 }
-                try await sharing.destination.delete(key: key)
-            } catch {
-                warnings.append(String(localized: "Couldn’t delete the previous cloud file."))
             }
+            guard self.setCloudURL(id: entry.id, url: url.absoluteString, version: snapshot.version,
+                                  allowPendingInsert: false) else {
+                throw RecordingDeliveryError.cannotSaveLink
+            }
+        }
+        if deletePrevious, let warning = await deletePreviousFile(entry, replacingWith: link, using: sharing) {
+            warnings.append(warning)
         }
         if !warnings.isEmpty { recordingExports.notify(entry.id, warnings.joined(separator: " ")) }
         return link

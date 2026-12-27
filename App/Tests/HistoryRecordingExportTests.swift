@@ -532,6 +532,48 @@ final class HistoryRecordingExportTests: XCTestCase {
         }
     }
 
+    func testRecordingCommitSurvivesCancellationBeforeRegistryReceivesLink() async throws {
+        for automatic in [false, true] {
+            let f = try await fixture()
+            let handle = f.history.recordingUploadHandle(for: f.entry.id, version: "raw")
+            let activity = handle.start { transfer in
+                let link: URL
+                if automatic {
+                    link = try await f.history.uploadRecording(
+                        url: f.project.sourceVideoURL, mode: .recording, entryID: f.entry.id, progress: transfer.report
+                    )
+                } else {
+                    link = try await f.history.uploadEntry(f.entry, progress: transfer.report)
+                }
+                transfer.cancel()
+                return link
+            }
+            let link = try await activity.value()
+            XCTAssertTrue(try XCTUnwrap(activity.task).isCancelled)
+            XCTAssertEqual(f.history.entries.first?.cloudURL, link.absoluteString)
+            XCTAssertEqual(f.board.string(forType: .string), link.absoluteString)
+            let deleted = await f.stub.deleted
+            XCTAssertTrue(deleted.isEmpty)
+        }
+    }
+
+    func testUnreadableEditOnlyReportsStoppingAnActiveOriginal() async throws {
+        let f = try await fixture()
+        let original = f.history.recordingUploadHandle(for: f.entry.id, version: "raw").start { _ in
+            try await Task.sleep(for: .seconds(10))
+            throw CancellationError()
+        }
+        try Data("invalid".utf8).write(to: f.manifest)
+        var messages: [String] = []
+        f.history.startUpload(f.entry) { messages.append($0.localizedDescription) }
+        XCTAssertTrue(try XCTUnwrap(original.task).isCancelled)
+        _ = await original.task?.value
+        f.history.startUpload(f.entry) { messages.append($0.localizedDescription) }
+        let explanation = String(localized: "The original recording’s upload was also stopped.")
+        let failure = RecordingDeliveryError.unreadable(.upload).localizedDescription
+        XCTAssertEqual(messages, [failure + " " + explanation, failure])
+    }
+
     func testAutomaticRecordingSharesTheHistoryCancelControl() async throws {
         let f = try await fixture()
         f.history.settings.cloudShareAutoUploadEnabled = true
@@ -539,7 +581,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         recorder.historyCoordinator = f.history
         await f.stub.setStalled(true)
         let source = f.project.sourceVideoURL
-        recorder.startAutomaticUploadIfNeeded(url: source, format: .video, entryID: f.entry.id, pasteboard: f.board)
+        recorder.startAutomaticUploadIfNeeded(url: source, format: .video, entryID: f.entry.id)
         let activity = try XCTUnwrap(f.history.uploads[f.entry.id])
         f.history.startUpload(f.entry) { XCTFail("Duplicate upload: \($0)") }
         XCTAssertTrue(f.history.uploads[f.entry.id] === activity)
@@ -574,7 +616,7 @@ final class HistoryRecordingExportTests: XCTestCase {
             let recorder = RecordingCoordinator(settings: f.history.settings)
             recorder.historyCoordinator = f.history
             f.history.shareCoordinator = ShareCoordinator(pasteboard: f.board, destination: destination, copiesLinkWhenUploadStarts: { true })
-            recorder.startAutomaticUploadIfNeeded(url: f.project.sourceVideoURL, format: .video, entryID: id, pasteboard: f.board)
+            recorder.startAutomaticUploadIfNeeded(url: f.project.sourceVideoURL, format: .video, entryID: id)
             let original = try XCTUnwrap(f.history.uploadActivity(for: f.entry))
             try await destination.waitFor { destination.keys.count == 1 }
             let board = f.board
@@ -708,7 +750,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         let recorder = RecordingCoordinator(settings: f.history.settings)
         recorder.historyCoordinator = f.history
         f.history.shareCoordinator = ShareCoordinator(pasteboard: f.board, destination: destination, copiesLinkWhenUploadStarts: { true })
-        recorder.startAutomaticUploadIfNeeded(url: f.project.sourceVideoURL, format: .video, entryID: id, pasteboard: f.board)
+        recorder.startAutomaticUploadIfNeeded(url: f.project.sourceVideoURL, format: .video, entryID: id)
         let original = try XCTUnwrap(f.history.uploadActivity(for: f.entry))
         try await destination.waitFor { destination.keys.count == 1 }
         let board = f.board
