@@ -26,6 +26,7 @@ public final class CursorOverlayProvider: Sendable {
     private let clicks: [CursorEvent]
     /// Release time for each click, aligned with `clicks`.
     private let releases: [TimeInterval]
+    private let reportedDepartures: [TimeInterval]
     /// Pauses in pointer activity long enough to hide the cursor, as (last activity, next activity).
     private let idleGaps: [(start: TimeInterval, end: TimeInterval)]
     private let shapeChanges: [(timestamp: TimeInterval, shape: CursorShape)]
@@ -37,6 +38,14 @@ public final class CursorOverlayProvider: Sendable {
         let clicks = sorted.filter { $0.type == .leftClick || $0.type == .rightClick }
         let ups = sorted.filter { $0.type == .mouseUp }.map(\.timestamp)
         self.clicks = clicks
+        // A ripple follows the sprite. End it when leaving for another target,
+        // including a typing mark which has no ripple of its own.
+        let departures = sorted.first?.reportedMoveStart == nil ? [] :
+            zip(sorted, sorted.dropFirst()).compactMap { previous, next -> TimeInterval? in
+                guard previous.x != next.x || previous.y != next.y else { return nil }
+                return next.reportedMoveStart
+            }
+        self.reportedDepartures = departures
         self.releases = clicks.enumerated().map { index, click in
             let nextClick = index + 1 < clicks.count ? clicks[index + 1].timestamp : .infinity
             return ups.first { $0 >= click.timestamp && $0 < nextClick } ?? click.timestamp + Self.assumedPressLength
@@ -52,7 +61,7 @@ public final class CursorOverlayProvider: Sendable {
         }
         // The start of the recording counts as activity, so a cursor that never
         // moves (or only types) fades like any other pause.
-        let activity = [0] + sorted.indices.filter { index in
+        var activity = [0] + sorted.indices.filter { index in
             let event = sorted[index]
             guard event.type != .keyDown, event.timestamp > 0 else { return false }
             // The cursor changing shape under a still mouse isn't activity.
@@ -60,6 +69,10 @@ public final class CursorOverlayProvider: Sendable {
             let previous = sorted[index - 1]
             return hypot(event.x - previous.x, event.y - previous.y) > Self.stillDistance
         }.map { sorted[$0].timestamp }
+        if !departures.isEmpty {
+            activity.append(contentsOf: departures)
+            activity.sort()
+        }
         var gaps = zip(activity, activity.dropFirst())
             .filter { $1 - $0 >= Self.idleThreshold }
             .map { (start: $0, end: $1) }
@@ -84,6 +97,7 @@ public final class CursorOverlayProvider: Sendable {
     public func ripple(at time: TimeInterval) -> (radius: Double, opacity: Double)? {
         guard let index = clicks.lastIndex(where: { $0.timestamp <= time }) else { return nil }
         let down = clicks[index].timestamp
+        if let departure = reportedDepartures.last(where: { $0 <= time }), departure > down { return nil }
         let pressed = down + Self.ripplePressDuration
         let released = max(releases[index], pressed)
         if time < pressed {

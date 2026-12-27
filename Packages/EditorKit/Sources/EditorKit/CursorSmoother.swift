@@ -164,7 +164,9 @@ public final class CursorSmoother: Sendable {
         var xs = [Double](repeating: 0, count: count)
         var ys = [Double](repeating: 0, count: count)
 
-        if config.enabled {
+        if let first = telemetry.events.first, first.reportedMoveStart != nil {
+            fillReportedMoves(from: first, dt: dt, xs: &xs, ys: &ys)
+        } else if config.enabled {
             var spring = Spring2D(
                 stiffness: config.stiffness,
                 damping:   config.damping,
@@ -207,5 +209,39 @@ public final class CursorSmoother: Sendable {
             sampleInterval: dt,
             duration: duration
         )
+    }
+
+    /// Reports are destinations, not mouse samples. Run each spring independently
+    /// so a later move cannot pull the cursor away from an earlier click.
+    private func fillReportedMoves(from first: CursorEvent, dt: Double, xs: inout [Double], ys: inout [Double]) {
+        var origin = first
+        var index = 0
+        var spring = SpringSimulator(stiffness: config.stiffness, damping: config.damping, mass: config.mass)
+        for target in telemetry.events.dropFirst() {
+            guard let start = target.reportedMoveStart else { continue }
+            // Pin both samples around the timestamp, including fractional frame times.
+            let arrival = (target.timestamp / dt).rounded(.down)
+            let departure = (start / dt).rounded(.up)
+            let steps = max(1, arrival - departure)
+            spring.reset(position: 0)
+            while index < xs.count, Double(index) < arrival {
+                var fraction = 0.0
+                if Double(index) > departure {
+                    // Compress the same spring response into shorter gaps.
+                    fraction = config.enabled
+                        ? spring.step(toward: 1, deltaTime: CursorEvent.reportedMoveDuration / steps).position
+                        : (Double(index) - departure) / steps
+                }
+                xs[index] = origin.x + (target.x - origin.x) * fraction
+                ys[index] = origin.y + (target.y - origin.y) * fraction
+                index += 1
+            }
+            origin = target
+        }
+        while index < xs.count {
+            xs[index] = origin.x
+            ys[index] = origin.y
+            index += 1
+        }
     }
 }

@@ -1,5 +1,6 @@
 import CoreMedia
 import EffectsKit
+import EditorKit
 @testable import RecordingKit
 import AgentKit
 import AppKit
@@ -10,6 +11,58 @@ import XCTest
 
 @MainActor
 final class AgentWindowRecordingTests: XCTestCase {
+    func testExportedCursorReachesEachReportedTarget() async throws {
+        let size = CGSize(width: 900, height: 692)
+        let marks: [(time: Double, x: Double, y: Double, type: CursorEventType)] = [
+            (0, 450, 346, .leftClick), (0.1, 730, 550, .rightClick),
+            (0.2, 170, 150, .keyDown), (5, 896, 230, .leftClick)
+        ]
+        let video = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 7,
+                                                     width: 900, height: 692)
+        let cursor = video.appendingPathExtension("json")
+        let result = video.appendingPathExtension("mp4")
+        defer { for url in [video, cursor, result] { try? FileManager.default.removeItem(at: url) } }
+        let telemetry = CursorTelemetry(recordingRect: CGRect(origin: .zero, size: size), reportsOnly: true)
+        telemetry.start()
+        telemetry.alignOrigin(toHostTime: 0)
+        for mark in marks {
+            XCTAssertEqual(telemetry.report(x: mark.x / size.width, y: mark.y / size.height,
+                                            type: mark.type, at: mark.time), mark.time)
+        }
+        telemetry.stop()
+        try telemetry.save(to: cursor)
+        let project = try CapsoProjectManifest.agentRecording(video: video, cursor: cursor, duration: 7,
+                                                             pixels: size, area: size).project
+        _ = try await RecordingProjectExporter(project: project).export(
+            format: .mp4, quality: .maximum, codec: .h264, destination: result,
+            progress: { _ in }, status: { _ in }
+        )
+        let zoom = ZoomInterpolator(segments: project.zoomSegments, frameSize: size)
+        for mark in marks {
+            let frame = await RecordingCoordinator.recordingFrame(result, at: mark.time)
+            let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(frame))
+            let transform = zoom.transform(at: mark.time, cursorPosition: nil)
+            let target = NormalizedRect(x: mark.x / size.width, y: mark.y / size.height, width: 0, height: 0)
+                .transformed(by: transform)
+            let x = target.x * size.width
+            let y = target.y * size.height
+            guard (2..<(size.width - 2)).contains(x), (2..<(size.height - 2)).contains(y) else {
+                XCTFail("Target outside zoomed frame at \(mark.time) (\(x), \(y))")
+                continue
+            }
+            // Only the arrow's white outline can light up the black source in all three channels.
+            var distance = Double.infinity
+            for row in (Int(y) - 2)...(Int(y) + 2) {
+                for col in (Int(x) - 2)...(Int(x) + 2) {
+                    guard let pixel = bitmap.colorAt(x: col, y: row)?.usingColorSpace(.sRGB),
+                          min(pixel.redComponent, pixel.greenComponent, pixel.blueComponent) > 0.6 else { continue }
+                    distance = min(distance, hypot(Double(col) - x, Double(row) - y))
+                }
+            }
+            XCTAssertLessThanOrEqual(distance, 2, "Missing cursor tip at \(mark.time)")
+        }
+    }
+
     func testFrameBetweenKeyFrames() async throws {
         let url = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 3,
             maxKeyFrameInterval: 150, color: { @Sendable t in
