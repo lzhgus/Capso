@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import ImageIO
 import AVFoundation
 import EditorKit
@@ -76,6 +77,10 @@ final class DelayedUploadDestination: ShareDestination {
 
     func finish(_ index: Int) {
         requests.removeValue(forKey: index)?.resume()
+    }
+
+    func fail(_ index: Int) {
+        requests.removeValue(forKey: index)?.resume(throwing: ShareError.notConfigured)
     }
 
     func releaseAll() {
@@ -701,6 +706,142 @@ final class HistoryRecordingExportTests: XCTestCase {
         XCTAssertEqual(versions, ["raw", HistoryRecordingExport.digest(try Data(contentsOf: f.manifest))])
         XCTAssertEqual(f.history.entries.first?.cloudURL, url.absoluteString)
         XCTAssertNil(f.history.recordingExports.phases[f.entry.id])
+    }
+
+    private enum PressScenario { case success, immediateRelease, failure, dragOff, ordinary }
+
+    func testHeldRecordingUploadReplacesRawLinkOnlyAfterSuccess() async throws {
+        try await clickRecordingUpload(.success)
+    }
+
+    func testRecordingUploadReleasedImmediatelyAfterRawCommit() async throws {
+        try await clickRecordingUpload(.immediateRelease)
+    }
+
+    func testHeldRecordingUploadKeepsRawLinkOnFailure() async throws {
+        try await clickRecordingUpload(.failure)
+    }
+
+    func testDraggingOffHeldRecordingUploadDoesNotReplaceRawLink() async throws {
+        try await clickRecordingUpload(.dragOff)
+    }
+
+    func testRecordingUploadWithoutRacingCompletion() async throws {
+        try await clickRecordingUpload(.ordinary)
+    }
+
+    private func clickRecordingUpload(_ scenario: PressScenario) async throws {
+        final class CardWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+            var point = NSPoint.zero
+            override var mouseLocationOutsideOfEventStream: NSPoint { point }
+        }
+        struct Card: View {
+            let history: HistoryCoordinator
+            var body: some View {
+                ForEach(history.entries) { entry in
+                    // Offscreen windows don't receive real hover tracking.
+                    HistoryItemView(entry: entry, coordinator: history, isHovered: true).id(entry.id)
+                }
+                .frame(width: 320, height: 260, alignment: .top)
+                .environment(\.layoutDirection, .leftToRight)
+            }
+        }
+
+        var f = try await fixture()
+        let destination = DelayedUploadDestination()
+        defer { destination.releaseAll() }
+        let history = f.history
+        history.loadEntries()
+        history.shareCoordinator = ShareCoordinator(pasteboard: f.board, destination: destination)
+        let recorder = RecordingCoordinator(settings: history.settings)
+        recorder.historyCoordinator = history
+        history.settings.cloudShareAutoUploadEnabled = true
+        let original: UploadActivity?
+        if scenario == .ordinary {
+            original = nil
+        } else {
+            recorder.startAutomaticUploadIfNeeded(url: f.project.sourceVideoURL, format: .video, entryID: f.entry.id)
+            original = try XCTUnwrap(history.uploadActivity(for: f.entry))
+            try await destination.waitFor { destination.keys.count == 1 }
+        }
+        f.project.effectSegments = [.init(startTime: 0, endTime: 1, payload: .blur(.init()))]
+        try f.save()
+        var renders = 0
+        history.recordingExports.renderFile = { snapshot, file, _ in
+            renders += 1
+            XCTAssertEqual(snapshot.project?.effectSegments.count, 1)
+            try Data("edited".utf8).write(to: file)
+        }
+
+        let window = CardWindow(contentRect: NSRect(x: -10000, y: -10000, width: 320, height: 260),
+                                styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: Card(history: history))
+        window.contentView = host
+        window.alphaValue = 0
+        window.orderBack(nil)
+        // The rightmost of four 30-point buttons, spaced four points apart.
+        let button = NSPoint(x: 160 + 51, y: 260 - 109)
+        func send(_ type: NSEvent.EventType, at point: NSPoint) throws {
+            window.point = point
+            NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            )))
+        }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(70))
+        try send(.leftMouseDown, at: button)
+        try await Task.sleep(for: .milliseconds(45))
+        let index = scenario == .ordinary ? 0 : 1
+        XCTAssertEqual(destination.keys.count, index)
+        XCTAssertEqual(renders, 0)
+        if let original {
+            destination.finish(0)
+            let raw = try await original.value()
+            XCTAssertEqual(history.entries.first?.cloudURL, raw.absoluteString)
+            XCTAssertEqual(f.board.string(forType: .string), raw.absoluteString)
+            if scenario != .immediateRelease {
+                // Let SwiftUI render the updated entry while the mouse is still down.
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(80))
+            }
+        }
+        if scenario == .dragOff {
+            let outside = NSPoint(x: button.x + 65, y: button.y)
+            try send(.leftMouseDragged, at: outside)
+            try send(.leftMouseUp, at: outside)
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertEqual(renders, 0)
+            XCTAssertNil(history.uploads[f.entry.id])
+            XCTAssertEqual(destination.keys.count, 1)
+            XCTAssertTrue(destination.deleted.isEmpty)
+            XCTAssertTrue(history.hasOlderLink(try XCTUnwrap(history.entries.first)))
+            return
+        }
+        try send(.leftMouseUp, at: button)
+        try await destination.waitFor { destination.keys.count == index + 1 }
+        let edited = try XCTUnwrap(history.uploadActivity(for: f.entry))
+        XCTAssertEqual(renders, 1)
+        XCTAssertTrue(destination.deleted.isEmpty)
+        if scenario == .failure {
+            destination.fail(index)
+            do { _ = try await edited.value(); XCTFail("Unexpected success") }
+            catch ShareError.notConfigured {}
+            XCTAssertTrue(destination.deleted.isEmpty)
+            XCTAssertEqual(history.entries.first?.cloudURL, destination.publicURL(for: destination.keys[0])?.absoluteString)
+            XCTAssertTrue(history.hasOlderLink(try XCTUnwrap(history.entries.first)))
+        } else {
+            destination.finish(index)
+            let result = try await edited.value()
+            XCTAssertEqual(result, destination.publicURL(for: destination.keys[index]))
+            XCTAssertEqual(history.entries.first?.cloudURL, result.absoluteString)
+            XCTAssertEqual(f.board.string(forType: .string), result.absoluteString)
+            XCTAssertFalse(history.hasOlderLink(try XCTUnwrap(history.entries.first)))
+            XCTAssertEqual(destination.deleted, Array(destination.keys.prefix(index)))
+        }
     }
 
     func testRawLinkThatBeatTheCardUpdateIsRemovedOnlyAfterSuccessfulReplacement() async throws {

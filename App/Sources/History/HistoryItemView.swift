@@ -13,11 +13,12 @@ struct HistoryItemView: View {
     var onRemoveFromCollection: (() -> Void)? = nil
     var onMoveEarlier: (() -> Void)? = nil
     var onMoveLater: (() -> Void)? = nil
-    @State private var isHovered = false
+    @State private(set) var isHovered = false
     @State private var thumbnailImage: NSImage?
 
     // Cloud upload state for this item
     private var upload: UploadActivity? { coordinator.uploadActivity(for: entry) }
+    @GestureState private var pressedUpload: HistoryEntry?
     @State private var showReplaceConfirm = false
     @State private var deletePrevious = true
     @State private var hoveringProgress = false
@@ -370,7 +371,7 @@ struct HistoryItemView: View {
                 .cardActionKeys(upload.cancel)
                 .foregroundStyle(.white)
                 .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
-        } else if let cloudURL = entry.cloudURL {
+        } else if let cloudURL = entry.cloudURL, pressedUpload == nil {
             if stale {
                 Menu { linkActions(cloudURL) } label: {
                     actionButtonFace("link").overlay(alignment: .bottomTrailing) { staleDot.padding(3) }
@@ -385,16 +386,22 @@ struct HistoryItemView: View {
                     .help(String(localized: "Copy cloud link"))
             }
         } else if coordinator.shareCoordinator != nil {
+            // Capture the entry before release resets the gesture. An automatic
+            // upload can publish a raw link while this button is held down.
+            let initialEntry = pressedUpload ?? entry
             actionButton("icloud.and.arrow.up") {
-                performUpload()
+                performUpload(from: initialEntry)
             }
+            .simultaneousGesture(DragGesture(minimumDistance: 0).updating($pressedUpload) { _, held, _ in
+                if held == nil { held = entry }
+            }, isEnabled: entry.isRecording)
             .help(String(localized: "Upload to cloud"))
         }
     }
 
-    private func performUpload(deleteOld: Bool = false) {
+    private func performUpload(from pressed: HistoryEntry? = nil, deleteOld: Bool = false) {
         guard !uploadBusy else { return }
-        coordinator.startUpload(entry, deleteOld: deleteOld) { error in
+        coordinator.startUpload(pressed ?? entry, deleteOld: deleteOld) { error in
             let message = (error as? ShareError).map(shareErrorMessage) ?? error.localizedDescription
             coordinator.recordingExports.notify(entry.id, message)
         }
