@@ -1,6 +1,7 @@
 // Packages/RecordingKit/Sources/RecordingKit/ScreenRecorder.swift
 
 import Foundation
+import os
 import SharedKit
 import AVFoundation
 import CoreMedia
@@ -229,6 +230,9 @@ public final class ScreenRecorder {
 
         state = .stopping
         stopElapsedTimer()
+        let timing = recordingConfig?.agentSource == nil ? nil
+            : OSSignposter(subsystem: "com.awesomemacapps.capso", category: "AgentRecording")
+        timing?.emitEvent("Stop requested")
         writer.deactivate()
         if let s = stream, !streamInterrupted {
             do {
@@ -238,12 +242,14 @@ public final class ScreenRecorder {
             }
         }
 
+        timing?.emitEvent("Stream stopped")
         guard writer.hasWrittenFrames else {
             capsoLog("No frames written"); cleanup(); state = .idle
             throw RecordingError.noFramesCaptured
         }
 
         await writer.finalize()
+        timing?.emitEvent("File finalized")
 
         if let e = writer.error {
             capsoLog("Writer error: \(e)"); cleanup(); state = .idle

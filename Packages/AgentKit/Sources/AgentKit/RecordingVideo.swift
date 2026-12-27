@@ -1,6 +1,9 @@
 import CoreGraphics
 import Foundation
+import os
 import SharedKit
+
+private let timing = OSSignposter(subsystem: "com.awesomemacapps.capso", category: "AgentRecording")
 
 /// Keep one frame during a review only. Compare the decoder's full pixel data
 /// off the main actor. Unknown formats and missing buffers always require OCR.
@@ -43,7 +46,12 @@ final class FrameReview {
         let keys = RecordingTools.times(marks: marks, duration: saved.duration)
         let samples = policy.hideCredentials ? Self.samples(duration: saved.duration).filter { !keys.contains($0) } : []
         task = Task(priority: .utility) {
-            defer { complete = true; changed() }
+            let interval = timing.beginInterval("Review", id: timing.makeSignpostID())
+            defer {
+                timing.endInterval("Review", interval)
+                complete = true
+                changed()
+            }
             let previous = PreviousFrame()
             var lastKey: JSON?
             for (index, time) in (keys + samples).enumerated() {
@@ -138,6 +146,8 @@ final class RecordingVideo {
             let work = Task.detached(priority: .background) { [weak self] in
                 try await ForegroundMedia.$backgroundExport.withValue(true) {
                     try Task.checkCancellation()
+                    let interval = timing.beginInterval("Export", id: timing.makeSignpostID())
+                    defer { timing.endInterval("Export", interval) }
                     try await export(destination) { [weak self] fraction in
                         Task { @MainActor in
                             guard self?.stage == destination else { return }
@@ -190,6 +200,7 @@ final class RecordingVideo {
             if let stage, let files {
                 do {
                     delivered = try files.publish(stage, id: saved.id)
+                    timing.emitEvent("Video delivered")
                     self.stage = nil
                 } catch {
                     failed = true

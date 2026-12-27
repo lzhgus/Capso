@@ -21,9 +21,14 @@ struct RecordingProjectExporter: Sendable {
         codec: VideoCodec,
         destination: URL,
         progress: @escaping @Sendable (Double) -> Void,
-        status: @escaping @Sendable (ExportStatus) -> Void
+        status: @escaping @Sendable (ExportStatus) -> Void,
+        worker: CompositionWorker? = nil
     ) async throws -> URL {
-        let data = project.cursorTelemetryURL.flatMap { try? CursorTelemetry.load(from: $0) }
+        let data = if let worker {
+            worker.telemetry
+        } else {
+            project.cursorTelemetryURL.flatMap { try? CursorTelemetry.load(from: $0) }
+        }
         let keystrokeTimeline = KeystrokeTimeline(events: data?.keystrokes ?? [])
         let telemetry = data.flatMap { $0.events.isEmpty ? nil : $0 }
         let shouldRenderCursorOverlay = project.showsCursor && telemetry != nil
@@ -39,6 +44,16 @@ struct RecordingProjectExporter: Sendable {
                 format: format, quality: quality, codec: codec, destination: destination,
                 progress: progress, status: status
             )
+        }
+
+        if format == .mp4, worker == nil {
+            try await ExportStaging.write(to: destination) { url in
+                try await CompositionWorker(
+                    project: project, telemetry: data, quality: quality.rawValue, codec: codec.rawValue,
+                    destination: url, background: ForegroundMedia.backgroundExport
+                ).run(progress: progress, status: status)
+            }
+            return destination
         }
 
         let cursorTimeline = (!project.zoomSegments.isEmpty || shouldRenderCursorOverlay)

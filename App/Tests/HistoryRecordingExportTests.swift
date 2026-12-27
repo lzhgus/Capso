@@ -6,6 +6,7 @@ import ExportKit
 import HistoryKit
 import SharedKit
 import ShareKit
+import Synchronization
 import XCTest
 @testable import Capso
 
@@ -111,6 +112,79 @@ final class HistoryRecordingExportTests: XCTestCase {
         generator.requestedTimeToleranceAfter = .zero
         let frame = try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
         return try XCTUnwrap(NSBitmapImageRep(cgImage: frame).colorAt(x: x, y: 60)?.usingColorSpace(.sRGB))
+    }
+
+    func testComposedMP4KeepsSnapshotAndReportsProgressAcrossRepeatedExports() async throws {
+        var f = try await fixture()
+        f.project.effectSegments = [.init(startTime: 0, endTime: 1, payload: .blur(.init()))]
+        for background in [false, true] {
+            let stages = Mutex<[ExportStage]>([])
+            let fractions = Mutex<[Double]>([])
+            let exporter = RecordingProjectExporter(project: f.project)
+            let url = try await ForegroundMedia.$backgroundExport.withValue(background) {
+                try await exporter.export(
+                    format: .mp4, quality: .maximum, codec: .h264, destination: f.output,
+                    progress: { value in fractions.withLock { $0.append(value) } },
+                    status: { value in
+                        XCTAssertEqual(ForegroundMedia.active, !background)
+                        stages.withLock { $0.append(value.stage) }
+                    }
+                )
+            }
+            XCTAssertEqual(url, f.output)
+            XCTAssertFalse(ForegroundMedia.active)
+            XCTAssertEqual(stages.withLock { $0.first }, .preparing)
+            XCTAssertEqual(stages.withLock { $0.last }, .finalizing)
+            XCTAssertEqual(fractions.withLock { $0.last }, 1)
+            let asset = AVURLAsset(url: url)
+            let inside = try await pixel(asset, at: 0.5, x: 80)
+            let outside = try await pixel(asset, at: 1.5, x: 80)
+            XCTAssertLessThan(inside.blueComponent, 0.6)
+            XCTAssertGreaterThan(outside.blueComponent, 0.9)
+        }
+    }
+
+    func testCancellingCompositionAfterWorkerStartsKeepsDestination() async throws {
+        var f = try await fixture()
+        f.project.backgroundStyle.enabled = true
+        let original = Data("existing file".utf8)
+        try original.write(to: f.output)
+        let exporter = RecordingProjectExporter(project: f.project)
+        let task = Task {
+            try await exporter.export(
+                format: .mp4, quality: .maximum, codec: .h264, destination: f.output,
+                progress: { _ in },
+                status: { status in
+                    if status.stage == .preparing { withUnsafeCurrentTask { $0?.cancel() } }
+                }
+            )
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled export published its result")
+        } catch is CancellationError {
+        } catch ExportError.cancelled {}
+        XCTAssertTrue(task.isCancelled)
+        XCTAssertFalse(ForegroundMedia.active)
+        XCTAssertEqual(try Data(contentsOf: f.output), original)
+        let files = try FileManager.default.contentsOfDirectory(atPath: f.output.deletingLastPathComponent().path)
+        XCTAssertFalse(files.contains { $0.hasPrefix(".capso-export-") })
+    }
+
+    func testCompositionFailureLeavesNoStagingFiles() async throws {
+        var f = try await fixture()
+        f.project.backgroundStyle.enabled = true
+        f.project.sourceVideoURL = f.file("missing.mov")
+        do {
+            _ = try await RecordingProjectExporter(project: f.project).export(
+                format: .mp4, quality: .maximum, codec: .h264, destination: f.output,
+                progress: { _ in }, status: { _ in }
+            )
+            XCTFail("Missing source exported")
+        } catch is ExportError {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.output.path))
+        let files = try FileManager.default.contentsOfDirectory(atPath: f.output.deletingLastPathComponent().path)
+        XCTAssertFalse(files.contains { $0.hasPrefix(".capso-export-") })
     }
 
     func testUploadBlursStripeOnlyDuringEffect() async throws {

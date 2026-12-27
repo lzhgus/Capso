@@ -1,3 +1,4 @@
+import os
 import AgentKit
 import AppKit
 import AVFoundation
@@ -118,6 +119,8 @@ extension RecordingCoordinator {
             try Self.discardRecording(video: result.fileURL, cursor: outcome.cursorURL)
             return nil
         }
+        let timing = OSSignposter(subsystem: "com.awesomemacapps.capso", category: "AgentRecording")
+        timing.emitEvent("History save started")
         InterruptedRecording.associate(result.fileURL, with: id, defaults: defaults)
         let info = HistoryRecordingInfo(showsCursor: true, recordingAreaWidth: result.size.width,
                                         recordingAreaHeight: result.size.height)
@@ -142,6 +145,7 @@ extension RecordingCoordinator {
             }
             throw RecordingFailure.historyOff
         }
+        timing.emitEvent("History saved")
         InterruptedRecording.forget(result.fileURL, defaults: defaults)
         try? Self.discardRecording(video: result.fileURL, cursor: outcome.cursorURL)
         if reason == .disconnected {

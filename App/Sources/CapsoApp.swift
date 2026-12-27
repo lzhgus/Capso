@@ -13,6 +13,7 @@ enum CapsoMain {
         if OCRProcessFallback.runHelperIfRequested() {
             return
         }
+        CompositionWorker.runIfRequested()
         CapsoApp.main()
     }
 }

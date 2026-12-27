@@ -6,8 +6,8 @@ import SharedKit
 ///
 /// A folder rather than a lone file: ImageIO and AVFoundation drop scratch files
 /// next to their output and can leave them behind.
-enum ExportStaging {
-    static func write(to destination: URL, _ body: (URL) async throws -> Void) async throws {
+public enum ExportStaging {
+    public static func write(to destination: URL, _ body: (URL) async throws -> Void) async throws {
         let foreground = ForegroundMedia.backgroundExport ? nil : ForegroundMedia()
         defer { withExtendedLifetime(foreground) {} }
         let fileManager = FileManager.default
