@@ -2,6 +2,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import HistoryKit
+import SharedKit
 
 struct HistoryGridLayout {
     static let spacing: CGFloat = 12
@@ -895,9 +896,7 @@ private struct HistoryCollectionCard: View {
     @State private var renameDraft = ""
 
     private var timeString: String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter.localizedString(for: summary.collection.updatedAt, relativeTo: Date())
+        CaptureRelativeTime.string(for: summary.collection.updatedAt)
     }
 
     var body: some View {

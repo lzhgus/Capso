@@ -248,9 +248,7 @@ struct QuickAccessView: View {
     }
 
     private var relativeTime: String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter.localizedString(for: capturedAt, relativeTo: Date())
+        CaptureRelativeTime.string(for: capturedAt)
     }
 
     // MARK: - Chrome (revealed on hover/focus)

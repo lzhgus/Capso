@@ -1,6 +1,7 @@
 // App/Sources/History/HistoryItemView.swift
 import SwiftUI
 import HistoryKit
+import SharedKit
 import ShareKit
 
 struct HistoryItemView: View {
@@ -41,9 +42,7 @@ struct HistoryItemView: View {
     }
 
     private var timeString: String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter.localizedString(for: entry.createdAt, relativeTo: Date())
+        CaptureRelativeTime.string(for: entry.createdAt)
     }
 
     var dimensionString: String? {
@@ -158,10 +157,10 @@ struct HistoryItemView: View {
                             .font(.system(size: 9, weight: .medium))
                             .lineLimit(1)
                             .truncationMode(.middle)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.primary)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 2)
-                            .background(Color.purple, in: RoundedRectangle(cornerRadius: 4))
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
                             .help(agent)
                             .accessibilityLabel(String(localized: "Captured by \(agent)"))
                     }
