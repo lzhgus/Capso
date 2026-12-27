@@ -6,6 +6,7 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Observation
+import os
 @preconcurrency import ScreenCaptureKit
 
 // MARK: - Debug Log
@@ -237,7 +238,7 @@ public final class ScreenRecorder {
         elapsedTime = writer.deactivate() ?? elapsedTime
         if let cfg = recordingConfig, cfg.agentSource != nil, let url = outputFileURL {
             defer { cleanup(); state = .idle }
-            let hasFrames = writer.hasWrittenFrames
+            let hasFrames = writer.hasVideoFrames
             // Recovery takes ownership whether or not the writer manages to seal the movie.
             if hasFrames { outputFileURL = nil }
             let result = RecordingResult(fileURL: url, duration: elapsedTime, format: cfg.format,
@@ -260,7 +261,7 @@ public final class ScreenRecorder {
             }
         }
 
-        guard writer.hasWrittenFrames else {
+        guard writer.hasVideoFrames else {
             capsoLog("No frames written"); cleanup(); state = .idle
             throw RecordingError.noFramesCaptured
         }
@@ -570,12 +571,22 @@ final class RecordingWriter: @unchecked Sendable {
     private var earlyFrame: CMSampleBuffer?
     private var pauseTimeline = PauseTimeline()
     private var onFirstVideoFrame: (@Sendable (TimeInterval) -> Void)?
-    private var lastFrame: CMSampleBuffer?
+    // Keep one image for both retry and the final hold. Its timestamp is
+    // already adjusted for activation and pauses, even when queued.
+    private var latestFrame: CMSampleBuffer?
+    private var lastWrittenPTS: CMTime?
+    private let videoReady: @Sendable (AVAssetWriterInput) -> Bool
     private var frameDuration = CMTime.invalid
     private var lastSystemAudioPTS = CMTime.negativeInfinity
     private var lastMicAudioPTS = CMTime.negativeInfinity
 
-    var hasWrittenFrames: Bool { lock.withLock { lastFrame != nil } }
+    init(videoReady: @escaping @Sendable (AVAssetWriterInput) -> Bool = { $0.isReadyForMoreMediaData }) {
+        self.videoReady = videoReady
+    }
+
+    private var needsAppend: Bool { latestFrame?.presentationTimeStamp != lastWrittenPTS }
+    var hasVideoFrames: Bool { lock.withLock { latestFrame != nil } }
+    var hasWrittenFrames: Bool { lock.withLock { lastWrittenPTS != nil } }
     var error: Error? {
         lock.lock(); defer { lock.unlock() }
         return assetWriter?.status == .failed ? assetWriter?.error : nil
@@ -659,7 +670,8 @@ final class RecordingWriter: @unchecked Sendable {
     private func resetTiming() {
         startPTS = nil; endPTS = nil; earlyFrame = nil
         onFirstVideoFrame = nil
-        lastFrame = nil; lastSystemAudioPTS = .negativeInfinity; lastMicAudioPTS = .negativeInfinity
+        latestFrame = nil; lastWrittenPTS = nil
+        lastSystemAudioPTS = .negativeInfinity; lastMicAudioPTS = .negativeInfinity
     }
 
     func activate(at time: CMTime) {
@@ -698,17 +710,27 @@ final class RecordingWriter: @unchecked Sendable {
 
     private func writeVideo(_ buf: CMSampleBuffer) {
         guard let startPTS, endPTS == nil, let w = assetWriter, w.status == .writing,
-              let vi = videoInput, vi.isReadyForMoreMediaData,
+              let vi = videoInput,
               let adjusted = pauseTimeline.adjustedTime(for: buf.presentationTimeStamp) else { return }
-        if let lastFrame, adjusted <= lastFrame.presentationTimeStamp { return }
-        // Only the first image fills back to activation. Paused images were rejected above.
-        let pts = lastFrame == nil ? startPTS : adjusted
+        if let latestFrame, adjusted <= latestFrame.presentationTimeStamp { return }
+
+        // Try the previous change first, without waiting on the capture queue.
+        // Under sustained pressure only the newest change survives.
+        let canAppend = !needsAppend || appendLatest(to: vi)
+        let pts = latestFrame == nil ? startPTS : adjusted
         guard let retimed = Self.copy(buf, presentationTime: pts) else { return }
-        if !vi.append(retimed) {
-            capsoLog("Video append FAILED: \(String(describing: w.error))")
-        } else {
-            lastFrame = retimed
+        latestFrame = retimed
+        if canAppend { _ = appendLatest(to: vi) }
+    }
+
+    private func appendLatest(to input: AVAssetWriterInput) -> Bool {
+        guard let latestFrame, videoReady(input) else { return false }
+        guard input.append(latestFrame) else {
+            capsoLog("Video append failed")
+            return false
         }
+        lastWrittenPTS = latestFrame.presentationTimeStamp
+        return true
     }
 
     private static func copy(_ buf: CMSampleBuffer, presentationTime: CMTime, duration: CMTime? = nil) -> CMSampleBuffer? {
@@ -844,42 +866,67 @@ final class RecordingWriter: @unchecked Sendable {
         let end: CMTime?
         let lastFrame: CMSampleBuffer?
         let frameDuration: CMTime
+        let videoReady: @Sendable (AVAssetWriterInput) -> Bool
+        let pending: Bool
 
-        func finishInputs() {
-            if let end, let w, w.status == .writing, let v, let lastFrame {
-                // A duration marker alone can be ignored when audio inputs are present.
-                // Hold the last image with at most one extra sample, only at stop.
-                let tailPTS = end - frameDuration
-                if tailPTS - lastFrame.presentationTimeStamp >= frameDuration, v.isReadyForMoreMediaData,
-                   let tail = RecordingWriter.copy(lastFrame, presentationTime: tailPTS, duration: frameDuration) {
-                    if !v.append(tail) { capsoLog("Final video append failed") }
+        private func append(_ sample: CMSampleBuffer, by deadline: ContinuousClock.Instant) async -> Bool {
+            guard let w, let v else { return false }
+            while w.status == .writing {
+                let now = ContinuousClock.now
+                guard now < deadline else {
+                    Logger(subsystem: "com.awesomemacapps.capso", category: "Recording")
+                        .warning("Video input stayed busy at stop. Finalizing the available frames.")
+                    return false
                 }
-                // Keep the stop boundary even when backpressure prevents the optional sample.
+                if videoReady(v), v.append(sample) { return true }
+                guard w.status == .writing else { return false }
+                do { try await Task.sleep(until: min(deadline, now + .milliseconds(5)), clock: .continuous) }
+                catch { return false }
+            }
+            return false
+        }
+
+        func finishInputs() async {
+            guard let w, w.status == .writing else { return }
+            // Let the interleaver drain video even when an audio track is empty.
+            sa?.markAsFinished()
+            ma?.markAsFinished()
+            if let end, let lastFrame {
+                // Both writes share one deadline. Never append the hold ahead of a pending change.
+                let deadline = ContinuousClock.now + .seconds(2)
+                let ready = pending ? await append(lastFrame, by: deadline) : true
+                let tailPTS = end - frameDuration
+                if ready, tailPTS - lastFrame.presentationTimeStamp >= frameDuration,
+                   let tail = RecordingWriter.copy(lastFrame, presentationTime: tailPTS, duration: frameDuration) {
+                    _ = await append(tail, by: deadline)
+                }
+                guard w.status == .writing else { return }
                 w.endSession(atSourceTime: end)
             }
-            v?.markAsFinished(); sa?.markAsFinished(); ma?.markAsFinished()
+            v?.markAsFinished()
         }
     }
 
     private func refs() -> Refs {
         lock.lock(); defer { lock.unlock() }
         return Refs(w: assetWriter, v: videoInput, sa: sysAudioInput, ma: micAudioInput,
-                    end: endPTS, lastFrame: lastFrame, frameDuration: frameDuration)
+                    end: endPTS, lastFrame: latestFrame, frameDuration: frameDuration,
+                    videoReady: videoReady, pending: needsAppend)
     }
 
     func finishAgentWriting(_ done: @escaping AgentRecordingStop.Completion) {
         let inputs = refs()
         // Keep this session's writer alive independently of recorder cleanup.
-        DispatchQueue.global(qos: .userInitiated).async {
+        Task.detached(priority: .userInitiated) {
+            await inputs.finishInputs()
             guard let writer = inputs.w, writer.status == .writing else { return done(false) }
-            inputs.finishInputs()
             writer.finishWriting { done(inputs.w?.status == .completed) }
         }
     }
 
     func finalize() async {
         let r = refs()
-        r.finishInputs()
+        await r.finishInputs()
         if let w = r.w, w.status == .writing { await w.finishWriting() }
     }
 

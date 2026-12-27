@@ -2,6 +2,7 @@ import AVFoundation
 import Dispatch
 import Foundation
 import Testing
+import os
 @testable import RecordingKit
 
 @Suite("Recording writer", .serialized)
@@ -147,6 +148,116 @@ struct RecordingWriterTests {
         try await checkMovie(url, duration: duration, frames: [(0, 64), (1, 200), (duration - 1.0 / 30, 200)])
     }
 
+    /// Simulate backpressure without bypassing the encoder's own readiness.
+    private final class Backpressure: Sendable {
+        private let remaining = OSAllocatedUnfairLock(initialState: 0)
+
+        func block(_ checks: Int) {
+            remaining.withLock { $0 = checks }
+        }
+
+        func ready(_ input: AVAssetWriterInput) -> Bool {
+            remaining.withLock {
+                guard $0 > 0 else { return true }
+                $0 -= 1
+                return false
+            } && input.isReadyForMoreMediaData
+        }
+    }
+
+    private func movie(_ gate: Backpressure, at url: URL, audio: Bool = false) throws -> RecordingWriter {
+        let writer = RecordingWriter(videoReady: gate.ready)
+        try writer.setup(
+            outputURL: url, config: RecordingConfig(windowID: 1, fps: 30, captureSystemAudio: audio),
+            videoWidth: 160, videoHeight: 120, pauseTimeline: PauseTimeline(), onFirstVideoFrame: nil
+        )
+        return writer
+    }
+
+    private func at(_ second: Int64) -> CMTime { CMTime(value: 100 + second, timescale: 1) }
+
+    @Test("The only image survives backpressure at activation and at stop")
+    func blockedEarlyImage() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let gate = Backpressure()
+        let writer = try movie(gate, at: url)
+        writer.appendVideo(try makeVideo(at: at(-1), luma: 200))
+        gate.block(3)
+        writer.activate(at: at(0))
+        #expect(!writer.hasWrittenFrames)
+        _ = writer.deactivate(at: at(9))
+        try #require(writer.hasVideoFrames)
+        let sealed = await withCheckedContinuation { continuation in
+            writer.finishAgentWriting { continuation.resume(returning: $0) }
+        }
+        try #require(sealed)
+        try await checkMovie(url, duration: 9, frames: [(0, 200), (9 - 1.0 / 30, 200)])
+    }
+
+    @Test("The newest pending change keeps its timestamp and precedes the next image", arguments: [false, true])
+    func blockedChange(nextImage: Bool) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let gate = Backpressure()
+        let writer = try movie(gate, at: url)
+        writer.activate(at: at(0))
+        writer.appendVideo(try makeVideo(at: at(0)))
+        gate.block(100)
+        writer.appendVideo(try makeVideo(at: at(1), luma: 96))
+        writer.appendVideo(try makeVideo(at: at(2), luma: 160))
+        // Neither out-of-order samples nor buffers delivered after stop replace the pending frame.
+        writer.appendVideo(try makeVideo(at: at(1), luma: 32))
+        gate.block(0)
+        if nextImage { writer.appendVideo(try makeVideo(at: at(4), luma: 200)) }
+        _ = writer.deactivate(at: at(9))
+        writer.appendVideo(try makeVideo(at: at(10), luma: 32))
+        await writer.finalize()
+        var frames: [(Double, Int)] = [(0, 64), (2, 160)]
+        if nextImage { frames.append((4, 200)) }
+        frames.append((9 - 1.0 / 30, nextImage ? 200 : 160))
+        try await checkMovie(url, duration: 9, frames: frames)
+    }
+
+    @Test("The final hold waits for video readiness even with an unused audio input", arguments: [false, true])
+    func blockedTail(audio: Bool) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let gate = Backpressure()
+        let writer = try movie(gate, at: url, audio: audio)
+        writer.activate(at: at(0))
+        writer.appendVideo(try makeVideo(at: at(0)))
+        writer.appendVideo(try makeVideo(at: at(1), luma: 200))
+        _ = writer.deactivate(at: at(9))
+        gate.block(3)
+        await writer.finalize()
+        try await checkMovie(url, duration: 9, frames: [(0, 64), (1, 200), (9 - 1.0 / 30, 200)])
+    }
+
+    @Test("Permanent backpressure still seals the frames already written")
+    func blockedUntilTimeout() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let gate = Backpressure()
+        let writer = try movie(gate, at: url)
+        writer.activate(at: at(0))
+        writer.appendVideo(try makeVideo(at: at(0)))
+        writer.appendVideo(try makeVideo(at: at(1)))
+        gate.block(.max)
+        writer.appendVideo(try makeVideo(at: at(3), luma: 200))
+        _ = writer.deactivate(at: at(9))
+        let start = ContinuousClock.now
+        let sealed = await withCheckedContinuation { continuation in
+            writer.finishAgentWriting { continuation.resume(returning: $0) }
+        }
+        let elapsed = start.duration(to: .now)
+        #expect(elapsed >= .seconds(2))
+        #expect(elapsed < .seconds(5))
+        #expect(sealed)
+        let asset = AVURLAsset(url: url)
+        #expect(try await asset.loadTracks(withMediaType: .video).count == 1)
+    }
+
     // copyNextSampleBuffer can block waiting for the decoder. Keep the entire
     // read on a dispatch queue, including resumptions after loading the track.
     // DispatchQueue itself only conforms to TaskExecutor from macOS 15.4.
@@ -209,9 +320,10 @@ struct RecordingWriterTests {
         writer.appendVideo(try makeVideo(at: CMTime(value: 2, timescale: 1)))
         _ = writer.deactivate(at: CMTime(value: 3, timescale: 1))
         #expect(!writer.hasWrittenFrames)
+        #expect(!writer.hasVideoFrames)
         let result = RecordingResult(fileURL: url, duration: 1, format: .video, size: .zero)
         do {
-            _ = try await AgentRecordingStop.finish(result, hasFrames: writer.hasWrittenFrames,
+            _ = try await AgentRecordingStop.finish(result, hasFrames: writer.hasVideoFrames,
                 stopStream: { $0(true) }, finishWriter: { done in
                     Issue.record("An empty recording must not be finalized")
                     done(false)
