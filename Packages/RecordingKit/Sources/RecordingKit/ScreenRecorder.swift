@@ -850,10 +850,11 @@ final class RecordingWriter: @unchecked Sendable {
                 // A duration marker alone can be ignored when audio inputs are present.
                 // Hold the last image with at most one extra sample, only at stop.
                 let tailPTS = end - frameDuration
-                if tailPTS - lastFrame.presentationTimeStamp >= frameDuration,
+                if tailPTS - lastFrame.presentationTimeStamp >= frameDuration, v.isReadyForMoreMediaData,
                    let tail = RecordingWriter.copy(lastFrame, presentationTime: tailPTS, duration: frameDuration) {
                     if !v.append(tail) { capsoLog("Final video append failed") }
                 }
+                // Keep the stop boundary even when backpressure prevents the optional sample.
                 w.endSession(atSourceTime: end)
             }
             v?.markAsFinished(); sa?.markAsFinished(); ma?.markAsFinished()
