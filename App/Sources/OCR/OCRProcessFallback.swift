@@ -46,7 +46,7 @@ enum OCRProcessFallback {
         detectURLs: Bool,
         usesLanguageCorrection: Bool = true,
         run: @Sendable (CGImage, [String]?, RecognitionLevel, Bool, Bool) async throws -> [TextRegion],
-        retry: @escaping @Sendable (CGImage, [String]?, RecognitionLevel, Bool, Bool) throws -> [TextRegion] = recognizeInFreshProcess,
+        retry: @escaping @Sendable (CGImage, [String]?, RecognitionLevel, Bool, Bool) async throws -> [TextRegion] = recognizeInFreshProcess,
         router: OCRFallbackRouter = OCRFallbackRouter(),
         waitForHelper: @Sendable () async throws -> Void = { try await OCRPrewarmer.shared.waitForHelper() }
     ) async throws -> [TextRegion] {
@@ -55,9 +55,14 @@ enum OCRProcessFallback {
             automaticLanguages: languages == nil,
             primary: { try await run(image, languages, level, detectURLs, usesLanguageCorrection) },
             fallback: {
-                try await Task.detached(priority: .userInitiated) {
-                    try retry(image, languages, level, detectURLs, usesLanguageCorrection)
-                }.value
+                let task = Task.detached(priority: .userInitiated) {
+                    try await retry(image, languages, level, detectURLs, usesLanguageCorrection)
+                }
+                return try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: {
+                    task.cancel()
+                }
             }
         )
     }
@@ -153,7 +158,7 @@ enum OCRProcessFallback {
         level: RecognitionLevel,
         detectURLs: Bool,
         usesLanguageCorrection: Bool
-    ) throws -> [TextRegion] {
+    ) async throws -> [TextRegion] {
         // The helper intentionally mirrors automatic language detection. The
         // current app callers do not supply an explicit language list; fail
         // closed rather than silently producing a different recognition mode.
@@ -166,12 +171,13 @@ enum OCRProcessFallback {
             .appendingPathComponent("CapsoOCR-\(UUID().uuidString)", isDirectory: true)
         let inputURL = directory.appendingPathComponent("input.png")
         let outputURL = directory.appendingPathComponent("regions.json")
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let child = ChildProcessExit()
+        defer { child.removeAfterExit(directory) }
 
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try writePNG(image, to: inputURL)
 
-        let process = Process()
+        let process = child.process
         process.executableURL = executableURL
         process.arguments = [
             helperArgument,
@@ -181,15 +187,23 @@ enum OCRProcessFallback {
             detectURLs ? "1" : "0",
             usesLanguageCorrection ? "1" : "0"
         ]
-        try process.run()
-        process.waitUntilExit()
-
-        guard process.terminationStatus == 0 else {
-            throw OCRProcessFallbackError.helperFailed(process.terminationStatus)
-        }
+        try await runRecognitionHelper(child)
         let data = try Data(contentsOf: outputURL)
         let regions = try JSONDecoder().decode([EncodedRegion].self, from: data)
         return regions.map(TextRegion.init)
+    }
+
+    // Allow a cold model compile as well as recognition, excluding system sleep.
+    static func runRecognitionHelper(_ child: ChildProcessExit, timeout: Duration = .seconds(300)) async throws {
+        try Task.checkCancellation()
+        let process = child.process
+        try process.run()
+        let confirmed = await child.wait(timeout: timeout)
+        try Task.checkCancellation()
+        guard confirmed else { throw OCRProcessFallbackError.helperFailed(ETIMEDOUT) }
+        guard process.terminationReason == .exit, process.terminationStatus == 0 else {
+            throw OCRProcessFallbackError.helperFailed(process.terminationStatus)
+        }
     }
 
     private static func recognizeImageFile(

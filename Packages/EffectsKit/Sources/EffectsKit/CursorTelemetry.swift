@@ -633,6 +633,7 @@ public final class CursorTelemetry: @unchecked Sendable {
 
         // Shapes are only recorded when they change, so one on an event left out here moves to the next.
         var skippedShape: CursorShape?
+        var previousReport: TimeInterval?
         return CursorTelemetryData(
             recordingAreaWidth: Double(recordingRect.width),
             recordingAreaHeight: Double(recordingRect.height),
@@ -643,7 +644,14 @@ public final class CursorTelemetry: @unchecked Sendable {
                     return nil
                 }
                 skippedShape = nil
-                return CursorEvent(timestamp: time, x: event.x, y: event.y, type: event.type, shape: shape)
+                var sample = CursorEvent(timestamp: time, x: event.x, y: event.y, type: event.type, shape: shape)
+                if reportsOnly, event.type == .move {
+                    // Keep the previous target still for at least half of a short gap.
+                    let gap = max(0, time - (previousReport ?? time))
+                    sample.reportedMoveStart = time - min(CursorEvent.reportedMoveDuration, gap / 2)
+                    previousReport = time
+                }
+                return sample
             },
             keystrokes: videoKeystrokes.isEmpty ? nil : videoKeystrokes
         )

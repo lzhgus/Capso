@@ -75,7 +75,7 @@ final class HistoryCoordinator {
     var savePanelPresentation = SavePanelPresentation.live
     let recordingExports = HistoryRecordingExports()
     /// A nil ID revokes every recording when history is cleared.
-    @ObservationIgnored var onRecordingRevoked: ((UUID?) -> Void)?
+    @ObservationIgnored var onRecordingRevoked: ((UUID?, Bool) -> Void)?
     /// Opens a recording from history in the video editor.
     var onEditRecording: ((HistoryRecordingSource) -> Void)?
 
@@ -974,6 +974,11 @@ final class HistoryCoordinator {
         return entryID
     }
 
+    func containsRecording(_ id: UUID) throws -> Bool {
+        guard let store else { throw AgentReadError.storageFailure }
+        return try store.containsEntry(id)
+    }
+
     func saveAgentRecording(id: UUID, url: URL, cursor: URL?, info: HistoryRecordingInfo,
                             source: AgentRecordingSource) async -> URL? {
         await enqueueRecording(url: url, mode: .recording, entryID: id, cursorTelemetryURL: cursor,
@@ -1038,7 +1043,18 @@ final class HistoryCoordinator {
                     agentName: agentSource?.agentName
                 )
 
-                if agentSource != nil, !self.settings.historyEnabled { throw CancellationError() }
+                if agentSource != nil {
+                    let duration = try await AVURLAsset(url: destURL).load(.duration).seconds
+                    guard duration.isFinite, duration > 0 else { throw RecordingDeliveryError.missing }
+                    let area = info.map { CGSize(width: $0.recordingAreaWidth, height: $0.recordingAreaHeight) }
+                    let manifest = try CapsoProjectManifest.agentRecording(
+                        video: destURL, cursor: cursorTelemetryURL.map { _ in
+                            entryDir.appendingPathComponent(HistoryRecordingSource.cursorFileName)
+                        }, duration: duration, pixels: preview.size, area: area ?? preview.size
+                    )
+                    try CapsoProjectBundle.saveManifest(manifest, to: entryDir.appendingPathComponent(HistoryRecordingSource.projectFileName))
+                    guard self.settings.historyEnabled else { throw CancellationError() }
+                }
                 try store.insert(entry)
                 await MainActor.run { self.finishPendingHistoryInsert(id: entryID) }
                 return destURL
@@ -1108,7 +1124,7 @@ final class HistoryCoordinator {
         do {
             recordingExports.cancel(entry.id)
             try store.delete(id: entry.id)
-            if entry.isRecording { onRecordingRevoked?(entry.id) }
+            if entry.isRecording { onRecordingRevoked?(entry.id, true) }
             clearDragFileCache(for: entry)
             loadEntries()
         } catch {
@@ -1135,7 +1151,7 @@ final class HistoryCoordinator {
         do {
             recordingExports.cancelAll()
             try HistoryCleanup.clearAll(store: store)
-            onRecordingRevoked?(nil)
+            onRecordingRevoked?(nil, true)
             clearDragFileCaches()
             loadEntries()
         } catch {
@@ -1339,7 +1355,7 @@ final class HistoryCoordinator {
     func editEntry(_ entry: HistoryEntry) {
         if !isScreenshot(entry) {
             if let videoURL = fullImageURL(for: entry) {
-                onRecordingRevoked?(entry.id)
+                onRecordingRevoked?(entry.id, false)
                 onEditRecording?(HistoryRecordingSource(entry: entry, videoURL: videoURL))
             }
             return
@@ -1802,7 +1818,9 @@ final class HistoryCoordinator {
         guard let store else { return }
         let retention = HistoryRetention(rawValue: settings.historyRetention) ?? .oneMonth
         do {
-            let removed = try HistoryCleanup.enforce(store: store, retention: retention)
+            let removed = try HistoryCleanup.enforce(store: store, retention: retention) { entry in
+                if entry.isRecording { onRecordingRevoked?(entry.id, true) }
+            }
             if removed > 0 {
                 print("History cleanup: removed \(removed) expired entries")
                 loadEntries()

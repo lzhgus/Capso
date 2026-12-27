@@ -47,13 +47,35 @@ final class RecordingCoordinator {
     private var agentRecording: AgentWindowRecording?
     weak var agentTools: RecordingTools?
 
-    private func yieldToUser(_ resume: @escaping @MainActor () -> Void) -> Bool {
-        guard let agentTools, agentTools.isBusy else { return false }
+    private var waitingForAgent = false
+    private var interruptedAgentStop = false
+    private(set) var recordingBusyToast: ToastWindow?
+
+    func yieldToUser(timeout: Duration = ScreenRecorder.agentHandoffLimit,
+                     _ resume: @escaping @MainActor () -> Void) -> Bool {
+        if waitingForAgent { return true }
+        if agentTools?.isBusy == true { agentTools?.interrupt(.user) }
+        // Once the recorder is free, history insertion need not delay the user's shortcut.
+        guard let session = agentRecording else { return false }
+        waitingForAgent = true
+        let deadline = ContinuousClock.now.advanced(by: timeout)
         Task {
-            await agentTools.stopAndWait(.user)
+            while agentRecording === session && ContinuousClock.now < deadline {
+                let wake = min(deadline, ContinuousClock.now.advanced(by: .milliseconds(25)))
+                try? await Task.sleep(until: wake, clock: .continuous)
+            }
+            waitingForAgent = false
+            guard !isRecording else { return showRecordingBusyToast() }
             resume()
         }
         return true
+    }
+
+    private func showRecordingBusyToast() {
+        recordingBusyToast?.close()
+        let message = String(localized: "Capso couldn’t start recording. Wait a moment and try again.")
+        recordingBusyToast = ToastWindow(message: message, icon: "exclamationmark.triangle.fill", iconColor: .systemOrange)
+        recordingBusyToast?.show(autoDismissAfter: 4, withoutActivation: true)
     }
 
     var isRecording: Bool {
@@ -61,7 +83,7 @@ final class RecordingCoordinator {
     }
 
     var blocksAgentCapture: Bool {
-        isRecording || activeSelectionMode != nil || windowSelectionTask != nil || !overlayWindows.isEmpty
+        isRecording || waitingForAgent || activeSelectionMode != nil || windowSelectionTask != nil || !overlayWindows.isEmpty
             || toolbarWindow != nil || countdownWindow != nil || borderWindow != nil
     }
 
@@ -147,13 +169,15 @@ final class RecordingCoordinator {
         let session = AgentWindowRecording(size: size, driver: driver)
         agentRecording = session
         do {
-            try await session.start(windowID: windowID, source: source) { [weak self] outcome in
-                self?.agentRecording = nil
+            try await session.start(windowID: windowID, source: source) { [weak self, weak session] outcome in
+                guard let self, self.agentRecording === session else { return }
+                self.agentRecording = nil
+                if case .interrupted = outcome.reason { self.interruptedAgentStop = true }
                 onFinish(outcome)
             }
             return session
         } catch {
-            agentRecording = nil
+            if agentRecording === session { agentRecording = nil }
             throw error
         }
     }
@@ -791,10 +815,15 @@ final class RecordingCoordinator {
                         self.cameraManager.startRecording(to: cameraVideoURL)
                     }
                     try await self.recorder.startRecording(config: config, excludeWindowIDs: excludeIDs)
+                    self.interruptedAgentStop = false
                     self.startClickHighlight()
                     self.showRecordingControls()
                 } catch {
                     print("Recording failed to start: \(error)")
+                    if self.interruptedAgentStop {
+                        self.showRecordingBusyToast()
+                        self.interruptedAgentStop = false
+                    }
                     self.stopKeyPressOverlay()
                     self.discardCursorTelemetry()
                     self.cameraManager.discardRecording()
@@ -1086,21 +1115,47 @@ final class RecordingCoordinator {
         var output = destination
         var suffix = 2
         for recording in pending {
+            let url = recording.videoURL
+            func finishRecovery() {
+                InterruptedRecording.forget(url, defaults: defaults)
+                try? Self.discardRecording(video: url, cursor: recording.cursorTelemetryURL)
+            }
+            var recoveryHistory = historyCoordinator
+            if let id = recording.entryID, let historyCoordinator {
+                do {
+                    if try historyCoordinator.containsRecording(id) { finishRecovery(); continue }
+                } catch {
+                    // The previous insert may have succeeded. Prefer a visible copy to losing it.
+                    recoveryHistory = nil
+                }
+            }
+            guard let duration = try? await AVURLAsset(url: url).load(.duration).seconds,
+                  duration.isFinite, duration > 0 else {
+                finishRecovery()
+                continue
+            }
+            if let historyCoordinator = recoveryHistory, historyCoordinator.settings.historyEnabled,
+               let source = recording.agentSource {
+                let id = UUID()
+                InterruptedRecording.associate(url, with: id, defaults: defaults)
+                let size = recording.recordingAreaSize ?? .zero
+                let info = HistoryRecordingInfo(showsCursor: true, recordingAreaWidth: size.width,
+                                                recordingAreaHeight: size.height)
+                if await historyCoordinator.saveAgentRecording(id: id, url: url, cursor: recording.cursorTelemetryURL,
+                                                               info: info, source: source) != nil {
+                    finishRecovery()
+                    notify(String(localized: "Recording recovered"), String(localized: "The recording was recovered in History."))
+                    continue
+                }
+            }
             while fm.fileExists(atPath: output.path) {
                 output = base.deletingLastPathComponent()
                     .appendingPathComponent("\(base.lastPathComponent) \(suffix).\(destination.pathExtension)")
                 suffix += 1
             }
-            guard let saved = await exportRecording(recording.videoURL, format: .video,
-                                                     destinationOverride: output, deleteSourceOnSuccess: false) else { continue }
-            InterruptedRecording.forget(recording.videoURL, defaults: defaults)
-            try? fm.removeItem(at: recording.videoURL)
-            let info = recording.recordingAreaSize.map {
-                HistoryRecordingInfo(showsCursor: true, recordingAreaWidth: $0.width, recordingAreaHeight: $0.height)
-            }
-            saveRecordingToHistory(url: saved, format: .video, entryID: UUID(),
-                                   cursorTelemetryURL: recording.cursorTelemetryURL.map(ScreenRecorder.moveToTemporaryDirectory),
-                                   info: info, agentSource: recording.agentSource)
+            guard let saved = await exportRecording(url, format: .video, destinationOverride: output,
+                                                     deleteSourceOnSuccess: false) else { continue }
+            finishRecovery()
             notify(String(localized: "Recording recovered"), String(localized: "The recording was recovered and saved to \(saved.path)."))
         }
     }

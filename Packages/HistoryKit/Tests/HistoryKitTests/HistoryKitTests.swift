@@ -189,7 +189,9 @@ func collectionsLifecycleAndRetentionProtection() throws {
     #expect(summaries[0].coverEntry?.id == page2.id)
 
     // Retention cleanup deletes unlinked old screenshots, but preserves collection-referenced entries.
-    let removedCount = try HistoryCleanup.enforce(store: store, retention: .oneWeek)
+    var removedIDs: [UUID] = []
+    let removedCount = try HistoryCleanup.enforce(store: store, retention: .oneWeek) { removedIDs.append($0.id) }
+    #expect(removedIDs == [unlinkedOldScreenshot.id])
     #expect(removedCount == 1)
     #expect(try store.fetchCollectionEntries(collectionID: collection.id).map(\.id) == [page2.id, page1.id, screenshot.id])
     #expect(try store.fetchAll(filter: .screenshots).map(\.id) == [screenshot.id])

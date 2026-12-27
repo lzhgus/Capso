@@ -1,6 +1,7 @@
 // Packages/RecordingKit/Sources/RecordingKit/ScreenRecorder.swift
 
 import Foundation
+import SharedKit
 import AVFoundation
 import CoreMedia
 import CoreVideo
@@ -130,6 +131,7 @@ public final class ScreenRecorder {
     private let writer = RecordingWriter()
     private var elapsedTimer: Timer?
     private var recordingStartTime: Date?
+    @ObservationIgnored private var foreground: ForegroundMedia?
     private var outputFileURL: URL?
     var recordingConfig: RecordingConfig?
     private var recordingSourceSize: CGSize?
@@ -144,6 +146,7 @@ public final class ScreenRecorder {
         capsoLog("startRecording target=\(config.target)")
         guard state == .idle else { throw RecordingError.alreadyRecording }
 
+        if config.agentSource == nil { foreground = ForegroundMedia() }
         state = .preparing
         error = nil
         elapsedTime = 0
@@ -227,6 +230,23 @@ public final class ScreenRecorder {
         state = .stopping
         stopElapsedTimer()
         writer.deactivate()
+        if let cfg = recordingConfig, cfg.agentSource != nil, let url = outputFileURL {
+            defer { cleanup(); state = .idle }
+            let hasFrames = writer.hasWrittenFrames
+            // Recovery takes ownership whether or not the writer manages to seal the movie.
+            if hasFrames { outputFileURL = nil }
+            let result = RecordingResult(fileURL: url, duration: elapsedTime, format: cfg.format,
+                                         size: recordingSourceSize ?? .zero)
+            return try await AgentRecordingStop.finish(result, hasFrames: hasFrames, stopStream: { done in
+                guard let stream, !streamInterrupted else { return done(true) }
+                // Only this stop request can use the detached stream. A blocked
+                // system call must not block the main actor or its deadline.
+                nonisolated(unsafe) let stopping = stream
+                DispatchQueue.global(qos: .userInitiated).async {
+                    stopping.stopCapture { error in done(error == nil) }
+                }
+            }, finishWriter: writer.finishAgentWriting)
+        }
         if let s = stream, !streamInterrupted {
             do {
                 try await s.stopCapture()
@@ -252,12 +272,11 @@ public final class ScreenRecorder {
         }
 
         let result = RecordingResult(
-            fileURL: cfg.agentSource == nil ? Self.moveToTemporaryDirectory(url) : url,
+            fileURL: Self.moveToTemporaryDirectory(url),
             duration: elapsedTime,
             format: cfg.format,
             size: recordingSourceSize ?? .zero
         )
-        if cfg.agentSource != nil { InterruptedRecording.awaitHistoryInsert() }
         outputFileURL = nil
         capsoLog("Done: \(url.lastPathComponent) \(elapsedTime)s")
         cleanup(); state = .idle
@@ -486,6 +505,7 @@ public final class ScreenRecorder {
         streamInterrupted = false
         lastDiskSpaceCheck = 0; diskSpaceLowReported = false
         writer.reset(); stopElapsedTimer()
+        foreground = nil
         InterruptedRecording.clear()
     }
 }
@@ -803,10 +823,20 @@ final class RecordingWriter: @unchecked Sendable {
         return result
     }
 
-    private struct Refs { let w: AVAssetWriter?; let v: AVAssetWriterInput?; let sa: AVAssetWriterInput?; let ma: AVAssetWriterInput? }
+    private struct Refs: @unchecked Sendable { let w: AVAssetWriter?; let v: AVAssetWriterInput?; let sa: AVAssetWriterInput?; let ma: AVAssetWriterInput? }
     private func refs() -> Refs {
         lock.lock(); defer { lock.unlock() }
         return Refs(w: assetWriter, v: videoInput, sa: sysAudioInput, ma: micAudioInput)
+    }
+
+    func finishAgentWriting(_ done: @escaping AgentRecordingStop.Completion) {
+        let inputs = refs()
+        // Keep this session's writer alive independently of recorder cleanup.
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let writer = inputs.w, writer.status == .writing else { return done(false) }
+            inputs.v?.markAsFinished()
+            writer.finishWriting { done(inputs.w?.status == .completed) }
+        }
     }
 
     func finalize() async {

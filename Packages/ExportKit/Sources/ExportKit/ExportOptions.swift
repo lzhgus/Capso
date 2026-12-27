@@ -41,7 +41,7 @@ public struct ExportOptions: Sendable {
     }
 }
 
-public enum ExportError: Error, Sendable {
+public enum ExportError: Error, Sendable, Codable {
     case sourceFileNotFound
     case exportSessionFailed(String)
     case frameExtractionFailed

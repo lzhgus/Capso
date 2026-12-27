@@ -33,7 +33,8 @@ public enum HistoryCleanup {
     /// Delete entries older than the retention period.
     /// Returns the number of entries removed.
     @discardableResult
-    public static func enforce(store: HistoryStore, retention: HistoryRetention) throws -> Int {
+    public static func enforce(store: HistoryStore, retention: HistoryRetention,
+                               onDelete: (HistoryEntry) -> Void = { _ in }) throws -> Int {
         guard let days = retention.days else { return 0 }
 
         let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: Date()) ?? Date()
@@ -41,6 +42,7 @@ public enum HistoryCleanup {
 
         let fm = FileManager.default
         for entry in expired {
+            onDelete(entry)
             let entryDir = store.entriesDirectory.appendingPathComponent(entry.id.uuidString, isDirectory: true)
             try? fm.removeItem(at: entryDir)
         }

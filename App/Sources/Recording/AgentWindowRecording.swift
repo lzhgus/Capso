@@ -23,12 +23,17 @@ extension ScreenRecorder: WindowRecordingDriver {
     var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
 
     func windowExists(_ id: CGWindowID) -> Bool {
+        Self.windowDescription(id) != nil
+    }
+
+    nonisolated static func windowDescription(_ id: CGWindowID) -> [String: Any]? {
         // The description API takes raw window IDs, including those off screen.
-        guard id != kCGNullWindowID else { return false }
+        guard id != kCGNullWindowID else { return nil }
         var value = UnsafeRawPointer(bitPattern: Int(id))
         guard let ids = CFArrayCreate(nil, &value, 1, nil),
-              let info = CGWindowListCreateDescriptionFromArray(ids) else { return false }
-        return CFArrayGetCount(info) > 0
+              let info = (CGWindowListCreateDescriptionFromArray(ids) as? [[String: Any]])?.first,
+              info[kCGWindowNumber as String] as? CGWindowID == id else { return nil }
+        return info
     }
 }
 
@@ -110,9 +115,16 @@ final class AgentWindowRecording {
         self.completion = nil
         windowCheck?.cancel()
         Task {
-            let result: RecordingResult
+            let recording: Result<RecordingResult, Error>
+            var end = reason
             do {
-                result = try await driver.stopRecording()
+                let result = try await driver.stopRecording()
+                if result.stopInterrupted { end = .interrupted(POSIXError(.ETIMEDOUT)) }
+                recording = .success(result)
+            } catch let error as UnfinishedAgentRecording {
+                // Save the final cursor data alongside the recoverable movie fragments.
+                end = .interrupted(error)
+                recording = .failure(error)
             } catch {
                 telemetry.stop()
                 try? FileManager.default.removeItem(at: cursorURL)
@@ -124,7 +136,7 @@ final class AgentWindowRecording {
                 (try? telemetry.save(to: cursorURL)) != nil
             }.value
             let cursor = saved || FileManager.default.fileExists(atPath: cursorURL.path) ? cursorURL : nil
-            completion(Outcome(reason: reason, recording: .success(result), cursorURL: cursor))
+            completion(Outcome(reason: end, recording: recording, cursorURL: cursor))
         }
     }
 }

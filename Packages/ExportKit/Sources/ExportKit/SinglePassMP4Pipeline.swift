@@ -474,8 +474,8 @@ private extension VideoCodec {
 /// Drains reader outputs into writer inputs on a private queue.
 ///
 /// `@unchecked Sendable`: the AVFoundation objects are only touched from `queue`
-/// until draining ends, and from the awaiting task after that. Only the
-/// lock-protected `cancelled` flag is shared.
+/// until draining ends, and from the awaiting task after that. Other threads
+/// only signal readiness or update the lock-protected cancellation flag.
 private final class TranscodeJob: @unchecked Sendable {
     typealias Lane = (output: AVAssetReaderOutput, input: AVAssetWriterInput)
 
@@ -488,6 +488,7 @@ private final class TranscodeJob: @unchecked Sendable {
     private let audioGain: Float?
     private let queue = DispatchQueue(label: "com.capso.export.drain", qos: .userInitiated)
     private let cancelled = OSAllocatedUnfairLock(initialState: false)
+    private let inputReady = DispatchSemaphore(value: 0)
 
     init(
         reader: AVAssetReader, writer: AVAssetWriter, lanes: [Lane], sessionRange: CMTimeRange, audioGain: Float?
@@ -506,11 +507,13 @@ private final class TranscodeJob: @unchecked Sendable {
                     continuation.resume(with: Result { try self.drain(onProgress: onProgress) })
                 }
             }
+            onProgress(0.95)
             await writer.finishWriting()
             try checkCancelled()
             guard writer.status == .completed else { throw writerError() }
         } onCancel: {
             cancelled.withLock { $0 = true }
+            inputReady.signal()
         }
     }
 
@@ -544,8 +547,18 @@ private final class TranscodeJob: @unchecked Sendable {
 
     /// Pulls one sample per lane in turn so the reader's buffers stay balanced.
     private func pump(onProgress: (Double) -> Void) throws {
+        // Video and audio share this queue. Either input can unblock the writer.
+        // Observe before checking readiness so a transition cannot be missed.
+        let observations = lanes.map { lane in
+            lane.input.observe(\.isReadyForMoreMediaData, options: [.new]) { [inputReady] _, change in
+                if change.newValue == true { inputReady.signal() }
+            }
+        }
+        defer { observations.forEach { $0.invalidate() } }
+
         var active = Set(lanes.indices)
         var reported = 0.0
+        var lastReport = SuspendingClock.now
         while !active.isEmpty {
             try checkCancelled()
             // A failed writer never becomes ready again, so waiting on it would hang.
@@ -567,13 +580,20 @@ private final class TranscodeJob: @unchecked Sendable {
                     guard index == 0 else { return }
                     let elapsed = CMSampleBufferGetPresentationTimeStamp(sample) - sessionRange.start
                     let fraction = 0.05 + 0.9 * elapsed.seconds / sessionRange.duration.seconds
-                    if fraction.isFinite, fraction >= reported + 0.01 {
+                    // One percent can take minutes on long projects. Report actual
+                    // advances during slow encodes, never while the writer is stuck.
+                    if fraction.isFinite, fraction > reported,
+                       fraction >= reported + 0.01 || lastReport.duration(to: .now) >= .seconds(10) {
+                        lastReport = .now
                         reported = min(0.95, fraction)
                         onProgress(reported)
                     }
                 }
             }
-            if idle { Thread.sleep(forTimeInterval: 0.001) }
+            if idle {
+                // Writer failure may never signal readiness. Recheck its status periodically.
+                _ = inputReady.wait(timeout: .now() + .milliseconds(50))
+            }
         }
     }
 

@@ -64,6 +64,26 @@ struct FrameCompositorTests {
         #expect(result.extent.height == 1160)
     }
 
+    @Test("Only fixed background layers persist across frames", arguments: [
+        BackgroundColorType.solid, .gradient, .liquidGlass,
+    ])
+    func backgroundFollowsSource(_ type: BackgroundColorType) {
+        var style = BackgroundStyle(enabled: true, padding: 24, cornerRadius: 10, shadowEnabled: true)
+        style.colorType = type
+        let size = CGSize(width: 160, height: 120)
+        let renderer = FrameCompositor(sourceSize: size, backgroundStyle: style, outputScale: 1)
+        func draw(_ color: CIColor) -> [UInt8] {
+            let frame = makeTestImage(width: 160, height: 120, color: color)
+            let result = renderer.compose(frame: frame, zoomTransform: .identity, cursorPosition: nil, cursorImage: nil)
+            return renderedBytes(result, width: Int(renderer.outputSize.width), height: Int(renderer.outputSize.height))
+        }
+        let first = draw(.red)
+        let second = draw(.blue)
+        #expect(first != second)
+        #expect((first.prefix(4) == second.prefix(4)) == (type != .liquidGlass))
+        #expect(draw(.red) == first)
+    }
+
     @Test("Background disabled returns source dimensions")
     func backgroundDisabled() {
         let source = makeTestImage(width: 800, height: 600)

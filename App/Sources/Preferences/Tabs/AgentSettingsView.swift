@@ -40,6 +40,10 @@ struct AgentSettingsView: View {
             }
             Text("Agents can only see screenshots taken after you turn this on. They may read the original before you save redactions. Content is sent to the agent’s service provider.")
                 .fixedSize(horizontal: false, vertical: true)
+            Text("Each window recording needs your permission. Opening the recording in the editor ends the agent’s access.")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Videos already shared can’t be recalled.")
+                .fixedSize(horizontal: false, vertical: true)
             if let failure = service.runtime.failure {
                 HStack {
                     VStack(alignment: .leading) {
@@ -162,6 +166,9 @@ struct AgentSettingsView: View {
                     Toggle("Hide Credentials", isOn: $hideCredentials).labelsHidden()
                 }
             }
+            Text("When enabled, Capso checks sample frames before sharing a video. It can miss credentials between samples.")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

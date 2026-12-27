@@ -39,6 +39,12 @@ public struct CursorEvent: Codable, Sendable {
     public let type: CursorEventType
     /// The cursor's shape from this event on, or `nil` if it hasn't changed (or wasn't recorded).
     public let shape: CursorShape?
+    /// Start of the approach to a reported target. The event timestamp remains
+    /// the arrival time for click effects and automatic zoom detection.
+    public internal(set) var reportedMoveStart: TimeInterval?
+
+    /// Playback time available to settle the cursor between well-spaced reports.
+    public static let reportedMoveDuration: TimeInterval = 0.45
 
     public init(timestamp: TimeInterval, x: Double, y: Double, type: CursorEventType, shape: CursorShape? = nil) {
         self.timestamp = timestamp

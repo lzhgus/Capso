@@ -53,6 +53,19 @@ struct CursorEventModelTests {
 
 @Suite("CursorTelemetry normalization")
 struct CursorTelemetryNormalizationTests {
+    @Test func monitoredMovesKeepTheirOriginalTimingAndEncoding() throws {
+        let telemetry = makeTelemetry()
+        for type in [CursorEventType.move, .leftClick] {
+            telemetry.addEvent(timestamp: 2, globalPoint: CGPoint(x: 50, y: 150), type: type)
+        }
+        let data = telemetry.exportData()
+        #expect(data.events.map(\.timestamp) == [2, 2])
+        #expect(data.events.map(\.type) == [.move, .leftClick])
+        #expect(data.events.allSatisfy { $0.x == 0.5 && $0.y == 0.75 && $0.reportedMoveStart == nil })
+        let json = String(decoding: try JSONEncoder().encode(data), as: UTF8.self)
+        #expect(!json.contains("reportedMoveStart"))
+    }
+
 
     /// Recording area: 100×200 pt at origin (0, 0) in display coords.
     private func makeTelemetry(rect: CGRect = CGRect(x: 0, y: 0, width: 100, height: 200)) -> CursorTelemetry {

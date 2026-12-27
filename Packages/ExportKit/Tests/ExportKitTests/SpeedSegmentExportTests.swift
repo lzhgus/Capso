@@ -161,6 +161,28 @@ struct SpeedSegmentExportTests {
 
     // MARK: - Duration and frames
 
+    @Test("A composited movie keeps every video timestamp alongside audio", arguments: [30, 60])
+    func compositedFrameTiming(fps: Int) async throws {
+        let times = (0..<(4 * fps)).map { Double($0) / Double(fps) }
+        let source = try await makeSource(frameTimes: times)
+        let result = try await export(source, [], composited: true)
+        defer { [source, result].forEach { try? FileManager.default.removeItem(at: $0) } }
+
+        let timestamps = try await frameTimes(of: result)
+        #expect(timestamps.count == times.count)
+        // The writer rounds timestamps to its 600 Hz timebase.
+        #expect(zip(timestamps, times).allSatisfy { abs($0 - $1) <= 1.0 / 600 + 1e-9 })
+        let asset = AVURLAsset(url: result)
+        let video = try await SourceVideo.load(from: asset)
+        #expect(abs(video.fps - Double(fps)) < 0.01)
+        let videoRange = try await video.track.load(.timeRange)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let audio = try #require(audioTracks.first)
+        let audioRange = try await audio.load(.timeRange)
+        #expect(abs((videoRange.start - audioRange.start).seconds) < 0.025)
+        #expect(abs((videoRange.end - audioRange.end).seconds) < 0.025)
+    }
+
     @Test("The output is as long as the speeds make it, at the source's frame rate", arguments: [
         (2.0, 3.0), (0.5, 6.0), (4.0, 2.5), (1.25, 3.6),
     ], [false, true])

@@ -136,6 +136,10 @@ public final class HistoryStore: Sendable {
         }
     }
 
+    public func containsEntry(_ id: UUID) throws -> Bool {
+        try dbQueue.read { db in try HistoryEntry.exists(db, key: id) }
+    }
+
     public func fetchAll(filter: HistoryFilter = .all) throws -> [HistoryEntry] {
         try dbQueue.read { db in
             switch filter {

@@ -36,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let recordings = agentService?.recordings, recordings.isBusy else { return .terminateNow }
         Task {
-            await recordings.stopAndWait(.quit)
+            await recordings.stopAndWait(.quit, timeout: .seconds(10))
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -118,7 +118,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         performPendingImageFileOpen()
         performPendingPDFFileOpen()
         performPendingProjectFileOpen()
-        historyCoordinator?.runCleanup()
         if let historyCoordinator, let id = Bundle.main.bundleIdentifier {
             agentService = AgentService(history: historyCoordinator, bundleID: id, coordinator: recordingCoordinator, onEnable: {
                 ocrPrewarmer.prewarmForInteraction(forAgents: true)
@@ -127,6 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return captureCoordinator.blocksAgentCapture || recordingCoordinator.blocksAgentCapture
             }
         }
+
+        historyCoordinator?.runCleanup()
 
         NotificationCenter.default.addObserver(
             forName: .openScreenshotSettings,
