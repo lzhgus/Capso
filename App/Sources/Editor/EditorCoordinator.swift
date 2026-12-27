@@ -25,6 +25,7 @@ final class EditorCoordinator {
     // MARK: - Playback
 
     let player: AVPlayer
+    let previewSeek = PreviewSeek()
     /// Follows `player`. `nil` without a separately recorded camera.
     let cameraPlayer: AVPlayer?
     private(set) var isPlaying: Bool = false
@@ -104,7 +105,13 @@ final class EditorCoordinator {
     /// such as History, when a save panel closes.
     @ObservationIgnored var onRestoreFocus: (() -> Void)?
 
+    func cancelPreviewSeek() {
+        previewSeek.cancel()
+        playerItem.cancelPendingSeeks()
+    }
+
     func closeEditor() {
+        cancelPreviewSeek()
         sourcePropertiesTask?.cancel()
         waveformTask?.cancel()
         normalizationTask?.cancel()
@@ -514,20 +521,7 @@ final class EditorCoordinator {
             playFrom = start + 0.1
         }
 
-        let cmTime = CMTime(seconds: playFrom, preferredTimescale: 600)
-        let capturedTime = playFrom
-        seekCamera(to: playFrom)
-        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor [capturedTime] in
-                self.currentTime = capturedTime
-                let speed = self.project.speedMap.speed(atSourceTime: capturedTime)
-                self.player.isMuted = speed.muteAudio
-                self.player.rate = Float(speed.rate)
-                self.cameraPlayer?.rate = Float(speed.rate)
-                self.isPlaying = true
-            }
-        }
+        seekPlayers(to: playFrom, startPlayback: true)
     }
 
     func pause() {
@@ -550,10 +544,25 @@ final class EditorCoordinator {
     func seek(to time: TimeInterval) {
         let clamped = max(0, min(duration, time))
         let adjusted = skipTrimRegions(from: clamped)
-        let cmTime = CMTime(seconds: adjusted, preferredTimescale: 600)
-        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
-        seekCamera(to: adjusted)
+        seekPlayers(to: adjusted, startPlayback: false)
         currentTime = adjusted
+    }
+
+    private func seekPlayers(to time: TimeInterval, startPlayback: Bool) {
+        let id = previewSeek.begin(at: time)
+        let cmTime = CMTime(seconds: time, preferredTimescale: 600)
+        seekCamera(to: time)
+        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            Task { @MainActor in
+                guard let self, self.previewSeek.finish(id), finished, startPlayback else { return }
+                self.currentTime = time
+                let speed = self.project.speedMap.speed(atSourceTime: time)
+                self.player.isMuted = speed.muteAudio
+                self.player.rate = Float(speed.rate)
+                self.cameraPlayer?.rate = Float(speed.rate)
+                self.isPlaying = true
+            }
+        }
     }
 
     /// Past the end of a shorter camera video, its last frame stays.
@@ -1341,7 +1350,7 @@ final class EditorCoordinator {
         ) { [weak self] cmTime in
             guard let self else { return }
             Task { @MainActor in
-                guard self.isPlaying else { return }
+                guard self.isPlaying, self.previewSeek.target == nil else { return }
                 let time = cmTime.seconds
                 let adjusted = self.skipTrimRegions(from: time)
                 // Only seek if we're meaningfully inside a trim region (>0.05s difference).

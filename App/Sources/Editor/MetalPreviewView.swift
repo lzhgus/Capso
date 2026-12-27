@@ -25,6 +25,7 @@ struct MetalPreviewView: NSViewRepresentable {
     let cursorCIImage: CIImage?
     var cursorSpriteBank: CursorSpriteBank?
     let cursorOverlayProvider: CursorOverlayProvider?
+    var previewSeek: PreviewSeek?
     var cuts: [TrimRegion] = []
     var motionBlur: MotionBlurLevel = .off
     var sourceFPS: Double = 30
@@ -113,6 +114,11 @@ struct MetalPreviewView: NSViewRepresentable {
             renderer.updateCaptions(timeline: captionTimeline, style: captionStyle)
             view.device = MTLCreateSystemDefaultDevice()
             view.delegate = renderer
+            renderer.previewSeek = previewSeek
+            previewSeek?.redraw = { [weak view, weak renderer] in
+                // Submit the protected frame before publishing the new playhead.
+                if renderer?.hasMasks == true { view?.draw() }
+            }
             context.coordinator.renderer = renderer
         }
 
