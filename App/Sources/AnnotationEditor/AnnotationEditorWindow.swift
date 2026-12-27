@@ -38,6 +38,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         screenshotOutput: ScreenshotOutputOptions,
         screenshotFilenameTemplate: String,
         includeAnnotations: Bool = false,
+        transfers: EditorUploads = .init(),
         onExternalExport: @escaping (AnnotationExport) -> Void = { _ in },
         onCloseUnchanged: @escaping () -> Void = {},
         onSave: @escaping (AnnotationExport) -> Bool,
@@ -105,6 +106,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
 
         let view = AnnotationEditorView(
             sourceImage: image,
+            transfers: transfers,
             document: document,
             autoRedactor: autoRedactor,
             sourceAppName: sourceAppName,

@@ -25,6 +25,119 @@ final class AnnotationEditorUploadTests: XCTestCase {
         XCTAssertNil(message)
     }
 
+    func testCaptureInFlightAndHistoryUseOneTransferAndCancelTogether() async throws {
+        let gate = PendingUpload()
+        let fixture = try Fixture(destination: StubDestination(fails: false, gate: gate))
+        defer { gate.finish(false); fixture.tearDown() }
+        let history = fixture.history
+        let coordinator = try XCTUnwrap(fixture.capture.shareCoordinator)
+        history.shareCoordinator = coordinator
+        let entry = try await savedEntry(in: fixture)
+        let result = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
+        fixture.capture.performShareAfterCapture(result: result, entryID: entry.id, coord: coordinator)
+        let quickAccess = history.uploadHandle(for: entry.id)
+        let editor = EditorUploads(source: quickAccess)
+        let activity = try XCTUnwrap(quickAccess.activity)
+        try await waitUntil { gate.count == 1 && activity.progress != nil }
+        history.startUpload(entry) { XCTFail("Unexpected failure: \($0)") }
+        let card = try XCTUnwrap(history.uploadActivity(for: entry.id))
+        XCTAssertTrue(activity === card)
+        XCTAssertTrue(editor.handle(edited: false).activity === card)
+        XCTAssertNil(editor.handle(edited: true).activity)
+        XCTAssertEqual(card.progress?.fraction, 0.3)
+        // Both controls are clicked before either view has been refreshed.
+        quickAccess.activity?.cancel()
+        card.cancel()
+        gate.finish(true)
+        do { _ = try await activity.value(); XCTFail("Unexpected completion") }
+        catch is CancellationError {}
+        XCTAssertEqual(gate.count, 1)
+        XCTAssertNil(history.uploads[entry.id])
+        XCTAssertNil(try fixture.store.fetchAll().first?.cloudURL)
+    }
+
+    func testHistoryFirstSharesProgressAndReplacementUsesANewTransfer() async throws {
+        let gate = PendingUpload()
+        let fixture = try Fixture(destination: StubDestination(fails: false, gate: gate))
+        defer { gate.finish(false); fixture.tearDown() }
+        let history = fixture.history
+        history.shareCoordinator = fixture.capture.shareCoordinator
+        let entry = try await savedEntry(in: fixture)
+        let original = history.uploadHandle(for: entry.id)
+        history.startUpload(entry) { XCTFail("Unexpected failure: \($0)") }
+        let first = try XCTUnwrap(original.activity)
+        let duplicate = original.start { _ in
+            XCTFail("A second transfer started")
+            throw CancellationError()
+        }
+        XCTAssertTrue(first === duplicate)
+        try await waitUntil { gate.count == 1 && first.progress != nil }
+        let replaced = await history.replaceImage(for: entry, with: try makeImage(width: 45), pixelScale: 1).value
+        XCTAssertTrue(replaced)
+        gate.finish(true)
+        _ = try await first.value()
+        XCTAssertNil(try fixture.store.fetchAll().first?.cloudURL)
+        history.startUpload(entry) { XCTFail("Unexpected failure: \($0)") }
+        let second = try XCTUnwrap(history.uploads[entry.id])
+        XCTAssertNil(original.activity)
+        try await waitUntil { gate.count == 2 }
+        gate.finish(true)
+        _ = try await second.value()
+        XCTAssertNotNil(try fixture.store.fetchAll().first?.cloudURL)
+    }
+
+    func testStoredVersionTakesPriorityOverAnIndependentDraft() async throws {
+        let fixture = try Fixture(destination: StubDestination(fails: false))
+        defer { fixture.tearDown() }
+        let id = UUID()
+        let editor = EditorUploads(source: fixture.history.uploadHandle(for: id))
+        let draft = editor.handle(edited: true).start { _ in
+            try await Task.sleep(for: .seconds(2))
+            throw CancellationError()
+        }
+        let original = editor.handle(edited: false).start { _ in
+            try await Task.sleep(for: .seconds(2))
+            throw CancellationError()
+        }
+        XCTAssertFalse(original === draft)
+        XCTAssertTrue(fixture.history.uploadActivity(for: id) === original)
+        fixture.history.uploadActivity(for: id)?.cancel()
+        _ = await original.task?.value
+        XCTAssertFalse(try XCTUnwrap(draft.task).isCancelled)
+        XCTAssertTrue(fixture.history.uploadActivity(for: id) === draft)
+        fixture.history.uploads.cancel(id)
+        _ = await draft.task?.value
+        XCTAssertNil(fixture.history.uploadActivity(for: id))
+    }
+
+    func testStagingCleanupOnlyReclaimsAbandonedTransferDirectories() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? manager.removeItem(at: root) }
+        let staging = try UploadStaging(root: root)
+        let active = staging.directory.appending(path: "export.mp4")
+        let orphan = root.appending(path: UUID().uuidString + ".upload")
+        let cache = root.appending(path: "history-exports")
+        let unrelated = root.appending(path: "notes.upload")
+        let source = root.appending(path: UUID().uuidString + ".mov")
+        let alias = root.appending(path: UUID().uuidString + ".upload")
+        for directory in [orphan, cache, unrelated] {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+            try Data([1]).write(to: directory.appending(path: "export.mp4"))
+        }
+        try Data([2]).write(to: active)
+        try Data([3]).write(to: source)
+        try manager.createSymbolicLink(at: alias, withDestinationURL: cache)
+        UploadStaging.removeAbandoned(in: root)
+        XCTAssertFalse(manager.fileExists(atPath: orphan.path))
+        XCTAssertEqual(try Data(contentsOf: active), Data([2]))
+        XCTAssertEqual(try Data(contentsOf: source), Data([3]))
+        for directory in [cache, unrelated, alias] {
+            XCTAssertEqual(try Data(contentsOf: directory.appending(path: "export.mp4")), Data([1]))
+        }
+        withExtendedLifetime(staging) {}
+    }
+
     // MARK: - Editor windows
 
     func testCommandUUploadsOnceAndClosesTheEditor() async throws {
@@ -750,6 +863,7 @@ private struct StubDestination: ShareDestination {
     }
 
     func upload(file: URL, key: String, contentType: String, events: UploadEvents) async throws -> URL {
+        events.report(sent: 30, total: 100)
         _ = await gate?.run()
         if fails { throw ShareError.invalidCredentials }
         return try XCTUnwrap(publicURL(for: key))

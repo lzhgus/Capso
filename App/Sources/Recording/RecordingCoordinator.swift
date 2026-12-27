@@ -111,7 +111,7 @@ final class RecordingCoordinator {
     private var escLocalMonitor: Any?
     private var escEventTap: CFMachPort?
     private var escEventTapRunLoopSource: CFRunLoopSource?
-    private var automaticUploadSourceTasks: [URL: Task<URL?, Never>] = [:]
+    private var automaticUploadSourceTasks: [URL: Task<(UploadStaging, URL)?, Never>] = [:]
     private struct AutomaticClipboardCopyResult {
         let copied: Bool
         let fileURL: URL?
@@ -1876,7 +1876,7 @@ final class RecordingCoordinator {
         }
     }
 
-    private func startAutomaticUploadIfNeeded(
+    func startAutomaticUploadIfNeeded(
         url: URL,
         format: RecordingKit.RecordingFormat,
         entryID: UUID
@@ -1888,59 +1888,46 @@ final class RecordingCoordinator {
         }
 
         let mode: HistoryCaptureMode = format == .gif ? .gif : .recording
-        let sourceTask = Task.detached(priority: .utility) { () -> URL? in
-            let stagedURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent(UUID().uuidString)
-                .appendingPathExtension(url.pathExtension)
+        let handle = historyCoordinator.uploadHandle(for: entryID)
+        guard handle.activity == nil else { return }
+        let sourceTask = Task.detached(priority: .utility) { () -> (UploadStaging, URL)? in
+            guard let staging = try? UploadStaging() else { return nil }
+            let stagedURL = staging.directory.appending(path: "source").appendingPathExtension(url.pathExtension)
             do {
                 try FileManager.default.linkItem(at: url, to: stagedURL)
-                return stagedURL
             } catch {
-                do {
-                    try FileManager.default.copyItem(at: url, to: stagedURL)
-                    return stagedURL
-                } catch {
-                    return nil
-                }
+                do { try FileManager.default.copyItem(at: url, to: stagedURL) }
+                catch { return nil }
             }
+            return (staging, stagedURL)
         }
         automaticUploadSourceTasks[url] = sourceTask
-
-        Task { [weak self] in
+        handle.start { [weak self] activity in
             defer { self?.automaticUploadSourceTasks[url] = nil }
-            guard let self else { return }
-            guard let stagedURL = await sourceTask.value else {
-                guard !Task.isCancelled else { return }
-                CaptureCoordinator.postNotification(
-                    title: String(localized: "Cloud share failed"),
-                    body: String(localized: "Couldn't prepare recording for upload.")
-                )
-                return
-            }
-            defer { try? FileManager.default.removeItem(at: stagedURL) }
-            guard !Task.isCancelled else { return }
-
             do {
-                let cloudURL = try await historyCoordinator.uploadRecording(
-                    url: stagedURL,
-                    mode: mode,
-                    entryID: entryID
+                guard let (staging, stagedURL) = await sourceTask.value else {
+                    throw ShareError.unknown(String(localized: "Couldn't prepare recording for upload."))
+                }
+                defer { withExtendedLifetime(staging) {} }
+                try Task.checkCancellation()
+                let link = try await historyCoordinator.uploadRecording(
+                    url: stagedURL, mode: mode, entryID: entryID, progress: activity.report
                 )
-                if let copyTask = automaticClipboardCopyTasks[url] {
+                if let copyTask = self?.automaticClipboardCopyTasks[url] {
                     _ = await copyTask.value
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(cloudURL.absoluteString, forType: .string)
+                    NSPasteboard.general.setString(link.absoluteString, forType: .string)
                 }
                 CaptureCoordinator.postNotification(
                     title: String(localized: "Cloud share ready"),
                     body: String(localized: "Link copied to clipboard.")
                 )
+                return link
             } catch {
-                guard let message = CaptureCoordinator.uploadFailureMessage(error) else { return }
-                CaptureCoordinator.postNotification(
-                    title: String(localized: "Cloud share failed"),
-                    body: message
-                )
+                if let message = CaptureCoordinator.uploadFailureMessage(error) {
+                    CaptureCoordinator.postNotification(title: String(localized: "Cloud share failed"), body: message)
+                }
+                throw error
             }
         }
     }

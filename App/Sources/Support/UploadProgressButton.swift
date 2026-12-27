@@ -4,10 +4,112 @@ import SwiftUI
 @MainActor
 @Observable
 final class UploadActivity {
-    var progress: UploadProgress?
-    @ObservationIgnored var task: Task<Void, Never>?
+    private(set) var progress: UploadProgress?
+    @ObservationIgnored fileprivate(set) var task: Task<Result<URL, Error>, Never>?
+
+    func report(_ value: UploadProgress) {
+        // The small ring and its accessibility value resolve to whole percentages.
+        if let progress, value.sent < value.total,
+           (progress.fraction * 100).rounded() == (value.fraction * 100).rounded() { return }
+        progress = value
+    }
 
     func cancel() { task?.cancel() }
+
+    func value() async throws -> URL {
+        guard let task else { throw CancellationError() }
+        return try await task.value.get()
+    }
+}
+
+/// Register before any preparation can suspend. Views observe the same task
+/// even when they appear after the transfer has started.
+@MainActor @Observable
+final class UploadRegistry {
+    private enum Version: Equatable {
+        case stored(Int)
+        case draft(UUID)
+    }
+    private struct Transfer {
+        let version: Version
+        let activity: UploadActivity
+    }
+
+    private var active: [UUID: [Transfer]] = [:]
+
+    subscript(id: UUID) -> UploadActivity? {
+        active[id]?.first?.activity
+    }
+
+    func cancel(_ id: UUID) {
+        for transfer in active[id] ?? [] { transfer.activity.cancel() }
+    }
+
+    func cancelAll() {
+        for id in active.keys { cancel(id) }
+    }
+
+    @MainActor
+    struct Handle {
+        private let registry: UploadRegistry
+        private let id: UUID
+        private var version: Version
+
+        init(_ registry: UploadRegistry = UploadRegistry(), id: UUID = UUID(), revision: Int = 0) {
+            self.registry = registry
+            self.id = id
+            version = .stored(revision)
+        }
+
+        var activity: UploadActivity? {
+            registry.active[id]?.first { $0.version == version }?.activity
+        }
+
+        func draft() -> Handle {
+            var copy = self
+            copy.version = .draft(UUID())
+            return copy
+        }
+
+        @discardableResult
+        func start(_ perform: @escaping @MainActor (UploadActivity) async throws -> URL) -> UploadActivity {
+            if let activity { return activity }
+            let activity = UploadActivity()
+            registry.active[id, default: []].append(Transfer(version: version, activity: activity))
+            activity.task = Task {
+                defer {
+                    registry.active[id]?.removeAll { $0.activity === activity }
+                    if registry.active[id]?.isEmpty == true { registry.active[id] = nil }
+                }
+                do {
+                    return .success(try await perform(activity))
+                } catch {
+                    return .failure(error)
+                }
+            }
+            return activity
+        }
+    }
+}
+
+/// An editor can change while its previous export is in flight.
+@MainActor
+final class EditorUploads {
+    let source: UploadRegistry.Handle
+    let draft: UploadRegistry.Handle
+    private(set) var selected: UploadRegistry.Handle
+
+    init(source: UploadRegistry.Handle = .init()) {
+        self.source = source
+        draft = source.draft()
+        selected = draft
+    }
+
+    func handle(edited: Bool) -> UploadRegistry.Handle { edited ? draft : source }
+
+    func select(edited: Bool) {
+        selected = handle(edited: edited)
+    }
 }
 
 struct UploadProgressButton: View {

@@ -972,7 +972,10 @@ final class CaptureCoordinator {
                 screen: screen,
                 sourceApp: self.pendingSourceApplication, date: captureDate
             )
-            return await self.uploadEditedImage(export.renderedImage, from: result, editor: toolbar?.toolbarWindow, snapshot: export.snapshot)
+            return await self.uploadEditedImage(
+                export.renderedImage, from: result, editor: toolbar?.toolbarWindow, snapshot: export.snapshot,
+                handle: toolbar?.annotationOverlay?.session?.uploadHandle ?? .init()
+            )
         }
         let dismiss = { [weak self] in
             self?.pendingSourceApplication = nil
@@ -1876,7 +1879,7 @@ final class CaptureCoordinator {
             logDiagnostic("Cloud Share capture completed mode=\(outputResult.mode) displayID=\(outputResult.displayID)")
             historyCoordinator?.saveCapture(result: outputResult, entryID: entryID)
             if let coord = shareCoordinator {
-                Task { await self.performShareAfterCapture(result: outputResult, entryID: entryID, coord: coord) }
+                performShareAfterCapture(result: outputResult, entryID: entryID, coord: coord)
             } else {
                 logDiagnostic("Cloud Share capture completed but coordinator is nil")
                 Self.postNotification(
@@ -1897,13 +1900,7 @@ final class CaptureCoordinator {
                     animationSourceFrame: quickAccessAnimationSourceFrame(for: outputResult)
                 )
             } else if shouldAutoUpload, let coord = shareCoordinator {
-                Task {
-                    await self.performShareAfterCapture(
-                        result: outputResult,
-                        entryID: entryID,
-                        coord: coord
-                    )
-                }
+                performShareAfterCapture(result: outputResult, entryID: entryID, coord: coord)
             }
         }
 
@@ -1989,13 +1986,12 @@ final class CaptureCoordinator {
             stackCardSize: quickAccessWindows.first?.cardSize,
             screen: previewScreen,
             shareCoordinator: shareCoordinator,
-            autoUpload: autoUpload
+            autoUpload: autoUpload,
+            uploadHandle: historyCoordinator?.uploadHandle(for: entryID) ?? .init(),
+            onUploadSucceeded: { [weak historyCoordinator] link in
+                historyCoordinator?.setCloudURL(id: entryID, url: link)
+            }
         )
-
-        // Persist the cloud URL to history when an upload succeeds from Quick Access.
-        window.onUploadSucceeded = { [weak self] urlString in
-            self?.historyCoordinator?.setCloudURL(id: entryID, url: urlString)
-        }
 
         // All callbacks capture the specific `window` weakly so the right
         // stack slot gets dismissed — not whichever one happens to be newest.
@@ -2301,6 +2297,7 @@ final class CaptureCoordinator {
             guard isCapture, !sourceDeleted else { return }
             self?.recordEditorExport(export, from: result, edit: edit, sequence: sequence)
         }
+        let transfers = EditorUploads(source: entryID.flatMap { historyCoordinator?.uploadHandle(for: $0) } ?? .init())
         let window = AnnotationEditorWindow(
             image: result.image,
             anchorScreen: screen,
@@ -2311,6 +2308,7 @@ final class CaptureCoordinator {
             screenshotOutput: settings.screenshotOutputOptions,
             screenshotFilenameTemplate: settings.screenshotFilenameTemplate,
             includeAnnotations: includeAnnotations,
+            transfers: transfers,
             onExternalExport: record,
             onCloseUnchanged: { [weak self] in
                 if !sourceDeleted { self?.historyCoordinator?.closeUnchanged(edit) }
@@ -2367,7 +2365,7 @@ final class CaptureCoordinator {
                 return await self.uploadEditedImage(
                     rendered.renderedImage, from: result, editor: self.annotationWindow,
                     snapshot: rendered.snapshot, edit: edit, sourceDeleted: sourceDeleted,
-                    isCapture: isCapture, sequence: sequence
+                    isCapture: isCapture, sequence: sequence, handle: transfers.selected
                 )
             },
             onClose: { [weak self] in
@@ -2768,34 +2766,27 @@ final class CaptureCoordinator {
 
     // MARK: - Cloud Share Upload
 
-    private func performShareAfterCapture(
-        result: CaptureResult,
-        entryID: UUID,
-        coord: ShareCoordinator
-    ) async {
-        do {
-            logDiagnostic("Cloud Share upload starting size=\(result.image.width)x\(result.image.height)")
-            let url = try await EditedImageUpload.upload(
-                result.image,
-                pixelScale: result.pixelScale,
-                output: settings.screenshotOutputOptions,
-                using: coord
-            )
-            // ShareCoordinator already copied the URL to clipboard on success.
-            logDiagnostic("Cloud Share upload succeeded host=\(url.host ?? "unknown")")
-            historyCoordinator?.setCloudURL(id: entryID, url: url.absoluteString)
-            logDiagnostic("Cloud Share history URL persisted")
-            Self.postNotification(
-                title: String(localized: "Cloud share ready"),
-                body: String(localized: "Link copied to clipboard.")
-            )
-        } catch {
-            guard let message = Self.uploadFailureMessage(error) else { return }
-            logDiagnostic("Upload failed error=\(message)")
-            Self.postNotification(
-                title: String(localized: "Cloud share failed"),
-                body: message
-            )
+    func performShareAfterCapture(result: CaptureResult, entryID: UUID, coord: ShareCoordinator) {
+        let handle = historyCoordinator?.uploadHandle(for: entryID) ?? UploadRegistry.Handle()
+        let output = settings.screenshotOutputOptions
+        handle.start { [weak historyCoordinator] activity in
+            do {
+                let url = try await EditedImageUpload.upload(
+                    result.image, pixelScale: result.pixelScale, output: output,
+                    using: coord, progress: activity.report
+                )
+                historyCoordinator?.setCloudURL(id: entryID, url: url.absoluteString)
+                Self.postNotification(
+                    title: String(localized: "Cloud share ready"),
+                    body: String(localized: "Link copied to clipboard.")
+                )
+                return url
+            } catch {
+                if let message = Self.uploadFailureMessage(error) {
+                    Self.postNotification(title: String(localized: "Cloud share failed"), body: message)
+                }
+                throw error
+            }
         }
     }
 
@@ -2804,7 +2795,8 @@ final class CaptureCoordinator {
     func uploadEditedImage(
         _ image: CGImage, from result: CaptureResult, editor: NSWindow?,
         snapshot: AnnotationSnapshot? = nil, edit: HistoryEdit? = nil, sourceDeleted: Bool = false,
-        isCapture: Bool = true, sequence: HistoryExportSequence? = nil
+        isCapture: Bool = true, sequence: HistoryExportSequence? = nil,
+        handle: UploadRegistry.Handle = .init()
     ) async -> Bool {
         guard let url = await EditedImageUpload.uploadFromEditor(
             image,
@@ -2812,7 +2804,7 @@ final class CaptureCoordinator {
             output: settings.screenshotOutputOptions,
             using: shareCoordinator,
             networkPolicy: networkPolicy,
-            editor: editor
+            editor: editor, handle: handle
         ) else { return false }
 
         if let historyCoordinator {

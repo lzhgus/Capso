@@ -33,6 +33,7 @@ struct AnnotationToolbar: View {
     let onCopy: () -> Void
     let onPin: () -> Void
     let isUploading: Bool
+    let activity: UploadActivity?
     let onUpload: () -> Void
     let dragThumbnail: NSImage
     let onPrepareDrag: () -> Void
@@ -238,7 +239,9 @@ struct AnnotationToolbar: View {
             AnnotationToolbarIconButton(systemName: "pin", help: "Pin", action: onPin)
                 .keyboardShortcut("p", modifiers: .command)
 
-            if isUploading {
+            if let activity {
+                UploadProgressButton(activity: activity, size: CGSize(width: 30, height: 28))
+            } else if isUploading {
                 AnnotationToolbarUploadProgress()
             } else {
                 AnnotationToolbarIconButton(

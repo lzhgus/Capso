@@ -75,7 +75,7 @@ final class HistoryCoordinator {
     var savePanelPresentation = SavePanelPresentation.live
     let recordingExports = HistoryRecordingExports()
     // A card can leave the grid and be recreated while its upload is queued.
-    private(set) var uploads: [UUID: UploadActivity] = [:]
+    let uploads = UploadRegistry()
     /// A nil ID revokes every recording when history is cleared.
     @ObservationIgnored var onRecordingRevoked: ((UUID?, Bool) -> Void)?
     /// Opens a recording from history in the video editor.
@@ -743,22 +743,27 @@ final class HistoryCoordinator {
         return false
     }
 
+    func uploadHandle(for id: UUID, revision: Int = 0) -> UploadRegistry.Handle {
+        .init(uploads, id: id, revision: revision)
+    }
+
+    // Prefer the stored revision. A pending edit has its own cancel control.
+    func uploadActivity(for id: UUID) -> UploadActivity? {
+        uploadHandle(for: id, revision: imageRevisions[id, default: 0]).activity ?? uploads[id]
+    }
+
     func startUpload(
         _ entry: HistoryEntry, deleteOld: Bool = false, onFailure: @escaping (Error) -> Void
     ) {
-        guard uploads[entry.id] == nil, recordingExports.phases[entry.id] == nil else { return }
-        let activity = UploadActivity()
-        uploads[entry.id] = activity
-        activity.task = Task {
-            defer { self.uploads[entry.id] = nil }
+        guard recordingExports.phases[entry.id] == nil else { return }
+        let handle = uploadHandle(for: entry.id, revision: imageRevisions[entry.id, default: 0])
+        handle.start { activity in
             do {
                 try Task.checkCancellation()
-                _ = try await self.uploadEntry(entry, deletePrevious: deleteOld) {
-                    activity.progress = $0
-                }
-            } catch is CancellationError {
+                return try await self.uploadEntry(entry, deletePrevious: deleteOld, progress: activity.report)
             } catch {
-                if !Task.isCancelled { onFailure(error) }
+                if CaptureCoordinator.uploadFailureMessage(error) != nil { onFailure(error) }
+                throw error
             }
         }
     }
@@ -777,7 +782,7 @@ final class HistoryCoordinator {
 
         let imageRevision = imageRevisions[entry.id, default: 0]
         let prepared = try await prepareUpload(sourceURL: sourceURL, mode: entry.captureMode)
-        defer { prepared.removeTemporaryFile() }
+        defer { withExtendedLifetime(prepared) {} }
 
         let cloudURL = try await coord.upload(file: prepared.url, contentType: prepared.contentType, progress: progress)
         setCloudURL(id: entry.id, url: cloudURL.absoluteString, imageRevision: imageRevision)
@@ -787,15 +792,16 @@ final class HistoryCoordinator {
     /// Upload a just-completed recording without waiting for its asynchronous
     /// history insert. The pending-entry bridge above persists the URL once the
     /// row exists, while history-disabled users still get the share link.
-    func uploadRecording(url: URL, mode: HistoryCaptureMode, entryID: UUID) async throws -> URL {
+    func uploadRecording(url: URL, mode: HistoryCaptureMode, entryID: UUID,
+                         progress: @escaping @MainActor (UploadProgress) -> Void = { _ in }) async throws -> URL {
         guard let coord = shareCoordinator else {
             throw ShareError.notConfigured
         }
 
         let prepared = try await prepareUpload(sourceURL: url, mode: mode)
-        defer { prepared.removeTemporaryFile() }
+        defer { withExtendedLifetime(prepared) {} }
 
-        let cloudURL = try await coord.upload(file: prepared.url, contentType: prepared.contentType)
+        let cloudURL = try await coord.upload(file: prepared.url, contentType: prepared.contentType, progress: progress)
         setCloudURL(id: entryID, url: cloudURL.absoluteString, version: "raw")
         return cloudURL
     }
@@ -803,13 +809,7 @@ final class HistoryCoordinator {
     private struct PreparedUpload {
         let url: URL
         let contentType: String
-        let temporaryURL: URL?
-
-        func removeTemporaryFile() {
-            if let temporaryURL {
-                try? FileManager.default.removeItem(at: temporaryURL)
-            }
-        }
+        let staging: UploadStaging?
     }
 
     private func prepareUpload(sourceURL: URL, mode: HistoryCaptureMode) async throws -> PreparedUpload {
@@ -831,29 +831,23 @@ final class HistoryCoordinator {
             return PreparedUpload(
                 url: sourceURL,
                 contentType: type?.preferredMIMEType ?? "image/png",
-                temporaryURL: nil
+                staging: nil
             )
         }
 
         let quality = settings.exportQuality
         let codec = settings.videoExportCodec
-        let temporaryURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
-            .appendingPathExtension(fileExtension)
-        try await Task.detached(priority: .userInitiated) {
+        let staging = try UploadStaging()
+        let temporaryURL = staging.directory.appending(path: "export." + fileExtension)
+        let export = Task.detached(priority: .userInitiated) {
             try await Self.exportVideo(
-                from: sourceURL,
-                to: temporaryURL,
-                format: format,
-                exportQuality: quality,
-                codec: codec
+                from: sourceURL, to: temporaryURL, format: format, exportQuality: quality, codec: codec
             )
-        }.value
-        return PreparedUpload(
-            url: temporaryURL,
-            contentType: contentType,
-            temporaryURL: temporaryURL
-        )
+        }
+        try await withTaskCancellationHandler {
+            try await export.value
+        } onCancel: { export.cancel() }
+        return PreparedUpload(url: temporaryURL, contentType: contentType, staging: staging)
     }
 
     /// Delete the cloud copy for an entry using the last path component of its cloudURL as the key.
@@ -1147,7 +1141,7 @@ final class HistoryCoordinator {
     func deleteEntry(_ entry: HistoryEntry) {
         guard let store else { return }
         do {
-            uploads[entry.id]?.cancel()
+            uploads.cancel(entry.id)
             recordingExports.cancel(entry.id)
             try store.delete(id: entry.id)
             if entry.isRecording { onRecordingRevoked?(entry.id, true) }
@@ -1175,7 +1169,7 @@ final class HistoryCoordinator {
     func clearAll() {
         guard let store else { return }
         do {
-            for upload in uploads.values { upload.cancel() }
+            uploads.cancelAll()
             recordingExports.cancelAll()
             try HistoryCleanup.clearAll(store: store)
             onRecordingRevoked?(nil, true)
@@ -1396,6 +1390,7 @@ final class HistoryCoordinator {
         annotationWindow?.close()
         annotationWindow = nil
         let edit = entry.captureMode == .pdfPage ? nil : beginAnnotationEdit(id: entry.id, sourceRevision: entry.sourceRevision)
+        let transfers = EditorUploads(source: uploadHandle(for: entry.id, revision: imageRevisions[entry.id, default: 0]))
         let window = AnnotationEditorWindow(
             image: image,
             anchorScreen: screen,
@@ -1406,6 +1401,7 @@ final class HistoryCoordinator {
             screenshotOutput: settings.screenshotOutputOptions,
             screenshotFilenameTemplate: settings.screenshotFilenameTemplate,
             includeAnnotations: edit != nil,
+            transfers: transfers,
             onExternalExport: { [weak self] in self?.recordExport($0, for: edit) },
             onCloseUnchanged: { [weak self] in self?.closeUnchanged(edit) },
             onSave: { [weak self] rendered in
@@ -1439,7 +1435,7 @@ final class HistoryCoordinator {
                     output: self.settings.screenshotOutputOptions,
                     using: self.shareCoordinator,
                     networkPolicy: self.networkPolicy,
-                    editor: editor
+                    editor: editor, handle: transfers.selected
                 ) else { return false }
                 // Saved or discarded meanwhile: the entry must keep that outcome.
                 guard self.annotationWindow === editor else { return false }

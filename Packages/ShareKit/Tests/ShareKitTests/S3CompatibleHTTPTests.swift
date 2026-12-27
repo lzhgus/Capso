@@ -450,10 +450,19 @@ struct S3CompatibleHTTPTests {
         )
     }
 
-    @Test("maps unknown XML code with message")
+    @Test("never forwards XML or signed addresses to error messages")
     func mapsUnknownXMLCode() {
-        let body = Data("<Error><Code>SlowDown</Code><Message>wait</Message></Error>".utf8)
-        #expect(S3CompatibleHTTP.mapResponseError(statusCode: 503, body: body) == .unknown("SlowDown: wait"))
+        let body = Data("<Error><Code>SlowDown</Code><Message>https://example.invalid/?signature=private</Message></Error>".utf8)
+        #expect(S3CompatibleHTTP.mapResponseError(statusCode: 503, body: body) == .serverFailure)
+    }
+
+    @Test("unrecognized response bodies never reach the user", arguments: [400, 403, 500, 502])
+    func redactsUpstreamErrors(status: Int) {
+        let body = Data("<Error><Code>InternalError</Code><Message>private</Message></Error>".utf8)
+        let mapped = S3CompatibleHTTP.mapResponseError(statusCode: status, body: body)
+        #expect(mapped == (status == 403 ? .invalidCredentials : .serverFailure))
+        #expect(!String(describing: mapped).contains("private"))
+        #expect(!String(describing: mapped).contains("InternalError"))
     }
 
     @Test("maps HTTP status fallbacks without XML")
@@ -462,10 +471,10 @@ struct S3CompatibleHTTPTests {
         #expect(S3CompatibleHTTP.mapResponseError(statusCode: 403, body: Data()) == .invalidCredentials)
         #expect(S3CompatibleHTTP.mapResponseError(statusCode: 413, body: Data()) == .quotaExceeded)
         #expect(S3CompatibleHTTP.mapResponseError(statusCode: 507, body: Data()) == .quotaExceeded)
-        #expect(S3CompatibleHTTP.mapResponseError(statusCode: 500, body: Data()) == .unknown("HTTP 500"))
+        #expect(S3CompatibleHTTP.mapResponseError(statusCode: 500, body: Data()) == .serverFailure)
         #expect(
             S3CompatibleHTTP.mapResponseError(statusCode: 500, body: Data("boom".utf8))
-                == .unknown("HTTP 500: boom")
+                == .serverFailure
         )
     }
 

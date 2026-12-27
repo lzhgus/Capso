@@ -33,6 +33,7 @@ struct QuickAccessView: View {
     let targetLanguageDisplay: String?  // e.g. "Simplified Chinese"
     let shareCoordinator: ShareCoordinator?
     let autoUpload: Bool
+    let uploadHandle: UploadRegistry.Handle
     /// Called with the public URL string when a cloud upload succeeds.
     /// Use this to persist the URL to the history entry.
     let onUploadSucceeded: ((String) -> Void)?
@@ -55,8 +56,6 @@ struct QuickAccessView: View {
     @State private var isHovering = false
     @State private var hoveredAction: HoverAction?
     @State private var visualState: PanelUploadState = .idle
-    @State private var uploadAttemptGate = UploadAttemptGate()
-    @State private var uploadActivity = UploadActivity()
     @State private var didStartAutoUpload = false
     @State private var dragFileStore = QuickAccessDragFileStore()
     @State private var dragFileID = UUID()
@@ -70,7 +69,6 @@ struct QuickAccessView: View {
 
     private enum PanelUploadState: Equatable {
         case idle
-        case uploading
         case succeeded
         case failed(ShareError)
     }
@@ -133,7 +131,7 @@ struct QuickAccessView: View {
         .focusEffectDisabled()
         .focused($isFocused)
         .overlay(alignment: .bottom) {
-            if case .failed(let err) = visualState {
+            if case .failed(let err) = visualState, uploadHandle.activity == nil {
                 FailureToast(error: err, compact: cardSize == .small) {
                     startUpload()  // retry
                 } onDismiss: {
@@ -371,20 +369,15 @@ struct QuickAccessView: View {
     @ViewBuilder
     private var uploadButton: some View {
         if shareCoordinator != nil {
-            switch visualState {
-            case .idle, .failed:
-                toolButton(
-                    .upload,
-                    icon: "icloud.and.arrow.up",
-                    action: { startUpload() }
-                )
-            case .uploading:
-                UploadProgressButton(activity: uploadActivity, size: CGSize(width: 28, height: 26))
+            if let activity = uploadHandle.activity {
+                UploadProgressButton(activity: activity, size: CGSize(width: 28, height: 26))
                     .foregroundStyle(Color.accentColor)
-            case .succeeded:
+            } else if visualState == .succeeded {
                 toolButton(.linkCopied, icon: "checkmark.circle.fill", action: {})
                     .foregroundStyle(.green)
                     .disabled(true)
+            } else {
+                toolButton(.upload, icon: "icloud.and.arrow.up", action: { startUpload() })
             }
         }
     }
@@ -541,62 +534,27 @@ struct QuickAccessView: View {
     }
 
     private func startUpload() {
-        guard let coord = shareCoordinator, uploadAttemptGate.begin() else { return }
-        visualState = .uploading
-        uploadActivity.progress = nil
-        uploadActivity.task = Task {
-            defer {
-                uploadActivity.task = nil
-                uploadAttemptGate.finish()
-            }
-            await performUpload(using: coord)
+        guard let coord = shareCoordinator, uploadHandle.activity == nil, visualState != .succeeded else { return }
+        visualState = .idle
+        let activity = uploadHandle.start { activity in
+            let url = try await EditedImageUpload.upload(
+                captureImage, pixelScale: pixelScale, output: screenshotOutput,
+                using: coord, progress: activity.report
+            )
+            onUploadSucceeded?(url.absoluteString)
+            return url
         }
-    }
-
-    private func performUpload(using coord: ShareCoordinator) async {
-
-        let image = captureImage  // capture into local for the detached closure
-        let pixelScale = pixelScale
-        let output = screenshotOutput
-
-        // Encode + write off main actor — large images block UI for hundreds of ms otherwise
-        let tempURL: URL? = await Task.detached(priority: .userInitiated) { () -> URL? in
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent(UUID().uuidString)
-                .appendingPathExtension(output.format.fileFormat.rawValue)
-            guard let data = ImageEncoders.default.encode(
-                image, format: output.format, quality: output.quality, pixelScale: pixelScale
-            ) else { return nil }
+        Task {
             do {
-                try data.write(to: url)
-                return url
-            } catch {
-                return nil
-            }
-        }.value
-
-        guard let tempURL else {
-            visualState = Task.isCancelled ? .idle : .failed(.unknown("Failed to encode capture for upload"))
-            return
-        }
-        defer { try? FileManager.default.removeItem(at: tempURL) }
-
-        do {
-            let cloudURL = try await coord.upload(file: tempURL, contentType: output.format.mimeType) {
-                uploadActivity.progress = $0
-            }
-            onUploadSucceeded?(cloudURL.absoluteString)
-            visualState = .succeeded
-            try? await Task.sleep(for: .seconds(3))
-            if case .succeeded = visualState {
+                _ = try await activity.value()
+                visualState = .succeeded
+                try? await Task.sleep(for: .seconds(3))
+                if visualState == .succeeded { visualState = .idle }
+            } catch is CancellationError {
                 visualState = .idle
+            } catch {
+                visualState = .failed((error as? ShareError) ?? .unknown(error.localizedDescription))
             }
-        } catch is CancellationError {
-            visualState = .idle
-        } catch let err as ShareError {
-            visualState = .failed(err)
-        } catch {
-            visualState = .failed(.unknown(error.localizedDescription))
         }
     }
 

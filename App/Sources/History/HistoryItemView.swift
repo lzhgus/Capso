@@ -17,7 +17,7 @@ struct HistoryItemView: View {
     @State private var thumbnailImage: NSImage?
 
     // Cloud upload state for this item
-    private var upload: UploadActivity? { coordinator.uploads[entry.id] }
+    private var upload: UploadActivity? { coordinator.uploadActivity(for: entry.id) }
     @State private var showReplaceConfirm = false
     @State private var deletePrevious = true
     @State private var hoveringProgress = false

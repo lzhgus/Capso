@@ -54,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        Task.detached(priority: .utility) { UploadStaging.removeAbandoned() }
         Self.shared = self
         NSAppleEventManager.shared().setEventHandler(
             self, andSelector: #selector(handleReopen(_:withReplyEvent:)),

@@ -34,7 +34,9 @@ private actor StubDestination: ShareDestination {
         self.file = file
         type = contentType
         if stall {
-            events.report(sent: 30, total: 100)
+            events.report(sent: 300, total: 1000)
+            try await Task.sleep(for: .milliseconds(150))
+            events.report(sent: 301, total: 1000)
             try await Task.sleep(for: .seconds(10))
         }
         try onUpload?()
@@ -485,6 +487,38 @@ final class HistoryRecordingExportTests: XCTestCase {
         }
     }
 
+    func testAutomaticRecordingSharesTheHistoryCancelControl() async throws {
+        let f = try await fixture()
+        f.history.settings.cloudShareAutoUploadEnabled = true
+        let recorder = RecordingCoordinator(settings: f.history.settings)
+        recorder.historyCoordinator = f.history
+        await f.stub.setStalled(true)
+        let source = f.project.sourceVideoURL
+        recorder.startAutomaticUploadIfNeeded(url: source, format: .video, entryID: f.entry.id)
+        let activity = try XCTUnwrap(f.history.uploads[f.entry.id])
+        f.history.startUpload(f.entry) { XCTFail("Duplicate upload: \($0)") }
+        XCTAssertTrue(f.history.uploads[f.entry.id] === activity)
+        let deadline = ContinuousClock.now + .seconds(6)
+        while activity.progress == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // The second callback clears the time throttle but still rounds to 30%.
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(activity.progress?.sent, 300)
+        let staged = await f.stub.file
+        let url = try XCTUnwrap(staged)
+        XCTAssertEqual(url.deletingLastPathComponent().pathExtension, "upload")
+        f.history.uploads[f.entry.id]?.cancel()
+        do { _ = try await activity.value(); XCTFail("Unexpected completion") }
+        catch is CancellationError {}
+        let calls = await f.stub.uploads
+        XCTAssertEqual(calls, 1)
+        XCTAssertNil(f.history.uploads[f.entry.id])
+        XCTAssertNil(f.history.entries.first?.cloudURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+    }
+
     func testCancelHistoryTransferClearsStagingAndAllowsRetry() async throws {
         let f = try await fixture()
         let id = f.entry.id
@@ -503,7 +537,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         XCTAssertEqual(f.history.recordingExports.phases[id], .uploading)
         activity.cancel()
         activity.cancel()
-        await activity.task?.value
+        _ = await activity.task?.value
         let file = await f.stub.file
         XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(file).path))
         XCTAssertNil(f.history.uploads[id])
@@ -512,7 +546,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         XCTAssertNil(f.history.entries.first?.cloudURL)
         await f.stub.setStalled(false)
         f.history.startUpload(f.entry) { XCTFail("Unexpected upload failure: \($0)") }
-        await f.history.uploads[id]?.task?.value
+        _ = await f.history.uploads[id]?.task?.value
         XCTAssertNotNil(f.history.entries.first?.cloudURL)
     }
 

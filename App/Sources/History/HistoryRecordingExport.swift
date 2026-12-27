@@ -261,11 +261,12 @@ final class HistoryRecordingExports {
     }
 
     /// Serialize just the expensive renders. Upload and clipboard delivery don't hold the queue.
-    func render(_ snapshot: HistoryRecordingExport, id: UUID) async throws -> URL {
+    func render(_ snapshot: HistoryRecordingExport, id: UUID,
+                in directory: URL = FileManager.default.temporaryDirectory) async throws -> URL {
         guard phases[id] == nil else { throw CancellationError() }
         phases[id] = .exporting(0)
         notices[id] = nil
-        let destination = FileManager.default.temporaryDirectory
+        let destination = directory
             .appendingPathComponent(UUID().uuidString).appendingPathExtension(snapshot.format.rawValue)
         destinations[id] = destination
         let progress: @Sendable (Double) -> Void = { [weak self] value in
@@ -334,8 +335,9 @@ extension HistoryCoordinator {
     ) async throws -> URL {
         let snapshot = try recordingSnapshot(entry, action: .upload)
         defer { recordingExports.finish(entry.id) }
-        let file = try await recordingExports.render(snapshot, id: entry.id)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let staging = try UploadStaging()
+        defer { withExtendedLifetime(staging) {} }
+        let file = try await recordingExports.render(snapshot, id: entry.id, in: staging.directory)
         try recordingExports.startUpload(entry.id)
         let link = try await sharing.upload(file: file, contentType: snapshot.contentType, progress: progress)
         var warnings: [String] = []

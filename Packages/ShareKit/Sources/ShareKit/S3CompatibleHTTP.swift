@@ -201,8 +201,7 @@ enum S3CompatibleHTTP {
             case "NoSuchBucket":
                 return .unknown("Bucket not found — verify the bucket name in Cloud Share settings")
             default:
-                let message = xmlTag(text, "Message") ?? text
-                return .unknown("\(code): \(message)")
+                break
             }
         }
 
@@ -212,7 +211,7 @@ enum S3CompatibleHTTP {
         case 413, 507:
             return .quotaExceeded
         default:
-            return .unknown(text.isEmpty ? "HTTP \(statusCode)" : "HTTP \(statusCode): \(text)")
+            return .serverFailure
         }
     }
 

@@ -7,6 +7,7 @@ import OCRKit
 import SharedKit
 
 struct AnnotationEditorView: View {
+    let transfers: EditorUploads
     let initialSourceImage: CGImage
     let document: AnnotationDocument
     let autoRedactor: AutoRedactor
@@ -35,6 +36,7 @@ struct AnnotationEditorView: View {
 
     init(
         sourceImage: CGImage,
+        transfers: EditorUploads = .init(),
         document: AnnotationDocument,
         autoRedactor: AutoRedactor,
         sourceAppName: String?,
@@ -54,6 +56,7 @@ struct AnnotationEditorView: View {
         onDragEnded: @escaping () -> Void,
         onCancel: @escaping () -> Void
     ) {
+        self.transfers = transfers
         self.initialSourceImage = sourceImage
         self.document = document
         self.autoRedactor = autoRedactor
@@ -413,6 +416,7 @@ struct AnnotationEditorView: View {
             onCopy: { copy() },
             onPin: { pin() },
             isUploading: isUploading,
+            activity: (isUploading ? transfers.selected : transfers.handle(edited: hasUploadEdits)).activity,
             onUpload: upload,
             dragThumbnail: dragFallbackImage,
             onPrepareDrag: prepareDragFile,
@@ -884,6 +888,10 @@ struct AnnotationEditorView: View {
 
     /// The editor stays usable during the upload, so it only closes when what was
     /// uploaded is still what it shows.
+    private var hasUploadEdits: Bool {
+        !document.objects.isEmpty || document.cropRect != nil || !sourceTransform.isIdentity || beautifySettings.isEnabled
+    }
+
     private func upload() {
         guard !isUploading else { return }
         isUploading = true
@@ -893,6 +901,7 @@ struct AnnotationEditorView: View {
                 isUploading = false
                 return
             }
+            transfers.select(edited: hasUploadEdits)
             Task {
                 let uploaded = await onUpload(rendered)
                 isUploading = false

@@ -12,11 +12,15 @@ enum EditedImageUpload {
         _ image: CGImage,
         pixelScale: CGFloat,
         output: ScreenshotOutputOptions,
-        using coordinator: ShareCoordinator
+        using coordinator: ShareCoordinator,
+        progress: @escaping @MainActor (UploadProgress) -> Void = { _ in }
     ) async throws -> URL {
         // Encode + write off the main actor so large images don't block the UI.
+        try Task.checkCancellation()
+        let staging = try UploadStaging()
+        defer { withExtendedLifetime(staging) {} }
         let tempURL: URL? = await Task.detached(priority: .userInitiated) { () -> URL? in
-            let url = FileManager.default.temporaryDirectory
+            let url = staging.directory
                 .appendingPathComponent(UUID().uuidString)
                 .appendingPathExtension(output.format.fileFormat.rawValue)
             guard let data = ImageEncoders.default.encode(
@@ -33,8 +37,8 @@ enum EditedImageUpload {
         guard let tempURL else {
             throw ShareError.unknown(String(localized: "Couldn't encode capture for upload."))
         }
-        defer { try? FileManager.default.removeItem(at: tempURL) }
-        return try await coordinator.upload(file: tempURL, contentType: output.format.mimeType)
+        try Task.checkCancellation()
+        return try await coordinator.upload(file: tempURL, contentType: output.format.mimeType, progress: progress)
     }
 
     /// Uploads from an annotation editor and reports the outcome in a toast above it.
@@ -46,7 +50,8 @@ enum EditedImageUpload {
         output: ScreenshotOutputOptions,
         using coordinator: ShareCoordinator?,
         networkPolicy: NetworkPolicy,
-        editor: NSWindow?
+        editor: NSWindow?,
+        handle: UploadRegistry.Handle = .init()
     ) async -> URL? {
         guard !networkPolicy.isOffline else {
             showFailure(.offline, editor: editor)
@@ -65,7 +70,10 @@ enum EditedImageUpload {
         }
 
         do {
-            let url = try await upload(image, pixelScale: pixelScale, output: output, using: coordinator)
+            let activity = handle.start { activity in
+                try await upload(image, pixelScale: pixelScale, output: output, using: coordinator, progress: activity.report)
+            }
+            let url = try await activity.value()
             showToast(
                 String(localized: "Link copied to clipboard."),
                 icon: "checkmark.circle.fill",

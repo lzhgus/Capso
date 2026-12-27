@@ -68,7 +68,7 @@ enum ShareHTTP {
             case 413, 507:
                 throw ShareError.quotaExceeded
             default:
-                throw ShareError.unknown("HTTP \(http.statusCode)")
+                throw ShareError.serverFailure
             }
         }
     }

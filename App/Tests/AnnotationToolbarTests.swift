@@ -163,7 +163,7 @@ final class AnnotationToolbarTests: XCTestCase {
             isAutoRedacting: false, onAutoRedact: {},
             showBeautifyPanel: .constant(false),
             canUndo: true, canRedo: true, onUndo: {}, onRedo: {},
-            onSave: {}, onCopy: {}, onPin: {}, isUploading: false, onUpload: {},
+            onSave: {}, onCopy: {}, onPin: {}, isUploading: false, activity: nil, onUpload: {},
             dragThumbnail: NSImage(size: NSSize(width: 10, height: 10)),
             onPrepareDrag: {}, onDragFileURL: { nil }, onDragPreviewImage: { nil },
             onDragStarted: {}, onDragEnded: {}, isDragDisabled: false,
