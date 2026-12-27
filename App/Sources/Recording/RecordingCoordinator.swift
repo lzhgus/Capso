@@ -1910,6 +1910,7 @@ final class RecordingCoordinator {
             defer { self?.automaticUploadSourceTasks[url] = nil }
             guard let self else { return }
             guard let stagedURL = await sourceTask.value else {
+                guard !Task.isCancelled else { return }
                 CaptureCoordinator.postNotification(
                     title: String(localized: "Cloud share failed"),
                     body: String(localized: "Couldn't prepare recording for upload.")
@@ -1917,6 +1918,7 @@ final class RecordingCoordinator {
                 return
             }
             defer { try? FileManager.default.removeItem(at: stagedURL) }
+            guard !Task.isCancelled else { return }
 
             do {
                 let cloudURL = try await historyCoordinator.uploadRecording(
@@ -1933,15 +1935,11 @@ final class RecordingCoordinator {
                     title: String(localized: "Cloud share ready"),
                     body: String(localized: "Link copied to clipboard.")
                 )
-            } catch let error as ShareError {
-                CaptureCoordinator.postNotification(
-                    title: String(localized: "Cloud share failed"),
-                    body: CaptureCoordinator.humanizeShareError(error)
-                )
             } catch {
+                guard let message = CaptureCoordinator.uploadFailureMessage(error) else { return }
                 CaptureCoordinator.postNotification(
                     title: String(localized: "Cloud share failed"),
-                    body: error.localizedDescription
+                    body: message
                 )
             }
         }

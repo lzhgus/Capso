@@ -8,6 +8,7 @@ import UserNotifications
 import AnnotationKit
 import HistoryKit
 import CaptureKit
+import ExportKit
 import OCRKit
 import SharedKit
 import ShareKit
@@ -2788,17 +2789,12 @@ final class CaptureCoordinator {
                 title: String(localized: "Cloud share ready"),
                 body: String(localized: "Link copied to clipboard.")
             )
-        } catch let err as ShareError {
-            logDiagnostic("Cloud Share upload failed shareError=\(Self.humanizeShareError(err))")
-            Self.postNotification(
-                title: String(localized: "Cloud share failed"),
-                body: Self.humanizeShareError(err)
-            )
         } catch {
-            logDiagnostic("Cloud Share upload failed error=\(error.localizedDescription)")
+            guard let message = Self.uploadFailureMessage(error) else { return }
+            logDiagnostic("Upload failed error=\(message)")
             Self.postNotification(
                 title: String(localized: "Cloud share failed"),
-                body: error.localizedDescription
+                body: message
             )
         }
     }
@@ -2835,6 +2831,14 @@ final class CaptureCoordinator {
     private func logDiagnostic(_ message: String) {
         guard settings.diagnosticLoggingEnabled else { return }
         DiagnosticLogger.append(message, category: "Capture")
+    }
+
+    static func uploadFailureMessage(_ error: Error) -> String? {
+        guard !Task.isCancelled, !(error is CancellationError),
+              (error as? URLError)?.code != .cancelled else { return nil }
+        if case ExportError.cancelled = error { return nil }
+        if let error = error as? ShareError { return humanizeShareError(error) }
+        return error.localizedDescription
     }
 
     static func humanizeShareError(_ err: ShareError) -> String {

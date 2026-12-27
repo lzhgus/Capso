@@ -86,6 +86,8 @@ enum S3CompatibleHTTP {
         do {
             let (body, response) = try await URLSession.shared.upload(for: request, fromFile: file, delegate: UploadDelegate(events))
             try validate(response: response, body: body)
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch let error as ShareError {
             throw error
         } catch {

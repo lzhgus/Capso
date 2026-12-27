@@ -1,6 +1,7 @@
 import AppKit
 import AnnotationKit
 import CaptureKit
+import ExportKit
 import HistoryKit
 import ShareKit
 import SharedKit
@@ -11,6 +12,19 @@ import SwiftUI
 
 @MainActor
 final class AnnotationEditorUploadTests: XCTestCase {
+    func testEditorCaptureAndRecordingUploadsSuppressOnlyCancellationMessages() async {
+        XCTAssertNil(CaptureCoordinator.uploadFailureMessage(CancellationError()))
+        XCTAssertNil(CaptureCoordinator.uploadFailureMessage(URLError(.cancelled)))
+        XCTAssertNil(CaptureCoordinator.uploadFailureMessage(ExportError.cancelled))
+        let error = ShareError.unknown("Transfer failed")
+        XCTAssertEqual(CaptureCoordinator.uploadFailureMessage(error), "Transfer failed")
+        let message = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return CaptureCoordinator.uploadFailureMessage(error)
+        }.value
+        XCTAssertNil(message)
+    }
+
     // MARK: - Editor windows
 
     func testCommandUUploadsOnceAndClosesTheEditor() async throws {

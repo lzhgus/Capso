@@ -11,6 +11,7 @@ public struct UploadProgress: Equatable, Sendable {
 /// A destination reports cumulative bytes and, if available, its link before completion.
 public final class UploadEvents: Sendable {
     private struct Sample {
+        var requestSent = false
         var sent: Int64 = 0
         var total: Int64?
         var time: ContinuousClock.Instant?
@@ -31,6 +32,14 @@ public final class UploadEvents: Sendable {
         await link(url)
     }
 
+    var requestWasSent: Bool {
+        sample.withLock { $0.requestSent }
+    }
+
+    func markRequestSent() {
+        sample.withLock { $0.requestSent = true }
+    }
+
     var latest: UploadProgress? {
         sample.withLock { state in
             guard let total = state.total else { return nil }
@@ -49,7 +58,7 @@ public final class UploadEvents: Sendable {
         let publish = sample.withLock { state in
             guard state.total == nil || state.total == total, sent > state.sent else { return false }
             if let time = state.time, sent < total, now - time < .milliseconds(100) { return false }
-            state = Sample(sent: sent, total: total, time: now)
+            state = Sample(requestSent: true, sent: sent, total: total, time: now)
             return true
         }
         if publish { progress(UploadProgress(sent: sent, total: total)) }
@@ -60,8 +69,16 @@ final class UploadDelegate: NSObject, URLSessionTaskDelegate {
     private let events: UploadEvents
     init(_ events: UploadEvents) { self.events = events }
 
+    // A request can reach the server before the first body progress callback.
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        if metrics.transactionMetrics.contains(where: { $0.requestStartDate != nil }) {
+            events.markRequestSent()
+        }
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
                     totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        if totalBytesExpectedToSend <= 0, totalBytesSent > 0 { events.markRequestSent() }
         events.report(sent: totalBytesSent, total: totalBytesExpectedToSend)
     }
 }

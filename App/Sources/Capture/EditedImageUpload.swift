@@ -75,10 +75,9 @@ enum EditedImageUpload {
             )
             return url
         } catch {
-            showFailure(
-                (error as? ShareError) ?? .unknown(error.localizedDescription),
-                editor: editor
-            )
+            if let message = CaptureCoordinator.uploadFailureMessage(error) {
+                showFailure(message, editor: editor)
+            }
             return nil
         }
     }

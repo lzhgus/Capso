@@ -51,39 +51,51 @@ public final class ShareCoordinator {
         let id = UUID()
         try await acquire(id)
         defer { advance() }
+        let name = IDGenerator.shortID()
+        let key = file.pathExtension.isEmpty ? name : "\(name).\(file.pathExtension)"
+        let early = copiesLinkWhenUploadStarts()
+        var copiedAt: Int?
+        var last: Int64 = 0
+        let publish: @MainActor @Sendable (UploadProgress) -> Void = { [weak self] value in
+            guard self?.active == id, value.sent > last else { return }
+            last = value.sent
+            progress(value)
+        }
+        let copyEarly: @MainActor @Sendable (URL) -> Void = { [weak self] url in
+            guard let self, self.active == id, early, copiedAt == nil, !Task.isCancelled else { return }
+            copiedAt = self.copyToClipboard(url)
+        }
+        let events = UploadEvents(progress: { value in
+            Task { @MainActor in publish(value) }
+        }, link: copyEarly)
         do {
             try Task.checkCancellation()
             state = .uploading
-            let name = IDGenerator.shortID()
-            let key = file.pathExtension.isEmpty ? name : "\(name).\(file.pathExtension)"
-            let early = copiesLinkWhenUploadStarts()
-            var copied = false
-            var last: Int64 = 0
-            let publish: @MainActor @Sendable (UploadProgress) -> Void = { [weak self] value in
-                guard self?.active == id, value.sent > last else { return }
-                last = value.sent
-                progress(value)
-            }
-            let events = UploadEvents { value in
-                Task { @MainActor in publish(value) }
-            } link: { [weak self] url in
-                guard let self, self.active == id, early, !copied, !Task.isCancelled else { return }
-                self.copyToClipboard(url)
-                copied = true
-            }
             if early, let url = destination.publicURL(for: key) {
-                copyToClipboard(url)
-                copied = true
+                copyEarly(url)
             }
             let url = try await destination.upload(file: file, key: key, contentType: contentType, events: events)
+            events.markRequestSent()
             if let value = events.latest { publish(value) }
             // Commit success once, without suspending between this check and publication.
             try Task.checkCancellation()
             state = .succeeded(url)
-            if !copied { copyToClipboard(url) }
+            if copiedAt == nil { copyToClipboard(url) }
             return url
         } catch {
             if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                #if canImport(AppKit)
+                if let copiedAt, NSPasteboard.general.changeCount == copiedAt {
+                    NSPasteboard.general.clearContents()
+                }
+                #endif
+                // Wait for the upload to unwind before deleting its generated key.
+                // Cleanup must not hold the queue slot or inherit cancellation.
+                if events.requestWasSent {
+                    Task.detached(priority: .utility) { [destination] in
+                        try? await destination.delete(key: key)
+                    }
+                }
                 state = .idle
                 throw CancellationError()
             }
@@ -118,10 +130,14 @@ public final class ShareCoordinator {
         state = .idle
     }
 
-    private func copyToClipboard(_ url: URL) {
+    @discardableResult
+    private func copyToClipboard(_ url: URL) -> Int? {
         #if canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+        let board = NSPasteboard.general
+        let change = board.clearContents()
+        return board.setString(url.absoluteString, forType: .string) ? change : nil
+        #else
+        return nil
         #endif
     }
 }
