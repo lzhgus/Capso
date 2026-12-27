@@ -232,17 +232,135 @@ struct FrameEffects: Sendable {
         self.captionStyle = captionStyle
     }
 
-    /// Keystrokes and captions come and go while the screen is still, when a recording has no
-    /// frames to draw them on.
-    private var hasTimedOverlays: Bool { keystrokeTimeline != nil || captionTimeline != nil }
+    struct Timing: Sendable {
+        let fps: Double
+        var fixed = false
+        var holds = IndexSet()
+        // The first tick of a retained piece represents its exact edit point.
+        var joins: [Int: Double] = [:]
+        var sourceMasks: [RecordingEffectSegment]?
 
-    private func rendersAtFixedRate(_ timeline: CompositionTimeline) -> Bool {
-        timeline.hasSpeedChanges || hasTimedOverlays
+        // If the last piece ends before its first grid tick, let the reader
+        // sample that piece once. Its output PTS and the session end stay exact.
+        func extendShortTail(of track: AVAssetTrack, duration: Double) {
+            guard fixed, !joins.isEmpty, let last = joins.keys.max(),
+                  Double(last) / fps >= duration, let start = joins[last],
+                  let video = track as? AVMutableCompositionTrack else { return }
+            let range = CMTimeRange(
+                start: CMTime(seconds: start, preferredTimescale: 90_000),
+                end: CMTime(seconds: duration, preferredTimescale: 90_000)
+            )
+            video.scaleTimeRange(range, toDuration: CMTime(fps: fps))
+        }
+
+        func join(at time: Double) -> Double? {
+            guard !joins.isEmpty, time.isFinite else { return nil }
+            return joins[Int((time * fps).rounded())]
+        }
+
+        func holdsPreviousFrame(at time: Double) -> Bool {
+            !holds.isEmpty && time.isFinite && holds.contains(Int((time * fps).rounded()))
+        }
     }
 
-    func frameRate(for video: SourceVideo, timeline: CompositionTimeline) -> Double {
-        guard rendersAtFixedRate(timeline) else { return video.fps }
-        return hasTimedOverlays ? max(30, video.steadyFPS) : video.steadyFPS
+    /// Preserve source timestamps on continuous recordings. Only switch clocks if
+    /// an animation actually changes between two screen samples.
+    func timing(for video: SourceVideo, timeline: CompositionTimeline) async -> Timing {
+        var source = Timing(fps: video.fps)
+        var animated = Timing(fps: max(30, video.steadyFPS.rounded()), fixed: true)
+        // A cut can skip every change, leaving two individually constant pieces.
+        // Source timing has no obligation to provide a sample at their join.
+        let edited = timeline.segments.count > 1 || (timeline.segments.first?.sourceStart ?? 0) > 0
+        for piece in timeline.segments.dropFirst() {
+            let first = Int(ceil(piece.compositionStart * animated.fps - 1e-8))
+            animated.joins[first] = piece.compositionStart
+        }
+        if keystrokeTimeline != nil || captionTimeline != nil { return animated }
+        let needsIndependentFrames = !blurEffects.isEmpty || camera != nil
+        guard cursorTimeline != nil || zoomInterpolator != nil || needsIndependentFrames else {
+            return timeline.hasSpeedChanges ? Timing(fps: video.steadyFPS, fixed: true) : source
+        }
+        // Sample cursors use media time. The track edit can offset that time
+        // (for example, to accommodate frame reordering).
+        guard let edits = try? await video.track.load(.segments).filter({ !$0.isEmpty }),
+              edits.count == 1, let mapping = edits.first?.timeMapping,
+              mapping.source.duration == mapping.target.duration,
+              let cursor = video.track.makeSampleCursor(presentationTimeStamp: mapping.source.start)
+        else { return animated }
+        let shift = (mapping.target.start - mapping.source.start).seconds
+        let lastTime = mapping.target.end.seconds
+        guard shift.isFinite, lastTime.isFinite else { return animated }
+
+        // Preserve source timing through jitter and isolated dropped frames.
+        let gapThreshold: TimeInterval = 0.1
+        var result = animated
+        result.fixed = edited || timeline.hasSpeedChanges
+        var masks = blurEffects
+        repeat {
+            let start = cursor.presentationTimeStamp.seconds + shift
+            let advanced = cursor.stepInPresentationOrder(byCount: 1) == 1
+            let end = advanced ? cursor.presentationTimeStamp.seconds + shift : lastTime
+            guard start.isFinite, end.isFinite else { return animated }
+            if start >= lastTime { break }
+            if end - start > gapThreshold || (camera != nil && end - start > 1.5 / animated.fps) {
+                inspectGap(start..<end, timeline: timeline, timing: &result)
+            } else if !result.fixed {
+                // On a continuous track protect the whole sample containing the onset.
+                // A sub-frame mask edge must not re-clock every frame of the movie.
+                for i in masks.indices where start < masks[i].startTime && masks[i].startTime < end {
+                    masks[i].startTime = start
+                }
+            }
+            if !advanced { break }
+        } while !Task.isCancelled
+        if result.fixed {
+            for tick in result.joins.keys { result.holds.remove(tick) }
+            return result
+        }
+        source.sourceMasks = masks
+        return source
+    }
+
+    /// Cuts can start inside a held sample. Never carry a previous frame across a cut.
+    private func inspectGap(_ gap: Range<Double>, timeline: CompositionTimeline, timing: inout Timing) {
+        for piece in timeline.segments {
+            let lower = max(gap.lowerBound, piece.sourceStart)
+            let upper = min(gap.upperBound, piece.sourceStart + piece.sourceDuration)
+            guard lower < upper else { continue }
+            func tick(_ sourceTime: Double) -> Int {
+                let time = piece.compositionStart + (sourceTime - piece.sourceStart) / piece.speed
+                return Int(ceil(time * timing.fps - 1e-8))
+            }
+            let first = max(0, tick(lower))
+            let limit = tick(upper)
+            guard limit > first else { continue }
+            // The camera has its own clock. Never hold it just because the screen is still.
+            if camera != nil {
+                if limit > first + 1 { timing.fixed = true }
+                continue
+            }
+            var previousTime = lower
+            var previous = pointer(at: lower)
+            var changed = true
+            for tick in first..<limit {
+                let time = timeline.sourceTime(forCompositionTime: timing.joins[tick] ?? Double(tick) / timing.fps)
+                let frame = pointer(at: time)
+                let maskChanged = blurEffects.blurChanges(from: previousTime, to: time)
+                // Keep a settling tick for motion blur and both edges of the gap.
+                if frame != previous || maskChanged {
+                    timing.fixed = true
+                } else if !changed && tick + 1 < limit {
+                    timing.holds.insert(tick)
+                }
+                previousTime = time
+                changed = frame != previous
+                previous = frame
+            }
+        }
+    }
+
+    private func pointer(at time: Double) -> PointerFrame {
+        PointerFrame(at: time, timeline: cursorTimeline, overlay: cursorOverlayProvider, zoom: zoomInterpolator)
     }
 
     /// Rendered frames are Rec. 709; the writer has to tag them the same way.
@@ -259,25 +377,40 @@ struct FrameEffects: Sendable {
         for asset: AVAsset,
         timeline: CompositionTimeline,
         targetSize: CGSize,
-        fps: Double
+        timing: Timing
     ) async throws -> AVMutableVideoComposition {
+        let fps = timing.fps
         let ciContext = CIContext(options: [.useSoftwareRenderer: false])
         let frameDuration = 1.0 / max(1, fps)
+        // Track edits are quantized to 1/600 s. Bias the onset toward coverage
+        // when rounding puts a retained boundary just before the requested mask.
+        let masks = timing.sourceMasks ?? blurEffects.map { mask in
+            var adjusted = mask
+            adjusted.startTime = (mask.startTime * 600).rounded(.down) / 600
+            return adjusted
+        }
+        let joins = timing.joins
         let composition = try await AVMutableVideoComposition.videoComposition(
             with: asset,
             applyingCIFiltersWithHandler: { request in
-                let time = request.compositionTime.seconds
+                let pts = request.compositionTime.seconds
+                let time = joins.isEmpty ? pts : joins[Int((pts * fps).rounded())] ?? pts
+                // A stretched sub-frame tail still samples its original source interval.
+                let sample = pts >= timeline.totalDuration && time < pts
+                    ? time + (pts - time) * fps * (timeline.totalDuration - time) : pts
                 let image = render(
                     request.sourceImage,
                     at: timeline.sourceTime(forCompositionTime: time),
+                    sampleTime: time == pts ? nil : timeline.sourceTime(forCompositionTime: sample),
                     previousTime: timeline.previousSourceTime(forCompositionTime: time, frameDuration: frameDuration),
-                    targetSize: targetSize
+                    targetSize: targetSize,
+                    masks: masks
                 )
                 request.finish(with: image, context: ciContext)
             }
         )
         composition.renderSize = targetSize
-        if rendersAtFixedRate(timeline) {
+        if timing.fixed {
             composition.useFixedFrameRate(fps)
         } else {
             composition.frameDuration = CMTime(fps: fps)
@@ -313,8 +446,10 @@ struct FrameEffects: Sendable {
     private func render(
         _ frame: CIImage,
         at time: TimeInterval,
+        sampleTime: TimeInterval?,
         previousTime: TimeInterval,
-        targetSize: CGSize
+        targetSize: CGSize,
+        masks: [RecordingEffectSegment]
     ) -> CIImage {
         let cursorPosition = cursorTimeline?.position(at: time)
         let zoomTransform = zoomTransform(at: time)
@@ -339,8 +474,9 @@ struct FrameEffects: Sendable {
             cursorImage: cursor?.image,
             cursorHotspot: cursor?.hotspot,
             clickRipple: ripple,
-            blurEffects: blurEffects,
+            blurEffects: masks,
             time: time,
+            sampleTime: sampleTime,
             motionBlur: blurParams,
             cameraFrame: camera?.frame(at: time),
             cameraOverlay: cameraOverlay,

@@ -118,6 +118,9 @@ enum GIFExporter {
         let estimatedFrameCount = max(1, Int(ceil(totalSeconds * targetFps)))
         status?(ExportStatus(stage: .encoding, fractionCompleted: 0.08))
 
+        let timing = await effects?.timing(for: video, timeline: timeline)
+        timing?.extendShortTail(of: videoTrack, duration: totalSeconds)
+
         // AVAssetReader for sequential decoding into BGRA pixel buffers.
         let reader: AVAssetReader
         do {
@@ -130,7 +133,7 @@ enum GIFExporter {
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ]
         let frameOutput: AVAssetReaderOutput
-        if let effects {
+        if let effects, let timing {
             let output = AVAssetReaderVideoCompositionOutput(videoTracks: [videoTrack], videoSettings: outputSettings)
             output.videoComposition = try await effects.makeVideoComposition(
                 for: workingAsset,
@@ -139,7 +142,7 @@ enum GIFExporter {
                     sourceSize: effects.compositor.outputSize,
                     quality: .maximum
                 ),
-                fps: effects.frameRate(for: video, timeline: timeline)
+                timing: timing
             )
             frameOutput = output
         } else {
@@ -159,6 +162,7 @@ enum GIFExporter {
             try writeFrames(
                 from: reader,
                 output: frameOutput,
+                timing: timing,
                 totalSeconds: totalSeconds,
                 targetFps: targetFps,
                 estimatedFrameCount: estimatedFrameCount,
@@ -175,6 +179,7 @@ enum GIFExporter {
     private static func writeFrames(
         from reader: AVAssetReader,
         output: AVAssetReaderOutput,
+        timing: FrameEffects.Timing?,
         totalSeconds: Double,
         targetFps: Double,
         estimatedFrameCount: Int,
@@ -209,6 +214,8 @@ enum GIFExporter {
         // duration always matches the source).
         let targetInterval = 1.0 / targetFps
         var nextSampleTime: Double = 0
+        var pendingJoins = Set(timing?.joins.values.map { $0 } ?? [])
+        var pendingChange = false
         var pendingImage: CGImage?
         var emittedCount = 0
         var emittedCentiseconds = 0
@@ -226,39 +233,56 @@ enum GIFExporter {
         var reachedEnd = false
         while !reachedEnd {
             try checkCancelled()
-            autoreleasepool {
+            try autoreleasepool {
                 guard let sampleBuffer = output.copyNextSampleBuffer() else {
                     reachedEnd = true
                     return
                 }
 
-                let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
-                guard pts.isFinite else { return }
+                let tick = sampleBuffer.presentationTimeStamp.seconds
+                let join = timing?.join(at: tick)
+                let pts = join ?? tick
+                guard pts.isFinite else { throw ExportError.frameExtractionFailed }
 
                 // Subsample to target fps using `+= interval` (drift-tolerant
                 // greedy keep). For dense sources this gives an even subsample;
                 // for sparse sources it always emits the next available frame.
-                if pts < nextSampleTime { return }
+                // A change may fall between GIF ticks. Keep it until the next emitted frame.
+                if timing?.holdsPreviousFrame(at: tick) != true { pendingChange = true }
+                if join == nil && pts < nextSampleTime { return }
+                if !pendingChange {
+                    nextSampleTime += targetInterval
+                    return
+                }
 
-                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+                    throw ExportError.frameExtractionFailed
+                }
                 guard let cgImage = makeStandaloneCGImage(
                     from: pixelBuffer,
                     maxWidth: maxWidth,
                     colorSpace: sRGB
-                ) else { return }
+                ) else { throw ExportError.frameExtractionFailed }
 
                 // Flush the previously-held frame with its true on-screen delay.
-                if let prev = pendingImage {
+                // A GIF delay is at least two centiseconds. Replace a pending
+                // frame too short to show rather than push a cut into the future.
+                if let prev = pendingImage, join == nil || Int((pts * 100).rounded()) - emittedCentiseconds >= 2 {
                     emit(prev, until: pts)
                 }
 
                 pendingImage = cgImage
+                pendingChange = false
+                if let join {
+                    pendingJoins.remove(join)
+                    nextSampleTime = pts
+                }
                 nextSampleTime += targetInterval
                 onProgress(min(0.99, pts / totalSeconds))
             }
         }
 
-        if reader.status == .failed {
+        if reader.status == .failed || !pendingJoins.isEmpty {
             throw ExportError.frameExtractionFailed
         }
 

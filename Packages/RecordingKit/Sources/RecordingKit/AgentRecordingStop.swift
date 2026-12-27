@@ -16,15 +16,26 @@ final class AgentRecordingStop {
     static let phaseLimit: Duration = .seconds(5)
     typealias Completion = @Sendable (Bool) -> Void
 
+    enum WriterResult: Sendable { case sealed, unfinished, noFrames }
+    typealias WriterCompletion = @Sendable (WriterResult) -> Void
+
     // A separate latch per operation. A late callback cannot resume the next
     // phase, touch a newer recorder or consume its recovery marker.
-    private var waiter: CheckedContinuation<Bool, Never>?
+    @MainActor private final class Phase<Value: Sendable> {
+        var waiter: CheckedContinuation<Value, Never>?
 
-    private static func wait(limit: Duration = phaseLimit, begin: (@escaping Completion) -> Void) async -> Bool {
-        let phase = AgentRecordingStop()
+        func resolve(_ value: Value) {
+            waiter?.resume(returning: value)
+            waiter = nil
+        }
+    }
+
+    private static func wait<Value: Sendable>(limit: Duration, timeout: Value,
+        begin: (@escaping @Sendable (Value) -> Void) -> Void) async -> Value {
+        let phase = Phase<Value>()
         let timer = Task {
             do { try await Task.sleep(for: limit) } catch { return }
-            phase.resolve(false)
+            phase.resolve(timeout)
         }
         defer { timer.cancel() }
         return await withCheckedContinuation { continuation in
@@ -35,25 +46,24 @@ final class AgentRecordingStop {
         }
     }
 
-    private func resolve(_ success: Bool) {
-        waiter?.resume(returning: success)
-        waiter = nil
-    }
-
     static func finish(_ result: RecordingResult, hasFrames: Bool, limit: Duration = phaseLimit,
                        defaults: UserDefaults = .standard,
                        stopStream: (@escaping Completion) -> Void,
-                       finishWriter: (@escaping Completion) -> Void) async throws -> RecordingResult {
+                       finishWriter: (@escaping WriterCompletion) -> Void) async throws -> RecordingResult {
         let timing = OSSignposter(subsystem: "com.awesomemacapps.capso", category: "AgentRecording")
         timing.emitEvent("Stop requested")
-        let stopped = await wait(limit: limit, begin: stopStream)
+        let stopped = await wait(limit: limit, timeout: false, begin: stopStream)
         timing.emitEvent("Stream stopped")
         guard hasFrames else { throw RecordingError.noFramesCaptured }
 
-        let sealed = await wait(limit: limit, begin: finishWriter)
+        let written = await wait(limit: limit, timeout: WriterResult.unfinished, begin: finishWriter)
+        guard written != .noFrames else {
+            InterruptedRecording.clear(defaults: defaults)
+            throw RecordingError.noFramesCaptured
+        }
         // Even a timed-out writer may have left playable movie fragments.
         InterruptedRecording.awaitHistoryInsert(defaults: defaults)
-        guard sealed else { throw UnfinishedAgentRecording(fileURL: result.fileURL) }
+        guard written == .sealed else { throw UnfinishedAgentRecording(fileURL: result.fileURL) }
         timing.emitEvent("File finalized")
         var movie = result
         movie.stopInterrupted = !stopped

@@ -94,7 +94,7 @@ struct AgentRecordingStopTests {
         let movie = try await AgentRecordingStop.finish(result, hasFrames: true, limit: .milliseconds(30),
             defaults: defaults, stopStream: { late = $0 }, finishWriter: { done in
                 writes += 1
-                done(true)
+                done(.sealed)
             })
         #expect(movie.stopInterrupted)
         #expect(InterruptedRecording.prepareAgentRecovery(defaults: defaults).map(\.videoURL) == [file])
@@ -102,7 +102,7 @@ struct AgentRecordingStopTests {
         // The previous stream answers twice, during the next stop and after its writer completes.
         InterruptedRecording.mark(file, agentSource: source, defaults: defaults)
         let next = try await AgentRecordingStop.finish(result, hasFrames: true, defaults: defaults,
-            stopStream: { done in late?(false); done(true) }, finishWriter: { $0(true) })
+            stopStream: { done in late?(false); done(true) }, finishWriter: { $0(.sealed) })
         late?(true)
         await Task.yield()
         #expect(!next.stopInterrupted)
@@ -121,13 +121,13 @@ struct AgentRecordingStopTests {
         try Data([2]).write(to: file)
         InterruptedRecording.mark(file, agentSource: source, defaults: defaults)
         let result = RecordingResult(fileURL: file, duration: 2, format: .video, size: .zero)
-        var late: AgentRecordingStop.Completion?
+        var late: AgentRecordingStop.WriterCompletion?
         let start = ContinuousClock.now
         do {
             _ = try await AgentRecordingStop.finish(result, hasFrames: true, limit: .milliseconds(30),
                 defaults: defaults, stopStream: { _ in }, finishWriter: { done in
                     late = done
-                    if !missingCallback { done(false) }
+                    if !missingCallback { done(.unfinished) }
                 })
             Issue.record("Unsealed movie returned")
         } catch let error as UnfinishedAgentRecording {
@@ -136,7 +136,7 @@ struct AgentRecordingStopTests {
         #expect(ContinuousClock.now - start < .seconds(2))
         let other = file.appendingPathExtension("next")
         InterruptedRecording.mark(other, defaults: defaults)
-        late?(true)
+        late?(.sealed)
         await Task.yield()
         #expect(defaults.string(forKey: InterruptedRecording.key) == other.path)
         #expect(InterruptedRecording.pendingAgentRecordings(defaults: defaults).map(\.videoURL) == [file])

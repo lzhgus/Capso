@@ -35,6 +35,7 @@ final class MetalPreviewRenderer: NSObject {
     private var zoomInterpolator: ZoomInterpolator?
     private var zoomSegments: [ZoomSegment] = []
     private var zoomFrameSize: CGSize = .zero
+    private var cuts: [TrimRegion] = []
     private var blurEffects: [RecordingEffectSegment] = []
     private var cursorTimeline: SmoothedCursorTimeline?
     private var cursorCIImage: CIImage?
@@ -48,6 +49,10 @@ final class MetalPreviewRenderer: NSObject {
     private var lastKeystrokeDisplay: ActiveKeystrokeDisplay?
     private var captionTimeline = CaptionTimeline(cues: [])
     private var captionStyle = CaptionStyle.default
+    private var lastMotionBlur = MotionBlurParameters.none
+    private var lastPointer: PointerFrame?
+    private var lastCompositedTime: TimeInterval = 0
+    private var lastSampleTime: TimeInterval = 0
     private var lastCaptionText: String?
     /// The newest camera frame, kept for when the camera is paused or has ended.
     private var lastCameraFrame: CIImage?
@@ -112,7 +117,8 @@ final class MetalPreviewRenderer: NSObject {
         needsRecomposite = true
     }
 
-    func updateEffects(_ effects: [RecordingEffectSegment]) {
+    func updateEffects(_ effects: [RecordingEffectSegment], cuts: [TrimRegion]) {
+        self.cuts = cuts.sorted { $0.startTime < $1.startTime }
         blurEffects = effects.filter { $0.kind == .blur }
         needsRecomposite = true
     }
@@ -197,8 +203,10 @@ final class MetalPreviewRenderer: NSObject {
 
         // 2. Pull a fresh CVPixelBuffer from the video output, if one is available.
         pullCameraFrame()
-        let currentTime = player.currentTime()
-        var rawFrame: CIImage?
+        let clock = player.currentTime()
+        guard clock.isNumeric else { return }
+        let time = TrimRegion.playbackTime(clock.seconds, skipping: cuts)
+        let currentTime = time == clock.seconds ? clock : CMTime(seconds: time, preferredTimescale: 600)
 
         // Keystrokes and captions also come and go while the recording has no new frames.
         let keystrokeDisplay = keystrokeOverlay.enabled
@@ -216,45 +224,35 @@ final class MetalPreviewRenderer: NSObject {
 
         if videoOutput.hasNewPixelBuffer(forItemTime: currentTime),
            let pixelBuffer = videoOutput.copyPixelBuffer(forItemTime: currentTime, itemTimeForDisplay: nil) {
-            rawFrame = CIImage(cvPixelBuffer: pixelBuffer)
-            lastRawFrame = rawFrame
-            needsRecomposite = true // new frame always needs compositing
-        } else if needsRecomposite {
-            // Settings changed while paused — re-composite from cached raw frame
-            rawFrame = lastRawFrame
+            lastRawFrame = CIImage(cvPixelBuffer: pixelBuffer)
+            needsRecomposite = true
+        }
+
+        // Remember what was drawn even when a fresh screen sample triggered the draw.
+        let pointer = PointerFrame(
+            at: time, timeline: cursorTimeline, overlay: cursorOverlayProvider, zoom: zoomInterpolator
+        )
+        var blurParams = MotionBlurParameters.none
+        if motionBlur != .off, let interp = zoomInterpolator {
+            let prevTime = TrimRegion.playbackTime(max(0, time - 1.0 / max(1, sourceFPS)), skipping: cuts)
+            blurParams = .compute(
+                from: interp.transform(at: prevTime, cursorPosition: cursorTimeline?.position(at: prevTime)),
+                to: pointer.zoom,
+                frameSize: zoomFrameSize,
+                level: motionBlur
+            )
         }
 
         let frameImage: CIImage
-        if let raw = rawFrame {
-            // Composite via FrameCompositor
+        if let raw = lastRawFrame, needsRecomposite || lastPointer != pointer || lastMotionBlur != blurParams
+            || blurEffects.blurChanges(from: lastCompositedTime, to: time)
+            || ((time != clock.seconds || lastSampleTime != lastCompositedTime)
+                && blurEffects.blurChanges(from: lastSampleTime, to: clock.seconds)) {
+            lastSampleTime = clock.seconds
+            lastCompositedTime = time
+            lastPointer = pointer
+            lastMotionBlur = blurParams
             if let comp = compositor {
-                let time = currentTime.seconds
-
-                var cursorPos: CGPoint? = nil
-                if let timeline = cursorTimeline {
-                    let pos = timeline.position(at: time)
-                    cursorPos = CGPoint(x: pos.x, y: pos.y)
-                }
-
-                let zoomTransform: FrameTransform
-                var blurParams = MotionBlurParameters.none
-                if let interp = zoomInterpolator {
-                    let cursorTuple = cursorPos.map { (x: Double($0.x), y: Double($0.y)) }
-                    zoomTransform = interp.transform(at: time, cursorPosition: cursorTuple)
-                    if motionBlur != .off {
-                        let prevTime = max(0, time - 1.0 / max(1, sourceFPS))
-                        let prevCursor = cursorTimeline?.position(at: prevTime)
-                        blurParams = .compute(
-                            from: interp.transform(at: prevTime, cursorPosition: prevCursor.map { (x: $0.x, y: $0.y) }),
-                            to: zoomTransform,
-                            frameSize: zoomFrameSize,
-                            level: motionBlur
-                        )
-                    }
-                } else {
-                    zoomTransform = .identity
-                }
-
                 let cursor = cursor(at: time)
                 let ripple = (cursorSpriteBank?.targetHeight ?? cursorCIImage?.extent.height).flatMap {
                     cursorOverlayProvider?.rippleImage(at: time, fullRadius: $0 * 1.3)
@@ -262,13 +260,14 @@ final class MetalPreviewRenderer: NSObject {
 
                 frameImage = comp.compose(
                     frame: raw,
-                    zoomTransform: zoomTransform,
-                    cursorPosition: cursorPos,
+                    zoomTransform: pointer.zoom,
+                    cursorPosition: pointer.position,
                     cursorImage: cursor?.image,
                     cursorHotspot: cursor?.hotspot,
                     clickRipple: ripple,
                     blurEffects: blurEffects,
                     time: time,
+                    sampleTime: clock.seconds,
                     motionBlur: blurParams,
                     cameraFrame: lastCameraFrame,
                     cameraOverlay: cameraOverlay,

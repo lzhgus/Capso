@@ -110,6 +110,7 @@ public final class FrameCompositor: Sendable {
         clickRipple: CIImage? = nil,
         blurEffects: [RecordingEffectSegment] = [],
         time: TimeInterval = 0,
+        sampleTime: TimeInterval? = nil,
         motionBlur: MotionBlurParameters = .none,
         cameraFrame: CIImage? = nil,
         cameraOverlay: CameraOverlayStyle = .default,
@@ -121,7 +122,7 @@ public final class FrameCompositor: Sendable {
         captionRenderer: CaptionOverlayRenderer = .shared
     ) -> CIImage {
         // 1. Blur effects — before the zoom, so they stay on the content they hide.
-        var result = applyBlurEffects(blurEffects, at: time, to: frame)
+        var result = applyBlurEffects(blurEffects, at: time, sampleTime: sampleTime ?? time, to: frame)
 
         // 2. Zoom
         result = applyZoom(to: result, transform: zoomTransform)
@@ -212,13 +213,15 @@ public final class FrameCompositor: Sendable {
     private func applyBlurEffects(
         _ effects: [RecordingEffectSegment],
         at time: TimeInterval,
+        sampleTime: TimeInterval,
         to image: CIImage
     ) -> CIImage {
         let viewport = CGRect(origin: .zero, size: sourceSize)
         var result = image
         var appliedAny = false
 
-        for effect in effects where effect.contains(time) {
+        // A seek or a retimed edit frame may show pixels from either instant.
+        for effect in effects where effect.contains(time) || effect.contains(sampleTime) {
             guard case .blur(let payload) = effect.payload else { continue }
             // Whole pixels, as a partly covered edge would let the content show through.
             let rect = payload.rect.cgRect(in: sourceSize).integral

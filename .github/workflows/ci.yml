@@ -50,21 +50,27 @@ jobs:
             build
 
       - name: Test SharedKit
+        timeout-minutes: 10
         run: swift test --package-path Packages/SharedKit
 
       - name: Test AnnotationKit
+        timeout-minutes: 10
         run: swift test --package-path Packages/AnnotationKit
 
       - name: Test CaptureKit
+        timeout-minutes: 10
         run: swift test --package-path Packages/CaptureKit
 
       - name: Test RecordingKit
+        timeout-minutes: 10
         run: swift test --package-path Packages/RecordingKit
 
       - name: Test OCRKit
+        timeout-minutes: 10
         run: swift test --package-path Packages/OCRKit
 
       - name: Test Capso app interactions
+        timeout-minutes: 10
         run: |
           xcodebuild test -project Capso.xcodeproj \
             -scheme Capso \
