@@ -345,7 +345,7 @@ struct HistoryItemView: View {
         if case .exporting(let fraction) = phase {
             let label = String(localized: "Exporting… \(fraction.formatted(.percent.precision(.fractionLength(0))))")
             let cancel = { coordinator.recordingExports.cancel(entry.id) }
-            Button { handleUploadClick(cancel) } label: {
+            Button { handleUploadClick(cancelling: true, cancel) } label: {
                 ZStack {
                     if hoveringProgress {
                         Image(systemName: "xmark")

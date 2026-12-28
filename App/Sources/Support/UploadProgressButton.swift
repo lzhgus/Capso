@@ -144,13 +144,13 @@ final class EditorUploads {
     }
 }
 
-// Upload and cancel replace each other at the same location. Only the
-// first click in a mouse sequence should act on that control.
+// Upload and cancel share a hit target. Ignore the second click in either
+// direction, then allow cancellation without starting another upload.
 @MainActor
-func handleUploadClick(_ action: () -> Void) {
+func handleUploadClick(cancelling: Bool = false, _ action: () -> Void) {
     if let event = NSApp.currentEvent,
        event.type == .leftMouseDown || event.type == .leftMouseUp,
-       event.clickCount > 1 { return }
+       cancelling ? event.clickCount == 2 : event.clickCount > 1 { return }
     action()
 }
 
@@ -161,7 +161,7 @@ struct UploadProgressButton: View {
 
     var body: some View {
         let fraction = activity.progress?.fraction ?? 0
-        Button { handleUploadClick(activity.cancel) } label: {
+        Button { handleUploadClick(cancelling: true, activity.cancel) } label: {
             UploadProgressFace(fraction: fraction, hovering: hovering)
                 .frame(width: size.width, height: size.height)
                 .contentShape(Rectangle())

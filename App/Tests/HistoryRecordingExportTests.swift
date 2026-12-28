@@ -709,12 +709,14 @@ final class HistoryRecordingExportTests: XCTestCase {
     }
 
     private enum PressScenario {
-        case success, immediateRelease, failure, dragOff, ordinary, doubleUpload, doubleDuringExport, singleCancel, doubleCancel
+        case success, immediateRelease, failure, dragOff, ordinary
+        case doubleUpload, doubleDuringExport, singleCancel, doubleCancel, rapidCancel, rapidCancelDuringExport
 
         var startsWithAutomaticUpload: Bool {
             switch self {
             case .success, .immediateRelease, .failure, .dragOff: true
-            case .ordinary, .doubleUpload, .doubleDuringExport, .singleCancel, .doubleCancel: false
+            case .ordinary, .doubleUpload, .doubleDuringExport, .singleCancel, .doubleCancel,
+                 .rapidCancel, .rapidCancelDuringExport: false
             }
         }
     }
@@ -725,6 +727,14 @@ final class HistoryRecordingExportTests: XCTestCase {
 
     func testDoubleClickUploadDoesNotCancelExport() async throws {
         try await clickRecordingUpload(.doubleDuringExport)
+    }
+
+    func testThirdClickCancelsUploadAndFourthDoesNotRestart() async throws {
+        try await clickRecordingUpload(.rapidCancel)
+    }
+
+    func testThirdClickCancelsExportAndFourthDoesNotRestart() async throws {
+        try await clickRecordingUpload(.rapidCancelDuringExport)
     }
 
     func testSingleClickCancelStopsTransfer() async throws {
@@ -801,7 +811,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         f.project.effectSegments = [.init(startTime: 0, endTime: 1, payload: .blur(.init()))]
         try f.save()
         var renders = 0
-        var holdExport = scenario == .doubleDuringExport
+        var holdExport = scenario == .doubleDuringExport || scenario == .rapidCancelDuringExport
         history.recordingExports.renderFile = { snapshot, file, _ in
             renders += 1
             try await destination.waitFor { !holdExport || Task.isCancelled }
@@ -879,26 +889,55 @@ final class HistoryRecordingExportTests: XCTestCase {
             try send(.leftMouseDown, at: button, clicks: count)
             try send(.leftMouseUp, at: button, clicks: count)
         }
-        if scenario == .doubleDuringExport {
+        func verifyFourthClickDoesNotRestart() async throws {
+            // Never click a completed link if cancellation regresses.
+            guard history.uploads[f.entry.id] == nil, history.entries.first?.cloudURL == nil else {
+                return XCTFail("Expected the upload button after cancellation")
+            }
+            let requests = destination.keys.count
+            try await clickReplacement(count: 4)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertNil(history.uploads[f.entry.id])
+            XCTAssertEqual(renders, 1)
+            XCTAssertEqual(destination.keys.count, requests)
+            XCTAssertNil(history.entries.first?.cloudURL)
+        }
+        if holdExport {
             try await destination.waitFor { renders == 1 }
             try await clickReplacement(count: 2)
+            if scenario == .rapidCancelDuringExport {
+                let exporting = try XCTUnwrap(history.uploads[f.entry.id])
+                try await clickReplacement(count: 3)
+                holdExport = false
+                try await destination.waitFor { history.uploads[f.entry.id] == nil || !destination.keys.isEmpty }
+                guard destination.keys.isEmpty else { return XCTFail("Third click did not stop export") }
+                do { _ = try await exporting.value(); XCTFail("Cancelled export succeeded") }
+                catch is CancellationError {}
+                try await verifyFourthClickDoesNotRestart()
+                return
+            }
             holdExport = false
         }
         try await destination.waitFor { destination.keys.count == index + 1 }
         let edited = try XCTUnwrap(history.uploadActivity(for: f.entry))
         XCTAssertEqual(renders, 1)
         XCTAssertTrue(destination.deleted.isEmpty)
-        if scenario == .doubleUpload {
+        if scenario == .doubleUpload || scenario == .rapidCancel {
             try await clickReplacement(count: 2)
             XCTAssertFalse(try XCTUnwrap(edited.task).isCancelled)
             XCTAssertEqual(destination.keys.count, 1)
-        } else if scenario == .singleCancel || scenario == .doubleCancel {
-            try await clickReplacement(count: 1)
-            XCTAssertTrue(try XCTUnwrap(edited.task).isCancelled)
+        }
+        if scenario == .singleCancel || scenario == .doubleCancel || scenario == .rapidCancel {
+            try await clickReplacement(count: scenario == .rapidCancel ? 3 : 1)
+            guard try XCTUnwrap(edited.task).isCancelled else {
+                return XCTFail("Expected the transfer to be cancelled")
+            }
             destination.finish(index)
             do { _ = try await edited.value(); XCTFail("Cancelled upload succeeded") }
             catch is CancellationError {}
-            if scenario == .doubleCancel {
+            if scenario == .rapidCancel {
+                try await verifyFourthClickDoesNotRestart()
+            } else if scenario == .doubleCancel {
                 try await clickReplacement(count: 2)
                 try await Task.sleep(for: .milliseconds(100))
             }
