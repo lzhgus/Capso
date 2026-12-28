@@ -694,6 +694,7 @@ final class HistorySidebarTests: XCTestCase {
             let activity: UploadActivity
             let preview: () -> Void
             let focusButton: Bool
+            let focusChanged: (Bool, Bool) -> Void
             @FocusState private var grid: Bool
             @FocusState private var focused: Bool
 
@@ -701,13 +702,14 @@ final class HistorySidebarTests: XCTestCase {
                 VStack {
                     UploadProgressButton(activity: activity, size: CGSize(width: 30, height: 30))
                         // The host must accept focus even with keyboard navigation turned off.
-                        .focusable()
+                        .focusable(focusButton)
                         .cardActionKeys(activity.cancel)
                         .focused($focused)
                 }
                 .focusable()
                 .focused($grid)
                 .historyQuickLook(preview)
+                .onChange(of: [grid, focused]) { focusChanged(grid, focused) }
                 .onAppear {
                     if focusButton { focused = true } else { grid = true }
                 }
@@ -725,12 +727,17 @@ final class HistorySidebarTests: XCTestCase {
             window.isReleasedWhenClosed = false
             defer { window.close() }
             var previews = 0
+            var focus = (grid: false, button: false)
             let host = NSHostingView(rootView: Card(
-                activity: activity, preview: { previews += 1 }, focusButton: button
+                activity: activity, preview: { previews += 1 }, focusButton: button,
+                focusChanged: { focus = ($0, $1) }
             ))
             window.contentView = host
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(100))
+            // The grid can also report focus when its descendant has it.
+            XCTAssertEqual(focus.button, button)
+            if !button { XCTAssertTrue(focus.grid) }
             for type in [NSEvent.EventType.keyDown, .keyUp] {
                 window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
                     with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,

@@ -100,7 +100,7 @@ final class AnnotationEditorUploadTests: XCTestCase {
             let capture = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
             fixture.capture.performShareAfterCapture(result: capture, entryID: entry.id, coord: originalCoordinator)
             let original = try XCTUnwrap(source.activity)
-            try await destination.waitFor { destination.keys.count == 1 }
+            try await destination.waitFor("first upload request") { destination.keys.count == 1 }
             let replacement = ShareCoordinator(pasteboard: fixture.board, destination: destination)
             history.shareCoordinator = replacement
             let image = try makeImage(width: 45)
@@ -125,13 +125,13 @@ final class AnnotationEditorUploadTests: XCTestCase {
                 edited = try XCTUnwrap(history.uploadActivity(for: entry))
             }
             XCTAssertTrue(try XCTUnwrap(original.task).isCancelled)
-            try await destination.waitFor { destination.keys.count == 2 }
+            try await destination.waitFor("second upload request") { destination.keys.count == 2 }
             destination.finish(1)
             let url = try await edited.value()
             destination.finish(0)
             do { _ = try await original.value(); XCTFail("Original was published") }
             catch is CancellationError {}
-            try await destination.waitFor { !destination.deleted.isEmpty }
+            try await destination.waitFor("remote cleanup") { !destination.deleted.isEmpty }
             XCTAssertEqual(destination.deleted, [destination.keys[0]])
             XCTAssertEqual(destination.keys.count, 2)
             XCTAssertEqual(url.lastPathComponent, destination.keys[1])
@@ -154,7 +154,7 @@ final class AnnotationEditorUploadTests: XCTestCase {
                 transfer.cancel()
                 return link
             }
-            try await destination.waitFor { destination.keys.count == 1 }
+            try await destination.waitFor("first upload request") { destination.keys.count == 1 }
             destination.finish(0)
             let link = try await activity.value()
             XCTAssertTrue(try XCTUnwrap(activity.task).isCancelled)
@@ -175,7 +175,7 @@ final class AnnotationEditorUploadTests: XCTestCase {
             let editor = EditorUploads(source: history.uploadHandle(for: entry.id))
             history.startUpload(entry) { XCTFail("Unexpected error: \($0)") }
             let first = try XCTUnwrap(editor.source.activity)
-            try await destination.waitFor { destination.keys.count == 1 }
+            try await destination.waitFor("first upload request") { destination.keys.count == 1 }
             destination.finish(0)
             let original = try await first.value()
             XCTAssertEqual(try fixture.store.fetchAll().first?.cloudURL, original.absoluteString)
@@ -196,7 +196,7 @@ final class AnnotationEditorUploadTests: XCTestCase {
                 XCTAssertTrue(destination.deleted.isEmpty)
                 history.startUpload(edited) { XCTFail("Unexpected error: \($0)") }
                 let task = try XCTUnwrap(history.uploadActivity(for: entry))
-                try await destination.waitFor { destination.keys.count == 2 }
+                try await destination.waitFor("second upload request") { destination.keys.count == 2 }
                 destination.finish(1)
                 let link = try await task.value()
                 XCTAssertEqual(try fixture.store.fetchAll().first?.cloudURL, link.absoluteString)

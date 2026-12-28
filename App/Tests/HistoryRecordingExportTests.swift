@@ -88,10 +88,16 @@ final class DelayedUploadDestination: ShareDestination {
         requests.removeAll()
     }
 
-    func waitFor(_ condition: () -> Bool) async throws {
+    func waitFor(
+        _ description: String, file: StaticString = #filePath, line: UInt = #line,
+        _ condition: () -> Bool
+    ) async throws {
         let deadline = ContinuousClock.now + .seconds(8)
         while !condition() {
-            guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Timed out waiting for \(description)", file: file, line: line)
+                throw URLError(.timedOut)
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
     }
@@ -623,7 +629,7 @@ final class HistoryRecordingExportTests: XCTestCase {
             f.history.shareCoordinator = ShareCoordinator(pasteboard: f.board, destination: destination, copiesLinkWhenUploadStarts: { true })
             recorder.startAutomaticUploadIfNeeded(url: f.project.sourceVideoURL, format: .video, entryID: id)
             let original = try XCTUnwrap(f.history.uploadActivity(for: f.entry))
-            try await destination.waitFor { destination.keys.count == 1 }
+            try await destination.waitFor("first upload request") { destination.keys.count == 1 }
             let board = f.board
             let old = try XCTUnwrap(destination.publicURL(for: destination.keys[0]))
             XCTAssertEqual(board.string(forType: .string), old.absoluteString)
@@ -651,7 +657,7 @@ final class HistoryRecordingExportTests: XCTestCase {
             XCTAssertTrue(try XCTUnwrap(original.task).isCancelled)
             f.history.startUpload(f.entry) { XCTFail("Duplicate: \($0)") }
             XCTAssertTrue(edited === f.history.uploadActivity(for: f.entry))
-            try await destination.waitFor { destination.keys.count == 2 }
+            try await destination.waitFor("second upload request") { destination.keys.count == 2 }
             let current = try XCTUnwrap(destination.publicURL(for: destination.keys[1]))
             for index in originalFirst ? [0, 1] : [1, 0] {
                 destination.finish(index)
@@ -664,7 +670,7 @@ final class HistoryRecordingExportTests: XCTestCase {
                     XCTAssertEqual(link, current)
                 }
             }
-            try await destination.waitFor { !destination.deleted.isEmpty }
+            try await destination.waitFor("remote cleanup") { !destination.deleted.isEmpty }
             XCTAssertEqual(destination.deleted, [old.lastPathComponent])
             XCTAssertEqual(destination.keys.count, 2)
             XCTAssertEqual(renders, 1)
@@ -691,17 +697,17 @@ final class HistoryRecordingExportTests: XCTestCase {
         }
         f.history.startUpload(f.entry) { XCTFail("Unexpected failure: \($0)") }
         let first = try XCTUnwrap(f.history.uploadActivity(for: f.entry))
-        try await destination.waitFor { destination.keys.count == 1 }
+        try await destination.waitFor("first upload request") { destination.keys.count == 1 }
         try f.save()
         XCTAssertTrue(f.history.replaceableRecordingTransfer(f.entry) === first)
         f.history.startUpload(f.entry) { XCTFail("Unexpected failure: \($0)") }
         let edited = try XCTUnwrap(f.history.uploadActivity(for: f.entry))
         XCTAssertTrue(try XCTUnwrap(first.task).isCancelled)
         destination.finish(0)
-        try await destination.waitFor { destination.keys.count == 2 }
+        try await destination.waitFor("second upload request") { destination.keys.count == 2 }
         destination.finish(1)
         let url = try await edited.value()
-        try await destination.waitFor { !destination.deleted.isEmpty }
+        try await destination.waitFor("remote cleanup") { !destination.deleted.isEmpty }
         XCTAssertEqual(destination.deleted, [destination.keys[0]])
         XCTAssertEqual(versions, ["raw", HistoryRecordingExport.digest(try Data(contentsOf: f.manifest))])
         XCTAssertEqual(f.history.entries.first?.cloudURL, url.absoluteString)
@@ -806,7 +812,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         } else {
             recorder.startAutomaticUploadIfNeeded(url: f.project.sourceVideoURL, format: .video, entryID: f.entry.id)
             original = try XCTUnwrap(history.uploadActivity(for: f.entry))
-            try await destination.waitFor { destination.keys.count == 1 }
+            try await destination.waitFor("first upload request") { destination.keys.count == 1 }
         }
         f.project.effectSegments = [.init(startTime: 0, endTime: 1, payload: .blur(.init()))]
         try f.save()
@@ -814,7 +820,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         var holdExport = scenario == .doubleDuringExport || scenario == .rapidCancelDuringExport
         history.recordingExports.renderFile = { snapshot, file, _ in
             renders += 1
-            try await destination.waitFor { !holdExport || Task.isCancelled }
+            try await destination.waitFor("export release or cancellation") { !holdExport || Task.isCancelled }
             XCTAssertEqual(snapshot.project?.effectSegments.count, 1)
             try Data("edited".utf8).write(to: file)
         }
@@ -848,8 +854,10 @@ final class HistoryRecordingExportTests: XCTestCase {
             NSApp.sendEvent(next)
         }
         host.layoutSubtreeIfNeeded()
-        try await destination.waitFor { displayedEntry?.id == f.entry.id }
+        try await destination.waitFor("card to appear") { displayedEntry?.id == f.entry.id }
         XCTAssertNil(displayedEntry?.cloudURL)
+        // On macOS 26, layout can finish before SwiftUI accepts the first click through NSApp.
+        try await Task.sleep(for: .milliseconds(500))
         try send(.leftMouseDown, at: button)
         // Keep the press down long enough for SwiftUI to recognize the gesture.
         try await Task.sleep(for: .milliseconds(100))
@@ -863,15 +871,23 @@ final class HistoryRecordingExportTests: XCTestCase {
             XCTAssertEqual(f.board.string(forType: .string), raw.absoluteString)
             if scenario != .immediateRelease {
                 // Wait for the mounted card to receive the link, not just the history write.
-                try await destination.waitFor { displayedEntry?.cloudURL == raw.absoluteString }
+                try await destination.waitFor("card to receive the original link") { displayedEntry?.cloudURL == raw.absoluteString }
                 host.layoutSubtreeIfNeeded()
                 XCTAssertTrue(history.hasOlderLink(try XCTUnwrap(displayedEntry)))
             }
         }
         if scenario == .dragOff {
+            // The raw link has arrived. Only a press on Upload keeps the link menu
+            // out of this slot until the drag ends. Check both sides of the transition.
+            func hasLinkMenu(_ view: NSView) -> Bool {
+                if view is NSPopUpButton, view.convert(view.bounds, to: nil).contains(button) { return true }
+                return view.subviews.contains { hasLinkMenu($0) }
+            }
+            XCTAssertFalse(hasLinkMenu(host), "The initial press missed Upload")
             let outside = NSPoint(x: button.x + 65, y: button.y)
             try send(.leftMouseDragged, at: outside)
             try send(.leftMouseUp, at: outside)
+            try await destination.waitFor("link menu after dragging off Upload") { hasLinkMenu(host) }
             // A cancelled click has no completion event. Watch for a deferred action.
             try await Task.sleep(for: .milliseconds(300))
             XCTAssertEqual(renders, 0)
@@ -884,7 +900,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         try send(.leftMouseUp, at: button)
         func clickReplacement(count: Int) async throws {
             let phase = history.recordingExports.phases[f.entry.id]
-            try await destination.waitFor { displayedPhase == phase }
+            try await destination.waitFor("card to display the updated export phase") { displayedPhase == phase }
             host.layoutSubtreeIfNeeded()
             try send(.leftMouseDown, at: button, clicks: count)
             try send(.leftMouseUp, at: button, clicks: count)
@@ -903,13 +919,13 @@ final class HistoryRecordingExportTests: XCTestCase {
             XCTAssertNil(history.entries.first?.cloudURL)
         }
         if holdExport {
-            try await destination.waitFor { renders == 1 }
+            try await destination.waitFor("edited export to start") { renders == 1 }
             try await clickReplacement(count: 2)
             if scenario == .rapidCancelDuringExport {
                 let exporting = try XCTUnwrap(history.uploads[f.entry.id])
                 try await clickReplacement(count: 3)
                 holdExport = false
-                try await destination.waitFor { history.uploads[f.entry.id] == nil || !destination.keys.isEmpty }
+                try await destination.waitFor("export cancellation or transfer") { history.uploads[f.entry.id] == nil || !destination.keys.isEmpty }
                 guard destination.keys.isEmpty else { return XCTFail("Third click did not stop export") }
                 do { _ = try await exporting.value(); XCTFail("Cancelled export succeeded") }
                 catch is CancellationError {}
@@ -918,7 +934,7 @@ final class HistoryRecordingExportTests: XCTestCase {
             }
             holdExport = false
         }
-        try await destination.waitFor { destination.keys.count == index + 1 }
+        try await destination.waitFor("edited upload request") { destination.keys.count == index + 1 }
         let edited = try XCTUnwrap(history.uploadActivity(for: f.entry))
         XCTAssertEqual(renders, 1)
         XCTAssertTrue(destination.deleted.isEmpty)
@@ -1013,7 +1029,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         f.history.shareCoordinator = ShareCoordinator(pasteboard: f.board, destination: destination, copiesLinkWhenUploadStarts: { true })
         recorder.startAutomaticUploadIfNeeded(url: f.project.sourceVideoURL, format: .video, entryID: id)
         let original = try XCTUnwrap(f.history.uploadActivity(for: f.entry))
-        try await destination.waitFor { destination.keys.count == 1 }
+        try await destination.waitFor("first upload request") { destination.keys.count == 1 }
         let board = f.board
         board.clearContents()
         board.setString("later copy", forType: .string)
@@ -1031,7 +1047,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         XCTAssertTrue(failed)
         destination.finish(0)
         _ = await original.task?.value
-        try await destination.waitFor { !destination.deleted.isEmpty }
+        try await destination.waitFor("remote cleanup") { !destination.deleted.isEmpty }
         XCTAssertEqual(destination.keys, destination.deleted)
         XCTAssertEqual(destination.keys.count, 1)
         XCTAssertNil(f.history.entries.first?.cloudURL)
