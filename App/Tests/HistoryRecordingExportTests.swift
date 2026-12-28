@@ -763,10 +763,18 @@ final class HistoryRecordingExportTests: XCTestCase {
         }
         struct Card: View {
             let history: HistoryCoordinator
+            let didUpdate: @MainActor (HistoryEntry) -> Void
+            let didChangePhase: @MainActor (HistoryRecordingExports.Phase?) -> Void
+
             var body: some View {
                 ForEach(history.entries) { entry in
                     // Offscreen windows don't receive real hover tracking.
-                    HistoryItemView(entry: entry, coordinator: history, isHovered: true).id(entry.id)
+                    HistoryItemView(entry: entry, coordinator: history, isHovered: true)
+                        .id(entry.id)
+                        .onChange(of: entry.cloudURL, initial: true) { didUpdate(entry) }
+                        .onChange(of: history.recordingExports.phases[entry.id]) { _, phase in
+                            didChangePhase(phase)
+                        }
                 }
                 .frame(width: 320, height: 260, alignment: .top)
                 .environment(\.layoutDirection, .leftToRight)
@@ -805,7 +813,11 @@ final class HistoryRecordingExportTests: XCTestCase {
                                 styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let host = NSHostingView(rootView: Card(history: history))
+        var displayedEntry: HistoryEntry?
+        var displayedPhase: HistoryRecordingExports.Phase?
+        let host = NSHostingView(rootView: Card(
+            history: history, didUpdate: { displayedEntry = $0 }, didChangePhase: { displayedPhase = $0 }
+        ))
         window.contentView = host
         window.alphaValue = 0
         window.orderBack(nil)
@@ -826,9 +838,11 @@ final class HistoryRecordingExportTests: XCTestCase {
             NSApp.sendEvent(next)
         }
         host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(70))
+        try await destination.waitFor { displayedEntry?.id == f.entry.id }
+        XCTAssertNil(displayedEntry?.cloudURL)
         try send(.leftMouseDown, at: button)
-        try await Task.sleep(for: .milliseconds(45))
+        // Keep the press down long enough for SwiftUI to recognize the gesture.
+        try await Task.sleep(for: .milliseconds(100))
         let index = scenario.startsWithAutomaticUpload ? 1 : 0
         XCTAssertEqual(destination.keys.count, index)
         XCTAssertEqual(renders, 0)
@@ -838,16 +852,18 @@ final class HistoryRecordingExportTests: XCTestCase {
             XCTAssertEqual(history.entries.first?.cloudURL, raw.absoluteString)
             XCTAssertEqual(f.board.string(forType: .string), raw.absoluteString)
             if scenario != .immediateRelease {
-                // Let SwiftUI render the updated entry while the mouse is still down.
+                // Wait for the mounted card to receive the link, not just the history write.
+                try await destination.waitFor { displayedEntry?.cloudURL == raw.absoluteString }
                 host.layoutSubtreeIfNeeded()
-                try await Task.sleep(for: .milliseconds(80))
+                XCTAssertTrue(history.hasOlderLink(try XCTUnwrap(displayedEntry)))
             }
         }
         if scenario == .dragOff {
             let outside = NSPoint(x: button.x + 65, y: button.y)
             try send(.leftMouseDragged, at: outside)
             try send(.leftMouseUp, at: outside)
-            try await Task.sleep(for: .milliseconds(150))
+            // A cancelled click has no completion event. Watch for a deferred action.
+            try await Task.sleep(for: .milliseconds(300))
             XCTAssertEqual(renders, 0)
             XCTAssertNil(history.uploads[f.entry.id])
             XCTAssertEqual(destination.keys.count, 1)
@@ -857,8 +873,8 @@ final class HistoryRecordingExportTests: XCTestCase {
         }
         try send(.leftMouseUp, at: button)
         func clickReplacement(count: Int) async throws {
-            // Allow the replacement button to take over the same hit target.
-            try await Task.sleep(for: .milliseconds(100))
+            let phase = history.recordingExports.phases[f.entry.id]
+            try await destination.waitFor { displayedPhase == phase }
             host.layoutSubtreeIfNeeded()
             try send(.leftMouseDown, at: button, clicks: count)
             try send(.leftMouseUp, at: button, clicks: count)
