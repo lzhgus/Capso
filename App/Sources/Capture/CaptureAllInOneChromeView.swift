@@ -216,7 +216,9 @@ private struct AllInOneAnnotationChrome: View {
             } else if session.isUploading {
                 AnnotationToolbarUploadProgress()
             } else {
-                AllInOneActionButton(action: .upload, onAction: onAction)
+                AllInOneActionButton(action: .upload) { action in
+                    handleUploadClick { onAction(action) }
+                }
             }
             AllInOneActionButton(action: .save, onAction: onAction)
             AllInOneActionButton(action: .copy, onAction: onAction)

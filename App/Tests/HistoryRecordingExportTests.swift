@@ -708,7 +708,32 @@ final class HistoryRecordingExportTests: XCTestCase {
         XCTAssertNil(f.history.recordingExports.phases[f.entry.id])
     }
 
-    private enum PressScenario { case success, immediateRelease, failure, dragOff, ordinary }
+    private enum PressScenario {
+        case success, immediateRelease, failure, dragOff, ordinary, doubleUpload, doubleDuringExport, singleCancel, doubleCancel
+
+        var startsWithAutomaticUpload: Bool {
+            switch self {
+            case .success, .immediateRelease, .failure, .dragOff: true
+            case .ordinary, .doubleUpload, .doubleDuringExport, .singleCancel, .doubleCancel: false
+            }
+        }
+    }
+
+    func testDoubleClickUploadDoesNotCancelTransfer() async throws {
+        try await clickRecordingUpload(.doubleUpload)
+    }
+
+    func testDoubleClickUploadDoesNotCancelExport() async throws {
+        try await clickRecordingUpload(.doubleDuringExport)
+    }
+
+    func testSingleClickCancelStopsTransfer() async throws {
+        try await clickRecordingUpload(.singleCancel)
+    }
+
+    func testDoubleClickCancelDoesNotRestartUpload() async throws {
+        try await clickRecordingUpload(.doubleCancel)
+    }
 
     func testHeldRecordingUploadReplacesRawLinkOnlyAfterSuccess() async throws {
         try await clickRecordingUpload(.success)
@@ -758,7 +783,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         recorder.historyCoordinator = history
         history.settings.cloudShareAutoUploadEnabled = true
         let original: UploadActivity?
-        if scenario == .ordinary {
+        if !scenario.startsWithAutomaticUpload {
             original = nil
         } else {
             recorder.startAutomaticUploadIfNeeded(url: f.project.sourceVideoURL, format: .video, entryID: f.entry.id)
@@ -768,8 +793,10 @@ final class HistoryRecordingExportTests: XCTestCase {
         f.project.effectSegments = [.init(startTime: 0, endTime: 1, payload: .blur(.init()))]
         try f.save()
         var renders = 0
+        var holdExport = scenario == .doubleDuringExport
         history.recordingExports.renderFile = { snapshot, file, _ in
             renders += 1
+            try await destination.waitFor { !holdExport || Task.isCancelled }
             XCTAssertEqual(snapshot.project?.effectSegments.count, 1)
             try Data("edited".utf8).write(to: file)
         }
@@ -784,18 +811,25 @@ final class HistoryRecordingExportTests: XCTestCase {
         window.orderBack(nil)
         // The rightmost of four 30-point buttons, spaced four points apart.
         let button = NSPoint(x: 160 + 51, y: 260 - 109)
-        func send(_ type: NSEvent.EventType, at point: NSPoint) throws {
+        func send(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int = 1) throws {
             window.point = point
-            NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
                 with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
-            )))
+                windowNumber: window.windowNumber, context: nil, eventNumber: clicks, clickCount: clicks, pressure: 1
+            ))
+            // Dequeue through AppKit so currentEvent reflects the click being dispatched.
+            NSApp.postEvent(event, atStart: true)
+            let next = try XCTUnwrap(NSApp.nextEvent(matching: NSEvent.EventTypeMask(rawValue: 1 << type.rawValue),
+                                                     until: .distantPast, inMode: .default, dequeue: true))
+            XCTAssertEqual(next.windowNumber, window.windowNumber)
+            XCTAssertEqual(next.clickCount, clicks)
+            NSApp.sendEvent(next)
         }
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(70))
         try send(.leftMouseDown, at: button)
         try await Task.sleep(for: .milliseconds(45))
-        let index = scenario == .ordinary ? 0 : 1
+        let index = scenario.startsWithAutomaticUpload ? 1 : 0
         XCTAssertEqual(destination.keys.count, index)
         XCTAssertEqual(renders, 0)
         if let original {
@@ -822,10 +856,41 @@ final class HistoryRecordingExportTests: XCTestCase {
             return
         }
         try send(.leftMouseUp, at: button)
+        func clickReplacement(count: Int) async throws {
+            // Allow the replacement button to take over the same hit target.
+            try await Task.sleep(for: .milliseconds(100))
+            host.layoutSubtreeIfNeeded()
+            try send(.leftMouseDown, at: button, clicks: count)
+            try send(.leftMouseUp, at: button, clicks: count)
+        }
+        if scenario == .doubleDuringExport {
+            try await destination.waitFor { renders == 1 }
+            try await clickReplacement(count: 2)
+            holdExport = false
+        }
         try await destination.waitFor { destination.keys.count == index + 1 }
         let edited = try XCTUnwrap(history.uploadActivity(for: f.entry))
         XCTAssertEqual(renders, 1)
         XCTAssertTrue(destination.deleted.isEmpty)
+        if scenario == .doubleUpload {
+            try await clickReplacement(count: 2)
+            XCTAssertFalse(try XCTUnwrap(edited.task).isCancelled)
+            XCTAssertEqual(destination.keys.count, 1)
+        } else if scenario == .singleCancel || scenario == .doubleCancel {
+            try await clickReplacement(count: 1)
+            XCTAssertTrue(try XCTUnwrap(edited.task).isCancelled)
+            destination.finish(index)
+            do { _ = try await edited.value(); XCTFail("Cancelled upload succeeded") }
+            catch is CancellationError {}
+            if scenario == .doubleCancel {
+                try await clickReplacement(count: 2)
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            XCTAssertNil(history.uploads[f.entry.id])
+            XCTAssertEqual(destination.keys.count, 1)
+            XCTAssertNil(history.entries.first?.cloudURL)
+            return
+        }
         if scenario == .failure {
             destination.fail(index)
             do { _ = try await edited.value(); XCTFail("Unexpected success") }

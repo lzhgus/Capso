@@ -377,7 +377,7 @@ struct QuickAccessView: View {
                     .foregroundStyle(.green)
                     .disabled(true)
             } else {
-                toolButton(.upload, icon: "icloud.and.arrow.up", action: { startUpload() })
+                toolButton(.upload, icon: "icloud.and.arrow.up", action: { handleUploadClick { startUpload() } })
             }
         }
     }

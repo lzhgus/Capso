@@ -345,7 +345,7 @@ struct HistoryItemView: View {
         if case .exporting(let fraction) = phase {
             let label = String(localized: "Exporting… \(fraction.formatted(.percent.precision(.fractionLength(0))))")
             let cancel = { coordinator.recordingExports.cancel(entry.id) }
-            Button(action: cancel) {
+            Button { handleUploadClick(cancel) } label: {
                 ZStack {
                     if hoveringProgress {
                         Image(systemName: "xmark")
@@ -390,7 +390,7 @@ struct HistoryItemView: View {
             // upload can publish a raw link while this button is held down.
             let initialEntry = pressedUpload ?? entry
             actionButton("icloud.and.arrow.up") {
-                performUpload(from: initialEntry)
+                handleUploadClick { performUpload(from: initialEntry) }
             }
             .simultaneousGesture(DragGesture(minimumDistance: 0).updating($pressedUpload) { _, held, _ in
                 if held == nil { held = entry }

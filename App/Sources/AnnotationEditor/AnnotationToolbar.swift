@@ -247,7 +247,7 @@ struct AnnotationToolbar: View {
                 AnnotationToolbarIconButton(
                     systemName: "icloud.and.arrow.up",
                     help: "Upload to Cloud",
-                    action: onUpload
+                    action: { handleUploadClick(onUpload) }
                 )
                 .keyboardShortcut("u", modifiers: .command)
             }

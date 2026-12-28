@@ -144,6 +144,16 @@ final class EditorUploads {
     }
 }
 
+// Upload and cancel replace each other at the same location. Only the
+// first click in a mouse sequence should act on that control.
+@MainActor
+func handleUploadClick(_ action: () -> Void) {
+    if let event = NSApp.currentEvent,
+       event.type == .leftMouseDown || event.type == .leftMouseUp,
+       event.clickCount > 1 { return }
+    action()
+}
+
 struct UploadProgressButton: View {
     let activity: UploadActivity
     let size: CGSize
@@ -151,7 +161,7 @@ struct UploadProgressButton: View {
 
     var body: some View {
         let fraction = activity.progress?.fraction ?? 0
-        Button { activity.cancel() } label: {
+        Button { handleUploadClick(activity.cancel) } label: {
             UploadProgressFace(fraction: fraction, hovering: hovering)
                 .frame(width: size.width, height: size.height)
                 .contentShape(Rectangle())
