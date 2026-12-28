@@ -90,9 +90,8 @@ struct HistoryCollectionDetailView: View {
                         if let anchorID { proxy.scrollTo(anchorID) }
                         return .handled
                     }
-                    .onKeyPress(.space) {
+                    .historyQuickLook {
                         onQuickLook(selectedEntries.compactMap { coordinator.fullImageURL(for: $0) })
-                        return .handled
                     }
                     .onKeyPress(.escape) {
                         coordinator.closeCollection()

@@ -1,6 +1,7 @@
 import KeyboardShortcuts
 import SharedKit
-import ShareKit
+import AppKit
+@testable import ShareKit
 import XCTest
 @testable import Capso
 
@@ -30,13 +31,15 @@ final class CaptureSelectionActionTests: XCTestCase {
     func testRejectedAreaShortcutsPreserveTheActiveCaptureAction() throws {
         let actions: [CaptureCoordinator.PostCaptureAction] = [.default, .clipboard, .annotate, .pin, .share]
 
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         for activeAction in actions {
             for rejectedAction in actions {
                 let suiteName = "CaptureSelectionActionTests.\(UUID().uuidString)"
                 let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
                 defer { defaults.removePersistentDomain(forName: suiteName) }
                 let coordinator = CaptureCoordinator(settings: AppSettings(defaults: defaults))
-                coordinator.shareCoordinator = ShareCoordinator(destination: UnusedShareDestination())
+                coordinator.shareCoordinator = ShareCoordinator(pasteboard: board, destination: UnusedShareDestination())
 
                 // Stay on the main actor without yielding: the selection start is
                 // pending, and no real screen capture or selection UI is needed.
@@ -68,11 +71,11 @@ final class CaptureSelectionActionTests: XCTestCase {
 }
 
 private struct UnusedShareDestination: ShareDestination {
-    func publicURL(for key: String) -> URL {
+    func publicURL(for key: String) -> URL? {
         URL(string: "https://example.invalid")!.appendingPathComponent(key)
     }
 
-    func upload(file: URL, key: String, contentType: String) async throws -> URL {
+    func upload(file: URL, key: String, contentType: String, events: UploadEvents) async throws -> URL {
         throw URLError(.unsupportedURL)
     }
 

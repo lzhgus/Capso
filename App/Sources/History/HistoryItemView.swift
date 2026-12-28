@@ -13,18 +13,20 @@ struct HistoryItemView: View {
     var onRemoveFromCollection: (() -> Void)? = nil
     var onMoveEarlier: (() -> Void)? = nil
     var onMoveLater: (() -> Void)? = nil
-    @State private var isHovered = false
+    @State private(set) var isHovered = false
     @State private var thumbnailImage: NSImage?
 
     // Cloud upload state for this item
-    @State private var isUploading = false
+    private var upload: UploadActivity? { coordinator.uploadActivity(for: entry) }
+    @GestureState private var pressedUpload: HistoryEntry?
     @State private var showReplaceConfirm = false
     @State private var deletePrevious = true
     @State private var hoveringProgress = false
 
     private var phase: HistoryRecordingExports.Phase? { coordinator.recordingExports.phases[entry.id] }
     private var stale: Bool { coordinator.hasOlderLink(entry) }
-    private var busy: Bool { phase != nil || isUploading }
+    private var busy: Bool { phase != nil || upload != nil }
+    private var uploadBusy: Bool { busy && coordinator.replaceableRecordingTransfer(entry) == nil }
     private var linkHelp: String { String(localized: "This link contains an earlier version.") }
 
     // Delete confirmation
@@ -125,7 +127,7 @@ struct HistoryItemView: View {
                 }
 
                 // Hover action buttons
-                if isHovered || phase != nil {
+                if isHovered || busy {
                     hoverActionButtons
                         .transition(.opacity.combined(with: .scale(scale: 0.9)))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -224,7 +226,7 @@ struct HistoryItemView: View {
                     Button("Cancel") { showReplaceConfirm = false }.keyboardShortcut(.cancelAction)
                     Button("Upload Current Version") {
                         showReplaceConfirm = false
-                        Task { await performUpload(deleteOld: deletePrevious) }
+                        performUpload(deleteOld: deletePrevious)
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -326,7 +328,7 @@ struct HistoryItemView: View {
                 deletePrevious = true
                 showReplaceConfirm = true
             }
-            .disabled(busy || coordinator.shareCoordinator == nil)
+            .disabled(uploadBusy || coordinator.shareCoordinator == nil)
         }
         Button(stale ? String(localized: "Copy Old Link") : String(localized: "Copy Cloud Link")) {
             copyLink(url)
@@ -342,9 +344,8 @@ struct HistoryItemView: View {
     private var cloudActionButton: some View {
         if case .exporting(let fraction) = phase {
             let label = String(localized: "Exporting… \(fraction.formatted(.percent.precision(.fractionLength(0))))")
-            Button {
-                coordinator.recordingExports.cancel(entry.id)
-            } label: {
+            let cancel = { coordinator.recordingExports.cancel(entry.id) }
+            Button { handleUploadClick(cancelling: true, cancel) } label: {
                 ZStack {
                     if hoveringProgress {
                         Image(systemName: "xmark")
@@ -360,17 +361,17 @@ struct HistoryItemView: View {
                 .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
             }
             .buttonStyle(.plain)
+            .cardActionKeys(cancel)
             .onHover { hoveringProgress = $0 }
             .help(label)
             .accessibilityLabel(String(localized: "Cancel Export"))
             .accessibilityValue(label)
-        } else if busy {
-            ProgressView()
-                .controlSize(.small)
-                .frame(width: 30, height: 30)
+        } else if let upload {
+            UploadProgressButton(activity: upload, size: CGSize(width: 30, height: 30))
+                .cardActionKeys(upload.cancel)
+                .foregroundStyle(.white)
                 .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
-                .help(String(localized: "Uploading…"))
-        } else if let cloudURL = entry.cloudURL {
+        } else if let cloudURL = entry.cloudURL, pressedUpload == nil {
             if stale {
                 Menu { linkActions(cloudURL) } label: {
                     actionButtonFace("link").overlay(alignment: .bottomTrailing) { staleDot.padding(3) }
@@ -378,30 +379,31 @@ struct HistoryItemView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                .focusedValue(\.historyCardControl, true)
                 .help(linkHelp)
             } else {
                 actionButton("link") { copyLink(cloudURL) }
                     .help(String(localized: "Copy cloud link"))
             }
         } else if coordinator.shareCoordinator != nil {
+            // Capture the entry before release resets the gesture. An automatic
+            // upload can publish a raw link while this button is held down.
+            let initialEntry = pressedUpload ?? entry
             actionButton("icloud.and.arrow.up") {
-                Task { await performUpload() }
+                handleUploadClick { performUpload(from: initialEntry) }
             }
+            .simultaneousGesture(DragGesture(minimumDistance: 0).updating($pressedUpload) { _, held, _ in
+                if held == nil { held = entry }
+            }, isEnabled: entry.isRecording)
             .help(String(localized: "Upload to cloud"))
         }
     }
 
-    private func performUpload(deleteOld: Bool = false) async {
-        guard !busy else { return }
-        isUploading = true
-        defer { isUploading = false }
-        do {
-            _ = try await coordinator.uploadEntry(entry, deletePrevious: deleteOld)
-        } catch is CancellationError {
-        } catch let err as ShareError {
-            coordinator.recordingExports.notify(entry.id, shareErrorMessage(err))
-        } catch {
-            coordinator.recordingExports.notify(entry.id, error.localizedDescription)
+    private func performUpload(from pressed: HistoryEntry? = nil, deleteOld: Bool = false) {
+        guard !uploadBusy else { return }
+        coordinator.startUpload(pressed ?? entry, deleteOld: deleteOld) { error in
+            let message = (error as? ShareError).map(shareErrorMessage) ?? error.localizedDescription
+            coordinator.recordingExports.notify(entry.id, message)
         }
     }
 
@@ -428,13 +430,13 @@ struct HistoryItemView: View {
             Text(notice.text)
                 .font(.system(size: 10))
                 .fixedSize(horizontal: false, vertical: true)
-            Button {
-                withAnimation { coordinator.recordingExports.notices[entry.id] = nil }
-            } label: {
+            let dismiss = { withAnimation { coordinator.recordingExports.notices[entry.id] = nil } }
+            Button(action: dismiss) {
                 Image(systemName: "xmark")
                     .font(.system(size: 9))
             }
             .buttonStyle(.plain)
+            .cardActionKeys(dismiss)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
@@ -466,6 +468,7 @@ struct HistoryItemView: View {
             actionButtonFace(systemImage)
         }
         .buttonStyle(.plain)
+        .cardActionKeys(action)
     }
 
     private func actionButtonFace(_ systemImage: String) -> some View {
@@ -507,13 +510,16 @@ struct HistoryItemView: View {
         }
 
         if onRemoveFromCollection == nil {
+            if upload == nil, let earlier = coordinator.uploads[entry.id] {
+                Button("Cancel Upload") { earlier.cancel() }
+            }
             if let cloudURL = entry.cloudURL {
                 linkActions(cloudURL)
             } else if coordinator.shareCoordinator != nil {
                 Button(String(localized: "Upload to Cloud")) {
-                    Task { await performUpload() }
+                    performUpload()
                 }
-                .disabled(busy)
+                .disabled(uploadBusy)
             }
         }
 
@@ -602,5 +608,49 @@ private struct DeleteConfirmSheet: View {
         }
         .padding(20)
         .frame(width: 320)
+    }
+}
+
+// Grid focus can also be true when a descendant has focus. The outer
+// Space handler gets first refusal, so explicitly yield to card controls.
+private extension FocusedValues {
+    @Entry var historyCardControl: Bool?
+}
+
+private struct HistoryQuickLook: ViewModifier {
+    @FocusedValue(\.historyCardControl) private var control
+    let preview: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onKeyPress(.space) {
+            guard control != true else { return .ignored }
+            preview()
+            return .handled
+        }
+    }
+}
+
+private struct CardActionKeys: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onKeyPress(keys: [.space, .return], phases: .down) { press in
+            guard enabled, press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty
+            else { return .ignored }
+            action()
+            return .handled
+        }
+    }
+}
+
+extension View {
+    func cardActionKeys(_ action: @escaping () -> Void) -> some View {
+        modifier(CardActionKeys(action: action))
+            .focusedValue(\.historyCardControl, true)
+    }
+
+    func historyQuickLook(_ preview: @escaping () -> Void) -> some View {
+        modifier(HistoryQuickLook(preview: preview))
     }
 }

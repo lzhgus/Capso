@@ -198,6 +198,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     /// Magnification of new loupes.
     @Published private(set) var savedLoupeMagnification: CGFloat
     @Published var isEditingText = false
+    let uploadHandle = UploadRegistry.Handle()
     @Published var isUploading = false
     @Published var refreshTrigger = 0
     @Published var commitEditingTrigger = 0

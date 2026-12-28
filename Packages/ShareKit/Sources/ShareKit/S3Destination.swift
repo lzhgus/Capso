@@ -19,11 +19,11 @@ public actor S3Destination: ShareDestination {
         self.networkPolicy = networkPolicy
     }
 
-    public nonisolated func publicURL(for key: String) -> URL {
+    public nonisolated func publicURL(for key: String) -> URL? {
         config.publicURL(forObjectKey: config.objectKey(for: key))
     }
 
-    public func upload(file: URL, key: String, contentType: String) async throws -> URL {
+    public func upload(file: URL, key: String, contentType: String, events: UploadEvents) async throws -> URL {
         let objectKey = config.objectKey(for: key)
         let target = S3CompatibleHTTP.amazonS3Target(
             bucket: config.bucket,
@@ -38,6 +38,7 @@ public actor S3Destination: ShareDestination {
             accessKeyId: accessKey,
             secretAccessKey: secretKey,
             contentType: contentType,
+            events: events,
             networkPolicy: networkPolicy
         )
         return config.publicURL(forObjectKey: objectKey)

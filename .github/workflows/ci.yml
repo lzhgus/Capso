@@ -53,6 +53,10 @@ jobs:
         timeout-minutes: 10
         run: swift test --package-path Packages/SharedKit
 
+      - name: Test ShareKit
+        timeout-minutes: 10
+        run: swift test --package-path Packages/ShareKit
+
       - name: Test AnnotationKit
         timeout-minutes: 10
         run: swift test --package-path Packages/AnnotationKit

@@ -271,9 +271,8 @@ struct HistoryView: View {
                         if let anchorID { proxy.scrollTo(anchorID) }
                         return .handled
                     }
-                    .onKeyPress(.space) {
+                    .historyQuickLook {
                         onQuickLook(selectedEntries.compactMap { coordinator.fullImageURL(for: $0) })
-                        return .handled
                     }
                     // The Mac backspace key sends U+007F, not `.delete` (U+0008).
                     .onKeyPress(keys: [.delete, .deleteForward, KeyEquivalent("\u{7F}")]) { _ in
@@ -600,14 +599,14 @@ struct HistoryView: View {
                     .foregroundStyle(.tertiary)
 
                 if entries.contains(where: { [.area, .fullscreen, .window].contains($0.captureMode) }) {
-                    Button {
-                        coordinator.exportAsPDF(entries)
-                    } label: {
+                    let export = { coordinator.exportAsPDF(entries) }
+                    Button(action: export) {
                         Image(systemName: "doc.richtext")
                             .font(.system(size: 11))
                     }
                     .buttonStyle(.borderless)
                     .foregroundStyle(.secondary)
+                    .cardActionKeys(export)
                     .focused($gridFocus, equals: .export(title))
                     .help("Export Screenshots as PDF")
                 }
@@ -1050,6 +1049,7 @@ private struct HistoryCollectionCard: View {
                 )
         }
         .buttonStyle(.plain)
+        .cardActionKeys(action)
         .help(help)
     }
 

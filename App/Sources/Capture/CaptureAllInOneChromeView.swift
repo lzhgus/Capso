@@ -211,10 +211,14 @@ private struct AllInOneAnnotationChrome: View {
             .accessibilityLabel(Text("Beautify"))
             .accessibilityValue(Text(session.beautifyEnabled ? "On" : "Off"))
             AllInOneActionButton(action: .pin, onAction: onAction)
-            if session.isUploading {
+            if let activity = session.uploadHandle.activity {
+                UploadProgressButton(activity: activity, size: CGSize(width: 30, height: 28))
+            } else if session.isUploading {
                 AnnotationToolbarUploadProgress()
             } else {
-                AllInOneActionButton(action: .upload, onAction: onAction)
+                AllInOneActionButton(action: .upload) { action in
+                    handleUploadClick { onAction(action) }
+                }
             }
             AllInOneActionButton(action: .save, onAction: onAction)
             AllInOneActionButton(action: .copy, onAction: onAction)

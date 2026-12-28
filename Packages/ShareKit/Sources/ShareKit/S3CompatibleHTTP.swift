@@ -59,6 +59,7 @@ enum S3CompatibleHTTP {
         accessKeyId: String,
         secretAccessKey: String,
         contentType: String,
+        events: UploadEvents = UploadEvents(),
         networkPolicy: NetworkPolicy = .process
     ) async throws {
         guard !networkPolicy.isOffline else {
@@ -68,6 +69,7 @@ enum S3CompatibleHTTP {
         do {
             (payloadHash, contentLength) = try sha256File(file)
         } catch {
+            try Task.checkCancellation()
             throw ShareError.unknown("Couldn't read file for upload: \(error.localizedDescription)")
         }
 
@@ -82,11 +84,14 @@ enum S3CompatibleHTTP {
         )
 
         do {
-            let (body, response) = try await URLSession.shared.upload(for: request, fromFile: file)
+            let (body, response) = try await URLSession.shared.upload(for: request, fromFile: file, delegate: UploadDelegate(events))
             try validate(response: response, body: body)
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch let error as ShareError {
             throw error
         } catch {
+            try Task.checkCancellation()
             throw ShareError.network(underlying: error.localizedDescription)
         }
     }
@@ -196,8 +201,7 @@ enum S3CompatibleHTTP {
             case "NoSuchBucket":
                 return .unknown("Bucket not found — verify the bucket name in Cloud Share settings")
             default:
-                let message = xmlTag(text, "Message") ?? text
-                return .unknown("\(code): \(message)")
+                break
             }
         }
 
@@ -207,7 +211,7 @@ enum S3CompatibleHTTP {
         case 413, 507:
             return .quotaExceeded
         default:
-            return .unknown(text.isEmpty ? "HTTP \(statusCode)" : "HTTP \(statusCode): \(text)")
+            return .serverFailure
         }
     }
 
@@ -370,6 +374,7 @@ enum S3CompatibleHTTP {
         var hasher = SHA256()
         var size = 0
         while true {
+            try Task.checkCancellation()
             let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
             if chunk.isEmpty { break }
             size += chunk.count

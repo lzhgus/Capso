@@ -46,7 +46,7 @@ enum RecordingDeliveryError: LocalizedError {
     }
 
     case unreadable(Action), cannotSave(Action), missing, exportFailed(String)
-    case cannotSaveLink, copyFailed, formatChanged
+    case cannotSaveLink, copyFailed, formatChanged, originalStopped(String)
 
     static var recovery: String {
         String(localized: "Edits can’t be read. Open the recording in the editor and edit it again.")
@@ -57,7 +57,9 @@ enum RecordingDeliveryError: LocalizedError {
         case .unreadable(let action): "\(action.stopped) \(Self.recovery)"
         case .cannotSave(let action):
             "\(String(localized: "Couldn’t save your latest edits.")) \(action.stopped)"
-        case .cannotSaveLink: String(localized: "Uploaded, but the link couldn’t be saved in history.")
+        case .originalStopped(let detail):
+            "\(detail) \(String(localized: "The original recording’s upload was also stopped."))"
+        case .cannotSaveLink: String(localized: "The link couldn’t be saved in history. Capso will try to remove the uploaded file.")
         case .copyFailed: String(localized: "Nothing was copied.")
         case .formatChanged: String(localized: "The export format changed. Try saving again.")
         case .missing: String(localized: "The recording file is missing.")
@@ -261,11 +263,12 @@ final class HistoryRecordingExports {
     }
 
     /// Serialize just the expensive renders. Upload and clipboard delivery don't hold the queue.
-    func render(_ snapshot: HistoryRecordingExport, id: UUID) async throws -> URL {
+    func render(_ snapshot: HistoryRecordingExport, id: UUID,
+                in directory: URL = FileManager.default.temporaryDirectory) async throws -> URL {
         guard phases[id] == nil else { throw CancellationError() }
         phases[id] = .exporting(0)
         notices[id] = nil
-        let destination = FileManager.default.temporaryDirectory
+        let destination = directory
             .appendingPathComponent(UUID().uuidString).appendingPathExtension(snapshot.format.rawValue)
         destinations[id] = destination
         let progress: @Sendable (Double) -> Void = { [weak self] value in
@@ -319,7 +322,8 @@ extension HistoryCoordinator {
     func recordingSnapshot(
         _ entry: HistoryEntry, action: RecordingDeliveryError.Action
     ) throws -> HistoryRecordingExport {
-        guard recordingExports.phases[entry.id] == nil else { throw CancellationError() }
+        guard recordingExports.phases[entry.id] == nil ||
+                (action == .upload && replaceableRecordingTransfer(entry) != nil) else { throw CancellationError() }
         guard entry.isRecording, let manifest = storedManifestURL(for: entry.id),
               let video = fullImageURL(for: entry) else { throw RecordingDeliveryError.missing }
         guard recordingExports.flush(manifest) else { throw RecordingDeliveryError.cannotSave(action) }
@@ -329,35 +333,30 @@ extension HistoryCoordinator {
     }
 
     func uploadHistoryRecording(
-        _ entry: HistoryEntry, using sharing: ShareCoordinator, deletePrevious: Bool
+        _ entry: HistoryEntry, snapshot: HistoryRecordingExport, using sharing: ShareCoordinator, deletePrevious: Bool,
+        progress: @escaping @MainActor (UploadProgress) -> Void
     ) async throws -> URL {
-        let snapshot = try recordingSnapshot(entry, action: .upload)
         defer { recordingExports.finish(entry.id) }
-        let file = try await recordingExports.render(snapshot, id: entry.id)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let staging = try UploadStaging()
+        defer { withExtendedLifetime(staging) {} }
+        let file = try await recordingExports.render(snapshot, id: entry.id, in: staging.directory)
         try recordingExports.startUpload(entry.id)
-        let link = try await sharing.upload(file: file, contentType: snapshot.contentType)
         var warnings: [String] = []
-        if let manifest = storedManifestURL(for: entry.id) {
-            let saved = recordingExports.flush(manifest)
-            recordingExports.invalidate(manifest)
-            if !saved || recordingExports.version(at: manifest) != snapshot.version {
-                warnings.append(String(localized: "The link includes only edits made before the upload started."))
-            }
-        }
-        guard setCloudURL(id: entry.id, url: link.absoluteString, version: snapshot.version) else {
-            throw RecordingDeliveryError.cannotSaveLink
-        }
-        if deletePrevious, let old = entry.cloudURL.flatMap(URL.init(string:)), old != link {
-            let key = old.lastPathComponent
-            do {
-                guard !key.isEmpty, sharing.destination.publicURL(for: key) == old else {
-                    throw ShareError.notConfigured
+        let link = try await sharing.upload(file: file, contentType: snapshot.contentType, progress: progress) { url in
+            if let manifest = self.storedManifestURL(for: entry.id) {
+                let saved = self.recordingExports.flush(manifest)
+                self.recordingExports.invalidate(manifest)
+                if !saved || self.recordingExports.version(at: manifest) != snapshot.version {
+                    warnings.append(String(localized: "The link includes only edits made before the upload started."))
                 }
-                try await sharing.destination.delete(key: key)
-            } catch {
-                warnings.append(String(localized: "Couldn’t delete the previous cloud file."))
             }
+            guard self.setCloudURL(id: entry.id, url: url.absoluteString, version: snapshot.version,
+                                  allowPendingInsert: false) else {
+                throw RecordingDeliveryError.cannotSaveLink
+            }
+        }
+        if deletePrevious, let warning = await deletePreviousFile(entry, replacingWith: link, using: sharing) {
+            warnings.append(warning)
         }
         if !warnings.isEmpty { recordingExports.notify(entry.id, warnings.joined(separator: " ")) }
         return link

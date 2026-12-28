@@ -31,8 +31,6 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     var onDismissedUnused: (() -> Void)?
     /// Asks for all cards to be tucked away (`true`) or brought back (`false`).
     var onCollapseRequested: ((Bool) -> Void)?
-    /// Called with the public URL string when a cloud upload succeeds.
-    var onUploadSucceeded: ((String) -> Void)?
 
     private var autoDismissTimer: Timer?
     private var isAutoDismissSuspended = false
@@ -83,7 +81,9 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         stackCardSize: QuickAccessCardSize? = nil,
         screen: NSScreen?,
         shareCoordinator: ShareCoordinator?,
-        autoUpload: Bool
+        autoUpload: Bool,
+        uploadHandle: UploadRegistry.Handle = .init(),
+        onUploadSucceeded: ((String) -> Void)? = nil
     ) {
         self.settings = settings
         let cardSize = stackCardSize ?? settings.quickAccessCardSize
@@ -159,7 +159,8 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
             targetLanguageDisplay: targetDisplay,
             shareCoordinator: shareCoordinator,
             autoUpload: autoUpload,
-            onUploadSucceeded: { [weak self] url in self?.onUploadSucceeded?(url) },
+            uploadHandle: uploadHandle,
+            onUploadSucceeded: onUploadSucceeded,
             onCopy:      { [weak self] in self?.onCopy?() },
             onSave:      { [weak self] in self?.onSave?() },
             onSaveAs:    { [weak self] in self?.onSaveAs?() },
