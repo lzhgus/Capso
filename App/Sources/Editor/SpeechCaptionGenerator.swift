@@ -245,41 +245,98 @@ enum SpeechCaptionGenerator {
     static let maximumCueDuration: TimeInterval = 3.5
     static let maximumPause: TimeInterval = 0.6
 
-    /// Speech can include the preceding silence in a word's time range. Only move
-    /// the start if the mix itself is quiet, never on the strength of duration alone.
+    private static let levelWindow: TimeInterval = 0.02
+    private static let maximumRead: TimeInterval = 8
+    private static let minimumWindows = 8
+    private static let noiseWindows = 5
+    private static let absoluteThreshold = 0.001
+    private static let noiseMultiplier: Double = pow(10, 8.0 / 20)
+    private static let peakMultiplier: Double = pow(10, -12.0 / 20)
+    private static let maximumTail: TimeInterval = 0.16
+    private static let adjacentGap: TimeInterval = 0.07
+    private static let minimumQuiet: TimeInterval = 0.4
+    private static let onsetWindows = 2
+    private static let quietLead: TimeInterval = 0.06
+    private static let noisyLead: TimeInterval = 0.12
+
+    static func speechOnset(
+        in levels: [Double], previousGap: TimeInterval?
+    ) -> (window: Int, lead: TimeInterval)? {
+        guard levels.count >= minimumWindows, let peak = levels.max() else { return nil }
+        // A quiet 100 ms stretch is more reliable than a single low window.
+        var noiseFloor = peak
+        for i in 0...(levels.count - noiseWindows) {
+            let sum = levels[i..<(i + noiseWindows)].reduce(0, +)
+            noiseFloor = min(noiseFloor, sum / Double(noiseWindows))
+        }
+        let threshold = max(absoluteThreshold, noiseFloor * noiseMultiplier)
+        guard threshold <= peak * peakMultiplier else { return nil }
+
+        // Speech may assign the previous word's tail and the entire pause to this word.
+        let tail = levels.prefix { $0 >= threshold }.count
+        if tail > 0 {
+            guard Double(tail) * levelWindow <= maximumTail,
+                  let previousGap, previousGap <= adjacentGap else { return nil }
+        }
+        var consecutive = 0
+        for i in tail..<levels.count {
+            consecutive = levels[i] >= threshold ? consecutive + 1 : 0
+            guard consecutive == onsetWindows else { continue }
+            let onset = i + 1 - onsetWindows
+            guard Double(onset - tail) * levelWindow >= minimumQuiet else { return nil }
+            // A higher threshold can hide the soft beginning of a word.
+            return (onset, threshold > absoluteThreshold ? noisyLead : quietLead)
+        }
+        return nil
+    }
+
     static func trimmingLeadingSilence(in words: [Word], audio: URL) throws -> [Word] {
+        try Task.checkCancellation()
         guard words.contains(where: { $0.duration >= maximumPause }),
               let file = try? AVAudioFile(forReading: audio) else { return words }
         let format = file.processingFormat
         let rate = format.sampleRate
-        let frames = AVAudioFrameCount(rate * 0.02)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
+        let frames = AVAudioFrameCount(rate * levelWindow)
+        let windowFrames = AVAudioFramePosition(frames)
+        guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
               let samples = buffer.floatChannelData else { return words }
-        var adjusted = words
-        for (index, word) in words.enumerated() where word.duration >= maximumPause {
+        let sorted = words.sorted { $0.start < $1.start }
+        var adjusted = sorted
+        var levels: [Double] = []
+        wordLoop: for (index, word) in sorted.enumerated() {
             try Task.checkCancellation()
             let end = word.start + word.duration
-            guard word.start >= 0, end <= Double(file.length) / rate else { continue }
-            file.framePosition = AVAudioFramePosition(word.start * rate)
-            while Double(file.framePosition) / rate < end {
+            guard word.duration >= maximumPause, word.start >= 0, end <= Double(file.length) / rate else { continue }
+            let first = AVAudioFramePosition(word.start * rate)
+            let limit = first + AVAudioFramePosition((min(word.duration, maximumRead) * rate).rounded())
+            file.framePosition = first
+            levels.removeAll(keepingCapacity: true)
+            while file.framePosition + windowFrames <= limit {
                 try Task.checkCancellation()
-                let time = Double(file.framePosition) / rate
-                do { try file.read(into: buffer) } catch { break }
-                guard buffer.frameLength > 0 else { break }
-                // Stop at the first audible 20 ms window in either channel (-60 dBFS peak).
-                let audible = (0..<Int(format.channelCount)).contains { channel in
-                    UnsafeBufferPointer(start: samples[channel], count: Int(buffer.frameLength))
-                        .contains { abs($0) >= 0.001 }
+                do {
+                    try file.read(into: buffer)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    continue wordLoop
                 }
-                if audible {
-                    // Leave a little lead-in for soft consonants and AAC seek rounding.
-                    if time - word.start >= 0.4 {
-                        let start = min(time - 0.06, end - 0.1)
-                        adjusted[index] = (word.text, start, end - start)
-                    }
-                    break
+                try Task.checkCancellation()
+                guard buffer.frameLength == frames else { continue wordLoop }
+                var level = 0.0
+                for channel in 0..<Int(format.channelCount) {
+                    let data = UnsafeBufferPointer(start: samples[channel], count: Int(frames))
+                    let energy = data.reduce(0.0) { $0 + Double($1) * Double($1) }
+                    level = max(level, (energy / Double(frames)).squareRoot())
                 }
+                levels.append(level)
             }
+            let previous = index == 0 ? nil : sorted[index - 1]
+            let previousGap = previous.map { word.start - ($0.start + $0.duration) }
+            guard let onset = speechOnset(in: levels, previousGap: previousGap) else { continue }
+            let time = Double(first + AVAudioFramePosition(onset.window) * windowFrames) / rate
+            let start = min(time - onset.lead, end - 0.1)
+            adjusted[index] = (word.text, start, end - start)
         }
         return adjusted
     }
