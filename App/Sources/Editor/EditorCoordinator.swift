@@ -1113,7 +1113,7 @@ final class EditorCoordinator {
     var isGeneratingCaptions: Bool { captionPhase != nil }
     /// Why the last import, export or recognition didn't work.
     private(set) var captionStatusMessage: String?
-    @ObservationIgnored private var captionGenerationTask: Task<[CaptionCue], Error>?
+    @ObservationIgnored private var captionGeneration: (id: UUID, task: Task<[CaptionCue], Error>)?
     /// Replaced in tests to avoid model downloads and permission prompts.
     @ObservationIgnored var captionGenerator: @Sendable (
         URL, [AudioTrackMix], Locale, CaptionLanguages.Engine, SpeechCaptionGenerator.Report
@@ -1227,7 +1227,10 @@ final class EditorCoordinator {
     }
 
     func cancelCaptionGeneration() {
-        captionGenerationTask?.cancel()
+        let previous = captionGeneration
+        captionGeneration = nil
+        captionPhase = nil
+        previous?.task.cancel()
     }
 
     /// Replaces all captions with what is said in the recording.
@@ -1235,20 +1238,21 @@ final class EditorCoordinator {
         guard canGenerateCaptions, let languages = captionLanguages, let locale = languages.selected else { return }
         captionPhase = .generating
         captionStatusMessage = nil
-        defer {
-            captionPhase = nil
-            captionGenerationTask = nil
-        }
-
+        let id = UUID()
         let task = Task { [captionGenerator, url = project.sourceVideoURL, tracks = project.audioTracks] in
             try await captionGenerator(url, tracks, locale, languages.engine) { [weak self] phase in
-                guard !Task.isCancelled else { return }
-                self?.captionPhase = phase
+                guard let self, self.captionGeneration?.id == id else { return }
+                self.captionPhase = phase
             }
         }
-        captionGenerationTask = task
+        captionGeneration = (id, task)
+        let result = await task.result
+        // A cancelled download may finish after a new generation has started.
+        guard captionGeneration?.id == id else { return }
+        captionGeneration = nil
+        captionPhase = nil
         do {
-            let cues = try await task.value
+            let cues = try result.get()
             // An export may have started in the meantime.
             guard !task.isCancelled, !isExporting else { return }
             guard !cues.isEmpty else { throw SpeechCaptionError.noSpeech }
