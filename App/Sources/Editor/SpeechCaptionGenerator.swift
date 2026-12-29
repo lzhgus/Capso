@@ -1,22 +1,42 @@
 import AVFoundation
 import EditorKit
 import Foundation
+import NaturalLanguage
 import os
 @preconcurrency import Speech
 
 enum SpeechCaptionError: LocalizedError {
     case notAuthorized
-    case unsupportedLanguage
+    case unsupportedLanguage(Locale)
+    case needsDictation(Locale)
+    case offline(Locale, managed: Bool)
+    case downloadFailed
+    case recognitionFailed
     case unavailable
     case noAudio
     case noSpeech
 
-    var errorDescription: String? {
-        switch self {
+    var errorDescription: String? { description(in: nil) }
+
+    private func description(in languages: CaptionLanguages?) -> String {
+        func label(_ locale: Locale) -> String {
+            languages?.label(for: locale) ?? CaptionLanguages.name(locale)
+        }
+        return switch self {
         case .notAuthorized:
             String(localized: "Allow Capso to use Speech Recognition in System Settings to generate captions.")
-        case .unsupportedLanguage:
-            String(localized: "Speech recognition doesn't support your language.")
+        case .unsupportedLanguage(let locale):
+            String(localized: "Captions aren't available in \(label(locale)) on this Mac.")
+        case .needsDictation(let locale):
+            String(localized: "To generate captions in \(label(locale)), turn on Dictation and add this language in System Settings → Keyboard.")
+        case .offline(let locale, true):
+            String(localized: "Offline Mode is managed by your organization, so the speech model for \(label(locale)) can't be downloaded.")
+        case .offline(let locale, false):
+            String(localized: "Offline Mode is on. Turn it off to download the speech model for \(label(locale)).")
+        case .downloadFailed:
+            String(localized: "Couldn't download the speech model. Check your connection and free space, then try again.")
+        case .recognitionFailed:
+            String(localized: "On-device speech recognition failed. Please try again.")
         case .unavailable:
             String(localized: "Speech recognition isn't available right now.")
         case .noAudio:
@@ -25,24 +45,75 @@ enum SpeechCaptionError: LocalizedError {
             String(localized: "No speech found")
         }
     }
+
+    static func message(for error: Error, languages: CaptionLanguages? = nil) -> String? {
+        if error is CancellationError { return nil }
+        if let speech = error as? Self { return speech.description(in: languages) }
+        let failure = error as NSError
+        if failure.domain == "kAFAssistantErrorDomain" && failure.code == 1101 {
+            return Self.recognitionFailed.errorDescription
+        }
+        return String(localized: "Couldn't generate captions.")
+    }
 }
 
-/// Makes captions from what is said in a recording, on this Mac wherever the language allows it.
+/// Only language models may be downloaded. Recognition always runs on this Mac.
 enum SpeechCaptionGenerator {
     typealias Word = (text: String, start: TimeInterval, duration: TimeInterval)
 
-    static func generate(from url: URL, audioTracks: [AudioTrackMix]) async throws -> [CaptionCue] {
-        guard await requestAuthorization() == .authorized else { throw SpeechCaptionError.notAuthorized }
-        guard let recognizer = SFSpeechRecognizer(), recognizer.supportsOnDeviceRecognition else {
-            throw SpeechCaptionError.unsupportedLanguage
-        }
-        guard recognizer.isAvailable else { throw SpeechCaptionError.unavailable }
+    enum Phase: Sendable {
+        case downloading(Locale, Progress)
+        case generating
+    }
 
-        let audio = try await mixdown(of: url, audioTracks: audioTracks)
-        defer { try? FileManager.default.removeItem(at: audio) }
-        let cues = buildCues(from: try await recognize(audio, with: recognizer))
+    typealias Report = @MainActor @Sendable (Phase) -> Void
+
+    static func generate(
+        from url: URL, audioTracks: [AudioTrackMix], locale: Locale, engine: CaptionLanguages.Engine, report: Report
+    ) async throws -> [CaptionCue] {
+        try Task.checkCancellation()
+        let words: [Word]
+        if #available(macOS 26, *), engine == .transcriber {
+            words = try await transcribeMix(of: url, audioTracks: audioTracks, prepare: {
+                let transcriber = try await CaptionTranscriber.prepare(locale: locale, report: report)
+                await report(.generating)
+                return transcriber
+            }, transcribe: CaptionTranscriber.recognize)
+        } else {
+            words = try await transcribeMix(of: url, audioTracks: audioTracks, prepare: {
+                try await legacyRecognizer(for: locale)
+            }, transcribe: recognize)
+        }
+        try Task.checkCancellation()
+        let cues = buildCues(from: words, locale: locale)
         guard !cues.isEmpty else { throw SpeechCaptionError.noSpeech }
         return cues
+    }
+
+    static func transcribeMix<Recognizer>(
+        of url: URL, audioTracks: [AudioTrackMix],
+        prepare: () async throws -> Recognizer, transcribe: (URL, Recognizer) async throws -> [Word]
+    ) async throws -> [Word] {
+        // Resolve model availability or authorization before exporting a potentially long recording.
+        let recognizer = try await prepare()
+        try Task.checkCancellation()
+        let audio = try await mixdown(of: url, audioTracks: audioTracks)
+        defer { try? FileManager.default.removeItem(at: audio) }
+        try Task.checkCancellation()
+        let words = try await transcribe(audio, recognizer)
+        return try trimmingLeadingSilence(in: words, audio: audio)
+    }
+
+    private static func legacyRecognizer(for locale: Locale) async throws -> SFSpeechRecognizer {
+        guard await requestAuthorization() == .authorized else { throw SpeechCaptionError.notAuthorized }
+        try Task.checkCancellation()
+        // An unsupported locale can silently fall back to the keyboard's dictation language.
+        guard let recognizer = SFSpeechRecognizer(locale: locale),
+              recognizer.locale.language.isEquivalent(to: locale.language)
+        else { throw SpeechCaptionError.unsupportedLanguage(locale) }
+        guard recognizer.supportsOnDeviceRecognition else { throw SpeechCaptionError.needsDictation(locale) }
+        guard recognizer.isAvailable else { throw SpeechCaptionError.unavailable }
+        return recognizer
     }
 
     private static func requestAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
@@ -174,26 +245,143 @@ enum SpeechCaptionGenerator {
     static let maximumCueDuration: TimeInterval = 3.5
     static let maximumPause: TimeInterval = 0.6
 
-    /// Groups words into captions that are short enough to read at a glance.
-    static func buildCues(from words: [(text: String, start: TimeInterval, duration: TimeInterval)]) -> [CaptionCue] {
+    /// Speech can include the preceding silence in a word's time range. Only move
+    /// the start if the mix itself is quiet, never on the strength of duration alone.
+    static func trimmingLeadingSilence(in words: [Word], audio: URL) throws -> [Word] {
+        guard words.contains(where: { $0.duration >= maximumPause }),
+              let file = try? AVAudioFile(forReading: audio) else { return words }
+        let format = file.processingFormat
+        let rate = format.sampleRate
+        let frames = AVAudioFrameCount(rate * 0.02)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
+              let samples = buffer.floatChannelData else { return words }
+        var adjusted = words
+        for (index, word) in words.enumerated() where word.duration >= maximumPause {
+            try Task.checkCancellation()
+            let end = word.start + word.duration
+            guard word.start >= 0, end <= Double(file.length) / rate else { continue }
+            file.framePosition = AVAudioFramePosition(word.start * rate)
+            while Double(file.framePosition) / rate < end {
+                try Task.checkCancellation()
+                let time = Double(file.framePosition) / rate
+                do { try file.read(into: buffer) } catch { break }
+                guard buffer.frameLength > 0 else { break }
+                // Stop at the first audible 20 ms window in either channel (-60 dBFS peak).
+                let audible = (0..<Int(format.channelCount)).contains { channel in
+                    UnsafeBufferPointer(start: samples[channel], count: Int(buffer.frameLength))
+                        .contains { abs($0) >= 0.001 }
+                }
+                if audible {
+                    // Leave a little lead-in for soft consonants and AAC seek rounding.
+                    if time - word.start >= 0.4 {
+                        let start = min(time - 0.06, end - 0.1)
+                        adjusted[index] = (word.text, start, end - start)
+                    }
+                    break
+                }
+            }
+        }
+        return adjusted
+    }
+
+    static func buildCues(from words: [Word], locale: Locale? = nil) -> [CaptionCue] {
         var cues: [CaptionCue] = []
+        var sentence: [Word] = []
+        let tokenizer = wordTokenizer(for: locale)
         for word in words.sorted(by: { $0.start < $1.start }) {
             let text = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
-            // Some words are reported without a length.
-            let end = word.start + max(0.1, word.duration)
-            if let cue = cues.last {
-                let joined = cue.text + separator(between: cue.text, and: text) + text
-                if word.start - cue.endTime <= maximumPause, joined.count <= maximumCueLength,
-                   end - cue.startTime <= maximumCueDuration {
-                    cues[cues.count - 1].text = joined
-                    cues[cues.count - 1].endTime = max(cue.endTime, end)
-                    continue
-                }
+            if let last = sentence.last, word.start > last.start,
+               word.start - (last.start + last.duration) > maximumPause ||
+                last.text.last.map({ ".!?。！？…".contains($0) }) == true {
+                appendSentence(sentence, tokenizer: tokenizer, to: &cues)
+                sentence.removeAll(keepingCapacity: true)
             }
-            cues.append(CaptionCue(startTime: word.start, endTime: end, text: text))
+            sentence.append((text, word.start, max(0.1, word.duration)))
+        }
+        appendSentence(sentence, tokenizer: tokenizer, to: &cues)
+        // Short or overlapping time ranges can put one cue into the next.
+        for index in cues.indices.dropFirst() {
+            cues[index - 1].endTime = min(cues[index - 1].endTime, cues[index].startTime)
         }
         return cues
+    }
+
+    private static func wordTokenizer(for locale: Locale?) -> NLTokenizer? {
+        guard let locale, let code = locale.language.languageCode?.identifier,
+              code == "zh" || code == "ja" else { return nil }
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.setLanguage(code == "ja" ? .japanese :
+            (locale.language.script?.identifier == "Hant" ? .traditionalChinese : .simplifiedChinese))
+        return tokenizer
+    }
+
+    private static func appendSentence(_ words: [Word], tokenizer: NLTokenizer?, to cues: inout [CaptionCue]) {
+        guard !words.isEmpty else { return }
+        let parts = words.indices.map { i in
+            let space = i == 0 ? "" : separator(between: words[i - 1].text, and: words[i].text)
+            return space + words[i].text
+        }
+        // Speech can time Chinese and Japanese one character at a time. A break
+        // needs both a timestamp and a boundary outside a system word token.
+        var breaks = [0]
+        var insideWord = Set<Int>()
+        if let tokenizer {
+            let text = parts.joined()
+            tokenizer.string = text
+            tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
+                let offsets = NSRange(range, in: text)
+                insideWord.formUnion((offsets.location + 1)..<NSMaxRange(offsets))
+                return true
+            }
+        }
+        var offset = 0
+        for i in words.indices.dropFirst() {
+            offset += parts[i - 1].utf16.count
+            if words[i - 1].start < words[i].start && !insideWord.contains(offset) {
+                breaks.append(i)
+            }
+        }
+        breaks.append(words.count)
+
+        // Minimize cue count, then prefer clauses and pauses. Balancing the
+        // remaining lines prevents stranding a single word at the end.
+        let count = breaks.count - 1
+        var best = Array(repeating: (lines: 0, cost: 0.0, next: count), count: count + 1)
+        for i in (0..<count).reversed() {
+            let first = breaks[i]
+            var end = words[first].start
+            var length = 0
+            for j in (i + 1)...count {
+                let after = breaks[j]
+                for k in breaks[j - 1]..<after {
+                    end = max(end, words[k].start + words[k].duration)
+                    length += k == first ? words[k].text.count : parts[k].count
+                }
+                let duration = end - words[first].start
+                if j > i + 1 && (length > maximumCueLength || duration > maximumCueDuration) { break }
+                let lines = 1 + best[j].lines
+                let size = Double(length) / Double(maximumCueLength)
+                let time = duration / maximumCueDuration
+                var cost = best[j].cost + size * size + time * time
+                if j == i + 1 { cost += 2 }
+                if j < count {
+                    let comma = words[after - 1].text.last.map { ",，、;；:：".contains($0) } ?? false
+                    if !comma && words[after].start - end < 0.25 { cost += 1 }
+                }
+                if best[i].lines == 0 || (lines, cost) < (best[i].lines, best[i].cost) {
+                    best[i] = (lines, cost, j)
+                }
+            }
+        }
+        var i = 0
+        while i < count {
+            let first = breaks[i], after = breaks[best[i].next]
+            let end = words[first..<after].reduce(words[first].start) { max($0, $1.start + $1.duration) }
+            let line = parts[first..<after].joined().trimmingCharacters(in: .whitespaces)
+            cues.append(CaptionCue(startTime: words[first].start, endTime: end, text: line))
+            i = best[i].next
+        }
     }
 
     /// Chinese and Japanese are written without spaces.

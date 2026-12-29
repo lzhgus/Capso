@@ -108,7 +108,7 @@ final class EditorCoordinator {
         sourcePropertiesTask?.cancel()
         waveformTask?.cancel()
         normalizationTask?.cancel()
-        captionGenerationTask?.cancel()
+        cancelCaptionGeneration()
         flushPendingProjectSave()
         onClose?()
     }
@@ -1108,13 +1108,33 @@ final class EditorCoordinator {
 
     // MARK: - Captions
 
-    private(set) var isGeneratingCaptions: Bool = false
+    var captionLanguages: CaptionLanguages?
+    private(set) var captionPhase: SpeechCaptionGenerator.Phase?
+    var isGeneratingCaptions: Bool { captionPhase != nil }
     /// Why the last import, export or recognition didn't work.
     private(set) var captionStatusMessage: String?
-    @ObservationIgnored private var captionGenerationTask: Task<[CaptionCue], Error>?
-    /// Replaced in tests, as speech recognition needs the user's permission.
-    @ObservationIgnored var captionGenerator: @Sendable (URL, [AudioTrackMix]) async throws -> [CaptionCue] = {
-        try await SpeechCaptionGenerator.generate(from: $0, audioTracks: $1)
+    @ObservationIgnored private var captionGeneration: (id: UUID, task: Task<[CaptionCue], Error>)?
+    /// Replaced in tests to avoid model downloads and permission prompts.
+    @ObservationIgnored var captionGenerator: @Sendable (
+        URL, [AudioTrackMix], Locale, CaptionLanguages.Engine, SpeechCaptionGenerator.Report
+    ) async throws -> [CaptionCue] = SpeechCaptionGenerator.generate
+
+    func loadCaptionLanguages() async {
+        guard captionLanguages == nil else { return }
+        do {
+            let languages = try await CaptionLanguages.available()
+            guard !Task.isCancelled else { return }
+            captionLanguages = languages
+        } catch {
+            guard !Task.isCancelled else { return }
+            captionStatusMessage = SpeechCaptionError.message(for: error)
+        }
+    }
+
+    func selectCaptionLanguage(_ locale: Locale?) {
+        guard !isGeneratingCaptions, !isExporting, let locale else { return }
+        captionLanguages?.select(locale)
+        captionStatusMessage = nil
     }
 
     var captionTimeline: CaptionTimeline { CaptionTimeline(cues: project.captions) }
@@ -1122,7 +1142,7 @@ final class EditorCoordinator {
     var hasVisibleCaptions: Bool { project.captionStyle.enabled && !captionTimeline.isEmpty }
 
     var canGenerateCaptions: Bool {
-        hasAudio && !project.isAllAudioMuted && !isGeneratingCaptions && !isExporting
+        captionLanguages?.selected != nil && hasAudio && !project.isAllAudioMuted && !isGeneratingCaptions && !isExporting
     }
 
     func setCaptionsEnabled(_ enabled: Bool) {
@@ -1206,31 +1226,41 @@ final class EditorCoordinator {
         mutateProject { $0.captions = [] }
     }
 
+    func cancelCaptionGeneration() {
+        let previous = captionGeneration
+        captionGeneration = nil
+        captionPhase = nil
+        previous?.task.cancel()
+    }
+
     /// Replaces all captions with what is said in the recording.
     func generateCaptions() async {
-        guard canGenerateCaptions else { return }
-        isGeneratingCaptions = true
+        guard canGenerateCaptions, let languages = captionLanguages, let locale = languages.selected else { return }
+        captionPhase = .generating
         captionStatusMessage = nil
-        defer {
-            isGeneratingCaptions = false
-            captionGenerationTask = nil
-        }
-
+        let id = UUID()
         let task = Task { [captionGenerator, url = project.sourceVideoURL, tracks = project.audioTracks] in
-            try await captionGenerator(url, tracks)
+            try await captionGenerator(url, tracks, locale, languages.engine) { [weak self] phase in
+                guard let self, self.captionGeneration?.id == id else { return }
+                self.captionPhase = phase
+            }
         }
-        captionGenerationTask = task
+        captionGeneration = (id, task)
+        let result = await task.result
+        // A cancelled download may finish after a new generation has started.
+        guard captionGeneration?.id == id else { return }
+        captionGeneration = nil
+        captionPhase = nil
         do {
-            let cues = try await task.value
+            let cues = try result.get()
             // An export may have started in the meantime.
             guard !task.isCancelled, !isExporting else { return }
             guard !cues.isEmpty else { throw SpeechCaptionError.noSpeech }
             replaceCaptions(with: cues)
         } catch {
-            guard !task.isCancelled else { return }
+            guard !task.isCancelled, let message = SpeechCaptionError.message(for: error, languages: languages) else { return }
             NSLog("[Capso] Failed to generate captions: %@", String(describing: error))
-            captionStatusMessage = (error as? SpeechCaptionError)?.errorDescription
-                ?? String(localized: "Couldn't generate captions.")
+            captionStatusMessage = message
         }
     }
 

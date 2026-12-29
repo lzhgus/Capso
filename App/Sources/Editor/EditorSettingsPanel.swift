@@ -746,15 +746,14 @@ struct EditorSettingsPanel: View {
                         HStack(spacing: 8) { captionSourceButtons }
                         VStack(alignment: .leading, spacing: 8) { captionSourceButtons }
                     }
+                    captionLanguagePicker
                     if hasCaptions {
                         Button("Export SRT…") { coordinator.presentExportSubtitlesPanel() }
                     }
-                    if let message = coordinator.captionStatusMessage {
-                        Text(verbatim: message)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    captionFeedback
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .controlSize(.small)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -781,6 +780,7 @@ struct EditorSettingsPanel: View {
             .animation(.easeInOut(duration: 0.2), value: style.enabled)
             .disabled(coordinator.isExporting)
         }
+        .task { await coordinator.loadCaptionLanguages() }
         .onChange(of: focusedCaptionID) { _, id in
             // Typing in one caption is a single undo step.
             if id == nil { coordinator.endEditTransaction() }
@@ -789,26 +789,85 @@ struct EditorSettingsPanel: View {
 
     @ViewBuilder
     private var captionSourceButtons: some View {
-        Button {
-            Task { await coordinator.generateCaptions() }
-        } label: {
-            HStack(spacing: 4) {
-                if coordinator.isGeneratingCaptions {
-                    ProgressView()
-                        .controlSize(.mini)
-                } else {
+        if coordinator.isGeneratingCaptions {
+            Button("Cancel") { coordinator.cancelCaptionGeneration() }
+        } else {
+            Button {
+                Task { await coordinator.generateCaptions() }
+            } label: {
+                HStack(spacing: 4) {
                     Image(systemName: "captions.bubble")
+                    Text("Auto-Generate")
                 }
-                Text("Auto-Generate")
+                .fixedSize()
             }
-            .fixedSize()
+            .disabled(!coordinator.canGenerateCaptions)
         }
-        .disabled(!coordinator.canGenerateCaptions)
 
         Button { coordinator.presentImportSubtitlesPanel() } label: {
             Text("Import…").fixedSize()
         }
         .disabled(coordinator.isGeneratingCaptions)
+    }
+
+    private var captionLanguagePicker: some View {
+        let languages = coordinator.captionLanguages
+        return HStack {
+            Text("Language")
+                .font(.system(size: 13))
+                .accessibilityHidden(true)
+            Spacer()
+            Picker("Language", selection: Binding(
+                get: { coordinator.captionLanguages?.selected },
+                set: { coordinator.selectCaptionLanguage($0) }
+            )) {
+                if languages?.selected == nil {
+                    Text("Choose a language").tag(nil as Locale?).disabled(true)
+                }
+                if let languages {
+                    ForEach(languages.preferred, id: \.self) { locale in
+                        Text(verbatim: languages.label(for: locale)).tag(Optional(locale))
+                    }
+                    if !languages.preferred.isEmpty && !languages.other.isEmpty { Divider() }
+                    ForEach(languages.other, id: \.self) { locale in
+                        Text(verbatim: languages.label(for: locale)).tag(Optional(locale))
+                    }
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .controlSize(.regular)
+            .frame(width: 146, alignment: .trailing)
+        }
+        .disabled(coordinator.isGeneratingCaptions || languages == nil)
+    }
+
+    @ViewBuilder
+    private var captionFeedback: some View {
+        switch coordinator.captionPhase {
+        case .downloading(let locale, let progress):
+            let language = coordinator.captionLanguages?.label(for: locale) ?? CaptionLanguages.name(locale)
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                let percent = Int(min(1, max(0, progress.fractionCompleted)) * 100)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .lastTextBaseline, spacing: 4) {
+                        Text("Downloading speech model for \(language)…")
+                        Text(verbatim: (Double(percent) / 100).formatted(.percent))
+                    }
+                    .accessibilityHidden(true)
+                    ProgressView(value: Double(percent), total: 100)
+                        .progressViewStyle(.linear)
+                        .accessibilityLabel(Text("Downloading speech model for \(language)…"))
+                        .accessibilityValue(Text((Double(percent / 10) / 10).formatted(.percent)))
+                }
+            }
+        case .generating:
+            Text("Generating captions…")
+        case nil:
+            if let message = coordinator.captionStatusMessage {
+                Text(verbatim: message)
+            }
+        }
     }
 
     @ViewBuilder

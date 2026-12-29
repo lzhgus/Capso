@@ -34,7 +34,7 @@ final class EditorCaptionTests: XCTestCase {
     }
 
     private func makeCoordinator(captions: [CaptionCue] = []) -> EditorCoordinator {
-        EditorCoordinator(
+        let coordinator = EditorCoordinator(
             project: RecordingProject(
                 sourceVideoURL: video,
                 showsCursor: false,
@@ -48,6 +48,10 @@ final class EditorCaptionTests: XCTestCase {
             ),
             outputFormat: .mp4
         )
+        coordinator.captionLanguages = CaptionLanguages(
+            supported: [Locale(identifier: "en_US")], preferences: ["en"]
+        )
+        return coordinator
     }
 
     private let cues = [
@@ -76,8 +80,86 @@ final class EditorCaptionTests: XCTestCase {
         XCTAssertEqual(cues.map(\.text).joined(separator: " "), text)
         for (cue, next) in zip(cues, cues.dropFirst()) {
             XCTAssertLessThanOrEqual(cue.endTime, next.startTime + 0.0001)
-            XCTAssertGreaterThan(cue.text.count + 1 + next.text.split(separator: " ")[0].count, 42)
+            XCTAssertGreaterThan(cue.text.count + 1 + next.text.count, 42)
+            XCTAssertGreaterThan(next.text.split(separator: " ").count, 1)
         }
+    }
+
+    func testSentenceBreaksAndBalancedEnglishTails() {
+        let text = "This is minute one of the recording. The morning train leaves from the central station. Let's meet again at the same time tomorrow."
+        let cues = SpeechCaptionGenerator.buildCues(from: words(text))
+        XCTAssertEqual(cues.first?.text, "This is minute one of the recording.")
+        XCTAssertEqual(cues.map(\.text).joined(separator: " "), text)
+        XCTAssertTrue(cues.allSatisfy { $0.text.count <= 42 && $0.duration <= 3.5 })
+        XCTAssertTrue(cues.allSatisfy { $0.text.split(separator: " ").count > 1 })
+        XCTAssertTrue(cues.contains { $0.text.hasSuffix("station.") })
+    }
+
+    func testClauseAndPauseArePreferredWhenSplittingLongSentences() {
+        let text = "Please turn left, then follow the yellow signs."
+        XCTAssertEqual(SpeechCaptionGenerator.buildCues(from: words(text)).map(\.text),
+                       ["Please turn left,", "then follow the yellow signs."])
+        let spoken = words("Please turn left") + words("then follow the yellow signs.", from: 1.1)
+        XCTAssertEqual(SpeechCaptionGenerator.buildCues(from: spoken).map(\.text),
+                       ["Please turn left", "then follow the yellow signs."])
+    }
+
+    func testTimedCharactersRespectChineseAndJapaneseWordBoundaries() {
+        func lines(_ text: String, _ language: String, interval: Double) -> [String] {
+            let characters: [SpeechCaptionGenerator.Word] = text.enumerated().map {
+                (String($1), Double($0) * interval, interval)
+            }
+            return SpeechCaptionGenerator.buildCues(from: characters, locale: Locale(identifier: language)).map(\.text)
+        }
+        let chinese = "蓝色的行李箱就在窗户旁边，"
+        let split = lines(chinese, "zh_CN", interval: 0.38)
+        XCTAssertEqual(split.count, 2)
+        XCTAssertEqual(split.joined(), chinese)
+        XCTAssertTrue(split.contains { $0.contains("窗户") })
+        XCTAssertTrue(split.contains { $0.contains("行李箱") })
+        XCTAssertTrue(split.allSatisfy { $0.count >= 4 })
+        let japanese = "左に曲がって黄色い線に沿ってある。いてください。午後の電車の切符を買いました。"
+        let result = lines(japanese, "ja_JP", interval: 0.16)
+        XCTAssertEqual(result, ["左に曲がって黄色い線に沿ってある。", "いてください。", "午後の電車の切符を買いました。"])
+        let forced = lines("最終バスは図書館の近くに泊まります。", "ja_JP", interval: 0.34)
+        XCTAssertGreaterThan(forced.count, 1)
+        XCTAssertTrue(forced.contains { $0.contains("近く") })
+    }
+
+    func testShortWordCannotOverlapFollowingCueByFortyMilliseconds() {
+        // The final 60 ms word is rounded up to 100 ms for display.
+        let spoken: [SpeechCaptionGenerator.Word] = [
+            ("Let's meet again at the same", 663, 1.38), ("time", 664.38, 0.06),
+            ("tomorrow.", 664.44, 0.36),
+        ]
+        let cues = SpeechCaptionGenerator.buildCues(from: spoken)
+        XCTAssertEqual(cues.count, 2)
+        XCTAssertEqual(cues.map(\.text).joined(separator: " "), "Let's meet again at the same time tomorrow.")
+        for (cue, next) in zip(cues, cues.dropFirst()) {
+            XCTAssertLessThanOrEqual(cue.endTime, next.startTime)
+        }
+        let overlap = SpeechCaptionGenerator.buildCues(from: [("time.", 664.38, 0.06), ("Tomorrow.", 664.44, 0.36)])
+        XCTAssertEqual(overlap.count, 2)
+        XCTAssertEqual(overlap.first?.endTime, 664.44)
+        XCTAssertEqual(overlap.last?.startTime, 664.44)
+    }
+
+    func testLeadingSilenceIsTrimmedButASustainedWordIsNotDelayed() async throws {
+        // Recreate the 25.140–26.603 gap, shifted by 25 s to keep the audio fixture small.
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 1, durationSeconds: 4, frameTimes: [0, 3.96],
+            audio: { @Sendable _, time in time < 1.603 ? 0 : Float(sin(2 * .pi * 440 * time)) * 0.3 }
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+        let audio = try await SpeechCaptionGenerator.mixdown(of: source, audioTracks: [])
+        defer { try? FileManager.default.removeItem(at: audio) }
+        let input: [SpeechCaptionGenerator.Word] = [("蓝", 0.14, 1.7), ("色", 1.84, 1.65)]
+        let result = try SpeechCaptionGenerator.trimmingLeadingSilence(in: input, audio: audio)
+        XCTAssertEqual(result[0].start, 1.603, accuracy: 0.12)
+        XCTAssertLessThanOrEqual(result[0].start, 1.603)
+        XCTAssertEqual(result[0].start + result[0].duration, 1.84, accuracy: 0.001)
+        XCTAssertEqual(result[1].start, 1.84)
+        XCTAssertEqual(result[1].duration, 1.65)
     }
 
     func testSlowSpeechIsSplitByDuration() {
@@ -137,10 +219,52 @@ final class EditorCaptionTests: XCTestCase {
 
     // MARK: - Generating
 
+    func testLanguageListAndGenerationUseTheSameEngine() async throws {
+        let legacy = Locale(identifier: "ja_JP")
+        let modern = Locale(identifier: "fr_FR")
+        let cases: [([Locale]?, Locale, CaptionLanguages.Engine)] = [
+            (nil, legacy, .legacy), ([], legacy, .legacy), ([modern], modern, .transcriber),
+        ]
+        let domain = "CaptionEngineTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        for (locales, expected, engine) in cases {
+            var languages = try CaptionLanguages.available(transcriberLocales: locales) {
+                XCTAssertEqual(engine, .legacy)
+                return [legacy]
+            }
+            XCTAssertEqual(languages.preferred + languages.other, [expected])
+            languages.select(expected, defaults: defaults)
+            let coordinator = makeCoordinator()
+            coordinator.captionLanguages = languages
+            coordinator.captionGenerator = { [cues] _, _, locale, actualEngine, _ in
+                XCTAssertEqual(locale, expected)
+                XCTAssertEqual(actualEngine, engine)
+                return cues
+            }
+            await coordinator.generateCaptions()
+            XCTAssertEqual(coordinator.project.captions, cues)
+        }
+    }
+
+    func testModelFailurePrecedesMixdown() async throws {
+        // The fixture has no audio. Mixing it first would mask the model error.
+        do {
+            _ = try await SpeechCaptionGenerator.transcribeMix(of: video, audioTracks: [], prepare: { @Sendable () -> Void in
+                throw SpeechCaptionError.downloadFailed
+            }, transcribe: { @Sendable _, _ in
+                XCTFail("Recognition requires a model")
+                return []
+            })
+            XCTFail("Expected the model error")
+        } catch SpeechCaptionError.downloadFailed {}
+    }
+
     func testGeneratingIsOneUndoStep() async {
         let coordinator = makeCoordinator()
         coordinator.setCaptionsEnabled(false)
-        coordinator.captionGenerator = { [cues] _, tracks in
+        coordinator.captionGenerator = { [cues] _, tracks, locale, _, _ in
+            XCTAssertEqual(locale.identifier, "en_US")
             XCTAssertEqual(tracks.map(\.id), [0])
             return cues
         }
@@ -159,7 +283,7 @@ final class EditorCaptionTests: XCTestCase {
         let coordinator = makeCoordinator(captions: cues)
         let failures: [(any Error)?] = [SpeechCaptionError.notAuthorized, CocoaError(.fileReadUnknown), nil]
         for failure in failures {
-            coordinator.captionGenerator = { _, _ in
+            coordinator.captionGenerator = { _, _, _, _, _ in
                 if let failure { throw failure }
                 return []
             }
@@ -173,7 +297,7 @@ final class EditorCaptionTests: XCTestCase {
 
     func testClosingTheEditorStopsGenerating() async throws {
         let coordinator = makeCoordinator()
-        coordinator.captionGenerator = { _, _ in
+        coordinator.captionGenerator = { _, _, _, _, _ in
             try await Task.sleep(for: .seconds(60))
             return []
         }
@@ -184,6 +308,92 @@ final class EditorCaptionTests: XCTestCase {
         await generation.value
         XCTAssertFalse(coordinator.isGeneratingCaptions)
         XCTAssertNil(coordinator.captionStatusMessage)
+    }
+
+    func testNoLanguageOrExportPreventsGeneration() async {
+        let coordinator = makeCoordinator()
+        coordinator.captionGenerator = { _, _, _, _, _ in
+            XCTFail("Recognition should not start")
+            return []
+        }
+        coordinator.isExporting = true
+        XCTAssertFalse(coordinator.canGenerateCaptions)
+        await coordinator.generateCaptions()
+        coordinator.isExporting = false
+        coordinator.captionLanguages = CaptionLanguages(supported: [], preferences: ["en"])
+        XCTAssertFalse(coordinator.canGenerateCaptions)
+        await coordinator.generateCaptions()
+    }
+
+    func testCancelDuringModelDownloadPreservesCaptionsAndClearsFeedback() async {
+        let coordinator = makeCoordinator(captions: cues)
+        let progress = Progress(totalUnitCount: 100)
+        coordinator.captionGenerator = { _, _, locale, _, report in
+            await report(.downloading(locale, progress))
+            try await Task.sleep(for: .seconds(60))
+            return []
+        }
+        let generation = Task { await coordinator.generateCaptions() }
+        defer { generation.cancel(); coordinator.cancelCaptionGeneration() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if case .downloading = coordinator.captionPhase { break }
+            await Task.yield()
+        }
+        guard case .downloading(_, let observed) = coordinator.captionPhase else {
+            return XCTFail("Missing download progress")
+        }
+        XCTAssertTrue(observed === progress)
+        XCTAssertFalse(coordinator.canGenerateCaptions)
+        coordinator.cancelCaptionGeneration()
+        await generation.value
+        XCTAssertNil(coordinator.captionPhase)
+        XCTAssertNil(coordinator.captionStatusMessage)
+        XCTAssertEqual(coordinator.project.captions, cues)
+        XCTAssertTrue(coordinator.canGenerateCaptions)
+    }
+
+    func testCancelImmediatelyAllowsRestartAndIgnoresLateProgressResultsAndErrors() async {
+        for fail in [false, true] {
+            let coordinator = makeCoordinator(captions: cues)
+            let old = AsyncStream<Void>.makeStream()
+            let new = AsyncStream<Void>.makeStream()
+            let fresh = [CaptionCue(startTime: 0, endTime: 1, text: "New")]
+            coordinator.captionGenerator = { _, _, locale, _, report in
+                await report(.downloading(locale, Progress(totalUnitCount: 100)))
+                // Simulate a system operation that ignores cancellation until explicitly released.
+                await Task.detached { for await _ in old.stream {} }.value
+                await report(.downloading(locale, Progress(totalUnitCount: 100)))
+                if fail { throw SpeechCaptionError.downloadFailed }
+                return [CaptionCue(startTime: 1, endTime: 2, text: "Stale")]
+            }
+            let first = Task { await coordinator.generateCaptions() }
+            defer { old.continuation.finish(); new.continuation.finish() }
+            let deadline = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < deadline {
+                if case .downloading = coordinator.captionPhase { break }
+                await Task.yield()
+            }
+            guard case .downloading = coordinator.captionPhase else { return XCTFail("Download did not start") }
+            coordinator.cancelCaptionGeneration()
+            XCTAssertNil(coordinator.captionPhase)
+            guard coordinator.canGenerateCaptions else { return XCTFail("Cancel must release the controls immediately") }
+            coordinator.captionGenerator = { _, _, _, _, _ in
+                for await _ in new.stream {}
+                return fresh
+            }
+            let second = Task { await coordinator.generateCaptions() }
+            while !coordinator.isGeneratingCaptions && ContinuousClock.now < deadline { await Task.yield() }
+            old.continuation.finish()
+            await first.value
+            guard case .generating = coordinator.captionPhase else { return XCTFail("Old task changed the new phase") }
+            XCTAssertEqual(coordinator.project.captions, cues)
+            XCTAssertNil(coordinator.captionStatusMessage)
+            new.continuation.finish()
+            await second.value
+            XCTAssertEqual(coordinator.project.captions, fresh)
+            XCTAssertNil(coordinator.captionPhase)
+        }
     }
 
     func testMutedRecordingsHaveNothingToGenerateFrom() {
