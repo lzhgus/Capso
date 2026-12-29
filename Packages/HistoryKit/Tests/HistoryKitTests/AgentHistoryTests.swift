@@ -24,7 +24,8 @@ import Testing
     // Simulate a source revision between preparing and publishing an edit.
     private func changeRevision(_ store: HistoryStore, id: UUID, width: Int = 10, link: String? = nil) throws {
         try store.dbQueue.write { db in
-            var entry = try #require(HistoryEntry.fetchOne(db, id: id))
+            let fetched = try HistoryEntry.fetchOne(db, id: id)
+            var entry = try #require(fetched)
             entry.sourceRevision = UUID()
             entry.imageWidth = width
             entry.cloudURL = link
