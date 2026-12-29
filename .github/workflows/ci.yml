@@ -49,6 +49,12 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
+      - name: Test account and Cloud configuration
+        timeout-minutes: 10
+        run: |
+          python3 -m unittest discover -s Config
+          swift test --package-path Packages/AccountKit
+
       - name: Test SharedKit
         timeout-minutes: 10
         run: swift test --package-path Packages/SharedKit

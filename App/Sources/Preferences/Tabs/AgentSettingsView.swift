@@ -6,6 +6,7 @@ struct AgentSettingsView: View {
     @Bindable var viewModel: PreferencesViewModel
     let service: AgentService
     @AppStorage("agentHideCredentials") private var hideCredentials = true
+    @AppStorage("agentAllowUploads") private var allowUploads = false
     @State private var approvals: [Approval] = []
     @State private var approvalFailed = false
     @Environment(\.controlActiveState) private var activity
@@ -164,6 +165,13 @@ struct AgentSettingsView: View {
                 SettingRow(label: "Hide Credentials",
                            sublabel: "Try to hide credentials in images and text. Some may be missed.") {
                     Toggle("Hide Credentials", isOn: $hideCredentials).labelsHidden()
+                }
+                if CloudAccess.shared.isAvailable {
+                    Divider()
+                    SettingRow(label: "Allow Upload Requests",
+                               sublabel: "Ask every time before sharing a screenshot or recording on Capso Cloud.") {
+                        Toggle("Allow Upload Requests", isOn: $allowUploads).labelsHidden()
+                    }
                 }
             }
             Text("When enabled, Capso checks sample frames before sharing a video. It can miss credentials between samples.")

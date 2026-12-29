@@ -25,14 +25,17 @@ private final class WindowFixture: Sendable {
     let hidden = Mutex(true)
     let denyRead = Mutex(false)
     let editing = Mutex(false)
+    let edited = Mutex(false)
     let failOCR = Mutex(false)
     let revokeBeforeCapture = Mutex(false)
     let events = Mutex([String]())
-    let id = UUID()
+    let currentID = Mutex(UUID())
+    var id: UUID { currentID.withLock { $0 } }
     let store = MemoryApprovals()
 
-    func client(_ name: String = "Tester", remember: Bool = false, identity: AgentIdentity = signed) async throws -> AgentSession {
-        let bytes = try png()
+    func client(_ name: String = "Tester", remember: Bool = false, identity: AgentIdentity = signed,
+                uploads: AgentUploadHost? = nil, uploadPrompt: @escaping ApprovalCenter.UploadPrompt = { _ in .deny }) async throws -> AgentSession {
+        let bytes = try png(width: uploads == nil ? 100 : 2400)
         let source = WindowSource(bundleID: "local.host", permitted: { self.permitted.withLock { $0 } },
                                   busy: { self.busy.withLock { $0 } }, now: { self.clock.withLock { $0 } },
                                   executablePath: { pid in
@@ -63,18 +66,18 @@ private final class WindowFixture: Sendable {
             self.events.withLock { $0.append("read") }
             if self.editing.withLock({ $0 }) { throw AgentFailure.editing }
             guard id == self.id, !self.denyRead.withLock({ $0 }) else { throw AgentFailure.unavailable }
-            return AuthorizedImage(bytes: bytes, annotations: [])
+            return AuthorizedImage(bytes: bytes, annotations: [], isOriginal: !self.edited.withLock { $0 })
         }, recognize: { _ in
             self.events.withLock { $0.append("ocr") }
             if self.failOCR.withLock({ $0 }) { throw AgentFailure.recognition }
             return [RecognizedLine(text: "token=private", bounds: CGRect(x: 10, y: 5, width: 80, height: 40))]
         }))
-        let approvals = ApprovalCenter(store: store) { label, _ in
+        let approvals = ApprovalCenter(store: store, now: { self.clock.withLock { $0 } }, uploadPrompt: uploadPrompt) { label, _ in
             self.events.withLock { $0.append("approve " + label) }
             return remember ? .allow : .session
         }
         let client = AgentSession(identity: identity, isCurrent: { true }, approvals: approvals,
-                                  tools: captures, version: "1", windows: source)
+                                  tools: captures, version: "1", windows: source, uploads: uploads)
         let request: JSON = ["jsonrpc": "2.0", "id": 1, "method": "initialize",
                              "params": ["protocolVersion": "2025-11-25", "clientInfo": ["name": .string(name)]]]
         _ = try await client.response(request)
@@ -346,11 +349,11 @@ private func checkFailure(_ result: JSON, _ failure: AgentFailure) throws {
         let pngData = try #require(Data(base64Encoded: base64))
         let source = try #require(CGImageSourceCreateWithData(pngData as CFData, nil))
         let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
-        let context = try #require(CGContext(data: nil, width: 100, height: 50, bitsPerComponent: 8, bytesPerRow: 100,
+        let context = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width,
                                              space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: 100, height: 50))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
-        #expect(pixels[25 * 100 + 50] == 0)
+        #expect(pixels[25 * image.width + 50] == 0)
         #expect(pixels[0] == 255)
         #expect(fixture.events.withLock { $0 } == ["approve Tester", "enumerate", "enumerate", "save 7 Tester", "read", "ocr", "read"])
     }
@@ -405,5 +408,227 @@ private func checkFailure(_ result: JSON, _ failure: AgentFailure) throws {
         #expect(try body(retry)["id"] == .string(fixture.id.uuidString))
         #expect(try output(retry).last?["type"] == "image")
         #expect(fixture.events.withLock { $0.filter { $0.hasPrefix("save ") }.count } == 1)
+    }
+}
+
+@MainActor
+@Suite struct ScreenshotUploadTests {
+    private func capture(_ fixture: WindowFixture, _ spy: UploadSpy) async throws -> AgentSession {
+        let client = try await fixture.client(uploads: spy.host, uploadPrompt: { await spy.ask($0) })
+        _ = try await client.run("capture_window", ["window_id": 7, "include_image": false])
+        return client
+    }
+
+    @Test func disabledAndOtherConnectionsCannotUseTool() async throws {
+        let fixture = WindowFixture(), spy = UploadSpy()
+        spy.enabled = false
+        let client = try await capture(fixture, spy)
+        let list: JSON = ["jsonrpc":"2.0","method":"tools/list","id":1]
+        let before = try #require(try await client.response(list))
+        #expect(!String(decoding: try before.data(), as: UTF8.self).contains("upload_capture"))
+        #expect(try await client.pollUpload(fixture.id)["code"] == -32602)
+        spy.enabled = true
+        let after = try #require(try await client.response(list))
+        #expect(String(decoding: try after.data(), as: UTF8.self).contains("upload_capture"))
+        let other = try await fixture.client(uploads: spy.host)
+        _ = try await other.run("list_captures")
+        #expect(try await other.pollUpload(fixture.id)["status"] == "failed")
+        #expect(spy.prepares == 0 && spy.prompts.isEmpty)
+    }
+
+    @Test func pollingReusesConsentAndPublishesOnlyTheMaskedFullSizePreview() async throws {
+        let f = WindowFixture(), spy = UploadSpy()
+        f.hidden.withLock { $0 = false }
+        spy.waiting = true
+        spy.transferring = true
+        let client = try await capture(f, spy)
+        #expect(try await client.pollUpload(f.id)["status"] == "waiting_for_confirmation")
+        try await spy.wait { spy.preview != nil }
+        #expect(try await client.pollUpload(f.id)["status"] == "waiting_for_confirmation")
+        let data = try #require(spy.preview)
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(image.width == 2400 && image.height == 50)
+        let context = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width,
+                                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        #expect(pixels[25 * image.width + 50] == 0 && pixels[0] == 255)
+        spy.waiting = false
+        try await spy.wait { !spy.sent.isEmpty }
+        let deadline = ContinuousClock.now + .seconds(2)
+        var state = try await client.pollUpload(f.id)
+        while state["sent_bytes"] != 1 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+            state = try await client.pollUpload(f.id)
+        }
+        #expect(state["status"] == "uploading")
+        #expect(state["sent_bytes"] == 1 && state["total_bytes"] == 2)
+        spy.transferring = false
+        let result = try await client.pollUpload(f.id, until: "completed")
+        #expect(result["link"] == "https://127.0.0.1/s/example")
+        #expect(try await client.pollUpload(f.id) == result)
+        #expect(spy.sent == [data] && spy.prompts.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: spy.prompts[0].file.path))
+    }
+
+    @Test(arguments: [AgentUploadFailure.destination, .signedOut, .subscription, .offline])
+    func hostRefusesBeforePrompt(_ failure: AgentUploadFailure) async throws {
+        let f = WindowFixture(), spy = UploadSpy()
+        spy.failure = failure
+        let client = try await capture(f, spy)
+        let response = try await client.pollUpload(f.id, until: "failed")
+        #expect(response["message"]?.string == failure.rawValue)
+        #expect(spy.prompts.isEmpty && spy.sent.isEmpty)
+
+        spy.failure = nil
+        _ = try await client.pollUpload(f.id, until: "completed")
+        #expect(spy.prompts.count == 1 && spy.sent.count == 1)
+    }
+
+    @Test func timeoutCanRetryOnlyOnceAfterCooldown() async throws {
+        let f = WindowFixture(), spy = UploadSpy()
+        spy.onPrompt = { f.clock.withLock { $0 += .seconds(45) } }
+        let client = try await capture(f, spy)
+        let first = try await client.pollUpload(f.id, until: "timeout")
+        #expect(first["message"]?.string?.contains("60 seconds") == true)
+        f.clock.withLock { $0 += .seconds(59) }
+        #expect(try await client.pollUpload(f.id) == first)
+        f.clock.withLock { $0 += .seconds(1) }
+        let last = try await client.pollUpload(f.id, until: "timeout")
+        #expect(last["message"]?.string?.contains("cannot") == true)
+        f.clock.withLock { $0 += .seconds(600) }
+        #expect(try await client.pollUpload(f.id) == last)
+        #expect(spy.prompts.count == 2 && spy.sent.isEmpty)
+    }
+
+    @Test func twoDenialsBlockOnlyUploadsForThisConnection() async throws {
+        let f = WindowFixture(), spy = UploadSpy()
+        spy.answer = .deny
+        let client = try await capture(f, spy)
+        let first = f.id
+        let denied = try await client.pollUpload(first, until: "denied")
+        for _ in 0..<2 {
+            f.currentID.withLock { $0 = UUID() }
+            let capture = try await client.run("capture_window", ["window_id": 7, "include_image": false])
+            #expect(capture["isError"] != true)
+            let blocked = try await client.pollUpload(f.id, until: "denied")
+            #expect(blocked["message"]?.string?.contains("two uploads") == true)
+        }
+        #expect(try await client.pollUpload(first) == denied)
+        #expect(spy.prompts.count == 2 && spy.sent.isEmpty)
+        spy.answer = .session
+        let other = try await capture(f, spy)
+        _ = try await other.pollUpload(f.id, until: "completed")
+    }
+
+    @Test func failedTransferRequiresNewConsent() async throws {
+        let f = WindowFixture(), spy = UploadSpy()
+        spy.transferError = AgentUploadFailure.unavailable
+        let client = try await capture(f, spy)
+        _ = try await client.pollUpload(f.id, until: "failed")
+        spy.transferError = nil
+        _ = try await client.pollUpload(f.id, until: "completed")
+        #expect(spy.prompts.count == 2 && spy.sent.count == 2)
+    }
+
+    @Test(arguments: [true, false])
+    func confirmBeforeRetry(published: Bool) async throws {
+        let f = WindowFixture(), spy = UploadSpy()
+        var checks = 0
+        spy.transferError = PendingAgentUpload {
+            checks += 1
+            if checks == 1 { throw AgentUploadFailure.offline }
+            return published ? URL(string: "https://127.0.0.1/s/confirmed")! : nil
+        }
+        let client = try await capture(f, spy)
+        let offline = try await client.pollUpload(f.id, until: "failed")
+        #expect(offline["message"]?.string == AgentUploadFailure.offline.rawValue)
+        #expect(checks == 1 && spy.prompts.count == 1 && spy.sent.count == 1)
+        f.clock.withLock { $0 += .seconds(10) }
+        let result = try await client.pollUpload(f.id, until: published ? "completed" : "failed")
+        #expect(checks == 2 && spy.prompts.count == 1 && spy.sent.count == 1)
+        if published {
+            #expect(result["link"] == "https://127.0.0.1/s/confirmed")
+        } else {
+            spy.transferError = nil
+            _ = try await client.pollUpload(f.id, until: "completed")
+            #expect(spy.prompts.count == 2 && spy.sent.count == 2)
+        }
+    }
+
+    @Test func frequentPollsDoNotRepeatAnUncertainConfirmation() async throws {
+        let f = WindowFixture(), spy = UploadSpy()
+        var checks = 0
+        spy.transferError = PendingAgentUpload {
+            checks += 1
+            if checks == 1 { throw URLError(.timedOut) }
+            return URL(string: "https://127.0.0.1/s/confirmed")!
+        }
+        let client = try await capture(f, spy)
+        _ = try await client.pollUpload(f.id, until: "confirming")
+        try await spy.wait { checks == 1 }
+        for delay in [0, 2000, 7999] {
+            f.clock.withLock { $0 += .milliseconds(delay) }
+            #expect(try await client.pollUpload(f.id)["status"] == "confirming")
+        }
+        #expect(checks == 1)
+        f.clock.withLock { $0 += .milliseconds(1) }
+        _ = try await client.pollUpload(f.id, until: "completed")
+        #expect(checks == 2 && spy.prompts.count == 1 && spy.sent.count == 1)
+    }
+
+    @Test func cancelledUploadCannotRestartEvenWhenTransferFinishesLate() async throws {
+        let f = WindowFixture(), spy = UploadSpy()
+        spy.transferring = true
+        let client = try await capture(f, spy)
+        _ = try await client.pollUpload(f.id, until: "uploading")
+        try await spy.wait { spy.cancel != nil }
+        spy.cancel?()
+        let cancelled = try await client.pollUpload(f.id, until: "cancelled")
+        spy.transferring = false
+        try await spy.wait { spy.saved }
+        try await spy.wait { !FileManager.default.fileExists(atPath: spy.prompts[0].file.path) }
+        #expect(try await client.pollUpload(f.id) == cancelled)
+        #expect(cancelled["link"] == nil)
+        #expect(spy.prompts.count == 1 && spy.sent.count == 1)
+    }
+
+    @Test(arguments: ["deny","timeout","ocr","edited","during","tampered"])
+    func rejectedRequestsNeverPublish(_ reason: String) async throws {
+        let f = WindowFixture(), spy = UploadSpy()
+        if reason == "deny" { spy.answer = .deny }
+        if reason == "ocr" { f.failOCR.withLock { $0 = true } }
+        if reason == "edited" { f.edited.withLock { $0 = true } }
+        spy.onPrompt = { [weak spy] in
+            if reason == "timeout" { f.clock.withLock { $0 = $0.advanced(by: .seconds(45)) } }
+            if reason == "during" { f.edited.withLock { $0 = true } }
+            if reason == "tampered", let file = spy?.prompts.first?.file { try? Data([1]).write(to: file) }
+        }
+        let client = try await capture(f, spy)
+        let expected = reason == "deny" ? "denied" : reason == "timeout" ? "timeout" : "failed"
+        let result = try await client.pollUpload(f.id, until: expected)
+        if expected != "failed" {
+            #expect(try await client.pollUpload(f.id) == result)
+            #expect(result["message"]?.string?.contains("Ask the user") == true)
+        }
+        #expect(spy.prompts.count == (["ocr","edited"].contains(reason) ? 0 : 1))
+        #expect(spy.sent.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func disconnectCancelsOnlyUnapprovedRequests(approved: Bool) async throws {
+        let f = WindowFixture(), spy = UploadSpy()
+        spy.waiting = !approved
+        spy.transferring = true
+        let client = try await capture(f, spy)
+        _ = try await client.pollUpload(f.id)
+        try await spy.wait { approved ? !spy.sent.isEmpty : !spy.prompts.isEmpty }
+        await client.close()
+        spy.transferring = false
+        try await spy.wait { spy.closed && (!approved || spy.saved) }
+        try await spy.wait { !FileManager.default.fileExists(atPath: spy.prompts[0].file.path) }
+        #expect(spy.saved == approved)
+        #expect(spy.sent.count == (approved ? 1 : 0))
     }
 }

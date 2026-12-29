@@ -105,11 +105,13 @@ public actor ApprovalCenter {
     private let store: any ApprovalStore
     private let didChange: @Sendable () -> Void
     public typealias RecordingPrompt = @MainActor @Sendable (RecordingConsent) async -> ApprovalChoice
+    public typealias UploadPrompt = @MainActor @Sendable (UploadConsent) async -> ApprovalChoice
+    private let uploadPrompt: UploadPrompt
     private let recordingPrompt: RecordingPrompt
     private var recordingBlocks: [UUID: (denials: Int, until: ContinuousClock.Instant)] = [:]
     private let prompt: Prompt
     private let timeout: Duration
-    private let now: @Sendable () -> ContinuousClock.Instant
+    nonisolated let now: @Sendable () -> ContinuousClock.Instant
     private let shouldDefer: @MainActor @Sendable () -> Bool
     private var sessions: [UUID: (identity: AgentIdentity, name: String)] = [:]
     private var blocked: [UUID: PromptBlock] = [:]
@@ -126,6 +128,7 @@ public actor ApprovalCenter {
         let name: String
         let identity: AgentIdentity
         let recording: RecordingConsent?
+        let upload: UploadConsent?
         let answer: CheckedContinuation<Result<ApprovalChoice, AgentFailure>, Never>
         let watchdog: Task<Void, Never>
         let connected: @Sendable () -> Bool
@@ -136,6 +139,7 @@ public actor ApprovalCenter {
                 now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
                 shouldDefer: @escaping @MainActor @Sendable () -> Bool = { false },
                 didChange: @escaping @Sendable () -> Void = {},
+                uploadPrompt: @escaping UploadPrompt = { _ in .deny },
                 recordingPrompt: @escaping RecordingPrompt = { _ in .deny },
                 prompt: @escaping Prompt) {
         self.store = store
@@ -145,6 +149,7 @@ public actor ApprovalCenter {
         self.didChange = didChange
         self.prompt = prompt
         self.recordingPrompt = recordingPrompt
+        self.uploadPrompt = uploadPrompt
     }
 
     public func approvals() throws -> [Approval] { try store.load() }
@@ -180,7 +185,7 @@ public actor ApprovalCenter {
             case .success: recordingBlocks[id] = nil
             default: break
             }
-        } else {
+        } else if item.upload == nil {
             switch result {
             case .success(.deny): blocked[id] = .denied
             case .failure(.timeout): blocked[id] = .timedOut(until: until)
@@ -214,8 +219,16 @@ public actor ApprovalCenter {
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return .deny }
         }
         guard !Task.isCancelled, now() < item.deadline, item.connected() else { return .deny }
+        if let upload = item.upload { return await uploadPrompt(upload) }
         if let recording = item.recording { return await recordingPrompt(recording) }
         return await prompt(item.name, item.identity)
+    }
+
+    func approveUpload(_ consent: UploadConsent, session: UUID, identity: AgentIdentity,
+                       connected: @escaping @Sendable () -> Bool) async throws {
+        let answer = try await ask(session, name: consent.agent, identity: identity,
+                                   upload: consent, connected: connected).get()
+        guard answer != .deny else { throw AgentFailure.userDenied }
     }
 
     func approveRecording(_ consent: RecordingConsent, session: UUID, identity: AgentIdentity,
@@ -239,12 +252,14 @@ public actor ApprovalCenter {
     }
 
     private func ask(_ session: UUID, name: String, identity: AgentIdentity,
-                     recording: RecordingConsent? = nil,
+                     recording: RecordingConsent? = nil, upload: UploadConsent? = nil,
                      connected: @escaping @Sendable () -> Bool) async -> Result<ApprovalChoice, AgentFailure> {
-        await withCheckedContinuation { answer in
-            let deadline = now().advanced(by: timeout)
-            // The socket reader is waiting for this answer. Check for disconnects
-            // without consuming the next request, including while queued.
+        guard !pending.contains(where: { $0.id == session }) else { return .failure(.denied) }
+        let limit = now().advanced(by: timeout + .seconds(upload?.duration ?? 0))
+        let deadline = min(upload?.expires ?? limit, limit)
+        guard now() < deadline else { return .failure(.timeout) }
+        return await withCheckedContinuation { answer in
+            // Check for disconnects without consuming the next request, even while queued.
             let watchdog = Task {
                 while !Task.isCancelled {
                     if !connected() { finish(session, .failure(.parentExited)); return }
@@ -253,8 +268,8 @@ public actor ApprovalCenter {
                     try? await Task.sleep(for: min(remaining, .milliseconds(100)))
                 }
             }
-            pending.append(Pending(id: session, name: name, identity: identity, recording: recording, answer: answer,
-                                   watchdog: watchdog, connected: connected, deadline: deadline))
+            pending.append(Pending(id: session, name: name, identity: identity, recording: recording, upload: upload,
+                                   answer: answer, watchdog: watchdog, connected: connected, deadline: deadline))
             presentNext()
         }
     }
@@ -310,9 +325,15 @@ public actor ApprovalCenter {
     }
 
     func stillApproved(session: UUID, identity: AgentIdentity) throws -> Bool {
-        if case .denied = blocked[session] { return false }
-        if sessions[session]?.identity == identity { return true }
-        guard let signer = identity.persistentSigner else { return false }
-        return try store.load().contains { $0.signer == signer }
+        try approvedName(session: session, identity: identity) != nil
+    }
+
+    func approvedName(session: UUID, identity: AgentIdentity) throws -> String? {
+        if case .denied = blocked[session] { return nil }
+        if let grant = sessions[session], grant.identity == identity { return grant.name }
+        guard let signer = identity.persistentSigner,
+              let saved = try store.load().first(where: { $0.signer == signer }) else { return nil }
+        let name = Self.cleanLabel(saved.displayName)
+        return name.isEmpty ? nil : name
     }
 }

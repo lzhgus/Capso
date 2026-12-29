@@ -54,6 +54,7 @@ private actor StubDestination: ShareDestination {
 /// A remote write can finish even after its caller has been cancelled.
 @MainActor
 final class DelayedUploadDestination: ShareDestination {
+    var deletionError: ShareError?
     private(set) var keys: [String] = []
     private(set) var deleted: [String] = []
     private var requests: [Int: CheckedContinuation<Void, Error>] = [:]
@@ -72,7 +73,10 @@ final class DelayedUploadDestination: ShareDestination {
         return try XCTUnwrap(publicURL(for: key))
     }
 
-    func delete(key: String) async throws { deleted.append(key) }
+    func delete(key: String) async throws {
+        deleted.append(key)
+        if let deletionError { throw deletionError }
+    }
     func validateConfig() async throws {}
 
     func finish(_ index: Int) {

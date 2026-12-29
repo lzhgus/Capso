@@ -783,14 +783,7 @@ struct HistoryView: View {
         selection = nextID.map { [$0] } ?? []
         anchorID = nextID
         for entry in entries { coordinator.recordingExports.cancel(entry.id) }
-        Task {
-            for entry in entries {
-                if alsoDeleteCloud, entry.cloudURL != nil {
-                    await coordinator.deleteCloudCopy(for: entry)
-                }
-                coordinator.deleteEntry(entry)
-            }
-        }
+        Task { await coordinator.deleteEntries(entries, alsoDeleteCloud: alsoDeleteCloud) }
     }
 
     // MARK: - Empty State

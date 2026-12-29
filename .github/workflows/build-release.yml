@@ -135,6 +135,7 @@ jobs:
             exit 1
           fi
 
+          python3 Config/cloud_info.py "$APP_PATH/Contents/Info.plist"
           BIN_PATH="$APP_PATH/Contents/MacOS/${APP_NAME}"
           ARCH_INFO=$(lipo -info "$BIN_PATH")
           echo "$ARCH_INFO"

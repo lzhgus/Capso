@@ -29,12 +29,8 @@ final class PreferencesWindow {
         if let window {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
-            // Navigate to requested tab if window already exists.
-            // Use a dedicated notification name (NOT .openScreenshotSettings)
-            // to avoid recursing back through AppDelegate's observer.
-            if let tab {
-                NotificationCenter.default.post(name: .preferencesSwitchTab, object: tab)
-            }
+            // The window keeps its hosting view when closed. A nil tab reopens the current page.
+            NotificationCenter.default.post(name: .preferencesSwitchTab, object: tab)
             return
         }
 

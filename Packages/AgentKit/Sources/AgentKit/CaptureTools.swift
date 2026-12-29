@@ -34,7 +34,10 @@ public struct AuthorizedImage: Sendable {
     let bytes: Data
     let annotations: [CaptureAnnotation]
 
-    public init(bytes: Data, annotations: [CaptureAnnotation]) {
+    let isOriginal: Bool
+
+    public init(bytes: Data, annotations: [CaptureAnnotation], isOriginal: Bool = false) {
+        self.isOriginal = isOriginal
         self.bytes = bytes
         self.annotations = annotations
     }
@@ -270,6 +273,24 @@ public actor CaptureTools {
         result["scale"] = .number(scale)
         result["region"] = geometry.bounds(region)
         return try Self.content(.object(result), image: data)
+    }
+
+    private func original(_ id: UUID) async throws -> AuthorizedImage {
+        let image = try await source.read(id)
+        guard image.isOriginal, image.annotations.isEmpty else { throw AgentUploadFailure.restricted }
+        return image
+    }
+
+    func uploadPNG(_ id: UUID, policy: CapturePolicy) async throws -> (Data, SHA256.Digest) {
+        let snapshot = try await Snapshot(id: id, authorized: original(id), hide: true)
+        let lines = try await checkedLines(snapshot.image, config: policy, recognize: source.recognizeFrame)
+        let (png, _) = try snapshot.geometry.render(snapshot.image, region: snapshot.geometry.crop(nil),
+            maxEdge: max(snapshot.image.width, snapshot.image.height), masks: Credentials.sanitize(lines).masks)
+        return (png, snapshot.version.digest)
+    }
+
+    func verifyOriginal(_ id: UUID, digest: SHA256.Digest) async throws {
+        guard try await SHA256.hash(data: original(id).bytes) == digest else { throw AgentUploadFailure.changed }
     }
 
     /// Frames must stay in memory. Reuse the image mask and renderer but never

@@ -9,10 +9,15 @@ enum PreferencesTab: String, CaseIterable, Sendable {
     case recording
     case quickAccess
     case cloudShare
+    case cloud
     case agents
     case export
     case ocr
     case shortcuts
+
+    static func visibleTabs(includeCloud: Bool) -> [Self] {
+        allCases.filter { $0 != .cloud || includeCloud }
+    }
 
     var title: String {
         switch self {
@@ -22,6 +27,7 @@ enum PreferencesTab: String, CaseIterable, Sendable {
         case .recording: "Recording"
         case .quickAccess: "Quick Access"
         case .cloudShare: "Cloud Share"
+        case .cloud: "Capso Cloud"
         case .agents: "AI Agents"
         case .export: "Export"
         case .ocr: "Text & Translation"
@@ -37,6 +43,7 @@ enum PreferencesTab: String, CaseIterable, Sendable {
         case .recording: "record.circle"
         case .quickAccess: "bolt"
         case .cloudShare: "icloud"
+        case .cloud: "person.icloud"
         case .agents: "sparkles"
         case .export: "folder"
         case .ocr: "text.viewfinder"
@@ -55,25 +62,35 @@ struct PreferencesView: View {
     @State private var backHistory: [PreferencesTab] = []
     @State private var forwardHistory: [PreferencesTab] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let includeCloud = CloudAccess.shared.isAvailable
     let viewModel: PreferencesViewModel
     let updateManager: UpdateManager?
 
     init(viewModel: PreferencesViewModel, updateManager: UpdateManager?, initialTab: PreferencesTab? = nil) {
         self.viewModel = viewModel
         self.updateManager = updateManager
-        self._selectedTab = State(initialValue: initialTab ?? .general)
+        let tab = initialTab ?? .general
+        self._selectedTab = State(initialValue: tab == .cloud && !includeCloud ? .general : tab)
     }
 
     var body: some View {
         layout
             .frame(width: Self.windowWidth, height: 480)
+            .onChange(of: viewModel.offlineMode) { _, offline in
+                if offline { CloudAccess.shared.openedAccount?.handlePaymentReturn(.cancel) }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .openScreenshotSettings)) { notification in
                 show(notification.object as? PreferencesTab ?? .screenshots)
             }
+            .onChange(of: selectedTab, initial: true) { _, tab in
+                if tab == .cloud { CloudAccess.shared.refreshAccountPage() }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .preferencesSwitchTab)) { notification in
-                if let tab = notification.object as? PreferencesTab {
-                    show(tab)
+                let tab = notification.object as? PreferencesTab
+                if selectedTab == .cloud, tab == nil || tab == .cloud {
+                    CloudAccess.shared.refreshAccountPage()
                 }
+                if let tab { show(tab) }
             }
     }
 
@@ -150,10 +167,11 @@ struct PreferencesView: View {
         query = text
         selection = 0
         target = nil
-        results = SettingsSearch.matches(text, includeUpdates: updateManager != nil)
+        results = SettingsSearch.matches(text, includeUpdates: updateManager != nil, includeCloud: includeCloud)
     }
 
     private func show(_ tab: PreferencesTab) {
+        guard tab != .cloud || includeCloud else { return }
         search("")
         guard tab != selectedTab else { return }
         backHistory.append(selectedTab)
@@ -215,7 +233,7 @@ struct PreferencesView: View {
     private var sidebarList: some View {
         // No row is selected while searching, so clicking the current tab still leaves the search.
         List(selection: Binding(get: { isSearching ? nil : selectedTab }, set: { if let tab = $0 { show(tab) } })) {
-            ForEach(PreferencesTab.allCases, id: \.self) { tab in
+            ForEach(PreferencesTab.visibleTabs(includeCloud: includeCloud), id: \.self) { tab in
                 Label(LocalizedStringKey(tab.title), systemImage: tab.icon)
                     .lineLimit(2)
                     .typeSelectEquivalent(Text(verbatim: ""))
@@ -230,7 +248,7 @@ struct PreferencesView: View {
     private var sidebarContent: some View {
         VStack(spacing: 2) {
             searchBar
-            ForEach(PreferencesTab.allCases, id: \.self) { tab in
+            ForEach(PreferencesTab.visibleTabs(includeCloud: includeCloud), id: \.self) { tab in
                 SidebarButton(tab: tab, isSelected: selectedTab == tab) {
                     show(tab)
                 }
@@ -292,6 +310,12 @@ struct PreferencesView: View {
                     QuickAccessSettingsView(viewModel: viewModel)
                 case .cloudShare:
                     CloudShareSettingsView(viewModel: viewModel)
+                case .cloud:
+                    if let account = CloudAccess.shared.openPage() {
+                        CloudSettingsView(account: account, offline: viewModel.isOfflineModeActive || viewModel.offlineMode) {
+                            show(.general)
+                        }
+                    }
                 case .agents:
                     if let service = AppDelegate.shared?.agentService {
                         AgentSettingsView(viewModel: viewModel, service: service)

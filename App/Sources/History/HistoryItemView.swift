@@ -13,6 +13,7 @@ struct HistoryItemView: View {
     var onRemoveFromCollection: (() -> Void)? = nil
     var onMoveEarlier: (() -> Void)? = nil
     var onMoveLater: (() -> Void)? = nil
+    var copyLink: @MainActor (String) -> Void = { CloudAccess.shared.copyHistoryLink($0, to: .general) }
     @State private(set) var isHovered = false
     @State private var thumbnailImage: NSImage?
 
@@ -133,7 +134,11 @@ struct HistoryItemView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 }
 
-                if let notice = coordinator.recordingExports.notices[entry.id] {
+                if let upload, upload.waiting, !upload.dismissedWait {
+                    UploadWaitBadge { upload.dismissedWait = true }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(4)
+                } else if let notice = coordinator.recordingExports.notices[entry.id] {
                     deliveryToast(notice)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         .padding(.bottom, 4)
@@ -240,12 +245,7 @@ struct HistoryItemView: View {
                 onDelete: { alsoDeleteCloud in
                     showDeleteConfirm = false
                     coordinator.recordingExports.cancel(entry.id)
-                    Task {
-                        if alsoDeleteCloud {
-                            await coordinator.deleteCloudCopy(for: entry)
-                        }
-                        coordinator.deleteEntry(entry)
-                    }
+                    Task { await coordinator.deleteEntries([entry], alsoDeleteCloud: alsoDeleteCloud) }
                 },
                 onCancel: { showDeleteConfirm = false }
             )
@@ -333,11 +333,6 @@ struct HistoryItemView: View {
         Button(stale ? String(localized: "Copy Old Link") : String(localized: "Copy Cloud Link")) {
             copyLink(url)
         }
-    }
-
-    private func copyLink(_ url: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(url, forType: .string)
     }
 
     @ViewBuilder
@@ -485,7 +480,7 @@ struct HistoryItemView: View {
     }
 
     @ViewBuilder
-    private var contextMenu: some View {
+    var contextMenu: some View {
         Button("Copy to Clipboard") { coordinator.copyToClipboard(entry) }.disabled(busy)
         Button("Save to...") { coordinator.saveToFile(entry) }.disabled(busy)
         Button("Edit") { coordinator.editEntry(entry) }

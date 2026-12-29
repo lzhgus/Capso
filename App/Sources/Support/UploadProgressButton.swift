@@ -1,9 +1,22 @@
+import AccountKit
 import ShareKit
 import SwiftUI
 
 @MainActor
 @Observable
 final class UploadActivity {
+    @TaskLocal static var current: UploadActivity?
+    var history: UploadHistory?
+    var editedImage: Bool?
+    var automatic = false
+    // Automatic uploads without a screenshot card share a single replaceable notice.
+    var backgroundNotices: CloudUploadNotices?
+    var publishedAfterCancel = false
+    var cloudProblem: CloudUploadProblem?
+    var waitingCount = 0
+    var waiting: Bool { waitingCount > 0 }
+    var dismissedWait = false
+
     private(set) var progress: UploadProgress?
     @ObservationIgnored fileprivate(set) var task: Task<Result<URL, Error>, Never>?
 
@@ -71,6 +84,7 @@ final class UploadRegistry {
         private let registry: UploadRegistry
         private let id: UUID
         private var version: Version
+        var editedImage = false
 
         init(_ registry: UploadRegistry = UploadRegistry(), id: UUID = UUID(), revision: Int = 0) {
             self.registry = registry
@@ -96,7 +110,7 @@ final class UploadRegistry {
         }
 
         @discardableResult
-        func start(_ perform: @escaping @MainActor (UploadActivity) async throws -> URL) -> UploadActivity {
+        func start(automatic: Bool = false, _ perform: @escaping @MainActor (UploadActivity) async throws -> URL) -> UploadActivity {
             if let activity { return activity }
             // Saving a project never gets here. Only an explicit upload of
             // the replacement retires the original, even if rendering fails.
@@ -106,6 +120,15 @@ final class UploadRegistry {
                 return true
             }
             let activity = UploadActivity()
+            activity.automatic = automatic
+            switch version {
+            case .recording(let value): activity.history = .init(id: id, version: value)
+            case .stored:
+                activity.history = .init(id: id)
+                activity.editedImage = editedImage
+            case .draft:
+                activity.editedImage = true // No saved history version yet.
+            }
             registry.active[id, default: []].append(Transfer(version: version, activity: activity))
             activity.task = Task {
                 defer {
@@ -114,7 +137,9 @@ final class UploadRegistry {
                 }
                 do {
                     // Once the destination has committed, cancellation cannot undo success.
-                    return .success(try await perform(activity))
+                    return .success(try await UploadActivity.$current.withValue(activity) {
+                        try await perform(activity)
+                    })
                 } catch {
                     return .failure(error)
                 }
@@ -163,12 +188,13 @@ struct UploadProgressButton: View {
         let fraction = activity.progress?.fraction ?? 0
         Button { handleUploadClick(cancelling: true, activity.cancel) } label: {
             UploadProgressFace(fraction: fraction, hovering: hovering)
+                .foregroundStyle(activity.waiting ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.foreground))
                 .frame(width: size.width, height: size.height)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("Cancel Upload")
+        .help(activity.waiting ? Text("Waiting for network. The upload will continue.") : Text("Cancel Upload"))
         .accessibilityLabel("Cancel Upload")
         .accessibilityValue(Text(fraction, format: .percent.precision(.fractionLength(0))))
     }

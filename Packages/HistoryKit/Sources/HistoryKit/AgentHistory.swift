@@ -13,6 +13,7 @@ public enum AgentReadError: Error, Equatable {
 }
 
 public struct AgentCapture: Sendable {
+    public let isOriginal: Bool
     public let imageURL: URL
     public let annotations: [CaptureAnnotation]
 }
@@ -55,6 +56,16 @@ private struct AnnotationFile: Codable {
 }
 
 extension HistoryEntry {
+    mutating func prepareExport(_ edit: HistoryEdit) {
+        let interrupted = restoreState == .editing || restoreState == .unavailable
+        restoreState = nil
+        if interrupted || editID != edit.id || sourceRevision != edit.sourceRevision {
+            agentState = .unavailable
+        } else if agentState != .unavailable {
+            agentState = .editing
+        }
+    }
+
     mutating func beginEditing(_ edit: HistoryEdit) {
         // A stale editor or an interrupted session cannot establish what
         // was concealed by the previous edit.
@@ -100,29 +111,7 @@ extension HistoryStore {
 
     /// Commit this transition separately, before any write to capture.png or the sidecars.
     public func prepareExport(_ edit: HistoryEdit) throws {
-        try changeEntry(edit.entryID) { entry in
-            let interrupted = entry.restoreState == .editing || entry.restoreState == .unavailable
-            entry.restoreState = nil
-            if interrupted || entry.editID != edit.id || entry.sourceRevision != edit.sourceRevision {
-                entry.agentState = .unavailable
-            } else if entry.agentState != .unavailable {
-                entry.agentState = .editing
-            }
-        }
-    }
-
-    /// Update only the current row, preserving privacy fields and any pending edit.
-    public func replaceSource(id: UUID, width: Int, height: Int, fileSize: Int64, cloudURL: String?) throws {
-        try changeEntry(id) { entry in
-            entry.imageWidth = width
-            entry.imageHeight = height
-            entry.fileSize = fileSize
-            entry.cloudURL = cloudURL
-            entry.sourceRevision = UUID()
-            if entry.agentState != .editing {
-                entry.agentState = .unavailable
-            }
-        }
+        try changeEntry(edit.entryID) { $0.prepareExport(edit) }
     }
 
     /// Called after prepareExport, on the same serial task as any source replacement.
@@ -137,6 +126,49 @@ extension HistoryStore {
         let folder = entriesDirectory.appendingPathComponent(edit.entryID.uuidString, isDirectory: true)
         let imageURL = folder.appendingPathComponent("annotated.png")
         let annotationsURL = folder.appendingPathComponent("annotations.json")
+        let publication = try Self.publication(snapshot, for: previous, flattened: flattened)
+        try changeEntry(edit.entryID) { entry in
+            guard entry.editID == previous.editID, entry.agentState == previous.agentState,
+                  entry.hiddenRegions == previous.hiddenRegions, entry.sourceRevision == previous.sourceRevision
+            else { throw AgentReadError.unavailable }
+            if let files = publication.files {
+                try files.png.write(to: imageURL, options: .atomic)
+                try files.json.write(to: annotationsURL, options: .atomic)
+            }
+            publication.apply(to: &entry)
+        }
+        // Commit the denial before unlinking either file, even if cleanup fails midway.
+        if publication.files == nil {
+            var failure: POSIXError?
+            for url in [imageURL, annotationsURL] {
+                if unlink(url.path) != 0 && errno != ENOENT {
+                    failure = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            }
+            if let failure { throw failure }
+        }
+    }
+
+    struct Publication {
+        let hasAnnotations: Bool
+        let hasRedactions: Bool
+        let hidden: Data
+        let files: (png: Data, json: Data, digest: Data)?
+
+        func apply(to entry: inout HistoryEntry) {
+            entry.hasAnnotations = hasAnnotations
+            entry.hasRedactions = hasRedactions
+            entry.hiddenRegions = hidden
+            entry.restoreState = nil
+            entry.annotationFileName = files == nil ? nil : "annotations.json"
+            entry.annotationDigest = files?.digest
+            entry.agentState = files == nil ? .unavailable : .annotated
+        }
+    }
+
+    static func publication(
+        _ snapshot: AnnotationSnapshot, for previous: HistoryEntry, flattened: Bool
+    ) throws -> Publication {
         // Keep encoding and hashing off the database queue. A rejected export needs no agent copy.
         let files: (png: Data, json: Data, digest: Data)?
         let old = try previous.hiddenRegions.map { try JSONDecoder().decode([CGRect].self, from: $0) } ?? []
@@ -159,36 +191,8 @@ extension HistoryStore {
             regions = snapshot.hiddenRegions
         }
         let hidden = try JSONEncoder().encode(regions)
-        try changeEntry(edit.entryID) { entry in
-            guard entry.editID == previous.editID, entry.agentState == previous.agentState,
-                  entry.hiddenRegions == previous.hiddenRegions, entry.sourceRevision == previous.sourceRevision
-            else { throw AgentReadError.unavailable }
-            entry.hasAnnotations = !snapshot.annotations.isEmpty
-            entry.hasRedactions = hasRedactions
-            entry.hiddenRegions = hidden
-            entry.restoreState = nil
-            if let files {
-                try files.png.write(to: imageURL, options: .atomic)
-                try files.json.write(to: annotationsURL, options: .atomic)
-                entry.annotationFileName = annotationsURL.lastPathComponent
-                entry.annotationDigest = files.digest
-                entry.agentState = .annotated
-            } else {
-                entry.annotationFileName = nil
-                entry.annotationDigest = nil
-                entry.agentState = .unavailable
-            }
-        }
-        // Commit the denial before unlinking either file, even if cleanup fails midway.
-        if files == nil {
-            var failure: POSIXError?
-            for url in [imageURL, annotationsURL] {
-                if unlink(url.path) != 0 && errno != ENOENT {
-                    failure = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-                }
-            }
-            if let failure { throw failure }
-        }
+        return Publication(hasAnnotations: !snapshot.annotations.isEmpty, hasRedactions: hasRedactions,
+                           hidden: hidden, files: files)
     }
 
     private func changeEntry(_ id: UUID, _ change: (inout HistoryEntry) throws -> Void) throws {
@@ -249,7 +253,7 @@ extension HistoryStore {
                           CGImageSourceCreateImageAtIndex(source, 0, nil) != nil else {
                         throw AgentReadError.missingImage
                     }
-                    return AgentCapture(imageURL: url, annotations: [])
+                    return AgentCapture(isOriginal: entry.sourceRevision == nil, imageURL: url, annotations: [])
                 case .annotated:
                     let url = folder.appendingPathComponent("annotated.png")
                     guard let png = try? Data(contentsOf: url) else { throw AgentReadError.missingImage }
@@ -259,7 +263,7 @@ extension HistoryStore {
                     guard entry.annotationDigest == Self.digest(png, json),
                           let file = try? JSONDecoder().decode(AnnotationFile.self, from: json),
                           file.version == 1 else { throw AgentReadError.invalidFiles }
-                    return AgentCapture(imageURL: url, annotations: file.annotations)
+                    return AgentCapture(isOriginal: false, imageURL: url, annotations: file.annotations)
                 }
             }
         } catch let error as AgentReadError {

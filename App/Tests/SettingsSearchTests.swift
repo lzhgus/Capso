@@ -9,6 +9,50 @@ final class SettingsSearchTests: XCTestCase {
         SettingsSearch.matches(query, includeUpdates: true, localize: { $0 }).map(\.label)
     }
 
+    func testAgentUploadsFollowCloudVisibility() {
+        let label = "Allow Upload Requests"
+        XCTAssertTrue(labels(label).isEmpty)
+        let matches = SettingsSearch.matches(label, includeUpdates: true, includeCloud: true)
+        XCTAssertEqual(matches.map(\.tab), [.agents])
+        XCTAssertEqual(matches.first?.label, label)
+    }
+
+    func testDeviceSearchFollowsCloudVisibility() {
+        for query in ["device", "Mac", "sign out", "rename Mac", "sign out device"] {
+            let matches = SettingsSearch.matches(query, includeUpdates: true, includeCloud: true)
+            XCTAssertEqual(matches.filter { $0.tab == .cloud }.map(\.label), ["Account"], query)
+            let hidden = SettingsSearch.matches(query, includeUpdates: true, includeCloud: false)
+            XCTAssertFalse(hidden.contains { $0.tab == .cloud }, query)
+        }
+    }
+
+    @MainActor
+    func testDeviceSearchInEveryInterfaceLanguage() throws {
+        for language in InterfaceLanguage.options {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: language.code, ofType: "lproj"))
+            let bundle = try XCTUnwrap(Bundle(path: path))
+            func localize(_ key: String) -> String {
+                bundle.localizedString(forKey: key, value: nil, table: nil)
+            }
+            for key in ["Devices", "This Mac", "Rename Mac", "Sign Out…", "Choose a Mac to sign out"] {
+                let query = localize(key)
+                let context = "\(language.code): \(key)"
+                if language.code != "en" { XCTAssertNotEqual(query, key, context) }
+                let matches = SettingsSearch.matches(query, includeUpdates: true, includeCloud: true, localize: localize)
+                XCTAssertTrue(matches.contains { $0.tab == .cloud && $0.label == "Account" }, context)
+                let hidden = SettingsSearch.matches(query, includeUpdates: true, includeCloud: false, localize: localize)
+                XCTAssertFalse(hidden.contains { $0.tab == .cloud }, context)
+            }
+        }
+    }
+
+    func testTransientAccountRowsAreNotSearchable() {
+        for query in [#"\(recipient)"#, "Couldn’t load devices."] {
+            let matches = SettingsSearch.matches(query, includeUpdates: true, includeCloud: true)
+            XCTAssertFalse(matches.contains { $0.tab == .cloud }, query)
+        }
+    }
+
     func testInterfaceLanguageInEnglishAndChinese() {
         for query in ["language", "语言", "語言"] {
             XCTAssertEqual(labels(query).first, "Interface Language", query)
@@ -219,6 +263,7 @@ final class SettingsSearchTests: XCTestCase {
             "GeneralSettingsView": .general, "UpdatesSettingsSection": .general, "MoreAppsSection": .general,
             "PermissionSettingsView": .permissions, "ScreenshotSettingsView": .screenshots,
             "RecordingSettingsView": .recording, "QuickAccessSettingsView": .quickAccess,
+            "CloudSettingsView": .cloud,
             "CloudShareSettingsView": .cloudShare, "AgentSettingsView": .agents,
             "ExportSettingsView": .export,
             "OCRSettingsView": .ocr, "ShortcutSettingsView": .shortcuts,
@@ -228,6 +273,9 @@ final class SettingsSearchTests: XCTestCase {
             .screenshots: ["Clipboard Format", "Position", "Format", "Color", "Font Size"],
             .export: ["Screenshot Quality"],
             .ocr: ["API Key", "Endpoint", "Model", "Connection"],
+            .cloud: ["Changed your mind?", "Not happy with it?", "Problem with a payment?",
+                "Monthly", "One year", "Sign in to use Capso Cloud",
+                "Sign out of Capso Cloud on this Mac?", "Still confirming. This can take a minute."],
             .cloudShare: [
                 "Provider", "Public URL Prefix", "Bucket", "Region / Endpoint", "Path Prefix",
                 "Automatically Upload New Captures", "Copy Link When Upload Starts",
@@ -252,6 +300,14 @@ final class SettingsSearchTests: XCTestCase {
                 }
                 let label = String(try XCTUnwrap(match.output.2))
                 let page = try XCTUnwrap(tab, "Map \(url.lastPathComponent) to a tab")
+                // The pending email and device-load error are status text, not settings.
+                if page == .cloud, url.lastPathComponent == "CloudSettingsView.swift" {
+                    switch (group, label) {
+                    case ("Account", #"\(recipient)"#), ("Devices", "Couldn’t load devices."):
+                        continue
+                    default: break
+                    }
+                }
                 if excluded[page, default: []].contains(label) {
                     XCTAssertTrue(entries.contains { $0.keywords.contains(label) }, "Missing keyword: \(label)")
                     continue

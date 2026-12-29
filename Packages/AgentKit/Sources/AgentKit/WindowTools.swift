@@ -209,6 +209,7 @@ actor WindowTools {
     let source: WindowSource
     private var owners: [UInt32: AgentWindow.Owner] = [:]
 
+    private(set) var created = Set<UUID>()
     private var capturesPerMinute = CallLimit(count: 20, seconds: 60)
 
     init(source: WindowSource) { self.source = source }
@@ -240,6 +241,7 @@ actor WindowTools {
             try await authorize()
             guard try await captures.policy() == policy else { throw AgentFailure.changed }
             let captureID = try await frame.commit()
+            created.insert(captureID)
             let id = JSON.string(captureID.uuidString)
             do {
                 guard try await captures.policy() == policy else { throw AgentFailure.changed }

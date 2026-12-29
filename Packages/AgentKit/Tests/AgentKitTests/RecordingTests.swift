@@ -68,7 +68,9 @@ private final class Recorder {
                                    executablePath: { _ in "/Applications/Editor" },
                                    credentialProvider: { _ in self.protectedOwner.withLock { $0 } }, windows: { [target()] },
                                    capture: { _, _, _, _ in throw AgentFailure.captureFailed })
+    var uploads: UploadSpy?
     lazy var approvals = ApprovalCenter(store: MemoryApprovals(), now: { self.clock.withLock { $0 } },
+                                         uploadPrompt: { await self.uploads?.ask($0) ?? .deny },
                                          recordingPrompt: { consent in
         self.prompts.append(consent)
         if self.simulateTimeout { self.advance(45) }
@@ -121,7 +123,7 @@ private final class Recorder {
         }))
         let client = AgentSession(identity: signed, isCurrent: { self.connected.withLock { $0 } },
                                   approvals: approvals, tools: captures, version: "1", windows: source,
-                                  recordings: enabled ? tools : nil)
+                                  recordings: enabled ? tools : nil, uploads: uploads?.host)
         let hello = try await client.response(handshake())
         let instructions = try #require(hello?["result"]?["instructions"]?.string)
         for tool in ["start_recording", "mark_click", "finish_recording"] {
@@ -788,5 +790,41 @@ private func refused(_ result: JSON, _ failure: RecordingFailure) throws {
         try refused(await client.finish(), .save)
         try refused(await client.finish(), .save)
         #expect(r.frames.withLock { $0.isEmpty })
+    }
+}
+
+@MainActor
+@Suite struct MovieUploadTests {
+    @Test(arguments: ["ready", "hiddenOff", "ocr", "secret", "unfinished", "modified", "during", "expired", "timeout"])
+    func requiresSameDeliveredMovieAndCompletedReview(_ scenario: String) async throws {
+        let r = Recorder(), spy = UploadSpy()
+        defer { r.cleanup() }
+        r.uploads = spy
+        if scenario == "ocr" { r.failOCR.withLock { $0 = true } }
+        if scenario == "secret" { r.secretAt.withLock { $0 = 1 } }
+        let client = try await r.client()
+        _ = try await client.tool()
+        if scenario == "unfinished" { r.foreground = true }
+        let finished = try body(await client.finish())
+        let path = finished["video"]?["path"]?.string
+        if scenario == "hiddenOff" { r.hide.withLock { $0 = false } }
+        if scenario == "modified" { try Data([1,2]).write(to: URL(fileURLWithPath: try #require(path))) }
+        if scenario == "expired" { r.advance(600) }
+        if scenario == "timeout" { r.advance(599) }
+        spy.onPrompt = {
+            if scenario == "during", let path { try? Data([1,2]).write(to: URL(fileURLWithPath: path)) }
+            if scenario == "timeout" { r.advance(2) }
+            if scenario == "ready" { r.advance(46) }
+        }
+        let expected = scenario == "ready" ? "completed" : scenario == "timeout" ? "timeout" : "failed"
+        let status = try await client.pollUpload(r.entry, until: expected)
+        #expect(status["status"]?.string == expected)
+        #expect(spy.prompts.count == (["ready","during","timeout"].contains(scenario) ? 1 : 0))
+        if scenario == "ready" {
+            #expect(spy.preview == Data([42]))
+            #expect(spy.sent == [Data([42])])
+            #expect(spy.prompts.first?.duration == r.duration)
+            #expect(spy.prompts.first?.file.pathExtension == "mp4")
+        } else { #expect(spy.sent.isEmpty) }
     }
 }

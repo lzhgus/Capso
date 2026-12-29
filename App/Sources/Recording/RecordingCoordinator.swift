@@ -1881,9 +1881,8 @@ final class RecordingCoordinator {
         format: RecordingKit.RecordingFormat,
         entryID: UUID
     ) {
-        guard settings.cloudShareAutoUploadEnabled,
-              let historyCoordinator,
-              historyCoordinator.shareCoordinator != nil else {
+        guard let historyCoordinator, let coordinator = historyCoordinator.shareCoordinator,
+              coordinator.automaticallyUploads(settings) else {
             return
         }
 
@@ -1902,7 +1901,8 @@ final class RecordingCoordinator {
             return (staging, stagedURL)
         }
         automaticUploadSourceTasks[url] = sourceTask
-        handle.start { [weak self] activity in
+        handle.start(automatic: true) { [weak self] activity in
+            activity.backgroundNotices = (coordinator.destination as? CloudDestination)?.access.notices
             defer { self?.automaticUploadSourceTasks[url] = nil }
             do {
                 guard let (staging, stagedURL) = await sourceTask.value else {
@@ -1912,9 +1912,10 @@ final class RecordingCoordinator {
                 try Task.checkCancellation()
                 let copyTask = self?.automaticClipboardCopyTasks[url]
                 let link = try await historyCoordinator.uploadRecording(
-                    url: stagedURL, mode: mode, entryID: entryID, progress: activity.report,
+                    url: stagedURL, mode: mode, entryID: entryID, using: coordinator, progress: activity.report,
                     waitForCopy: { _ = await copyTask?.value }
                 )
+                guard !activity.publishedAfterCancel else { return link }
                 CaptureCoordinator.postNotification(
                     title: String(localized: "Cloud share ready"),
                     body: String(localized: "Link copied to clipboard.")
