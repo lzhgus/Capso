@@ -146,15 +146,23 @@ struct CloudSettingsTests {
 
     @Test func releaseUsesOnlyTheExactProductionOrigin() throws {
         let production = "https://api.awesomemacapp.com"
-        let preview = "https://worker.invalid"
-        let origins: [String?] = [nil, production, preview, "http://api.awesomemacapp.com", production + ".invalid"]
-        for origin in origins {
-            try withCloudBundle(origin: origin) { bundle in
+        let cases: [(origin: String?, release: Bool, devWithPreview: Bool)] = [
+            (nil, false, false),
+            (production, true, false),
+            ("https://worker.invalid", false, true),
+            ("http://api.awesomemacapp.com", false, false),
+            (production + ".invalid", false, true),
+            ("https://worker.invalid/path", false, false),
+            ("https://worker.invalid?preview", false, false)
+        ]
+        for sample in cases {
+            try withCloudBundle(origin: sample.origin) { bundle in
                 for enabled in [false, true] {
                     let release = CloudAccess.configuration(in: bundle, development: false, previewEnabled: enabled)
                     let dev = CloudAccess.configuration(in: bundle, development: true, previewEnabled: enabled)
-                    #expect((release != nil) == (origin == production))
-                    #expect((dev != nil) == (origin == preview && enabled))
+                    let context = "origin=\(sample.origin ?? "nil"), previewEnabled=\(enabled)"
+                    #expect((release != nil) == sample.release, "\(context)")
+                    #expect((dev != nil) == (enabled && sample.devWithPreview), "\(context)")
                 }
             }
         }
