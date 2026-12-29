@@ -49,21 +49,6 @@ brew install --cask capso
 
 ---
 
-## 贊助商
-
-<p align="center">
-  <a href="https://www.infistar.cc/register?aff=XSJXPGN2&ref_source=link">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/sponsors/infistar-dark.png" />
-      <img src=".github/assets/sponsors/infistar-light.png" alt="Infistar.cc (贊助)" />
-    </picture>
-  </a>
-  <br />
-  <sub>贊助</sub>
-</p>
-
----
-
 ## 為什麼要做這個？
 
 市面上好用的 macOS 截圖工具都要付費，CleanShot X 賣 $29，Cap (cap.so) 要 $58。它們確實做得很好，但我們認為截圖、錄影這類基本功能，不該被擋在付費牆後面。

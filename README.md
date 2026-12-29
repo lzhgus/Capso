@@ -49,21 +49,6 @@ Or [build from source](#build-from-source).
 
 ---
 
-## Sponsors
-
-<p align="center">
-  <a href="https://www.infistar.cc/register?aff=XSJXPGN2&ref_source=link">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/sponsors/infistar-en-dark.png" />
-      <img src=".github/assets/sponsors/infistar-en-light.png" alt="Infistar.cc (Sponsored)" />
-    </picture>
-  </a>
-  <br />
-  <sub>Sponsored</sub>
-</p>
-
----
-
 ## Why Open Source?
 
 Every macOS screenshot tool worth using costs money — CleanShot X is $29, Cap (cap.so) is $58. They're excellent apps, but a core productivity feature shouldn't be locked behind a paywall.
