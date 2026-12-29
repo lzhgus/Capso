@@ -58,6 +58,30 @@ final class CaptureSelectionActionTests: XCTestCase {
         }
     }
 
+    func testPreviousAreaNeedsASavedAreaOnAConnectedDisplay() throws {
+        let rect = CGRect(x: 100, y: 200, width: 300, height: 150)
+        let saved = StoredCaptureSelection.area(rect: rect, screenID: 2)
+
+        let area = try XCTUnwrap(CaptureCoordinator.previousArea(in: saved, connectedDisplayIDs: [1, 2]))
+        XCTAssertEqual(area.rect, rect)
+        XCTAssertEqual(area.displayID, 2)
+
+        XCTAssertNil(CaptureCoordinator.previousArea(in: saved, connectedDisplayIDs: [1]))
+        XCTAssertNil(CaptureCoordinator.previousArea(in: .fullscreen(screenID: 2), connectedDisplayIDs: [2]))
+        XCTAssertNil(CaptureCoordinator.previousArea(in: nil, connectedDisplayIDs: [1, 2]))
+    }
+
+    func testAdjustPreviousAreaDoesNotInterruptAnActiveCapture() throws {
+        let suiteName = "CaptureSelectionActionTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let coordinator = CaptureCoordinator(settings: AppSettings(defaults: defaults))
+
+        coordinator.captureAreaAndPin()
+        coordinator.adjustPreviousArea()
+        XCTAssertEqual(coordinator.pendingAction, .pin)
+    }
+
     private func start(_ action: CaptureCoordinator.PostCaptureAction, on coordinator: CaptureCoordinator) {
         switch action {
         case .default: coordinator.captureArea()

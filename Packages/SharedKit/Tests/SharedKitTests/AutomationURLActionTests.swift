@@ -14,6 +14,7 @@ struct AutomationURLActionTests {
             ("capso://grab/scrolling", .captureScrolling),
             ("capso://grab/self-timer", .captureSelfTimer),
             ("capso://grab/last-area", .captureLastArea),
+            ("capso://grab/adjust-last-area", .adjustPreviousArea),
             ("capso://grab/clipboard", .captureAreaToClipboard),
             ("capso://grab/area-to-clipboard", .captureAreaToClipboard),
             ("capso://grab/share", .captureAreaAndShare),

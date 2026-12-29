@@ -314,7 +314,8 @@ public enum CameraShape: String, CaseIterable, Sendable {
 }
 
 /// The most recent capture, persisted so the user can replay it via the
-/// "Capture Previous Area" global shortcut. Each case carries the
+/// "Capture Previous Area" global shortcut, or reselect it via "Adjust
+/// Previous Area". Each case carries the
 /// `CGDirectDisplayID` of the display the capture targeted.
 ///
 /// Window mode is intentionally excluded. A saved `CGWindowID` is fragile:

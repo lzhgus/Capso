@@ -206,6 +206,7 @@ enum SettingsSearch {
         .init(.shortcuts, "Customizable Shortcuts", "Translate Selected Text"),
         .init(.shortcuts, "Customizable Shortcuts", "Translate Typed Text"),
         .init(.shortcuts, "Customizable Shortcuts", "Capture Previous Area"),
+        .init(.shortcuts, "Customizable Shortcuts", "Adjust Previous Area"),
         .init(.shortcuts, "Customizable Shortcuts", "Record Area"),
         .init(.shortcuts, "Customizable Shortcuts", "Record Full Screen"),
         .init(.shortcuts, "Customizable Shortcuts", "Screenshot History"),

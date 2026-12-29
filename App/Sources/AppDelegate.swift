@@ -228,6 +228,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         KeyboardShortcuts.onKeyDown(for: .captureLastArea) { [weak self] in
             self?.captureCoordinator?.replayLastCapture()
         }
+        KeyboardShortcuts.onKeyDown(for: .adjustPreviousArea) { [weak self] in
+            self?.captureCoordinator?.adjustPreviousArea()
+        }
         KeyboardShortcuts.onKeyDown(for: .screenshotHistory) { [weak self] in
             self?.historyCoordinator?.toggleWindow()
         }
@@ -356,6 +359,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .captureLastArea:
             captureCoordinator.markNextCaptureAsAutomated()
             captureCoordinator.replayLastCapture()
+        case .adjustPreviousArea:
+            captureCoordinator.adjustPreviousArea()
         case .captureAreaToClipboard:
             captureCoordinator.captureAreaToClipboard()
         case .captureAreaAndShare:

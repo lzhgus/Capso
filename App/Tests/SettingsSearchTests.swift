@@ -195,7 +195,7 @@ final class SettingsSearchTests: XCTestCase {
     func testUniqueDestinations() {
         let keys = SettingsSearch.index.map { [$0.tab.rawValue, $0.group, $0.label] }
         XCTAssertEqual(keys.count, Set(keys).count)
-        XCTAssertEqual(SettingsSearch.index.filter { $0.group == "Customizable Shortcuts" }.count, 21)
+        XCTAssertEqual(SettingsSearch.index.filter { $0.group == "Customizable Shortcuts" }.count, 22)
     }
 
     func testLocalizedDestinationsAreUnique() throws {

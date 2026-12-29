@@ -484,6 +484,39 @@ final class CaptureCoordinator {
         }
     }
 
+    /// Open All-in-One with the last captured area already selected, so it can
+    /// be moved or resized before capturing. Falls back to a new selection when
+    /// there is no saved area, or its display is no longer connected.
+    func adjustPreviousArea() {
+        guard !isCaptureSelectionActive else { return }
+        isSelectionFlowStarting = true
+        pendingAction = .default
+        rememberSourceApplication()
+        scheduleSelectionStart { [weak self] in
+            guard let self else { return }
+            guard let area = Self.previousArea(
+                in: self.settings.lastCaptureSelection,
+                connectedDisplayIDs: NSScreen.screens.map(\.displayID)
+            ), let screen = NSScreen.screens.first(where: { $0.displayID == area.displayID }) else {
+                self.showFrozenAllInOneOverlay()
+                return
+            }
+            self.showFrozenAllInOneToolbar(selectionRect: area.rect, screen: screen)
+        }
+    }
+
+    /// The saved area, if there is one and its display is still connected.
+    static func previousArea(
+        in selection: StoredCaptureSelection?,
+        connectedDisplayIDs: [CGDirectDisplayID]
+    ) -> (rect: CGRect, displayID: CGDirectDisplayID)? {
+        guard case let .area(x, y, width, height, screenID) = selection,
+              connectedDisplayIDs.contains(screenID) else {
+            return nil
+        }
+        return (CGRect(x: x, y: y, width: width, height: height), screenID)
+    }
+
     private func startAreaCapture(action: PostCaptureAction) {
         guard !isCaptureSelectionActive else { return }
         pendingAction = action
@@ -763,6 +796,18 @@ final class CaptureCoordinator {
         }
 
         attachWindowSnapCandidates(to: overlayWindows)
+    }
+
+    /// Freeze the screens and go straight to the All-in-One tools for a known area.
+    private func showFrozenAllInOneToolbar(selectionRect: CGRect, screen: NSScreen) {
+        dismissOverlay()
+        let frozenScreens = captureFrozenScreens()
+        showFreezeWindows(frozenScreens)
+        showAllInOneToolbar(
+            selectionRect: selectionRect,
+            screen: screen,
+            frozenImage: frozenScreens.first { $0.0.displayID == screen.displayID }?.1
+        )
     }
 
     /// Give the All-in-One overlay a window list so hovering highlights a window
