@@ -51,9 +51,9 @@ Or [build from source](#build-from-source).
 
 ## Why Open Source?
 
-We believe everyone should be able to take screenshots and record their screen for free.
+Every macOS screenshot tool worth using costs money — CleanShot X is $29, Cap (cap.so) is $58. They're excellent apps, but a core productivity feature shouldn't be locked behind a paywall.
 
-Capso is a **free, open-source macOS app**. You can use it without signing in. You can also reuse its SPM packages, including CaptureKit, AnnotationKit, and OCRKit, in your own apps.
+Capso is our answer: a **fully native, feature-complete alternative** that's free forever, built in the open, and architected so the underlying pieces (CaptureKit, AnnotationKit, OCRKit…) are reusable SPM packages you can drop into your own app.
 
 Capso exists to give back to the macOS community and to show what a modern, modular Swift 6 app can look like.
 
@@ -109,11 +109,12 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 - **Multi-Aspect Canvas & Backgrounds** — `Auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16` with 6 curated gradients, Liquid Glass, soft shadows, and single-pass export
 
 ### Cloud Sharing (Optional)
-- **Bring your own storage** — upload directly to your Cloudflare R2, AWS S3, Tencent Cloud COS, or Alibaba Cloud OSS bucket without signing in to Capso
+- **Bring-your-own storage** — point Capso at your own Cloudflare R2, AWS S3, Tencent Cloud COS, or Alibaba Cloud OSS bucket
 - **[Capso Cloud](https://capso.app)** — sign in to this optional paid service to share screenshots and recordings by link
 - **One-click upload** — click the cloud icon in Quick Access, press **⌘U** in the annotation editor or All-in-One to share the marked-up image, or use the **⌥⇧0** shortcut to capture-and-share in one step
 - **History integration** — upload past captures from the History window, or copy any previously-shared link with one click
 - **Setup wizard** in Preferences → Cloud Share — 5-minute guided configuration, with Test Connection and Reset
+- **Zero project cost** — your captures, your storage, your bill (R2 has 10 GB free + zero egress fees)
 
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="All-in-One Capture HUD" width="720"><br>
@@ -174,6 +175,7 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 | Independent Webcam Track | Overlay only | No | Yes | **Yes (Shrink on Zoom)** |
 | Native Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6 + Metal)** |
 | Open Source | No | No | Partial | **Yes (MIT)** |
+| Price | $29 | $8 | $58 | **Free** |
 
 ---
 
