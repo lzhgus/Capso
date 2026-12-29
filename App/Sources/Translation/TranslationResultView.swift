@@ -301,7 +301,7 @@ struct TranslationResultView: View {
         .overlay(Divider().padding(.horizontal, 12), alignment: .top)
     }
 
-    private func sectionLabel(_ text: String) -> some View {
+    private func sectionLabel(_ text: LocalizedStringKey) -> some View {
         Text(text)
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(.tertiary)
@@ -375,7 +375,7 @@ struct TranslationResultView: View {
         // BEFORE calling Apple at all.
         if let detected, Self.normalizedCode(detected) == Self.normalizedCode(target) {
             let name = Locale.current.localizedString(forIdentifier: target) ?? target
-            phase = .failed("Source is already \(name). Change target via the language pill above.")
+            phase = .failed(String(localized: "Source is already \(name). Change target via the language pill above."))
             runConfig = nil   // don't trigger the translationTask
             return
         }
@@ -458,7 +458,7 @@ struct TranslationResultView: View {
     private func runTranslation(using session: TranslationSession) async {
         let joinedOriginal = sourceText
         guard !joinedOriginal.isEmpty else {
-            phase = .failed("No text to translate")
+            phase = .failed(String(localized: "No text to translate"))
             return
         }
 
@@ -470,12 +470,12 @@ struct TranslationResultView: View {
 
             if !detectedSource.isEmpty && detectedSource == target {
                 let name = Locale.current.localizedString(forIdentifier: target) ?? target
-                phase = .failed("Source is already \(name). Change target via the language pill above.")
+                phase = .failed(String(localized: "Source is already \(name). Change target via the language pill above."))
                 return
             }
 
             if translation.isEmpty {
-                phase = .failed("Translation returned no results. Try changing the target language.")
+                phase = .failed(String(localized: "Translation returned no results. Try changing the target language."))
                 return
             }
 
@@ -506,7 +506,7 @@ struct TranslationResultView: View {
     private func runProviderTranslation() async {
         let joinedOriginal = sourceText
         guard !joinedOriginal.isEmpty else {
-            phase = .failed("No text to translate")
+            phase = .failed(String(localized: "No text to translate"))
             return
         }
         let merged = TextRegion(
@@ -531,7 +531,7 @@ struct TranslationResultView: View {
                 ))
             }
             guard let response, !response.text.isEmpty else {
-                phase = .failed("Translation returned no results. Try changing the target language.")
+                phase = .failed(String(localized: "Translation returned no results. Try changing the target language."))
                 return
             }
 

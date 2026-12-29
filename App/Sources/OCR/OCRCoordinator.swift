@@ -92,21 +92,25 @@ final class OCRCoordinator {
 
 
                 if text.isEmpty {
-                    showToast("No text detected", icon: "info.circle.fill", iconColor: .systemYellow, screen: screen)
+                    showToast(String(localized: "No text detected"), icon: "info.circle.fill", iconColor: .systemYellow, screen: screen)
                 } else {
                     let pasteboard = NSPasteboard.general
                     pasteboard.clearContents()
                     pasteboard.setString(text, forType: .string)
                     let message = regions.allSatisfy(\.isQRCode)
                         ? String(localized: "Copied QR code")
-                        : "Copied \(text.count) characters"
+                        : Self.copiedCharacters(text.count)
                     showToast(message, screen: screen)
                 }
             } catch {
                 logger.error("Instant OCR failed: \(error.localizedDescription, privacy: .public)")
-                showToast("OCR: \(error.localizedDescription)", icon: "xmark.circle.fill", iconColor: .systemRed, screen: screen)
+                showToast(String(localized: "OCR: \(error.localizedDescription)"), icon: "xmark.circle.fill", iconColor: .systemRed, screen: screen)
             }
         }
+    }
+
+    static func copiedCharacters(_ count: Int, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(localized: "Copied \(count) characters", bundle: bundle, locale: locale)
     }
 
     // MARK: - Visual OCR
@@ -134,14 +138,14 @@ final class OCRCoordinator {
                 )
 
                 if regions.isEmpty {
-                    showToast("No text detected", icon: "info.circle.fill", iconColor: .systemYellow)
+                    showToast(String(localized: "No text detected"), icon: "info.circle.fill", iconColor: .systemYellow)
                     return
                 }
 
                 showOCROverlay(image: image, regions: regions, anchorScreen: anchorScreen)
             } catch {
                 logger.error("Visual OCR failed: \(error.localizedDescription, privacy: .public)")
-                showToast("OCR: \(error.localizedDescription)", icon: "xmark.circle.fill", iconColor: .systemRed)
+                showToast(String(localized: "OCR: \(error.localizedDescription)"), icon: "xmark.circle.fill", iconColor: .systemRed)
             }
         }
     }
