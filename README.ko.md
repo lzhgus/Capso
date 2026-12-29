@@ -51,9 +51,9 @@ brew install --cask capso
 
 ## 왜 오픈소스인가요?
 
-쓸 만한 macOS 스크린샷 도구는 대부분 유료입니다. CleanShot X는 $29, Cap (cap.so)은 $58입니다. 둘 다 훌륭한 앱이지만, 이런 핵심 생산성 기능이 꼭 유료여야 할 이유는 없다고 생각했습니다.
+누구나 무료로 스크린샷을 찍고 화면을 녹화할 수 있어야 한다고 생각합니다.
 
-Capso는 그에 대한 우리의 답입니다. **완전한 네이티브 경험과 풍부한 기능을 제공하는 무료 대안**이며, 공개적으로 개발됩니다. CaptureKit, AnnotationKit, OCRKit 같은 핵심 기능은 독립적인 SPM 패키지로 구성되어 있어 여러분의 앱에도 그대로 가져다 쓸 수 있습니다.
+Capso는 로그인 없이 쓸 수 있는 **무료 오픈 소스 macOS 앱**입니다. CaptureKit, AnnotationKit, OCRKit 같은 핵심 기능은 독립적인 SPM 패키지로 구성되어 있어 여러분의 앱에도 그대로 가져다 쓸 수 있습니다.
 
 Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈형 앱이 어떤 모습일 수 있는지 보여주는 예시입니다.
 
@@ -108,11 +108,11 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 - **멀티 화면비 & 배경** — `Auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16`, 6종 그라데이션, Liquid Glass, 부드러운 그림자, 싱글 패스 내보내기
 
 ### 클라우드 공유 (선택)
-- **자체 저장소 사용** — 자신의 Cloudflare R2, AWS S3, Tencent Cloud COS 또는 Alibaba Cloud OSS 버킷에 Capso가 업로드합니다. 호스팅 서비스를 운영하지 않습니다
+- **자체 저장소 사용** — Capso에 로그인하지 않고도 자신의 Cloudflare R2, AWS S3, Tencent Cloud COS 또는 Alibaba Cloud OSS 버킷에 직접 업로드할 수 있습니다
+- **[Capso Cloud](https://capso.app)** — 원하는 경우에만 이용하는 유료 서비스입니다. 로그인하면 스크린샷과 화면 녹화 영상을 링크로 공유할 수 있습니다
 - **원클릭 업로드** — Quick Access의 클라우드 아이콘 클릭, 주석 편집기나 All-in-One에서 **⌘U**로 주석이 달린 이미지 업로드, 또는 **⌥⇧0** 단축키로 캡처와 공유를 한 번에
 - **히스토리 통합** — 히스토리 창에서 과거 캡처를 업로드하거나 이미 공유된 링크를 원클릭으로 복사
 - **설정 마법사** — 환경설정 → 클라우드 공유에서 약 5분 만에 구성, "연결 테스트"와 "재설정" 포함
-- **프로젝트 비용 제로** — 파일도 저장소도 청구서도 모두 사용자 소유 (R2는 10 GB 무료 + 송신 수수료 0원)
 
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="올인원 캡처 HUD" width="720"><br>
@@ -173,7 +173,6 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 | 독립 웹캠 트랙 | 오버레이만 | No | Yes | **Yes (Shrink on Zoom)** |
 | 네이티브 Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6 + Metal)** |
 | 오픈소스 | No | No | Partial | **Yes (MIT)** |
-| 가격 | $29 | $8 | $58 | **Free** |
 
 ---
 
