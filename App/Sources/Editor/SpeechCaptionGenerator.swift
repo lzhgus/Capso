@@ -6,17 +6,36 @@ import os
 
 enum SpeechCaptionError: LocalizedError {
     case notAuthorized
-    case unsupportedLanguage
+    case unsupportedLanguage(Locale)
+    case needsDictation(Locale)
+    case offline(Locale, managed: Bool)
+    case downloadFailed
+    case recognitionFailed
     case unavailable
     case noAudio
     case noSpeech
 
-    var errorDescription: String? {
-        switch self {
+    var errorDescription: String? { description(in: nil) }
+
+    private func description(in languages: CaptionLanguages?) -> String {
+        func label(_ locale: Locale) -> String {
+            languages?.label(for: locale) ?? CaptionLanguages.name(locale)
+        }
+        return switch self {
         case .notAuthorized:
             String(localized: "Allow Capso to use Speech Recognition in System Settings to generate captions.")
-        case .unsupportedLanguage:
-            String(localized: "Speech recognition doesn't support your language.")
+        case .unsupportedLanguage(let locale):
+            String(localized: "Captions aren't available in \(label(locale)) on this Mac.")
+        case .needsDictation(let locale):
+            String(localized: "To generate captions in \(label(locale)), turn on Dictation and add this language in System Settings → Keyboard.")
+        case .offline(let locale, true):
+            String(localized: "Offline Mode is managed by your organization, so the speech model for \(label(locale)) can't be downloaded.")
+        case .offline(let locale, false):
+            String(localized: "Offline Mode is on. Turn it off to download the speech model for \(label(locale)).")
+        case .downloadFailed:
+            String(localized: "Couldn't download the speech model. Check your connection and free space, then try again.")
+        case .recognitionFailed:
+            String(localized: "On-device speech recognition failed. Please try again.")
         case .unavailable:
             String(localized: "Speech recognition isn't available right now.")
         case .noAudio:
@@ -25,24 +44,74 @@ enum SpeechCaptionError: LocalizedError {
             String(localized: "No speech found")
         }
     }
+
+    static func message(for error: Error, languages: CaptionLanguages? = nil) -> String? {
+        if error is CancellationError { return nil }
+        if let speech = error as? Self { return speech.description(in: languages) }
+        let failure = error as NSError
+        if failure.domain == "kAFAssistantErrorDomain" && failure.code == 1101 {
+            return Self.recognitionFailed.errorDescription
+        }
+        return String(localized: "Couldn't generate captions.")
+    }
 }
 
-/// Makes captions from what is said in a recording, on this Mac wherever the language allows it.
+/// Only language models may be downloaded. Recognition always runs on this Mac.
 enum SpeechCaptionGenerator {
     typealias Word = (text: String, start: TimeInterval, duration: TimeInterval)
 
-    static func generate(from url: URL, audioTracks: [AudioTrackMix]) async throws -> [CaptionCue] {
-        guard await requestAuthorization() == .authorized else { throw SpeechCaptionError.notAuthorized }
-        guard let recognizer = SFSpeechRecognizer(), recognizer.supportsOnDeviceRecognition else {
-            throw SpeechCaptionError.unsupportedLanguage
-        }
-        guard recognizer.isAvailable else { throw SpeechCaptionError.unavailable }
+    enum Phase: Sendable {
+        case downloading(Locale, Progress)
+        case generating
+    }
 
-        let audio = try await mixdown(of: url, audioTracks: audioTracks)
-        defer { try? FileManager.default.removeItem(at: audio) }
-        let cues = buildCues(from: try await recognize(audio, with: recognizer))
+    typealias Report = @MainActor @Sendable (Phase) -> Void
+
+    static func generate(
+        from url: URL, audioTracks: [AudioTrackMix], locale: Locale, engine: CaptionLanguages.Engine, report: Report
+    ) async throws -> [CaptionCue] {
+        try Task.checkCancellation()
+        let words: [Word]
+        if #available(macOS 26, *), engine == .transcriber {
+            words = try await transcribeMix(of: url, audioTracks: audioTracks, prepare: {
+                let transcriber = try await CaptionTranscriber.prepare(locale: locale, report: report)
+                await report(.generating)
+                return transcriber
+            }, transcribe: CaptionTranscriber.recognize)
+        } else {
+            words = try await transcribeMix(of: url, audioTracks: audioTracks, prepare: {
+                try await legacyRecognizer(for: locale)
+            }, transcribe: recognize)
+        }
+        try Task.checkCancellation()
+        let cues = buildCues(from: words)
         guard !cues.isEmpty else { throw SpeechCaptionError.noSpeech }
         return cues
+    }
+
+    static func transcribeMix<Recognizer>(
+        of url: URL, audioTracks: [AudioTrackMix],
+        prepare: () async throws -> Recognizer, transcribe: (URL, Recognizer) async throws -> [Word]
+    ) async throws -> [Word] {
+        // Resolve model availability or authorization before exporting a potentially long recording.
+        let recognizer = try await prepare()
+        try Task.checkCancellation()
+        let audio = try await mixdown(of: url, audioTracks: audioTracks)
+        defer { try? FileManager.default.removeItem(at: audio) }
+        try Task.checkCancellation()
+        return try await transcribe(audio, recognizer)
+    }
+
+    private static func legacyRecognizer(for locale: Locale) async throws -> SFSpeechRecognizer {
+        guard await requestAuthorization() == .authorized else { throw SpeechCaptionError.notAuthorized }
+        try Task.checkCancellation()
+        // An unsupported locale can silently fall back to the keyboard's dictation language.
+        guard let recognizer = SFSpeechRecognizer(locale: locale),
+              recognizer.locale.language.isEquivalent(to: locale.language)
+        else { throw SpeechCaptionError.unsupportedLanguage(locale) }
+        guard recognizer.supportsOnDeviceRecognition else { throw SpeechCaptionError.needsDictation(locale) }
+        guard recognizer.isAvailable else { throw SpeechCaptionError.unavailable }
+        return recognizer
     }
 
     private static func requestAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {

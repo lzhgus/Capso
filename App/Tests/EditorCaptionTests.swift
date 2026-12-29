@@ -34,7 +34,7 @@ final class EditorCaptionTests: XCTestCase {
     }
 
     private func makeCoordinator(captions: [CaptionCue] = []) -> EditorCoordinator {
-        EditorCoordinator(
+        let coordinator = EditorCoordinator(
             project: RecordingProject(
                 sourceVideoURL: video,
                 showsCursor: false,
@@ -48,6 +48,10 @@ final class EditorCaptionTests: XCTestCase {
             ),
             outputFormat: .mp4
         )
+        coordinator.captionLanguages = CaptionLanguages(
+            supported: [Locale(identifier: "en_US")], preferences: ["en"]
+        )
+        return coordinator
     }
 
     private let cues = [
@@ -137,10 +141,52 @@ final class EditorCaptionTests: XCTestCase {
 
     // MARK: - Generating
 
+    func testLanguageListAndGenerationUseTheSameEngine() async throws {
+        let legacy = Locale(identifier: "ja_JP")
+        let modern = Locale(identifier: "fr_FR")
+        let cases: [([Locale]?, Locale, CaptionLanguages.Engine)] = [
+            (nil, legacy, .legacy), ([], legacy, .legacy), ([modern], modern, .transcriber),
+        ]
+        let domain = "CaptionEngineTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        for (locales, expected, engine) in cases {
+            var languages = try CaptionLanguages.available(transcriberLocales: locales) {
+                XCTAssertEqual(engine, .legacy)
+                return [legacy]
+            }
+            XCTAssertEqual(languages.preferred + languages.other, [expected])
+            languages.select(expected, defaults: defaults)
+            let coordinator = makeCoordinator()
+            coordinator.captionLanguages = languages
+            coordinator.captionGenerator = { [cues] _, _, locale, actualEngine, _ in
+                XCTAssertEqual(locale, expected)
+                XCTAssertEqual(actualEngine, engine)
+                return cues
+            }
+            await coordinator.generateCaptions()
+            XCTAssertEqual(coordinator.project.captions, cues)
+        }
+    }
+
+    func testModelFailurePrecedesMixdown() async throws {
+        // The fixture has no audio. Mixing it first would mask the model error.
+        do {
+            _ = try await SpeechCaptionGenerator.transcribeMix(of: video, audioTracks: [], prepare: { @Sendable () -> Void in
+                throw SpeechCaptionError.downloadFailed
+            }, transcribe: { @Sendable _, _ in
+                XCTFail("Recognition requires a model")
+                return []
+            })
+            XCTFail("Expected the model error")
+        } catch SpeechCaptionError.downloadFailed {}
+    }
+
     func testGeneratingIsOneUndoStep() async {
         let coordinator = makeCoordinator()
         coordinator.setCaptionsEnabled(false)
-        coordinator.captionGenerator = { [cues] _, tracks in
+        coordinator.captionGenerator = { [cues] _, tracks, locale, _, _ in
+            XCTAssertEqual(locale.identifier, "en_US")
             XCTAssertEqual(tracks.map(\.id), [0])
             return cues
         }
@@ -159,7 +205,7 @@ final class EditorCaptionTests: XCTestCase {
         let coordinator = makeCoordinator(captions: cues)
         let failures: [(any Error)?] = [SpeechCaptionError.notAuthorized, CocoaError(.fileReadUnknown), nil]
         for failure in failures {
-            coordinator.captionGenerator = { _, _ in
+            coordinator.captionGenerator = { _, _, _, _, _ in
                 if let failure { throw failure }
                 return []
             }
@@ -173,7 +219,7 @@ final class EditorCaptionTests: XCTestCase {
 
     func testClosingTheEditorStopsGenerating() async throws {
         let coordinator = makeCoordinator()
-        coordinator.captionGenerator = { _, _ in
+        coordinator.captionGenerator = { _, _, _, _, _ in
             try await Task.sleep(for: .seconds(60))
             return []
         }
@@ -184,6 +230,49 @@ final class EditorCaptionTests: XCTestCase {
         await generation.value
         XCTAssertFalse(coordinator.isGeneratingCaptions)
         XCTAssertNil(coordinator.captionStatusMessage)
+    }
+
+    func testNoLanguageOrExportPreventsGeneration() async {
+        let coordinator = makeCoordinator()
+        coordinator.captionGenerator = { _, _, _, _, _ in
+            XCTFail("Recognition should not start")
+            return []
+        }
+        coordinator.isExporting = true
+        XCTAssertFalse(coordinator.canGenerateCaptions)
+        await coordinator.generateCaptions()
+        coordinator.isExporting = false
+        coordinator.captionLanguages = CaptionLanguages(supported: [], preferences: ["en"])
+        XCTAssertFalse(coordinator.canGenerateCaptions)
+        await coordinator.generateCaptions()
+    }
+
+    func testCancelDuringModelDownloadPreservesCaptionsAndClearsFeedback() async {
+        let coordinator = makeCoordinator(captions: cues)
+        let progress = Progress(totalUnitCount: 100)
+        coordinator.captionGenerator = { _, _, locale, _, report in
+            await report(.downloading(locale, progress))
+            try await Task.sleep(for: .seconds(60))
+            return []
+        }
+        let generation = Task { await coordinator.generateCaptions() }
+        defer { generation.cancel(); coordinator.cancelCaptionGeneration() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if case .downloading = coordinator.captionPhase { break }
+            await Task.yield()
+        }
+        guard case .downloading(_, let observed) = coordinator.captionPhase else {
+            return XCTFail("Missing download progress")
+        }
+        XCTAssertTrue(observed === progress)
+        XCTAssertFalse(coordinator.canGenerateCaptions)
+        coordinator.cancelCaptionGeneration()
+        await generation.value
+        XCTAssertNil(coordinator.captionPhase)
+        XCTAssertNil(coordinator.captionStatusMessage)
+        XCTAssertEqual(coordinator.project.captions, cues)
+        XCTAssertTrue(coordinator.canGenerateCaptions)
     }
 
     func testMutedRecordingsHaveNothingToGenerateFrom() {
