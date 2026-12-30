@@ -728,7 +728,9 @@ struct ShareCoordinatorTests {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let link = URL(string: "https://example.invalid/s/published")!
-        let notices = Mutex(0)
+        // Xcode 26.6 rejects a local Mutex captured by the nested main actor closure.
+        final class Notices: Sendable { let count = Mutex(0) }
+        let notices = Notices()
         let replace: @MainActor @Sendable () -> Void = {
             if mode == 2 { board.clearContents(); board.setString("new", forType: .string) }
         }
@@ -736,7 +738,7 @@ struct ShareCoordinatorTests {
             await events.linkReady(link)
             await replace()
             events.published(cancellationRequested: mode == 0, onLateCancel: {
-                notices.withLock { $0 += 1 }
+                notices.count.withLock { $0 += 1 }
             }, discard: { Issue.record("Discarded a published link") })
             if mode != 0 { withUnsafeCurrentTask { $0?.cancel() } }
             return link
@@ -750,7 +752,7 @@ struct ShareCoordinatorTests {
             return saved
         }
         #expect(try await task.value == link)
-        #expect(notices.withLock { $0 } == 1)
+        #expect(notices.count.withLock { $0 } == 1)
         #expect(board.string(forType: .string) == (mode == 2 ? "new" : nil))
     }
 
