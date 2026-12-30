@@ -25,8 +25,7 @@ struct CropEditorView: View {
     @State private var outputWidthDraft: String
     @State private var outputHeightDraft: String
     @State private var outputAspectLocked = true
-    /// Persist the most recently chosen ratio preset across editor sessions.
-    @AppStorage("annotationLastCropPreset") private var preset: CropPreset = .freeform
+    @State private var preset: CropPreset = .freeform
     @AppStorage("annotationCropSnapEnabled") private var snapEnabled: Bool = true
     @State private var zoomScale: CGFloat = 1.0
     /// Non-nil when a user-defined ratio is the active constraint; its
@@ -383,6 +382,7 @@ struct CropEditorView: View {
         sourceTransform = Self.rotatedSourceTransform(sourceTransform, in: oldSize)
         cropRect = RectTransforms.rotate90CCW(cropRect, in: oldSize)
         didTransformImage = true
+        preset = .freeform
         selectedCustom = nil
         // History is not tracked across transforms in v1: undo after a rotate
         // would need to also roll back the displayImage, not just the rect.

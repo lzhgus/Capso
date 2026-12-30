@@ -112,37 +112,26 @@ struct CropToolbar: View {
         }
     }
 
+    private func ratioItem(_ itemPreset: CropPreset, custom: CustomCropRatio? = nil) -> some View {
+        Toggle(custom?.label ?? itemPreset.displayName, isOn: Binding(
+            get: { preset == itemPreset && selectedCustom == custom },
+            set: { isOn in
+                if isOn { onSelectRatio(itemPreset, custom) }
+            }
+        ))
+    }
+
     @ViewBuilder
     private var ratioMenu: some View {
         Menu {
             ForEach(CropPreset.allCases, id: \.self) { p in
-                Button {
-                    onSelectRatio(p, nil)
-                } label: {
-                    HStack {
-                        Text(p.displayName)
-                        if selectedCustom == nil, preset == p {
-                            Spacer()
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
+                ratioItem(p)
             }
             if !customRatios.items.isEmpty {
                 Divider()
                 Section("Custom") {
                     ForEach(customRatios.items) { r in
-                        Button {
-                            onSelectRatio(preset, r)
-                        } label: {
-                            HStack {
-                                Text(r.label)
-                                if selectedCustom == r {
-                                    Spacer()
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
+                        ratioItem(preset, custom: r)
                     }
                     ForEach(customRatios.items) { r in
                         Button("Remove \(r.label)", role: .destructive) {
