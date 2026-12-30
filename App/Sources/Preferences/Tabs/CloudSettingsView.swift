@@ -146,7 +146,7 @@ struct CloudAccountRow: View {
     let needsReview: Bool
     let open: () -> Void
 
-    private var detail: String {
+    var detail: String {
         guard let page, page.email != nil, let status = page.status, !page.offline else { return "" }
         var parts: [String] = []
         if page.activeSummary, let end = status.availableUntil {
@@ -157,7 +157,11 @@ struct CloudAccountRow: View {
                 : [String(localized: "Active until \(date)"), String(localized: "Won't renew")]
         }
         if !ownStorage, let usage = status.storage, !status.isUnrecognized {
-            parts.append(String(localized: "\(cloudSize(usage.usedBytes)) of \(cloudSize(usage.quotaBytes)) used"))
+            let used = cloudSize(usage.usedBytes).replacingOccurrences(of: " ", with: "\u{00A0}")
+            let quota = cloudSize(usage.quotaBytes).replacingOccurrences(of: " ", with: "\u{00A0}")
+            parts.append(parts.isEmpty
+                ? String(localized: "\(used) of \(quota) used")
+                : "\(used)\u{00A0}/\u{00A0}\(quota)")
         }
         return parts.joined(separator: " · ")
     }

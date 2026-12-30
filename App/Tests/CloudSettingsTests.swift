@@ -140,6 +140,21 @@ struct CloudSettingsTests {
         }
     }
 
+    @Test func accountRowKeepsUsageTogether() {
+        let storage = CloudAccount.Storage(usedBytes: 23 * 1024 * 1024, reservedBytes: 0,
+                                           quotaBytes: 42 * 1024 * 1024, maxFileBytes: 123, linksUntil: nil)
+        func detail(_ status: CloudAccount.Status) -> String {
+            let page = CloudPage(state: .signedIn, email: "person@example.invalid", status: status)
+            return CloudAccountRow(page: page, ownStorage: false, needsReview: false, open: {}).detail
+        }
+        for renew in [true, false] {
+            let text = detail(.init(availableUntil: .distantFuture, autoRenew: renew, storage: storage))
+            #expect(text.hasSuffix(" · 23\u{00A0}MB\u{00A0}/\u{00A0}42\u{00A0}MB"))
+        }
+        let standalone = detail(.init(availableUntil: nil, autoRenew: false, storage: storage))
+        #expect(standalone == "23\u{00A0}MB of 42\u{00A0}MB used")
+    }
+
     @Test func sharingKeepsActionableStatesInline() {
         let end = Date.distantFuture
         var page = CloudPage(state: .signedIn, email: "person@example.invalid")
