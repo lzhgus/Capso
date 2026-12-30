@@ -34,14 +34,13 @@ struct CropEditorView: View {
     /// selects a built-in preset. Not persisted.
     @State private var selectedCustom: CustomCropRatio?
 
-    /// Undo/redo stacks for modal-local edits. Each snapshot captures both
-    /// `cropRect` and `preset` so reverting feels like undoing a gesture.
-    @State private var undoStack: [(CGRect, CropPreset)] = []
-    @State private var redoStack: [(CGRect, CropPreset)] = []
-    /// True while we're programmatically restoring a snapshot. Prevents
-    /// `onChange(of: preset)` from both re-recording the restore AND
-    /// running `applyPresetRatio` which would mutate cropRect.
-    @State private var isApplyingHistory = false
+    private enum Snapshot {
+        case drag(CGRect)
+        case crop(rect: CGRect, preset: CropPreset, custom: CustomCropRatio?)
+    }
+
+    @State private var undoStack: [Snapshot] = []
+    @State private var redoStack: [Snapshot] = []
 
     /// `true` once the user has applied a rotate or flip. Drives the commit
     /// callback so the caller knows to swap its source image.
@@ -94,8 +93,9 @@ struct CropEditorView: View {
     var body: some View {
         VStack(spacing: 0) {
             CropToolbar(
-                preset: $preset,
-                selectedCustom: $selectedCustom,
+                preset: preset,
+                selectedCustom: selectedCustom,
+                onSelectRatio: selectRatio,
                 cropRect: $cropRect,
                 imageSize: imageSize,
                 canTransformImage: canTransformImage,
@@ -121,9 +121,7 @@ struct CropEditorView: View {
                             zoomScale: zoomScale,
                             aspectRatio: activeAspectRatio,
                             snapEnabled: snapEnabled,
-                            onDragEnded: { oldRect in
-                                pushHistory(rect: oldRect, preset: preset)
-                            },
+                            onDragEnded: { pushHistory(.drag($0)) },
                             onCommit: commit,
                             onCancel: onCancel,
                             onShortcut: handleShortcut
@@ -142,15 +140,6 @@ struct CropEditorView: View {
                 .onAppear { fitToWindow(available: geo.size) }
                 .onChange(of: geo.size) { _, newSize in
                     fitToWindow(available: newSize)
-                }
-                .onChange(of: preset) { oldPreset, newPreset in
-                    guard !isApplyingHistory else { return }
-                    pushHistory(rect: cropRect, preset: oldPreset)
-                    applyRatio(newPreset.ratio(imageSize: imageSize))
-                }
-                .onChange(of: selectedCustom) { _, newCustom in
-                    guard !isApplyingHistory else { return }
-                    if let newCustom { applyRatio(newCustom.ratio) }
                 }
                 .onChange(of: cropRect) { _, _ in
                     if !resizeOutputEnabled {
@@ -176,7 +165,7 @@ struct CropEditorView: View {
             guard modifiers.isEmpty || modifiers == .shift,
                   let characters = event.characters, let digit = Int(characters),
                   (1...CropPreset.allCases.count).contains(digit) else { return false }
-            selectPreset(CropPreset.allCases[digit - 1])
+            selectRatio(CropPreset.allCases[digit - 1])
         }
         return true
     }
@@ -189,27 +178,39 @@ struct CropEditorView: View {
         )
     }
 
-    private func pushHistory(rect: CGRect, preset: CropPreset) {
-        undoStack.append((rect, preset))
+    private var currentCrop: Snapshot {
+        .crop(rect: cropRect, preset: preset, custom: selectedCustom)
+    }
+
+    private func pushHistory(_ snapshot: Snapshot) {
+        undoStack.append(snapshot)
         redoStack.removeAll()
+    }
+
+    // Restore the exact rect without fitting it again or recording a new edit.
+    private func restore(_ snapshot: Snapshot) -> Snapshot {
+        switch snapshot {
+        case .drag(let rect):
+            let previous = cropRect
+            cropRect = rect
+            return .drag(previous)
+        case let .crop(rect, storedPreset, custom):
+            let previous = currentCrop
+            cropRect = rect
+            preset = storedPreset
+            selectedCustom = custom
+            return previous
+        }
     }
 
     private func undo() {
         guard let snapshot = undoStack.popLast() else { return }
-        redoStack.append((cropRect, preset))
-        isApplyingHistory = true
-        cropRect = snapshot.0
-        preset = snapshot.1
-        DispatchQueue.main.async { isApplyingHistory = false }
+        redoStack.append(restore(snapshot))
     }
 
     private func redo() {
         guard let snapshot = redoStack.popLast() else { return }
-        undoStack.append((cropRect, preset))
-        isApplyingHistory = true
-        cropRect = snapshot.0
-        preset = snapshot.1
-        DispatchQueue.main.async { isApplyingHistory = false }
+        undoStack.append(restore(snapshot))
     }
 
     private func cyclePreset(forward: Bool) {
@@ -218,17 +219,15 @@ struct CropEditorView: View {
         let next = forward
             ? (idx + 1) % cases.count
             : (idx - 1 + cases.count) % cases.count
-        selectPreset(cases[next])
+        selectRatio(cases[next])
     }
 
-    private func selectPreset(_ newPreset: CropPreset) {
-        // Re-selecting the stored preset won't trigger onChange(of: preset).
-        if selectedCustom != nil, preset == newPreset {
-            pushHistory(rect: cropRect, preset: preset)
-            applyRatio(newPreset.ratio(imageSize: imageSize))
-        }
-        selectedCustom = nil
+    private func selectRatio(_ newPreset: CropPreset, custom: CustomCropRatio? = nil) {
+        guard preset != newPreset || selectedCustom != custom else { return }
+        pushHistory(currentCrop)
         preset = newPreset
+        selectedCustom = custom
+        applyRatio(custom?.ratio ?? newPreset.ratio(imageSize: imageSize))
     }
 
     private var bottomBar: some View {
@@ -254,7 +253,9 @@ struct CropEditorView: View {
 
             if !isIdentityCrop {
                 Button("Revert to Original") {
+                    pushHistory(currentCrop)
                     cropRect = CGRect(origin: .zero, size: imageSize)
+                    selectedCustom = nil
                     preset = .freeform
                 }
                 .buttonStyle(.bordered)
