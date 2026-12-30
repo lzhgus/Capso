@@ -18,10 +18,14 @@ final class CropKeyboardTests: XCTestCase {
         return try XCTUnwrap(context.makeImage())
     }
 
-    private func withCrop(_ test: (NSWindow, CropAreaNSView) throws -> Void) throws {
+    private func withCrop(
+        customRatios: [CustomCropRatio] = [],
+        _ test: (NSWindow, CropAreaNSView) throws -> Void
+    ) throws {
         let suite = "CropKeyboardTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(CustomCropRatioList(items: customRatios).rawValue, forKey: "annotationCustomCropRatios")
         let window = NSPanel(contentRect: NSRect(x: 100, y: 100, width: 1080, height: 640),
                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         let host = NSHostingView(rootView: AnyView(Color.clear))
@@ -69,25 +73,321 @@ final class CropKeyboardTests: XCTestCase {
         NSApp.sendEvent(event)
     }
 
-    private func openRatioSheet(in window: NSWindow) throws -> NSWindow {
+    private func chooseRatioMenuItem(_ title: String, in window: NSWindow) throws {
+        try withRatioMenu(in: window) { menu in
+            let index = menu.indexOfItem(withTitle: title)
+            guard index >= 0 else { return XCTFail("Missing ratio menu item: \(title)") }
+            menu.performActionForItem(at: index)
+        }
+    }
+
+    private func withRatioMenu(in window: NSWindow, action: @escaping @MainActor (NSMenu) -> Void) throws {
         let popup = try XCTUnwrap(window.contentView?.firstSubview(of: NSPopUpButton.self))
         // SwiftUI builds the menu lazily during tracking.
         let select = Timer(timeInterval: 0.1, repeats: false) { _ in
             MainActor.assumeIsolated {
-                guard let menu = popup.menu else { return }
+                guard let menu = popup.menu else { return XCTFail("Missing crop ratio menu") }
                 menu.cancelTracking()
-                let index = menu.indexOfItem(withTitle: String(localized: "Add Custom Ratio…"))
-                guard index >= 0 else { return XCTFail("Missing Add Custom Ratio") }
-                menu.performActionForItem(at: index)
+                action(menu)
             }
         }
         RunLoop.main.add(select, forMode: .eventTracking)
         popup.performClick(nil)
         select.invalidate()
+    }
+
+    private func openRatioSheet(in window: NSWindow) throws -> NSWindow {
+        try chooseRatioMenuItem(String(localized: "Add Custom Ratio…"), in: window)
         waitUntil { window.attachedSheet?.isKeyWindow == true && window.attachedSheet?.firstResponder is NSTextView }
         let sheet = try XCTUnwrap(window.attachedSheet)
         XCTAssertTrue(sheet.isKeyWindow)
         return sheet
+    }
+
+    private let sevenFive = CustomCropRatio(width: 7, height: 5)
+    private let fiveFour = CustomCropRatio(width: 5, height: 4)
+    private typealias RatioState = (rect: CGRect, ratio: CGFloat?, title: String)
+
+    private func checkRatioHistory(
+        _ states: [RatioState], in window: NSWindow, area: CropAreaNSView,
+        removed: CustomCropRatio? = nil
+    ) throws {
+        let popup = try XCTUnwrap(window.contentView?.firstSubview(of: NSPopUpButton.self))
+        func check(_ state: RatioState) throws {
+            settle()
+            XCTAssertEqual(area.cropRect, state.rect)
+            XCTAssertEqual(area.aspectRatio, state.ratio)
+            if let ratio = state.ratio {
+                XCTAssertEqual(area.cropRect.width, area.cropRect.height * ratio, accuracy: 0.001)
+            }
+            XCTAssertEqual(popup.title, state.title)
+            try withRatioMenu(in: window) { menu in
+                // SwiftUI renders the selected item's checkmark as an image.
+                let marked = menu.items.filter { $0.image != nil || $0.state == .on }.map(\.title)
+                XCTAssertEqual(marked, state.title == removed?.label ? [] : [state.title])
+                if let removed { XCTAssertNil(menu.item(withTitle: removed.label)) }
+            }
+        }
+        try check(try XCTUnwrap(states.last))
+        for state in states.dropLast().reversed() {
+            try send("z", 6, to: window, flags: .command)
+            try check(state)
+        }
+        for state in states.dropFirst() {
+            try send("Z", 6, to: window, flags: [.command, .shift])
+            try check(state)
+        }
+    }
+
+    func testCustomHistorySquareAndBack() throws {
+        try withCrop(customRatios: [sevenFive]) { window, area in
+            try chooseRatioMenuItem(sevenFive.label, in: window)
+            settle()
+            let custom = area.cropRect
+            try send("3", 20, to: window)
+            settle()
+            try checkRatioHistory([
+                (custom, sevenFive.ratio, sevenFive.label),
+                (area.cropRect, 1, CropPreset.square.displayName)
+            ], in: window, area: area)
+        }
+    }
+
+    func testCustomHistorySwitchesBetweenTwoCustomRatios() throws {
+        try withCrop(customRatios: [sevenFive, fiveFour]) { window, area in
+            try chooseRatioMenuItem(sevenFive.label, in: window)
+            settle()
+            let first = area.cropRect
+            try chooseRatioMenuItem(fiveFour.label, in: window)
+            settle()
+            XCTAssertNotEqual(first, area.cropRect)
+            try checkRatioHistory([
+                (first, sevenFive.ratio, sevenFive.label),
+                (area.cropRect, fiveFour.ratio, fiveFour.label)
+            ], in: window, area: area)
+        }
+    }
+
+    func testCustomHistoryDragThenSquare() throws {
+        try withCrop(customRatios: [sevenFive]) { window, area in
+            try chooseRatioMenuItem(sevenFive.label, in: window)
+            settle()
+            let first = area.cropRect
+            try dragCrop(in: area)
+            let moved = area.cropRect
+            try send("3", 20, to: window)
+            settle()
+            try checkRatioHistory([
+                (first, sevenFive.ratio, sevenFive.label),
+                (moved, sevenFive.ratio, sevenFive.label),
+                (area.cropRect, 1, CropPreset.square.displayName)
+            ], in: window, area: area)
+        }
+    }
+
+    func testCustomHistoryRemovalKeepsRectAndDoesNotReinsertRatio() throws {
+        try withCrop(customRatios: [sevenFive]) { window, area in
+            try send("3", 20, to: window)
+            settle()
+            let square = area.cropRect
+            try chooseRatioMenuItem(sevenFive.label, in: window)
+            settle()
+            let custom = area.cropRect
+            try chooseRatioMenuItem(String(localized: "Remove \(sevenFive.label)"), in: window)
+            try checkRatioHistory([
+                (square, 1, CropPreset.square.displayName),
+                (custom, sevenFive.ratio, sevenFive.label),
+                (custom, nil, CropPreset.freeform.displayName)
+            ], in: window, area: area, removed: sevenFive)
+        }
+    }
+
+    func testCustomHistoryRevertToOriginal() throws {
+        try withCrop(customRatios: [sevenFive]) { window, area in
+            try chooseRatioMenuItem(sevenFive.label, in: window)
+            settle()
+            let custom = area.cropRect
+            // Revert to Original is the trailing button in the bottom bar.
+            let point = NSPoint(x: window.contentLayoutRect.maxX - 40, y: 16)
+            for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                )))
+            }
+            try checkRatioHistory([
+                (custom, sevenFive.ratio, sevenFive.label),
+                (CGRect(origin: .zero, size: area.imageSize), nil, CropPreset.freeform.displayName)
+            ], in: window, area: area)
+        }
+    }
+
+    private typealias CropState = (rect: CGRect, ratio: CGFloat?)
+
+    private func checkHistory(_ states: [CropState], in window: NSWindow, area: CropAreaNSView) throws {
+        for state in states.dropLast().reversed() {
+            try send("z", 6, to: window, flags: .command)
+            settle()
+            XCTAssertEqual(area.cropRect, state.rect)
+            XCTAssertEqual(area.aspectRatio, state.ratio)
+        }
+        for state in states.dropFirst() {
+            try send("Z", 6, to: window, flags: [.command, .shift])
+            settle()
+            XCTAssertEqual(area.cropRect, state.rect)
+            XCTAssertEqual(area.aspectRatio, state.ratio)
+        }
+    }
+
+    private func dragCrop(in area: CropAreaNSView) throws {
+        let window = try XCTUnwrap(area.window)
+        let rect = area.cropRect
+        let center = NSPoint(x: rect.midX * area.zoomScale, y: rect.midY * area.zoomScale)
+        let start = area.convert(center, to: nil)
+        let end = NSPoint(x: start.x + 20 * area.zoomScale, y: start.y)
+        func event(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        area.mouseDown(with: try event(.leftMouseDown, at: start))
+        area.mouseDragged(with: try event(.leftMouseDragged, at: end))
+        area.mouseUp(with: try event(.leftMouseUp, at: end))
+        settle()
+        XCTAssertEqual(area.cropRect, rect.offsetBy(dx: 20, dy: 0))
+    }
+
+    func testHistoryRedoesRatioAfterUndo() throws {
+        try withCrop { window, area in
+            let original = area.cropRect
+            try send("3", 20, to: window)
+            settle()
+            XCTAssertEqual(area.aspectRatio, 1)
+            XCTAssertNotEqual(area.cropRect, original)
+            try checkHistory([(original, nil), (area.cropRect, 1)], in: window, area: area)
+            // A redo must not push a second entry for the restored preset.
+            try send("z", 6, to: window, flags: .command)
+            settle()
+            XCTAssertEqual(area.cropRect, original)
+            XCTAssertNil(area.aspectRatio)
+        }
+    }
+
+    func testHistoryUndoesAndRedoesEveryPresetInOrder() throws {
+        try withCrop { window, area in
+            var states: [CropState] = [(area.cropRect, nil)]
+            let steps: [(String, UInt16, NSEvent.ModifierFlags, CropPreset)] = [
+                ("3", 20, [], .square), ("r", 15, [], .ratio4x3),
+                ("6", 22, [], .ratio16x9), ("R", 15, .shift, .ratio3x2)
+            ]
+            for (key, code, flags, preset) in steps {
+                try send(key, code, to: window, flags: flags)
+                settle()
+                let ratio = preset.ratio(imageSize: area.imageSize)
+                XCTAssertEqual(area.aspectRatio, ratio)
+                states.append((area.cropRect, ratio))
+            }
+            try checkHistory(states, in: window, area: area)
+        }
+    }
+
+    func testHistoryKeepsBothPresetsBeforeTheNextViewUpdate() throws {
+        try withCrop { window, area in
+            let original = area.cropRect
+            try send("3", 20, to: window)
+            try send("4", 21, to: window)
+            settle()
+            let square = CGRect(x: 100, y: 50, width: 200, height: 200)
+            let landscape = CGRect(x: 100, y: 75, width: 200, height: 150)
+            XCTAssertEqual(area.cropRect, landscape)
+            try checkHistory([(original, nil), (square, 1), (landscape, 4.0 / 3)], in: window, area: area)
+        }
+    }
+
+    func testHistoryMenuSelectionClearsRedo() throws {
+        try withCrop { window, area in
+            let original = area.cropRect
+            try send("3", 20, to: window)
+            settle()
+            try send("z", 6, to: window, flags: .command)
+            settle()
+            XCTAssertEqual(area.cropRect, original)
+            try chooseRatioMenuItem(CropPreset.ratio16x9.displayName, in: window)
+            settle()
+            XCTAssertEqual(area.aspectRatio, 16.0 / 9)
+            let landscape = area.cropRect
+            try send("Z", 6, to: window, flags: [.command, .shift])
+            settle()
+            XCTAssertEqual(area.cropRect, landscape)
+            XCTAssertEqual(area.aspectRatio, 16.0 / 9)
+            try checkHistory([(original, nil), (landscape, 16.0 / 9)], in: window, area: area)
+        }
+    }
+
+    func testHistoryRecordsPresetAfterUndoingDrag() throws {
+        try withCrop { window, area in
+            let original = area.cropRect
+            try dragCrop(in: area)
+            try send("z", 6, to: window, flags: .command)
+            settle()
+            XCTAssertEqual(area.cropRect, original)
+            try send("3", 20, to: window)
+            settle()
+            XCTAssertEqual(area.aspectRatio, 1)
+            try checkHistory([(original, nil), (area.cropRect, 1)], in: window, area: area)
+        }
+    }
+
+    func testHistoryInterleavesDragsAndPresets() throws {
+        try withCrop { window, area in
+            let original = area.cropRect
+            try send("3", 20, to: window)
+            settle()
+            let square = area.cropRect
+            try dragCrop(in: area)
+            let moved = area.cropRect
+            try send("4", 21, to: window)
+            settle()
+            try checkHistory([
+                (original, nil), (square, 1), (moved, 1), (area.cropRect, 4.0 / 3)
+            ], in: window, area: area)
+        }
+    }
+
+    func testHistoryDragKeepsTheActiveCustomRatio() throws {
+        try withCrop { window, area in
+            try send("3", 20, to: window)
+            settle()
+            try addFourByThreeRatio(in: window, area: area)
+            let custom = area.cropRect
+            try dragCrop(in: area)
+            try checkHistory([(custom, 4.0 / 3), (area.cropRect, 4.0 / 3)], in: window, area: area)
+        }
+    }
+
+    func testHistoryCustomRatioClearsRedoAndRestoresTheCropRect() throws {
+        try withCrop { window, area in
+            let original = area.cropRect
+            try send("3", 20, to: window)
+            settle()
+            try send("z", 6, to: window, flags: .command)
+            settle()
+            try addFourByThreeRatio(in: window, area: area)
+            let custom = area.cropRect
+            XCTAssertNotEqual(original, custom)
+            try send("Z", 6, to: window, flags: [.command, .shift])
+            settle()
+            XCTAssertEqual(area.cropRect, custom)
+            XCTAssertEqual(area.aspectRatio, 4.0 / 3)
+            try send("z", 6, to: window, flags: .command)
+            settle()
+            XCTAssertEqual(area.cropRect, original)
+            XCTAssertNil(area.aspectRatio)
+            try send("Z", 6, to: window, flags: [.command, .shift])
+            settle()
+            XCTAssertEqual(area.cropRect, custom)
+        }
     }
 
     func testLeavingCropReturnsLetterShortcutsToAnnotationTools() throws {

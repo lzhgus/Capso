@@ -3,8 +3,9 @@ import SwiftUI
 import AnnotationKit
 
 struct CropToolbar: View {
-    @Binding var preset: CropPreset
-    @Binding var selectedCustom: CustomCropRatio?
+    let preset: CropPreset
+    let selectedCustom: CustomCropRatio?
+    let onSelectRatio: (CropPreset, CustomCropRatio?) -> Void
     @Binding var cropRect: CGRect
     let imageSize: CGSize
     /// When false (e.g. document already has annotations), the rotate and flip
@@ -116,8 +117,7 @@ struct CropToolbar: View {
         Menu {
             ForEach(CropPreset.allCases, id: \.self) { p in
                 Button {
-                    selectedCustom = nil
-                    preset = p
+                    onSelectRatio(p, nil)
                 } label: {
                     HStack {
                         Text(p.displayName)
@@ -133,7 +133,7 @@ struct CropToolbar: View {
                 Section("Custom") {
                     ForEach(customRatios.items) { r in
                         Button {
-                            selectedCustom = r
+                            onSelectRatio(preset, r)
                         } label: {
                             HStack {
                                 Text(r.label)
@@ -228,7 +228,7 @@ struct CropToolbar: View {
             list.items.append(ratio)
             customRatios = list
         }
-        selectedCustom = ratio
+        onSelectRatio(preset, ratio)
     }
 
     private func removeCustomRatio(_ ratio: CustomCropRatio) {
@@ -236,7 +236,8 @@ struct CropToolbar: View {
         list.items.removeAll { $0 == ratio }
         customRatios = list
         if selectedCustom == ratio {
-            selectedCustom = nil
+            // Release the constraint without fitting the rect to a different ratio.
+            onSelectRatio(.freeform, nil)
         }
     }
 }
