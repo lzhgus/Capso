@@ -860,20 +860,17 @@ final class CaptureCoordinator {
         }
         toolbar.onArea = { [weak self] _ in
             guard let self else { return }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
+            self.dismissAllInOneForRecapture()
             self.captureAllInOne()
         }
         toolbar.onFullscreen = { [weak self] in
             guard let self else { return }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
+            self.dismissAllInOneForRecapture()
             self.captureFullscreen()
         }
         toolbar.onWindow = { [weak self] in
             guard let self else { return }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
+            self.dismissAllInOneForRecapture()
             self.captureWindow()
         }
         toolbar.onScrolling = { [weak self] rect in
@@ -904,8 +901,7 @@ final class CaptureCoordinator {
             ) {
                 return
             }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
+            self.dismissAllInOneForRecapture()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             self.pendingAction = .ocr
             self.performAreaCapture(rect: rect, screen: screen)
@@ -933,8 +929,7 @@ final class CaptureCoordinator {
             ) {
                 return
             }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
+            self.dismissAllInOneForRecapture()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             self.pendingAction = .clipboard
             self.performAreaCapture(rect: rect, screen: screen)
@@ -961,8 +956,7 @@ final class CaptureCoordinator {
             ) {
                 return
             }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
+            self.dismissAllInOneForRecapture()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             self.pendingAction = .save
             self.performAreaCapture(rect: rect, screen: screen)
@@ -993,8 +987,7 @@ final class CaptureCoordinator {
             ) {
                 return
             }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
+            self.dismissAllInOneForRecapture()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             self.pendingAction = .pin
             self.performAreaCapture(rect: rect, screen: screen)
@@ -1260,6 +1253,14 @@ final class CaptureCoordinator {
         }
     }
 
+    /// Even without animations, the display API can return the frame before
+    /// orderOut reached WindowServer. Keep the freeze synchronous so no other
+    /// window takes focus and dismisses an open menu before we sample it.
+    private func waitForWindowsToDisappear() {
+        CATransaction.flush()
+        Thread.sleep(forTimeInterval: 1.0 / 60.0)
+    }
+
     /// Quick Access previews show the preceding capture and must be absent
     /// from any new screenshot. Hide only visible cards for the sampling
     /// interval, then restore them immediately.
@@ -1269,10 +1270,7 @@ final class CaptureCoordinator {
             return try operation()
         }
         hideQuickAccessWindowsImmediately(visibleWindows)
-        CATransaction.flush()
-        // The synchronous display API can otherwise return a stale compositor
-        // frame from before orderOut reached WindowServer.
-        Thread.sleep(forTimeInterval: 1.0 / 60.0)
+        waitForWindowsToDisappear()
         defer { visibleWindows.forEach { $0.orderFrontRegardless() } }
         return try operation()
     }
@@ -1313,6 +1311,7 @@ final class CaptureCoordinator {
                 backing: .buffered,
                 defer: false
             )
+            freezeWin.animationBehavior = .none
             freezeWin.level = .screenSaver - 1
             freezeWin.isOpaque = true
             freezeWin.hasShadow = false
@@ -1535,6 +1534,12 @@ final class CaptureCoordinator {
     private func dismissAllInOneToolbar() {
         allInOneToolbarWindow?.close()
         allInOneToolbarWindow = nil
+    }
+
+    private func dismissAllInOneForRecapture() {
+        dismissAllInOneToolbar()
+        dismissFreezeWindows()
+        waitForWindowsToDisappear()
     }
 
     // MARK: - Scrolling Capture

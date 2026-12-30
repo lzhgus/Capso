@@ -171,6 +171,7 @@ final class CaptureAllInOneToolbarWindow {
             backing: .buffered,
             defer: false
         )
+        panel.animationBehavior = .none
         panel.allowsKey = frozenImage == nil
         panel.level = frozenImage == nil ? .screenSaver : .screenSaver + 2
         panel.isOpaque = false
@@ -215,6 +216,7 @@ final class CaptureAllInOneToolbarWindow {
             backing: .buffered,
             defer: false
         )
+        panel.animationBehavior = .none
         // Clicking a tool must not take the keyboard from the canvas or from
         // text being edited on it.
         panel.allowsKey = annotationOverlay == nil
@@ -489,7 +491,11 @@ final class CaptureAllInOneToolbarWindow {
         guard panel.level == Self.colorPanelLevel else { return }
         panel.setTarget(nil)
         panel.setAction(nil)
+        // Other editors use this same panel. Suppress only our dismissal.
+        let animation = panel.animationBehavior
+        panel.animationBehavior = .none
         panel.close()
+        panel.animationBehavior = animation
         panel.level = .floating
     }
 

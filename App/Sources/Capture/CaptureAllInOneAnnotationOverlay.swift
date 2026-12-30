@@ -110,6 +110,7 @@ final class CaptureAllInOneAnnotationOverlay {
             backing: .buffered,
             defer: false
         )
+        panel.animationBehavior = .none
         panel.level = .screenSaver + 1
         panel.isOpaque = false
         panel.backgroundColor = .clear
