@@ -59,14 +59,16 @@ enum SelectedTextReader {
         return copied
     }
 
-    private static func postCopyShortcut() {
-        let source = CGEventSource(stateID: .hidSystemState)
-        let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 8, keyDown: true)
-        let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 8, keyDown: false)
-        keyDown?.flags = .maskCommand
-        keyUp?.flags = .maskCommand
-        keyDown?.post(tap: .cghidEventTap)
-        keyUp?.post(tap: .cghidEventTap)
+    static func postCopyShortcut(post: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }) {
+        // Keep synthetic modifiers separate from keys the user is still holding.
+        guard let source = CGEventSource(stateID: .privateState),
+              let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 8, keyDown: true),
+              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 8, keyDown: false)
+        else { return }
+        keyDown.flags = .maskCommand
+        keyUp.flags = []
+        post(keyDown)
+        post(keyUp)
     }
 
     private static func cleaned(_ text: String?) -> String? {
