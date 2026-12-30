@@ -71,17 +71,22 @@ struct CaptureAllInOneChromeView: View {
 
 // MARK: - Frozen capture
 
+/// The canvas and tool panel share the full order, including tools in More.
+struct AllInOneToolOrder: DynamicProperty {
+    @AppStorage(AppSettings.annotationToolOrderKey) private var toolOrderRaw = ""
+
+    var tools: [AnnotationTool] {
+        AnnotationTool.toolbarLayout.order(from: toolOrderRaw)
+    }
+}
+
 private struct AllInOneAnnotationChrome: View {
     let state: CaptureAllInOneChromeState
     @ObservedObject var session: AllInOneAnnotationSession
     let onAction: (CaptureAllInOneAction) -> Void
     let onPresetSelected: (CapturePreset) -> Void
 
-    @AppStorage(AppSettings.annotationToolOrderKey) private var toolOrderRaw = ""
-
-    private var tools: [AnnotationTool] {
-        AnnotationTool.toolbarLayout.order(from: toolOrderRaw)
-    }
+    fileprivate var toolOrder = AllInOneToolOrder()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -95,13 +100,6 @@ private struct AllInOneAnnotationChrome: View {
                 optionsRow
             }
         }
-        .annotationToolShortcuts(
-            currentTool: Binding(
-                get: { session.currentTool },
-                set: { session.switchTool($0) }
-            ),
-            isEnabled: !session.isEditingText
-        )
     }
 
     private var mainBar: some View {
@@ -126,26 +124,33 @@ private struct AllInOneAnnotationChrome: View {
     }
 
     private var toolGroup: some View {
-        HStack(spacing: 4) {
+        let tools = toolOrder.tools
+        return HStack(spacing: 4) {
             ForEach(tools.prefix(state.visibleToolCount), id: \.self) { tool in
                 AnnotationToolbarToolButton(
                     tool: tool,
                     isActive: session.currentTool == tool,
+                    tools: tools,
+                    numberHints: session.numberHints,
                     action: { session.switchTool(tool) }
                 )
             }
             if tools.count > state.visibleToolCount {
-                moreToolsMenu(Array(tools.dropFirst(state.visibleToolCount)))
+                moreToolsMenu(tools)
             }
         }
     }
 
-    private func moreToolsMenu(_ overflowTools: [AnnotationTool]) -> some View {
+    private func moreToolsMenu(_ tools: [AnnotationTool]) -> some View {
+        let overflowTools = tools.dropFirst(state.visibleToolCount)
         let showsActiveTool = overflowTools.contains(session.currentTool)
         return Menu {
             ForEach(overflowTools, id: \.self) { tool in
                 Button { session.switchTool(tool) } label: {
-                    Label(tool.localizedToolName, systemImage: tool.toolbarIconName)
+                    Label(
+                        AnnotationToolShortcut.helpTitle(tool.localizedToolName, for: tool, in: tools),
+                        systemImage: tool.toolbarIconName
+                    )
                 }
             }
         } label: {

@@ -12,11 +12,12 @@ extension AnnotationTool {
 /// or via the context menu) move into a popover behind a chevron button at the
 /// end of the group. With nothing hidden, the group looks exactly as before.
 struct AnnotationToolbarToolGroup: View {
-    let currentTool: AnnotationTool
-    let onSelect: (AnnotationTool) -> Void
+    @Binding var currentTool: AnnotationTool
+    let isEditingText: Bool
 
     @AppStorage(AppSettings.annotationHiddenToolsKey) private var hiddenToolsRaw = ""
     @AppStorage(AppSettings.annotationToolOrderKey) private var toolOrderRaw = ""
+    @State private var numberHints = AnnotationToolNumberHints()
     @State private var showsOverflow = false
 
     private var orderedTools: [AnnotationTool] {
@@ -28,7 +29,8 @@ struct AnnotationToolbarToolGroup: View {
     }
 
     private var visibleTools: [AnnotationTool] {
-        orderedTools.filter { !hiddenTools.contains($0) }
+        let hidden = hiddenTools
+        return orderedTools.filter { !hidden.contains($0) }
     }
 
     private var overflowTools: [AnnotationTool] {
@@ -36,12 +38,15 @@ struct AnnotationToolbarToolGroup: View {
     }
 
     var body: some View {
+        let tools = visibleTools
         HStack(spacing: 4) {
-            ForEach(visibleTools, id: \.self) { tool in
+            ForEach(tools, id: \.self) { tool in
                 AnnotationToolbarToolButton(
                     tool: tool,
                     isActive: currentTool == tool,
-                    action: { onSelect(tool) }
+                    tools: tools,
+                    numberHints: numberHints,
+                    action: { currentTool = tool }
                 )
                 .contextMenu {
                     Button("Hide from Toolbar") { setHidden(tool, true) }
@@ -52,6 +57,9 @@ struct AnnotationToolbarToolGroup: View {
                 overflowButton
             }
         }
+        .annotationToolShortcuts(
+            currentTool: $currentTool, tools: tools, numberHints: numberHints, isEnabled: !isEditingText
+        )
     }
 
     /// Chevron button for the hidden tools. When the active tool is one of
@@ -89,7 +97,7 @@ struct AnnotationToolbarToolGroup: View {
                         tool: tool,
                         isActive: currentTool == tool,
                         action: {
-                            onSelect(tool)
+                            currentTool = tool
                             showsOverflow = false
                         }
                     )

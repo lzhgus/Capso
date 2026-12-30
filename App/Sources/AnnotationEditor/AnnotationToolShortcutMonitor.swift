@@ -5,22 +5,23 @@ import SharedKit
 
 private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
     @Binding var currentTool: AnnotationTool
+    let tools: [AnnotationTool]
+    let numberHints: AnnotationToolNumberHints
     let isEnabled: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        Coordinator(self)
     }
 
     func makeNSView(context: Context) -> NSView {
-        context.coordinator.currentTool = $currentTool
-        context.coordinator.isEnabled = isEnabled
-        context.coordinator.install()
-        return NSView(frame: .zero)
+        let view = NSView(frame: .zero)
+        context.coordinator.install(in: view)
+        return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.currentTool = $currentTool
-        context.coordinator.isEnabled = isEnabled
+        context.coordinator.shortcuts = self
+        context.coordinator.hintController?.isEnabled = isEnabled
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
@@ -29,56 +30,58 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
-        var currentTool: Binding<AnnotationTool>?
-        var isEnabled = true
+        var shortcuts: AnnotationToolShortcutMonitor
         private var monitor: Any?
+        private(set) var hintController: AnnotationToolHintController?
 
-        func install() {
+        init(_ shortcuts: AnnotationToolShortcutMonitor) {
+            self.shortcuts = shortcuts
+        }
+
+        func install(in view: NSView) {
             guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                // Not `self?.handle(event) ?? event`: a nil result means
-                // "consumed", and `??` would turn it back into the event.
+            hintController = AnnotationToolHintController(
+                hints: shortcuts.numberHints, host: view, isEnabled: shortcuts.isEnabled
+            )
+            let mask: NSEvent.EventTypeMask = [
+                .keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel,
+            ]
+            monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self, weak view] event in
                 guard let self else { return event }
-                return self.handle(event)
+                // Interruptions in other windows count too. Only a key down in
+                // the host window can actually consume the event.
+                self.hintController?.handle(
+                    event.type, modifiers: event.modifierFlags, window: event.window,
+                    momentumPhase: event.type == .scrollWheel ? event.momentumPhase : []
+                )
+                guard event.type == .keyDown, let window = view?.window, event.window === window else { return event }
+                return self.handle(event, in: window)
             }
         }
 
         func uninstall() {
+            hintController?.uninstall()
+            hintController = nil
             if let monitor {
                 NSEvent.removeMonitor(monitor)
                 self.monitor = nil
             }
         }
 
-        private func handle(_ event: NSEvent) -> NSEvent? {
-            guard isEnabled,
-                  !isTextInputActive(in: event.window),
-                  allowsToolShortcutModifiers(event.modifierFlags),
-                  let key = event.charactersIgnoringModifiers,
+        private func handle(_ event: NSEvent, in window: NSWindow) -> NSEvent? {
+            guard shortcuts.isEnabled, !AnnotationToolHintController.isTextInputActive(in: window),
                   let tool = AnnotationToolShortcut.tool(
-                    for: key,
+                    for: event.charactersIgnoringModifiers,
                     keyCode: event.keyCode,
-                    shiftHeld: event.modifierFlags.contains(.shift),
+                    modifiers: event.modifierFlags,
+                    tools: shortcuts.tools,
                     centerLockShortcut: AppSettings().squareCenterLockShortcut
                   ) else {
                 return event
             }
 
-            currentTool?.wrappedValue = tool
+            shortcuts.currentTool = tool
             return nil
-        }
-
-        private func allowsToolShortcutModifiers(_ flags: NSEvent.ModifierFlags) -> Bool {
-            let normalized = flags.intersection(.deviceIndependentFlagsMask)
-            let disallowed: NSEvent.ModifierFlags = [.command, .option, .control, .function]
-            return normalized.intersection(disallowed).isEmpty
-        }
-
-        private func isTextInputActive(in window: NSWindow?) -> Bool {
-            guard let responder = window?.firstResponder else { return false }
-            return responder is NSTextView
-                || responder is NSTextField
-                || responder is NSComboBox
         }
     }
 }
@@ -86,11 +89,15 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
 extension View {
     func annotationToolShortcuts(
         currentTool: Binding<AnnotationTool>,
+        tools: [AnnotationTool],
+        numberHints: AnnotationToolNumberHints,
         isEnabled: Bool
     ) -> some View {
         background(
             AnnotationToolShortcutMonitor(
                 currentTool: currentTool,
+                tools: tools,
+                numberHints: numberHints,
                 isEnabled: isEnabled
             )
             .frame(width: 0, height: 0)

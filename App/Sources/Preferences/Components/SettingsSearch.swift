@@ -228,5 +228,11 @@ enum SettingsSearch {
         .init(.shortcuts, "Contextual Shortcuts", "Contextual Shortcuts",
               keywords: ["Center 1:1 from click", "Selection", "Quick Access", "Window Capture", "All-in-One"],
               targetsGroup: true),
+        .init(.shortcuts, "Annotation Tools", "Annotation Tools",
+              keywords: [
+                  "Press 1–9 or ⌘1–⌘9 to select the first nine tools in the toolbar. Letter shortcuts stay the same.",
+                  "Number keys", "数字键", "數字鍵", "Select", "Arrow", "Line", "Rectangle", "Ellipse", "Text",
+                  "Draw", "Pixelate / Blur", "Counter", "Highlighter", "Spotlight", "Magnifier",
+              ], targetsGroup: true),
     ]
 }

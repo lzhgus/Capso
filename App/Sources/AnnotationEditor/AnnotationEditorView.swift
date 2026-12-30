@@ -84,7 +84,7 @@ struct AnnotationEditorView: View {
     // via UserDefaults. `lineWidth` itself is session-local because its
     // meaning changes with the active tool; it is synced on every change into
     // the correct per-tool store below.
-    @AppStorage("annotationLastTool") private var currentTool: AnnotationTool = .arrow
+    @State private var currentTool = AnnotationTool.lastUsed
     @AppStorage("annotationLastColor") private var currentColor: AnnotationColor = .red
     @AppStorage("annotationFilled") private var filled: Bool = false
     @AppStorage("annotationShapeWidth") private var savedLineWidth: Double = 3
@@ -385,7 +385,6 @@ struct AnnotationEditorView: View {
             canvasArea
             zoomBar
         }
-        .annotationToolShortcuts(currentTool: $currentTool, isEnabled: !isEditingText)
     }
 
     private var toolbar: some View {
@@ -598,6 +597,7 @@ struct AnnotationEditorView: View {
     }
 
     private func handleToolChange(oldTool: AnnotationTool, newTool: AnnotationTool) {
+        AnnotationTool.lastUsed = newTool
         document.clearSelection()
         persistWidth(lineWidth, for: oldTool)
         lineWidth = pendingPresetWidth ?? savedWidth(for: newTool)

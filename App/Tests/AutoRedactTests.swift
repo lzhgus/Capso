@@ -98,12 +98,17 @@ final class AutoRedactTests: XCTestCase {
             try await settle()
             let openedWidth = window.frame.width
 
-            for target in ["pixelate", "loupe"] {
+            for (target, key, code) in [(AnnotationTool.pixelate, "p", 35), (.loupe, "m", 46)] {
                 let label = "\(tool) to \(target)"
-                UserDefaults.standard.set(target, forKey: "annotationLastTool")
+                NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: key,
+                    charactersIgnoringModifiers: key, isARepeat: false, keyCode: UInt16(code)
+                )))
                 UserDefaults.standard.set(RedactionMode.pixelate.rawValue, forKey: "annotationRedactionMode")
                 try await settle()
                 let content = try XCTUnwrap(window.contentView)
+                XCTAssertEqual(content.firstSubview(of: AnnotationCanvasNSView.self)?.currentTool, target, label)
                 let needed = content.fittingSize.width
                 XCTAssertLessThanOrEqual(needed, 1440, "Must fit a 1440 pt display")
                 XCTAssertEqual(window.frame.width, openedWidth, label)

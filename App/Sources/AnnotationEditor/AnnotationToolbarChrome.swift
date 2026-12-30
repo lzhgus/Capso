@@ -302,9 +302,31 @@ struct AnnotationToolGlyph: View {
     }
 }
 
+/// Only the overlay observes visibility, so holding Command never invalidates the canvas.
+struct AnnotationToolNumberHint: View {
+    let tool: AnnotationTool
+    let tools: [AnnotationTool]
+    let hints: AnnotationToolNumberHints
+
+    var body: some View {
+        if let number = AnnotationToolShortcut.number(for: tool, in: tools), hints.isVisible {
+            Text(verbatim: String(number))
+                .font(.system(size: 9, weight: .bold, design: .rounded))
+                .foregroundStyle(.black)
+                .frame(width: 12, height: 11)
+                .background(.white, in: RoundedRectangle(cornerRadius: 3))
+                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(.black.opacity(0.45), lineWidth: 0.5))
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
 struct AnnotationToolbarToolButton: View {
     let tool: AnnotationTool
     let isActive: Bool
+    var tools: [AnnotationTool] = []
+    var numberHints: AnnotationToolNumberHints?
     let action: () -> Void
 
     var body: some View {
@@ -314,9 +336,14 @@ struct AnnotationToolbarToolButton: View {
                 .frame(width: 29, height: 38)
                 .background(isActive ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.001))
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(alignment: .bottom) {
+                    if let numberHints {
+                        AnnotationToolNumberHint(tool: tool, tools: tools, hints: numberHints)
+                    }
+                }
         }
         .buttonStyle(.plain)
-        .floatingHelp(verbatim: tool.localizedShortcutHelpTitle)
+        .floatingHelp(verbatim: AnnotationToolShortcut.helpTitle(tool.localizedToolName, for: tool, in: tools))
     }
 }
 
