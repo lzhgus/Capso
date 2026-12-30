@@ -55,6 +55,31 @@ final class CaptureAllInOneChromeTests: XCTestCase {
         XCTAssertLessThanOrEqual(fittingWidth(session: session, visibleTools: visible), width - 14)
     }
 
+    func testClosingAllInOneRemovesEveryPanelWithoutFading() throws {
+        let toolbar = try makeToolbar()
+        defer { toolbar.close() }
+        toolbar.show()
+        let selection = try XCTUnwrap(NSApp.windows.first {
+            $0.isVisible && $0.contentView is AllInOneSelectionOverlayView
+        })
+        let panel = try XCTUnwrap(toolbar.toolbarWindow)
+        let canvas = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
+        let colors = NSColorPanel.shared
+        let animation = colors.animationBehavior
+        colors.level = CaptureAllInOneToolbarWindow.colorPanelLevel
+        colors.orderFrontRegardless()
+
+        toolbar.close()
+
+        for window in [selection, panel, canvas] {
+            XCTAssertEqual(window.animationBehavior, .none)
+            XCTAssertFalse(window.isVisible)
+        }
+        XCTAssertFalse(colors.isVisible)
+        XCTAssertEqual(colors.animationBehavior, animation)
+        XCTAssertEqual(colors.level, .floating)
+    }
+
     func testScrollingButtonUsesCurrentSelectionInFrozenAndLiveToolbars() throws {
         for frozen in [true, false] {
             let toolbar = try makeToolbar(frozen: frozen)

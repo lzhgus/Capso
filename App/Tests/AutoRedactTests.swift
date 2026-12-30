@@ -245,6 +245,25 @@ final class AutoRedactTests: XCTestCase {
         XCTAssertNil(toast())
     }
 
+    func testOnlyRecaptureClosesTheRedactionToastWithoutFading() throws {
+        for recapturing in [true, false] {
+            let toolbar = try makeToolbar()
+            defer { toolbar.close() }
+            toolbar.show()
+            let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+            session.autoRedactor.present(.nothingFound)
+            let toast = try XCTUnwrap(NSApp.windows.first {
+                $0 is ToastWindow && $0.isVisible && $0.level == CaptureAllInOneToolbarWindow.colorPanelLevel
+            })
+            XCTAssertEqual(toast.animationBehavior, .utilityWindow)
+
+            toolbar.close(forRecapture: recapturing)
+
+            XCTAssertFalse(toast.isVisible)
+            XCTAssertEqual(toast.animationBehavior, recapturing ? .none : .utilityWindow)
+        }
+    }
+
     // MARK: - Helpers
 
     @MainActor
