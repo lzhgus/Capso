@@ -104,6 +104,82 @@ final class SettingsSearchTests: XCTestCase {
     }
 
     @MainActor
+    func testSidebarReselectsCloudShareFromAccountOnlyOnce() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Earlier systems use sidebar buttons.") }
+        final class SidebarWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+            var point = NSPoint.zero
+            override var mouseLocationOutsideOfEventStream: NSPoint { point }
+        }
+        let window = SidebarWindow(contentRect: NSRect(x: -10000, y: -10000, width: 244, height: 480),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var visits: [PreferencesTab] = []
+        func sidebar(_ current: PreferencesTab?) -> some View {
+            PreferencesSidebarList(current: current) { visits.append($0) }.listStyle(.sidebar)
+        }
+        let host = NSHostingView(rootView: sidebar(.cloud))
+        window.contentView = host
+        window.alphaValue = 0
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+
+        func findTable(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            for child in view.subviews {
+                if let table = findTable(in: child) { return table }
+            }
+            return nil
+        }
+        let table = try XCTUnwrap(findTable(in: host))
+        let row = try XCTUnwrap(PreferencesTab.visibleTabs.firstIndex(of: .cloudShare))
+        XCTAssertEqual(table.selectedRow, row)
+        let rect = table.rect(ofRow: row)
+        window.point = table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        func click() throws {
+            let events = try [NSEvent.EventType.leftMouseDown, .leftMouseUp].map { type in
+                try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: window.point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+                ))
+            }
+            // Dispatch through AppKit so the list sees the current event.
+            for event in events {
+                NSApp.postEvent(event, atStart: true)
+                let next = try XCTUnwrap(NSApp.nextEvent(
+                    matching: NSEvent.EventTypeMask(rawValue: 1 << event.type.rawValue),
+                    until: .distantPast, inMode: .default, dequeue: true
+                ))
+                XCTAssertEqual(next.windowNumber, window.windowNumber)
+                NSApp.sendEvent(next)
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        }
+        try click()
+        XCTAssertEqual(visits, [.cloudShare])
+
+        visits.removeAll()
+        XCTAssertTrue(window.makeFirstResponder(table))
+        let down = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{F701}",
+            charactersIgnoringModifiers: "\u{F701}", isARepeat: false, keyCode: 125
+        ))
+        window.sendEvent(down)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        XCTAssertEqual(visits, [.agents])
+
+        visits.removeAll()
+        host.rootView = sidebar(nil)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        XCTAssertEqual(table.selectedRow, -1)
+        try click()
+        XCTAssertEqual(visits, [.cloudShare])
+    }
+
+    @MainActor
     func testCommandKFocusAndRecorderPriority() throws {
         // The test host may be inactive. Exercise both key states without activating it.
         final class TestWindow: NSWindow {

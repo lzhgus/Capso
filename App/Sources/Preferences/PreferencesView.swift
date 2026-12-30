@@ -58,6 +58,29 @@ enum PreferencesTab: String, CaseIterable, Sendable {
     }
 }
 
+struct PreferencesSidebarList: View {
+    // No selection while searching, so clicking the current tab leaves the search.
+    let current: PreferencesTab?
+    let select: (PreferencesTab) -> Void
+
+    var body: some View {
+        List(selection: Binding(get: { current?.sidebarTab }, set: { tab in
+            if let tab, tab != current?.sidebarTab { select(tab) }
+        })) {
+            ForEach(PreferencesTab.visibleTabs, id: \.self) { tab in
+                Label(LocalizedStringKey(tab.title), systemImage: tab.icon)
+                    .lineLimit(2)
+                    .typeSelectEquivalent(Text(verbatim: ""))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    // List doesn't report another click on the already selected parent.
+                    .simultaneousGesture(TapGesture().onEnded { select(tab) },
+                                         isEnabled: current == .cloud && tab == .cloudShare)
+            }
+        }
+    }
+}
+
 struct PreferencesView: View {
     @State private var selectedTab: PreferencesTab
     @State private var query = ""
@@ -249,25 +272,18 @@ struct PreferencesView: View {
     }
 
     private var sidebarList: some View {
-        // No row is selected while searching, so clicking the current tab still leaves the search.
-        List(selection: Binding(get: { isSearching ? nil : selectedTab.sidebarTab }, set: { if let tab = $0 { show(tab) } })) {
-            ForEach(PreferencesTab.visibleTabs, id: \.self) { tab in
-                Label(LocalizedStringKey(tab.title), systemImage: tab.icon)
-                    .lineLimit(2)
-                    .typeSelectEquivalent(Text(verbatim: ""))
+        PreferencesSidebarList(current: isSearching ? nil : selectedTab, select: show)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                searchBar
+                    .padding(.horizontal, 10)
             }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            searchBar
-                .padding(.horizontal, 10)
-        }
     }
 
     private var sidebarContent: some View {
         VStack(spacing: 2) {
             searchBar
             ForEach(PreferencesTab.visibleTabs, id: \.self) { tab in
-                SidebarButton(tab: tab, isSelected: selectedTab.sidebarTab == tab) {
+                SidebarButton(tab: tab, isSelected: !isSearching && selectedTab.sidebarTab == tab) {
                     show(tab)
                 }
             }
