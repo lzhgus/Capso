@@ -1,5 +1,6 @@
 // App/Sources/Preferences/Tabs/ShortcutSettingsView.swift
 import SwiftUI
+import AnnotationKit
 import AppKit
 import KeyboardShortcuts
 import SharedKit
@@ -150,6 +151,26 @@ struct ShortcutSettingsView: View {
                     centerLockRow
                     ForEach(Array(contextualShortcuts.enumerated()), id: \.element.id) { _, item in
                         contextualShortcutRow(item, showDivider: true)
+                    }
+                }
+            }
+
+            SettingGroup(title: "Annotation Tools") {
+                SettingCard {
+                    SettingRow(label: "Press 1–9 or ⌘1–⌘9 to select the first nine tools in the toolbar. Letter shortcuts stay the same.") {
+                        HStack(spacing: 6) {
+                            ShortcutKeycap(text: "1–9")
+                            ShortcutKeycap(text: "⌘1–⌘9")
+                        }
+                        .fixedSize()
+                    }
+                    ForEach(AnnotationTool.toolbarLayout.defaultOrder, id: \.self) { tool in
+                        if let key = AnnotationToolShortcut.displayKey(for: tool) {
+                            let label: LocalizedStringKey = "\(tool.localizedToolName)"
+                            SettingRow(label: label, showDivider: true) {
+                                ShortcutKeycap(text: key)
+                            }
+                        }
                     }
                 }
             }

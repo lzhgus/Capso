@@ -247,6 +247,84 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         XCTAssertEqual(document.selectedObjectID, rect.id)
     }
 
+    func testNumberKeysTrackVisibleOrderAndStayInTheirEditor() throws {
+        let keys = ["annotationLastTool", AppSettings.annotationToolOrderKey, AppSettings.annotationHiddenToolsKey]
+        let previous = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, previous) { UserDefaults.standard.set(value, forKey: key) } }
+        UserDefaults.standard.set("arrow", forKey: keys[0])
+        UserDefaults.standard.set("ellipse,line,rectangle", forKey: keys[1])
+        UserDefaults.standard.set("ellipse", forKey: keys[2])
+
+        let editor = try makeEditor()
+        defer { editor.close() }
+        editor.show()
+        pumpRunLoop()
+        let canvas = try XCTUnwrap(editor.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        func send(_ window: NSWindow, _ code: UInt16, _ key: String, _ flags: NSEvent.ModifierFlags = []) {
+            NSApp.sendEvent(keyEvent(keyCode: code, characters: key, modifierFlags: flags, windowNumber: window.windowNumber))
+            pumpRunLoop()
+        }
+
+        send(editor, 18, "&")
+        XCTAssertEqual(canvas.currentTool, .line)
+        UserDefaults.standard.set("line", forKey: keys[2])
+        pumpRunLoop()
+        send(editor, 18, "1", .command)
+        XCTAssertEqual(canvas.currentTool, .ellipse)
+        send(editor, 37, "l")
+        XCTAssertEqual(canvas.currentTool, .line, "Hidden tools still have letter shortcuts")
+
+        let inline = InlineAnnotationEditorWindow(
+            image: try makeImage(width: 400, height: 300), screen: try XCTUnwrap(NSScreen.main),
+            screenLocalRect: CGRect(x: 100, y: 100, width: 400, height: 300),
+            onSave: { _ in }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
+        )
+        defer { inline.close() }
+        inline.show()
+        pumpRunLoop()
+        let inlineCanvas = try XCTUnwrap(inline.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        XCTAssertEqual(inlineCanvas.currentTool, .line)
+        send(inline, 83, "1", [.command, .numericPad])
+        XCTAssertEqual(inlineCanvas.currentTool, .select)
+        XCTAssertEqual(canvas.currentTool, .line)
+        send(inline, 3, "f")
+        XCTAssertEqual(inlineCanvas.currentTool, .freehand)
+        XCTAssertEqual(canvas.currentTool, .line)
+
+        let other = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 200, height: 80),
+                            styleMask: .titled, backing: .buffered, defer: false)
+        defer { other.close() }
+        other.makeKeyAndOrderFront(nil)
+        send(other, 19, "2", .command)
+        send(other, 0, "a")
+        XCTAssertEqual(inlineCanvas.currentTool, .freehand)
+        XCTAssertEqual(canvas.currentTool, .line)
+    }
+
+    func testNumberKeysLeaveFocusedFieldsAlone() throws {
+        let keys = ["annotationLastTool", AppSettings.annotationToolOrderKey, AppSettings.annotationHiddenToolsKey]
+        let previous = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, previous) { UserDefaults.standard.set(value, forKey: key) } }
+        UserDefaults.standard.set("arrow", forKey: keys[0])
+        UserDefaults.standard.set("", forKey: keys[1])
+        UserDefaults.standard.set("", forKey: keys[2])
+
+        let editor = try makeEditor()
+        defer { editor.close() }
+        editor.show()
+        pumpRunLoop()
+        let canvas = try XCTUnwrap(editor.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        let field = NSTextField(frame: CGRect(x: 0, y: 0, width: 120, height: 24))
+        editor.contentView?.addSubview(field)
+        XCTAssertTrue(editor.makeFirstResponder(field))
+        for flags: NSEvent.ModifierFlags in [[], .command] {
+            NSApp.sendEvent(keyEvent(keyCode: 18, characters: "1", modifierFlags: flags, windowNumber: editor.windowNumber))
+        }
+        pumpRunLoop()
+        XCTAssertEqual(field.currentEditor()?.string, "1")
+        XCTAssertEqual(canvas.currentTool, .arrow)
+    }
+
     func testFullEditorKeepsTextToolActiveAcrossMultipleLabelsAndNextSession() throws {
         let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
         UserDefaults.standard.set(AnnotationTool.arrow.rawValue, forKey: "annotationLastTool")

@@ -71,17 +71,22 @@ struct CaptureAllInOneChromeView: View {
 
 // MARK: - Frozen capture
 
+/// The canvas and tool panel share the full order, including tools in More.
+struct AllInOneToolOrder: DynamicProperty {
+    @AppStorage(AppSettings.annotationToolOrderKey) private var toolOrderRaw = ""
+
+    var tools: [AnnotationTool] {
+        AnnotationTool.toolbarLayout.order(from: toolOrderRaw)
+    }
+}
+
 private struct AllInOneAnnotationChrome: View {
     let state: CaptureAllInOneChromeState
     @ObservedObject var session: AllInOneAnnotationSession
     let onAction: (CaptureAllInOneAction) -> Void
     let onPresetSelected: (CapturePreset) -> Void
 
-    @AppStorage(AppSettings.annotationToolOrderKey) private var toolOrderRaw = ""
-
-    private var tools: [AnnotationTool] {
-        AnnotationTool.toolbarLayout.order(from: toolOrderRaw)
-    }
+    private var toolOrder = AllInOneToolOrder()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -95,13 +100,6 @@ private struct AllInOneAnnotationChrome: View {
                 optionsRow
             }
         }
-        .annotationToolShortcuts(
-            currentTool: Binding(
-                get: { session.currentTool },
-                set: { session.switchTool($0) }
-            ),
-            isEnabled: !session.isEditingText
-        )
     }
 
     private var mainBar: some View {
@@ -126,11 +124,13 @@ private struct AllInOneAnnotationChrome: View {
     }
 
     private var toolGroup: some View {
-        HStack(spacing: 4) {
+        let tools = toolOrder.tools
+        return HStack(spacing: 4) {
             ForEach(tools.prefix(state.visibleToolCount), id: \.self) { tool in
                 AnnotationToolbarToolButton(
                     tool: tool,
                     isActive: session.currentTool == tool,
+                    tools: tools,
                     action: { session.switchTool(tool) }
                 )
             }

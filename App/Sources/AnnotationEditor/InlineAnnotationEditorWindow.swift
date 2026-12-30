@@ -148,7 +148,7 @@ private struct InlineAnnotationEditorView: View {
     let onPin: (AnnotationExport) -> Void
     let onCancel: () -> Void
 
-    @AppStorage("annotationLastTool") private var currentTool: AnnotationTool = .arrow
+    @State private var currentTool = AnnotationTool.lastUsed
     @AppStorage("annotationLastColor") private var currentColor: AnnotationColor = .red
     @AppStorage("annotationFilled") private var filled: Bool = false
     @AppStorage("annotationShapeWidth") private var savedLineWidth: Double = 3
@@ -283,7 +283,9 @@ private struct InlineAnnotationEditorView: View {
         .onChange(of: textOutlineEnabled) { _, _ in updateSelectedStyle() }
         .onChange(of: textStrokeEnabled) { _, _ in updateSelectedStyle() }
         .onChange(of: redactionMode) { _, _ in updateSelectedStyle() }
-        .annotationToolShortcuts(currentTool: $currentTool, isEnabled: !isEditingText)
+        .annotationToolShortcuts(
+            currentTool: $currentTool, tools: InlineAnnotationToolbar.tools, isEnabled: !isEditingText
+        )
     }
 
     private var dimmingOverlay: some View {
@@ -391,6 +393,7 @@ private struct InlineAnnotationEditorView: View {
     }
 
     private func handleToolChange(oldTool: AnnotationTool, newTool: AnnotationTool) {
+        AnnotationTool.lastUsed = newTool
         document.clearSelection()
         persistWidth(lineWidth, for: oldTool)
         lineWidth = savedWidth(for: newTool)
@@ -662,6 +665,10 @@ private struct DimmingCutout: Shape {
 }
 
 private struct InlineAnnotationToolbar: View {
+    static let tools: [AnnotationTool] = [
+        .select, .arrow, .line, .rectangle, .ellipse, .text, .freehand, .pixelate, .counter, .highlighter,
+    ]
+
     @Binding var currentTool: AnnotationTool
     @Binding var currentColor: AnnotationColor
     @Binding var lineWidth: CGFloat
@@ -692,16 +699,9 @@ private struct InlineAnnotationToolbar: View {
         VStack(spacing: 6) {
             HStack(spacing: 10) {
                 HStack(spacing: 4) {
-                    toolButton(.select)
-                    toolButton(.arrow)
-                    toolButton(.line)
-                    toolButton(.rectangle)
-                    toolButton(.ellipse)
-                    toolButton(.text)
-                    toolButton(.freehand)
-                    toolButton(.pixelate)
-                    toolButton(.counter)
-                    toolButton(.highlighter)
+                    ForEach(Self.tools, id: \.self) { tool in
+                        toolButton(tool)
+                    }
                 }
 
                 divider
@@ -935,7 +935,7 @@ private struct InlineAnnotationToolbar: View {
             .clipShape(RoundedRectangle(cornerRadius: 7))
         }
         .buttonStyle(.plain)
-        .help(tool.localizedShortcutHelpTitle)
+        .help(AnnotationToolShortcut.helpTitle(tool.localizedToolName, for: tool, in: Self.tools))
     }
 
     private func iconButton(

@@ -522,6 +522,43 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         }
     }
 
+    func testNumberShortcutsUseTheFullCaptureOrderOnTheCanvas() throws {
+        let keys = ["annotationLastTool", AppSettings.annotationToolOrderKey, AppSettings.annotationHiddenToolsKey]
+        let previous = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, previous) { UserDefaults.standard.set(value, forKey: key) } }
+        UserDefaults.standard.set("arrow", forKey: keys[0])
+        UserDefaults.standard.set("rectangle,select,arrow,line,ellipse,text,freehand,pixelate,loupe", forKey: keys[1])
+        UserDefaults.standard.set("rectangle,loupe", forKey: keys[2])
+
+        let (toolbar, window) = try showNudgeToolbar(x: 200)
+        defer { toolbar.close() }
+        let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+        XCTAssertTrue(window.isKeyWindow)
+        XCTAssertEqual(toolbar.toolbarWindow?.canBecomeKey, false)
+        func send(_ key: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags) throws {
+            NSApp.sendEvent(try commandEvent(
+                character: key, keyCode: code, modifiers: flags, windowNumber: window.windowNumber
+            ))
+        }
+        try send("&", 18, [])
+        XCTAssertEqual(session.currentTool, .rectangle)
+        try send("9", 25, .command)
+        XCTAssertEqual(session.currentTool, .loupe)
+        try send("t", 17, [])
+        XCTAssertEqual(session.currentTool, .text)
+
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        let canvas = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        let point = NSPoint(x: 60, y: 80)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: point, in: canvas, modifiers: []))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: point, in: canvas, modifiers: []))
+        let text = try XCTUnwrap(canvas.firstSubview(of: NSTextView.self))
+        try send("1", 18, [])
+        try send("9", 25, .command)
+        XCTAssertEqual(text.string, "1")
+        XCTAssertEqual(session.currentTool, .text)
+    }
+
     func testShiftCReachesFocusedAnnotationText() throws {
         try withCenterLockToolbar(tool: .text) { toolbar, canvas in
             let point = NSPoint(x: 60, y: 80)

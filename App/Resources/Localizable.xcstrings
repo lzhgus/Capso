@@ -26016,6 +26016,158 @@
         }
       }
     },
+    "Annotation Tools" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annotation Tools"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annotationswerkzeuge"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Herramientas de anotación"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outils d’annotation"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strumenti di annotazione"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "注釈ツール"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "주석 도구"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ferramentas de Anotação"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Инструменты разметки"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not Ekleme Araçları"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标注工具"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "標註工具"
+          }
+        }
+      }
+    },
+    "Press 1–9 or ⌘1–⌘9 to select the first nine tools in the toolbar. Letter shortcuts stay the same." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Press 1–9 or ⌘1–⌘9 to select the first nine tools in the toolbar. Letter shortcuts stay the same."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drücke 1–9 oder ⌘1–⌘9, um eines der ersten neun Werkzeuge in der Symbolleiste auszuwählen. Die Tastenkürzel mit Buchstaben bleiben unverändert."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pulsa 1–9 o ⌘1–⌘9 para seleccionar una de las nueve primeras herramientas de la barra. Los atajos de letras siguen siendo los mismos."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Appuyez sur 1–9 ou ⌘1–⌘9 pour sélectionner l’un des neuf premiers outils de la barre d’outils. Les raccourcis utilisant des lettres restent inchangés."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Premi 1–9 o ⌘1–⌘9 per selezionare uno dei primi nove strumenti nella barra degli strumenti. Le scorciatoie con le lettere restano invariate."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1–9 または ⌘1–⌘9 を押すと、ツールバーの先頭から 9 個までのツールを選択できます。英字のショートカットは変わりません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1–9 또는 ⌘1–⌘9를 눌러 도구 막대의 처음 9개 도구 중 하나를 선택하세요. 영문자 단축키는 그대로 유지됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pressione 1–9 ou ⌘1–⌘9 para selecionar uma das nove primeiras ferramentas da barra. Os atalhos com letras continuam os mesmos."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нажмите 1–9 или ⌘1–⌘9, чтобы выбрать один из первых девяти инструментов на панели. Буквенные сочетания клавиш остаются прежними."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Araç çubuğundaki ilk dokuz araçtan birini seçmek için 1–9 veya ⌘1–⌘9 tuşlarına basın. Harf kısayolları aynı kalır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按 1–9 或 ⌘1–⌘9 选择工具栏的前 9 个工具，字母快捷键保持不变。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按 1–9 或 ⌘1–⌘9 選取工具列的前 9 個工具，字母快速鍵維持不變。"
+          }
+        }
+      }
+    },
     "Contextual Shortcuts" : {
       "localizations" : {
         "de" : {

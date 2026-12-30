@@ -228,13 +228,14 @@ final class AllInOneAnnotationSession: ObservableObject {
         self.sourceImage = sourceImage
         self.displayScale = displayScale
         self.document = AnnotationDocument(imageSize: CGSize(width: sourceImage.width, height: sourceImage.height))
-        self.currentTool = Self.storedTool()
+        let initialTool = AnnotationTool.lastUsed
+        self.currentTool = initialTool
         self.currentColor = Self.storedColor()
         self.filled = UserDefaults.standard.bool(forKey: "annotationFilled")
         self.textFillEnabled = UserDefaults.standard.bool(forKey: "annotationTextFillEnabled")
         self.textOutlineEnabled = UserDefaults.standard.bool(forKey: "annotationTextOutlineEnabled")
         self.textStrokeEnabled = Self.storedTextStrokeEnabled()
-        self.lineWidth = Self.storedWidth(for: Self.storedTool())
+        self.lineWidth = Self.storedWidth(for: initialTool)
         self.textFontSize = Self.storedTextFontSize()
         self.strokePattern = Self.storedStrokePattern()
         self.arrowHead = Self.storedArrowHead()
@@ -369,7 +370,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         }
         currentTool = newTool
         lineWidth = Self.storedWidth(for: newTool)
-        UserDefaults.standard.set(newTool.rawValue, forKey: "annotationLastTool")
+        AnnotationTool.lastUsed = newTool
         onRequestCanvasFocus?()
     }
 
@@ -450,14 +451,6 @@ final class AllInOneAnnotationSession: ObservableObject {
         }
     }
 
-    private static func storedTool() -> AnnotationTool {
-        if let raw = UserDefaults.standard.string(forKey: "annotationLastTool"),
-           let tool = AnnotationTool(rawValue: raw) {
-            return tool
-        }
-        return .arrow
-    }
-
     private static func storedColor() -> AnnotationColor {
         if let raw = UserDefaults.standard.string(forKey: "annotationLastColor"),
            let color = AnnotationColor(rawValue: raw) {
@@ -513,6 +506,7 @@ final class AllInOneAnnotationSession: ObservableObject {
 }
 
 private struct AllInOneAnnotationCanvasView: View {
+    private var toolOrder = AllInOneToolOrder()
     @ObservedObject var session: AllInOneAnnotationSession
 
     var body: some View {
@@ -551,5 +545,13 @@ private struct AllInOneAnnotationCanvasView: View {
             }
         )
         .background(Color.clear)
+        .annotationToolShortcuts(
+            currentTool: Binding(
+                get: { session.currentTool },
+                set: { session.switchTool($0) }
+            ),
+            tools: toolOrder.tools,
+            isEnabled: !session.isEditingText
+        )
     }
 }

@@ -305,6 +305,7 @@ struct AnnotationToolGlyph: View {
 struct AnnotationToolbarToolButton: View {
     let tool: AnnotationTool
     let isActive: Bool
+    var tools: [AnnotationTool] = []
     let action: () -> Void
 
     var body: some View {
@@ -316,7 +317,7 @@ struct AnnotationToolbarToolButton: View {
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
-        .floatingHelp(verbatim: tool.localizedShortcutHelpTitle)
+        .floatingHelp(verbatim: AnnotationToolShortcut.helpTitle(tool.localizedToolName, for: tool, in: tools))
     }
 }
 

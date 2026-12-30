@@ -317,6 +317,19 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertFalse(SettingsSearch.matches("updates", includeUpdates: false).contains { $0.group == "Updates" })
     }
 
+    func testAnnotationToolsTargetTheReadOnlyGroup() throws {
+        let path = try XCTUnwrap(Bundle.main.path(forResource: "zh-Hans", ofType: "lproj"))
+        let chinese = try XCTUnwrap(Bundle(path: path))
+        for query in ["Annotation Tools", "number keys", "⌘1–⌘9", "shortcuts magnifier", "数字键", "标注 箭头"] {
+            let result = SettingsSearch.matches(query, includeUpdates: true) {
+                chinese.localizedString(forKey: $0, value: nil, table: nil)
+            }.first
+            XCTAssertEqual(result?.tab, .shortcuts, query)
+            XCTAssertEqual(result?.group, "Annotation Tools", query)
+            XCTAssertEqual(result?.targetsGroup, true, query)
+        }
+    }
+
     func testUniqueDestinations() {
         let keys = SettingsSearch.index.map { [$0.tab.rawValue, $0.group, $0.label] }
         XCTAssertEqual(keys.count, Set(keys).count)
@@ -349,7 +362,7 @@ final class SettingsSearchTests: XCTestCase {
             "ExportSettingsView": .export,
             "OCRSettingsView": .ocr, "ShortcutSettingsView": .shortcuts,
         ]
-        // Conditional rows and the fixed Contextual Shortcuts group use their parent's destination.
+        // Conditional rows and fixed shortcut groups use their parent's destination.
         let excluded: [PreferencesTab: Set<String>] = [
             .screenshots: ["Clipboard Format", "Position", "Format", "Color", "Font Size"],
             .export: ["Screenshot Quality"],
@@ -362,7 +375,10 @@ final class SettingsSearchTests: XCTestCase {
                 "Automatically Upload New Captures", "Copy Link When Upload Starts",
                 "Change Provider", "Test Connection", "Reset Configuration",
             ],
-            .shortcuts: ["Center 1:1 from click"],
+            .shortcuts: [
+                "Center 1:1 from click",
+                "Press 1–9 or ⌘1–⌘9 to select the first nine tools in the toolbar. Letter shortcuts stay the same.",
+            ],
         ]
         let files = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
         var found = Set<SettingsSearch.Entry>()

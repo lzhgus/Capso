@@ -90,8 +90,8 @@ struct AnnotationToolbar: View {
 
     private var toolGroup: some View {
         AnnotationToolbarToolGroup(
-            currentTool: currentTool,
-            onSelect: { currentTool = $0 }
+            currentTool: $currentTool,
+            isEditingText: isEditingText
         )
     }
 
@@ -325,8 +325,13 @@ struct AnnotationToolbar: View {
 }
 
 extension AnnotationTool {
-    var localizedShortcutHelpTitle: String {
-        AnnotationToolShortcut.helpTitle(localizedToolName, for: self)
+    // Seed each window once. Observing this preference would switch tools
+    // in every open editor when a different window handles a shortcut.
+    static var lastUsed: AnnotationTool {
+        get {
+            UserDefaults.standard.string(forKey: "annotationLastTool").flatMap(AnnotationTool.init(rawValue:)) ?? .arrow
+        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "annotationLastTool") }
     }
 
     var localizedToolName: String {

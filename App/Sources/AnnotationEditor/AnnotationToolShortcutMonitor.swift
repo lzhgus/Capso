@@ -5,22 +5,21 @@ import SharedKit
 
 private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
     @Binding var currentTool: AnnotationTool
+    let tools: [AnnotationTool]
     let isEnabled: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        Coordinator(self)
     }
 
     func makeNSView(context: Context) -> NSView {
-        context.coordinator.currentTool = $currentTool
-        context.coordinator.isEnabled = isEnabled
-        context.coordinator.install()
-        return NSView(frame: .zero)
+        let view = NSView(frame: .zero)
+        context.coordinator.install(in: view)
+        return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.currentTool = $currentTool
-        context.coordinator.isEnabled = isEnabled
+        context.coordinator.shortcuts = self
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
@@ -29,17 +28,20 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
-        var currentTool: Binding<AnnotationTool>?
-        var isEnabled = true
+        var shortcuts: AnnotationToolShortcutMonitor
         private var monitor: Any?
 
-        func install() {
+        init(_ shortcuts: AnnotationToolShortcutMonitor) {
+            self.shortcuts = shortcuts
+        }
+
+        func install(in view: NSView) {
             guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                // Not `self?.handle(event) ?? event`: a nil result means
-                // "consumed", and `??` would turn it back into the event.
-                guard let self else { return event }
-                return self.handle(event)
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak view] event in
+                // Local monitors see every app window. Resolve the host at event
+                // time because the representable starts out detached.
+                guard let self, let window = view?.window, event.window === window else { return event }
+                return self.handle(event, in: window)
             }
         }
 
@@ -50,33 +52,25 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
             }
         }
 
-        private func handle(_ event: NSEvent) -> NSEvent? {
-            guard isEnabled,
-                  !isTextInputActive(in: event.window),
-                  allowsToolShortcutModifiers(event.modifierFlags),
-                  let key = event.charactersIgnoringModifiers,
+        private func handle(_ event: NSEvent, in window: NSWindow) -> NSEvent? {
+            guard shortcuts.isEnabled, !isTextInputActive(in: window),
                   let tool = AnnotationToolShortcut.tool(
-                    for: key,
+                    for: event.charactersIgnoringModifiers,
                     keyCode: event.keyCode,
-                    shiftHeld: event.modifierFlags.contains(.shift),
+                    modifiers: event.modifierFlags,
+                    tools: shortcuts.tools,
                     centerLockShortcut: AppSettings().squareCenterLockShortcut
                   ) else {
                 return event
             }
 
-            currentTool?.wrappedValue = tool
+            shortcuts.currentTool = tool
             return nil
         }
 
-        private func allowsToolShortcutModifiers(_ flags: NSEvent.ModifierFlags) -> Bool {
-            let normalized = flags.intersection(.deviceIndependentFlagsMask)
-            let disallowed: NSEvent.ModifierFlags = [.command, .option, .control, .function]
-            return normalized.intersection(disallowed).isEmpty
-        }
-
-        private func isTextInputActive(in window: NSWindow?) -> Bool {
-            guard let responder = window?.firstResponder else { return false }
-            return responder is NSTextView
+        private func isTextInputActive(in window: NSWindow) -> Bool {
+            guard let responder = window.firstResponder else { return false }
+            return responder is NSText
                 || responder is NSTextField
                 || responder is NSComboBox
         }
@@ -86,11 +80,13 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
 extension View {
     func annotationToolShortcuts(
         currentTool: Binding<AnnotationTool>,
+        tools: [AnnotationTool],
         isEnabled: Bool
     ) -> some View {
         background(
             AnnotationToolShortcutMonitor(
                 currentTool: currentTool,
+                tools: tools,
                 isEnabled: isEnabled
             )
             .frame(width: 0, height: 0)
