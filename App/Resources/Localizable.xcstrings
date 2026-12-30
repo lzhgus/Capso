@@ -93373,230 +93373,230 @@
         }
       }
     },
-    "Subscribe to upload" : {
+    "Account…" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Subscribe to upload"
+            "value" : "Account…"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Zum Hochladen abonnieren"
+            "value" : "Konto…"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Suscríbete para subir archivos"
+            "value" : "Cuenta…"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Abonnez-vous pour envoyer des fichiers"
+            "value" : "Compte…"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Abbonati per caricare"
+            "value" : "Account…"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "登録してアップロード"
+            "value" : "アカウント…"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "구독 후 업로드"
+            "value" : "계정…"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Assine para enviar"
+            "value" : "Conta…"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Для загрузки нужна подписка"
+            "value" : "Учётная запись…"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Yüklemek için abone olun"
+            "value" : "Hesap…"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "订阅后即可上传"
+            "value" : "账号…"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "訂閱後即可上傳"
+            "value" : "帳號…"
           }
         }
       }
     },
-    "Sign in to upload" : {
+    "Capso Cloud Account" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sign in to upload"
+            "value" : "Capso Cloud Account"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Zum Hochladen anmelden"
+            "value" : "Capso Cloud-Konto"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Inicia sesión para subir archivos"
+            "value" : "Cuenta de Capso Cloud"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Connectez-vous pour envoyer des fichiers"
+            "value" : "Compte Capso Cloud"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Accedi per caricare"
+            "value" : "Account Capso Cloud"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "サインインしてアップロード"
+            "value" : "Capso Cloud アカウント"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "로그인 후 업로드"
+            "value" : "Capso Cloud 계정"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Entre para enviar"
+            "value" : "Conta do Capso Cloud"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Войдите для загрузки"
+            "value" : "Учётная запись Capso Cloud"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Yüklemek için giriş yapın"
+            "value" : "Capso Cloud hesabı"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "登录后才能上传到 Capso Cloud"
+            "value" : "Capso Cloud 账号"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "登入後才能上傳至 Capso Cloud"
+            "value" : "Capso Cloud 帳號"
           }
         }
       }
     },
-    "Your captures stay on this Mac until you do." : {
+    "Subscribed. Uploads go to your own storage." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Your captures stay on this Mac until you do."
+            "value" : "Subscribed. Uploads go to your own storage."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bis dahin bleiben deine Aufnahmen auf diesem Mac."
+            "value" : "Abonnement aktiv. Uploads gehen an deinen eigenen Speicher."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hasta entonces, tus capturas se quedan en este Mac."
+            "value" : "Suscripción activa. Los archivos se suben a tu propio almacenamiento."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "D’ici là, vos captures restent sur ce Mac."
+            "value" : "Abonnement actif. Les fichiers sont envoyés vers votre propre stockage."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fino ad allora le acquisizioni restano su questo Mac."
+            "value" : "Abbonamento attivo. I file vengono caricati sul tuo spazio di archiviazione."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "それまではキャプチャはこの Mac に保存されます。"
+            "value" : "契約中です。自分のストレージにアップロードします。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "그때까지 캡처는 이 Mac에만 저장됩니다."
+            "value" : "구독 중입니다. 내 저장소에 업로드합니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Até lá, suas capturas ficam neste Mac."
+            "value" : "Assinatura ativa. Os arquivos são enviados para seu próprio armazenamento."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "До этого снимки и записи остаются на этом Mac."
+            "value" : "Подписка активна. Файлы загружаются в ваше хранилище."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O zamana kadar kayıtlarınız bu Mac’te kalır."
+            "value" : "Abonelik etkin. Dosyalar kendi depolama alanınıza yüklenir."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在此之前，截图和录屏只保存在这台 Mac 上。"
+            "value" : "订阅仍在，现在上传到自己的存储"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在此之前，截圖和錄影只會保留在這部 Mac 上。"
+            "value" : "訂閱仍有效，目前上傳至自己的儲存空間"
           }
         }
       }

@@ -11,7 +11,7 @@ public struct UploadConsent: Sendable {
 public enum AgentUploadFailure: String, Error, Sendable {
     case destination = "Select Capso Cloud in Cloud Share before requesting an upload."
     case signedOut = "Sign in to Capso Cloud before requesting an upload."
-    case subscription = "An active subscription is required. Ask the user to check Capso Cloud settings."
+    case subscription = "An active subscription is required. Ask the user to check Cloud Share in Settings."
     case offline = "Uploads are disabled in Offline Mode. Ask the user to check settings."
     case unconfirmed = "The previous upload could not be verified in time. Ask the user to check Cloud Files. Do not upload another copy."
     case unavailable = "Upload unavailable. Ask the user to check Cloud Files before retrying."

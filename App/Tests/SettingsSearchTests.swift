@@ -300,10 +300,10 @@ final class SettingsSearchTests: XCTestCase {
                 }
                 let label = String(try XCTUnwrap(match.output.2))
                 let page = try XCTUnwrap(tab, "Map \(url.lastPathComponent) to a tab")
-                // The pending email and device-load error are status text, not settings.
+                // The device-load error is status text, not a setting.
                 if page == .cloud, url.lastPathComponent == "CloudSettingsView.swift" {
                     switch (group, label) {
-                    case ("Account", #"\(recipient)"#), ("Devices", "Couldn’t load devices."):
+                    case ("Devices", "Couldn’t load devices."):
                         continue
                     default: break
                     }

@@ -8,6 +8,8 @@ struct CloudShareSettingsView: View {
     @Environment(\.settingsSearchTarget) private var target
     @Bindable var viewModel: PreferencesViewModel
     var access = CloudAccess.shared
+    var openAccount: () -> Void = {}
+    private var offline: Bool { viewModel.isOfflineModeActive || viewModel.offlineMode }
     @State private var showWizard = false
     @State private var testing = false
     @State private var testResult: TestResultAlert?
@@ -18,7 +20,7 @@ struct CloudShareSettingsView: View {
             Text("Cloud Share")
                 .font(.system(size: 20, weight: .bold))
                 .background {
-                    if target?.tab == .cloudShare {
+                    if target?.group == "Cloud Share" {
                         SettingHighlight().padding(-4)
                     }
                 }
@@ -29,20 +31,33 @@ struct CloudShareSettingsView: View {
 
             if access.isAvailable {
                 CloudDestinationPicker(selected: access.selected) { value in
+                    let switched = value != access.selected
                     access.select(value)
+                    if switched && value { access.visitSettings(.cloudShare, offline: offline) }
                     AppDelegate.shared?.refreshShareCoordinator()
                 }
             }
 
             if access.selected {
-                if !viewModel.isOfflineModeActive && !viewModel.offlineMode {
-                    CloudUploadStatus(access: access)
+                if let account = access.openPage() {
+                    CloudSettingsView(access: access, account: account, offline: offline, openAccount: openAccount)
                 }
                 behavior
             } else if viewModel.isCloudShareConfigured {
                 configuredView
             } else {
                 notConfiguredView
+            }
+            if access.showsAccountEntry {
+                let account = access.openedAccount
+                SettingGroup(title: "Capso Cloud Account") {
+                    SettingCard {
+                        CloudAccountRow(page: account.map { CloudPage($0, offline: offline) },
+                                        ownStorage: true,
+                                        needsReview: account.flatMap { access.settingsReviews(for: $0) }?.ids.isEmpty == false,
+                                        open: openAccount)
+                    }
+                }
             }
         }
         .sheet(isPresented: $showWizard) {
@@ -414,73 +429,6 @@ struct CloudDestinationPicker: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(cloud == selected ? .isSelected : [])
-    }
-}
-
-struct CloudUploadStatus: View {
-    let access: CloudAccess
-    @State private var checked = false
-
-    var body: some View {
-        let account = access.openedAccount
-        // A previous visit may have cached an inactive subscription. Wait for this visit's check.
-        status(checked ? account?.uploadAvailability ?? .unavailable : .checking)
-            .task {
-                guard access.selected else { return }
-                await access.refreshAccountPage()?.value
-                if !Task.isCancelled { checked = true }
-            }
-            .onChange(of: account?.status) { _, status in access.notices.statusChanged(status) }
-    }
-
-    @ViewBuilder
-    private func status(_ availability: CloudAccount.UploadAvailability) -> some View {
-        switch availability {
-        case .active:
-            EmptyView()
-        case .checking, .unavailable:
-            SettingGroup(title: "Capso Cloud") {
-                SettingCard {
-                    HStack(spacing: 10) {
-                        if availability == .checking {
-                            ProgressView().controlSize(.small)
-                            Text("Checking your account…")
-                            Spacer()
-                        } else {
-                            Text("Status unknown")
-                            Spacer()
-                            Button("Try Again") { Task { await access.openPage()?.refreshStatus(waitForDevices: false) } }
-                                .controlSize(.small)
-                        }
-                    }
-                    .font(.system(size: 13))
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                }
-            }
-        case .inactive, .signedOut:
-            let signedIn = availability == .inactive
-            SettingGroup(title: "Capso Cloud") {
-                SettingCard {
-                    HStack(spacing: 10) {
-                        Circle().fill(.orange).frame(width: 7, height: 7)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(signedIn ? "Subscribe to upload" : "Sign in to upload").font(.system(size: 13))
-                            Text("Your captures stay on this Mac until you do.").font(.system(size: 11)).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button {
-                            NotificationCenter.default.post(name: .preferencesSwitchTab, object: PreferencesTab.cloud)
-                        } label: {
-                            Text(signedIn ? "Subscribe…" : "Sign In…")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                }
-                if signedIn { CloudPolicyLinks() }
-            }
-        }
     }
 }
 

@@ -212,6 +212,56 @@ struct CloudDestinationTests {
         #expect(signedOut.email == nil && signedOut.status == nil && signedOut.devices == nil)
     }
 
+    @Test(arguments: [false, true])
+    func shareSettingsReadOnlyKnownAccount(_ selected: Bool) async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let fixture = UploadFixture(subscribed: true)
+        let http = CloudHTTP(send: { request in
+            switch request.url?.path {
+            case "/status":
+                fixture.calls.withLock { $0.append("/status") }
+                return (Data(#"{"auto_renew":false,"device_limit":4}"#.utf8), 200, nil)
+            case "/devices":
+                fixture.calls.withLock { $0.append("/devices") }
+                return (Data(#"{"device_limit":4,"devices":[]}"#.utf8), 200, nil)
+            default: return try await fixture.send(request)
+            }
+        }, offline: { false }, log: { _,_ in })
+        let account = CloudAccount(configuration: fixture.config, http: http, store: fixture)
+        let first = CloudAccess(configuration: fixture.config, enabled: true, defaults: defaults, account: account)
+        first.select(selected)
+        #expect(!first.showsAccountEntry)
+        #expect(first.visitSettings(.cloudShare, offline: false) == nil)
+        first.rememberAccount(true)
+        let access = CloudAccess(configuration: fixture.config, enabled: true, defaults: defaults, account: account)
+        #expect(access.showsAccountEntry == !selected)
+        #expect(access.visitSettings(.cloud, offline: true) == nil)
+        #expect(access.visitSettings(.cloudShare, offline: true) == nil)
+        #expect(fixture.reads.withLock { $0 } == 0)
+        let visit = access.visitSettings(.cloudShare, offline: false)
+        if !selected {
+            #expect(visit == nil)
+            #expect(account.email == nil)
+            #expect(fixture.reads.withLock { $0 } == 0)
+            #expect(fixture.calls.withLock { $0 }.isEmpty)
+        }
+        let check = access.visitSettings(.cloud, offline: false)
+        if selected { #expect(visit == check && visit != nil) }
+        await check?.value
+        for _ in 0..<100 where account.devices == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(account.devices != nil)
+        #expect(fixture.calls.withLock { $0 } == ["/auth/v1/token", "/status", "/devices"])
+        #expect(access.selected == selected)
+        #expect(access.showsAccountEntry == !selected)
+        #expect(access.visitSettings(.cloudShare, offline: false) == nil)
+        #expect(defaults.bool(forKey: "UploadToCapsoCloud") == selected)
+        access.rememberAccount(false)
+        let reopened = CloudAccess(configuration: fixture.config, enabled: true, defaults: defaults)
+        #expect(!reopened.hasLocalAccount && !reopened.showsAccountEntry)
+    }
+
     @Test func accountPageReentryCoalescesChecksAndDetectsRemoval() async throws {
         let fixture = UploadFixture(subscribed: true)
         let removed = OSAllocatedUnfairLock(initialState: false)
@@ -223,7 +273,11 @@ struct CloudDestinationTests {
             return try await fixture.send(request)
         }, offline: { false }, log: { _,_ in })
         let account = CloudAccount(configuration: fixture.config, http: http, store: fixture)
-        let access = CloudAccess(configuration: fixture.config, enabled: true, account: account)
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let access = CloudAccess(configuration: fixture.config, enabled: true, defaults: defaults, account: account)
+        access.rememberAccount(true)
         let start = ContinuousClock.now
         let first = try #require(access.refreshAccountPage(now: start))
         let concurrent = access.refreshAccountPage(now: start)
@@ -237,6 +291,9 @@ struct CloudDestinationTests {
         #expect(fixture.calls.withLock { $0 } == ["/auth/v1/token", "/status", "/status"])
         #expect(account.state == .signedOut && account.issue == .deviceRemoved)
         #expect(account.email == nil && account.status == nil)
+        #expect(access.showsAccountEntry)
+        let reopened = CloudAccess(configuration: fixture.config, enabled: true, defaults: defaults)
+        #expect(reopened.showsAccountEntry && reopened.openedAccount == nil)
     }
 
     @Test(arguments: ["own","signedOut","subscription","success","blocked"])
@@ -703,6 +760,8 @@ struct CloudDestinationTests {
         #expect(UploadReviews(owner: UUID(), defaults: defaults).ids.isEmpty)
         access.select(false)
         #expect(access.reviews(for: account) == nil)
+        #expect(access.settingsReviews(for: account)?.ids == [removed, fixture.hidden])
+        #expect(fixture.reads.withLock { $0 } == 1)
         access.select(true)
         #expect(fixture.calls.withLock { $0 }.isEmpty)
         let list = CloudFileList()
@@ -1062,10 +1121,15 @@ struct CloudDestinationTests {
         let restored = CloudAccess(configuration: config, enabled: true, defaults: defaults)
         #expect(restored.automatic && !restored.selected)
         restored.select(true)
+        restored.rememberAccount(true)
         let disabled = CloudAccess(configuration: config, enabled: false, defaults: defaults)
         #expect(!disabled.isAvailable && !disabled.selected)
+        #expect(!disabled.showsAccountEntry)
+        #expect(disabled.visitSettings(.cloud, offline: false) == nil)
+        #expect(disabled.visitSettings(.cloudShare, offline: false) == nil)
+        #expect(disabled.openedAccount == nil)
         #expect(disabled.destination(offline: false, history: nil) == nil)
-        #expect(!PreferencesTab.visibleTabs(includeCloud: disabled.isAvailable).contains(.cloud))
+        #expect(!PreferencesTab.visibleTabs.contains(.cloud))
     }
 
     @Test func capturedDestinationDeliversEarlyLinkAndProgressEvenAfterSwitch() async throws {

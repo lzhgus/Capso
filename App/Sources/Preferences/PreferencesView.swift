@@ -15,8 +15,14 @@ enum PreferencesTab: String, CaseIterable, Sendable {
     case ocr
     case shortcuts
 
-    static func visibleTabs(includeCloud: Bool) -> [Self] {
-        allCases.filter { $0 != .cloud || includeCloud }
+    static var visibleTabs: [Self] {
+        allCases.filter { $0 != .cloud }
+    }
+
+    var sidebarTab: Self { self == .cloud ? .cloudShare : self }
+
+    func destination(cloudSelected: Bool) -> Self {
+        self == .cloud && cloudSelected ? .cloudShare : self
     }
 
     var title: String {
@@ -27,7 +33,7 @@ enum PreferencesTab: String, CaseIterable, Sendable {
         case .recording: "Recording"
         case .quickAccess: "Quick Access"
         case .cloudShare: "Cloud Share"
-        case .cloud: "Capso Cloud"
+        case .cloud: "Capso Cloud Account"
         case .agents: "AI Agents"
         case .export: "Export"
         case .ocr: "Text & Translation"
@@ -69,8 +75,8 @@ struct PreferencesView: View {
     init(viewModel: PreferencesViewModel, updateManager: UpdateManager?, initialTab: PreferencesTab? = nil) {
         self.viewModel = viewModel
         self.updateManager = updateManager
-        let tab = initialTab ?? .general
-        self._selectedTab = State(initialValue: tab == .cloud && !includeCloud ? .general : tab)
+        let tab = initialTab == .cloud && !includeCloud ? .general : initialTab ?? .general
+        self._selectedTab = State(initialValue: tab.destination(cloudSelected: CloudAccess.shared.selected))
     }
 
     var body: some View {
@@ -83,14 +89,12 @@ struct PreferencesView: View {
                 show(notification.object as? PreferencesTab ?? .screenshots)
             }
             .onChange(of: selectedTab, initial: true) { _, tab in
-                if tab == .cloud { CloudAccess.shared.refreshAccountPage() }
+                refresh(tab)
             }
             .onReceive(NotificationCenter.default.publisher(for: .preferencesSwitchTab)) { notification in
                 let tab = notification.object as? PreferencesTab
-                if selectedTab == .cloud, tab == nil || tab == .cloud {
-                    CloudAccess.shared.refreshAccountPage()
-                }
                 if let tab { show(tab) }
+                else { refresh(selectedTab) }
             }
     }
 
@@ -170,7 +174,17 @@ struct PreferencesView: View {
         results = SettingsSearch.matches(text, includeUpdates: updateManager != nil, includeCloud: includeCloud)
     }
 
-    private func show(_ tab: PreferencesTab) {
+    private func refresh(_ tab: PreferencesTab) {
+        CloudAccess.shared.visitSettings(tab, offline: viewModel.isOfflineModeActive || viewModel.offlineMode)
+    }
+
+    private func show(_ entry: PreferencesTab) {
+        let tab = entry.destination(cloudSelected: CloudAccess.shared.selected)
+        if tab == selectedTab { refresh(tab) }
+        navigate(to: tab)
+    }
+
+    private func navigate(to tab: PreferencesTab) {
         guard tab != .cloud || includeCloud else { return }
         search("")
         guard tab != selectedTab else { return }
@@ -195,7 +209,11 @@ struct PreferencesView: View {
 
     private func open(_ entry: SettingsSearch.Entry) {
         show(entry.tab)
-        target = entry
+        if entry.tab == .cloud && selectedTab == .cloudShare {
+            target = .init(.cloudShare, "Capso Cloud", entry.label, targetsGroup: true)
+        } else {
+            target = entry
+        }
     }
 
     private var searchBar: some View {
@@ -232,8 +250,8 @@ struct PreferencesView: View {
 
     private var sidebarList: some View {
         // No row is selected while searching, so clicking the current tab still leaves the search.
-        List(selection: Binding(get: { isSearching ? nil : selectedTab }, set: { if let tab = $0 { show(tab) } })) {
-            ForEach(PreferencesTab.visibleTabs(includeCloud: includeCloud), id: \.self) { tab in
+        List(selection: Binding(get: { isSearching ? nil : selectedTab.sidebarTab }, set: { if let tab = $0 { show(tab) } })) {
+            ForEach(PreferencesTab.visibleTabs, id: \.self) { tab in
                 Label(LocalizedStringKey(tab.title), systemImage: tab.icon)
                     .lineLimit(2)
                     .typeSelectEquivalent(Text(verbatim: ""))
@@ -248,8 +266,8 @@ struct PreferencesView: View {
     private var sidebarContent: some View {
         VStack(spacing: 2) {
             searchBar
-            ForEach(PreferencesTab.visibleTabs(includeCloud: includeCloud), id: \.self) { tab in
-                SidebarButton(tab: tab, isSelected: selectedTab == tab) {
+            ForEach(PreferencesTab.visibleTabs, id: \.self) { tab in
+                SidebarButton(tab: tab, isSelected: selectedTab.sidebarTab == tab) {
                     show(tab)
                 }
             }
@@ -309,12 +327,15 @@ struct PreferencesView: View {
                 case .quickAccess:
                     QuickAccessSettingsView(viewModel: viewModel)
                 case .cloudShare:
-                    CloudShareSettingsView(viewModel: viewModel)
+                    CloudShareSettingsView(viewModel: viewModel, openAccount: { navigate(to: .cloud) })
                 case .cloud:
                     if let account = CloudAccess.shared.openPage() {
-                        CloudSettingsView(account: account, offline: viewModel.isOfflineModeActive || viewModel.offlineMode) {
-                            show(.general)
-                        }
+                        CloudSettingsView(access: .shared, account: account,
+                                          offline: viewModel.isOfflineModeActive || viewModel.offlineMode,
+                                          back: {
+                            if backHistory.last == .cloudShare { goBack() }
+                            else { show(.cloudShare) }
+                        })
                     }
                 case .agents:
                     if let service = AppDelegate.shared?.agentService {
@@ -332,6 +353,7 @@ struct PreferencesView: View {
             .padding(.vertical, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .id(selectedTab == .cloud)
     }
 }
 

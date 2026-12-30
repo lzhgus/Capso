@@ -1,4 +1,4 @@
-import AccountKit
+@testable import AccountKit
 import Foundation
 import Testing
 @testable import Capso
@@ -81,7 +81,8 @@ struct CloudSettingsTests {
         for language in InterfaceLanguage.options {
             let url = try #require(Bundle.main.resourceURL).appendingPathComponent("\(language.code).lproj/Localizable.strings")
             let strings = try PropertyListDecoder().decode([String: String].self, from: Data(contentsOf: url))
-            for key in ["Devices", "Couldn’t load devices.", "Devices · %lld of %lld", "Added %@ · Last used %@", "Choose a Mac to sign out",
+            for key in ["Account…", "Capso Cloud Account", "Subscribed. Uploads go to your own storage.",
+                        "Devices", "Couldn’t load devices.", "Devices · %lld of %lld", "Added %@ · Last used %@", "Choose a Mac to sign out",
                         "Sign Out and Continue", "This Mac was signed out", "Capso can’t access your keychain",
                         "File cleanup starts no earlier than %@. Renew to keep your files."] {
                 #expect(strings[key]?.isEmpty == false, "\(language.code) \(key)")
@@ -113,16 +114,61 @@ struct CloudSettingsTests {
         let access = CloudAccess(configuration: nil, enabled: true)
         #expect(!access.isAvailable)
         #expect(access.openPage() == nil)
-        #expect(!PreferencesTab.visibleTabs(includeCloud: false).contains(.cloud))
         #expect(SettingsSearch.matches("Capso Cloud", includeUpdates: true).isEmpty)
-        let tabs = PreferencesTab.visibleTabs(includeCloud: true)
+        let tabs = PreferencesTab.visibleTabs
         let share = try #require(tabs.firstIndex(of: .cloudShare))
-        #expect(tabs[share + 1] == .cloud)
-        #expect(tabs[share + 2] == .agents)
+        #expect(!tabs.contains(.cloud))
+        #expect(tabs[share + 1] == .agents)
+        #expect(PreferencesTab.cloud.sidebarTab == .cloudShare)
         for term in ["Capso Cloud", "Send Code", "Subscribe Monthly", "Request a Refund", "Renew for One Year"] {
             let results = SettingsSearch.matches(term, includeUpdates: true, includeCloud: true)
             #expect(results.contains { $0.tab == .cloud })
         }
+    }
+
+    @Test func accountLinksFollowTheDestinationWithoutAddingASidebarItem() {
+        for selected in [false, true] {
+            let destination = PreferencesTab.cloud.destination(cloudSelected: selected)
+            #expect(destination == (selected ? .cloudShare : .cloud))
+            #expect(destination.sidebarTab == .cloudShare)
+            #expect(PreferencesTab.cloudShare.destination(cloudSelected: selected) == .cloudShare)
+            #expect(PreferencesTab.general.destination(cloudSelected: selected) == .general)
+            for query in ["Capso Cloud", "subscription", "refund", "device", "login"] {
+                let entries = SettingsSearch.matches(query, includeUpdates: true, includeCloud: true)
+                #expect(entries.contains { $0.tab == .cloud && $0.tab.destination(cloudSelected: selected) == destination })
+            }
+        }
+    }
+
+    @Test func sharingKeepsActionableStatesInline() {
+        let end = Date.distantFuture
+        var page = CloudPage(state: .signedIn, email: "person@example.invalid")
+        for renew in [true, false] {
+            page.status = .init(availableUntil: end, autoRenew: renew, refund: .init(state: .eligible))
+            #expect(page.activeSummary && !page.inlineStatus)
+        }
+        page.status = .init(availableUntil: nil, autoRenew: false, offers: [.monthly, .annual])
+        #expect(!page.activeSummary && page.showOffers && !page.inlineStatus)
+        for state in [CloudAccount.State.startingPayment, .awaitingPayment, .confirming, .stillConfirming] {
+            page.state = state
+            #expect(page.inlineStatus && !page.showOffers)
+        }
+        page.state = .signedIn
+        let used = CloudAccount.Storage(usedBytes: 42, reservedBytes: 0, quotaBytes: 99,
+                                        maxFileBytes: 23, linksUntil: end)
+        for status in [
+            CloudAccount.Status(availableUntil: end, autoRenew: true, problem: .grace, canManage: true),
+            .init(availableUntil: nil, autoRenew: false, problem: .onHold, canManage: true),
+            .init(availableUntil: end, autoRenew: false, refund: .init(state: .requested)),
+            .init(availableUntil: nil, autoRenew: false, offers: [.annual], refund: .init(state: .refunded)),
+            .init(availableUntil: nil, autoRenew: false, offers: [.monthly], storage: used),
+            .init(unrecognizedWithManagement: false)
+        ] {
+            page.status = status
+            #expect(page.inlineStatus && !page.activeSummary)
+        }
+        page.offline = true
+        #expect(!page.inlineStatus && !page.activeSummary)
     }
 
     @Test func cloudPolicyDestinations() {

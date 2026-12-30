@@ -157,7 +157,7 @@ enum SettingsSearch {
               targetsGroup: true),
 
         .init(.cloud, "Account", "Account", keywords: [
-            "Email", "Send Code", "Sign Out", "Subscription", "Subscribe Monthly", "Subscribe for One Year",
+            "Capso Cloud", "Sign In…", "Login", "Email", "Send Code", "Sign Out", "Subscription", "Subscribe Monthly", "Subscribe for One Year",
             "Devices", "This Mac", "Rename Mac", "Sign Out…", "Choose a Mac to sign out",
             "Manage…", "Request a Refund…", "Renew for One Year", "Contact Us…",
             "Changed your mind?", "Not happy with it?", "Problem with a payment?",

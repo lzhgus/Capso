@@ -6,7 +6,7 @@ func cloudSize(_ bytes: Int64, locale: Locale = .autoupdatingCurrent) -> String 
     bytes.formatted(.byteCount(style: .memory, spellsOutZero: false).locale(locale))
 }
 
-private struct ReviewDot: View {
+struct ReviewDot: View {
     var body: some View {
         Circle().fill(.orange).frame(width: 8, height: 8)
             .accessibilityHidden(true).allowsHitTesting(false)

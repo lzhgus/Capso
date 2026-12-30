@@ -38,6 +38,7 @@ final class CloudAccess {
     var automatic: Bool {
         didSet { defaults.set(automatic, forKey: "CapsoCloudAutoUpload") }
     }
+    private(set) var hasLocalAccount: Bool
     var showingFiles = false
     @ObservationIgnored private var reviewStore: UploadReviews?
     private var pending: Task<Void, Never>?
@@ -50,6 +51,7 @@ final class CloudAccess {
     init(configuration: CloudConfiguration?, enabled: Bool, defaults: UserDefaults = .standard,
          notices: CloudUploadNotices = CloudUploadNotices(), account: CloudAccount? = nil) {
         self.openedAccount = account
+        hasLocalAccount = defaults.bool(forKey: "CapsoCloudHasAccount")
         self.notices = notices
         self.defaults = defaults
         self.configuration = enabled ? configuration : nil
@@ -58,6 +60,27 @@ final class CloudAccess {
     }
 
     var isAvailable: Bool { configuration != nil }
+
+    // Keep the entry available after remote sign-out. Only explicit sign-out removes it.
+    func rememberAccount(_ present: Bool) {
+        guard present != hasLocalAccount else { return }
+        hasLocalAccount = present
+        if present { defaults.set(true, forKey: "CapsoCloudHasAccount") }
+        else { defaults.removeObject(forKey: "CapsoCloudHasAccount") }
+    }
+
+    var showsAccountEntry: Bool {
+        isAvailable && !selected && (hasLocalAccount || openedAccount?.email != nil)
+    }
+
+    @discardableResult
+    func visitSettings(_ tab: PreferencesTab, offline: Bool) -> Task<Void, Never>? {
+        guard !offline, isAvailable else { return nil }
+        if tab == .cloudShare {
+            guard selected, hasLocalAccount || openedAccount?.email != nil else { return nil }
+        } else if tab != .cloud { return nil }
+        return refreshAccountPage()
+    }
 
     func openPage() -> CloudAccount? {
         if openedAccount == nil { openedAccount = CloudAccount(configuration: configuration) }
@@ -95,7 +118,12 @@ final class CloudAccess {
     // Session restoration is owned by the caller. Looking up the badge never
     // reads credentials, starts a network request or reads another user's IDs.
     func reviews(for account: CloudAccount) -> UploadReviews? {
-        guard selected, let id = account.accountID else { return nil }
+        guard selected else { return nil }
+        return settingsReviews(for: account)
+    }
+
+    func settingsReviews(for account: CloudAccount) -> UploadReviews? {
+        guard let id = account.accountID else { return nil }
         if reviewStore?.owner != id {
             reviewStore = UploadReviews(owner: id, defaults: defaults)
         }

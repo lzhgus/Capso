@@ -12,49 +12,62 @@ struct CloudPolicyLinks: View {
             Link("Privacy", destination: Self.privacy)
             Link("Refund Policy", destination: Self.refund)
         }
-        .buttonStyle(.link)
+        .buttonStyle(.plain)
         .font(.system(size: 11))
         .foregroundStyle(.secondary)
     }
 }
 
 struct CloudSettingsView: View {
-    @Bindable private var access = CloudAccess.shared
+    @Bindable var access: CloudAccess
     let account: CloudAccount
     let offline: Bool
-    let openGeneral: () -> Void
+    var openAccount: (() -> Void)?
+    var back: (() -> Void)?
 
     var body: some View {
         CloudSettingsContent(page: CloudPage(account, offline: offline),
-                             needsReview: access.reviews(for: account)?.ids.isEmpty == false) { action in
+                             needsReview: access.settingsReviews(for: account)?.ids.isEmpty == false,
+                             openAccount: openAccount, back: back) { action in
             switch action {
             case .send(let address): Task { await account.sendCode(to: address) }
-            case .verify(let code): Task { await account.verify(code: code) }
+            case .verify(let code): Task {
+                await account.verify(code: code)
+                if account.email != nil { access.rememberAccount(true) }
+            }
             case .refresh: Task { await account.refreshStatus() }
             case .refreshDevices: Task { await account.refreshDevices() }
             case .checkout(let plan):
                 Task { await account.startPayment(plan) { NSWorkspace.shared.open($0) } }
             case .check: account.handlePaymentReturn(.checkAgain)
             case .cancel: account.handlePaymentReturn(.cancel)
-            case .signOut: Task { await account.signOut() }
+            case .signOut: Task {
+                await account.signOut()
+                access.rememberAccount(false)
+            }
             case .manage: Task { await account.manage { NSWorkspace.shared.open($0) } }
             case .refund(let reason): Task { await account.requestRefund(reason: reason) }
             case .withdraw: Task { await account.withdrawRefund() }
             case .files: access.showingFiles = true
-            case .general: openGeneral()
-            case .replace(let device, let list): Task { await account.replaceDevice(device, in: list) }
+            case .general: NotificationCenter.default.post(name: .preferencesSwitchTab, object: PreferencesTab.general)
+            case .replace(let device, let list): Task {
+                await account.replaceDevice(device, in: list)
+                if account.email != nil { access.rememberAccount(true) }
+            }
             case .remove(let device): Task { await account.removeDevice(device) }
             case .rename(let device, let name): Task { await account.renameDevice(device, to: name) }
             }
         }
         .sheet(isPresented: $access.showingFiles) {
-            CloudFilesView(account: account, reviews: access.reviews(for: account))
+            CloudFilesView(account: account, reviews: access.settingsReviews(for: account))
         }
-        .onChange(of: account.email) { _, email in
-            CloudAccess.shared.notices.reset()
-            if email != nil { CloudAccess.shared.checkPending() }
+        .onChange(of: account.email, initial: true) { previous, email in
+            if email != nil { access.rememberAccount(true) }
+            guard previous != email else { return }
+            access.notices.reset()
+            if email != nil { access.checkPending() }
         }
-        .onChange(of: account.status) { _, status in CloudAccess.shared.notices.statusChanged(status) }
+        .onChange(of: account.status) { _, status in access.notices.statusChanged(status) }
     }
 }
 
@@ -93,6 +106,18 @@ struct CloudPage {
         return storage.linksUntil != nil || storage.deleteAfter != nil || storage.usedBytes > 0
     }
 
+    var activeSummary: Bool {
+        guard email != nil, let status, status.availableUntil != nil, status.problem == nil,
+              !status.isUnrecognized, status.refund.state != .requested,
+              status.refund.state != .refunded, !offline else { return false }
+        return state == .signedIn || state == .loading
+    }
+
+    var inlineStatus: Bool {
+        email != nil && !offline && !activeSummary && showStatus &&
+            state != .disabled && state != .signingOut && (status != nil || state == .loading)
+    }
+
     var showStatus: Bool {
         guard showOffers, let status else { return true }
         return ended || status.availableUntil != nil || status.problem != nil
@@ -112,6 +137,55 @@ extension CloudPage {
         deviceListFailed = account.deviceListFailed
         isLoadingDevices = account.isLoadingDevices
         selection = account.selection
+    }
+}
+
+struct CloudAccountRow: View {
+    let page: CloudPage?
+    let ownStorage: Bool
+    let needsReview: Bool
+    let open: () -> Void
+
+    private var detail: String {
+        guard let page, page.email != nil, let status = page.status, !page.offline else { return "" }
+        var parts: [String] = []
+        if page.activeSummary, let end = status.availableUntil {
+            if ownStorage { return String(localized: "Subscribed. Uploads go to your own storage.") }
+            let date = end.formatted(date: .abbreviated, time: .omitted)
+            parts = status.autoRenew
+                ? [String(localized: "Active"), String(localized: "Renews on \(date)")]
+                : [String(localized: "Active until \(date)"), String(localized: "Won't renew")]
+        }
+        if !ownStorage, let usage = status.storage, !status.isUnrecognized {
+            parts.append(String(localized: "\(cloudSize(usage.usedBytes)) of \(cloudSize(usage.quotaBytes)) used"))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if page?.activeSummary == true {
+                Circle().fill(.green).frame(width: 7, height: 7).accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(page?.email ?? "Capso Cloud").font(.system(size: 13))
+                    .lineLimit(1).truncationMode(.middle)
+                let summary = detail
+                if !summary.isEmpty {
+                    Text(summary).font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer()
+            Button("Account…", action: open)
+                .controlSize(.small).fixedSize()
+                .overlay(alignment: .topTrailing) {
+                    if needsReview { ReviewDot().offset(x: 2, y: -2) }
+                }
+                .accessibilityHint(needsReview ? Text("Review public files") : Text(""))
+                .help(needsReview ? Text("Review public files") : Text("Capso Cloud Account"))
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
     }
 }
 
@@ -155,6 +229,8 @@ struct CloudSettingsContent: View {
 
     let page: CloudPage
     let needsReview: Bool
+    let openAccount: (() -> Void)?
+    let back: (() -> Void)?
     let action: (Action) -> Void
     @State private var email = ""
     @State private var code = ""
@@ -165,9 +241,12 @@ struct CloudSettingsContent: View {
     @FocusState private var focus: Field?
 
     init(page: CloudPage, needsReview: Bool = false, email: String = "", code: String = "", confirmSignOut: Bool = false,
+         openAccount: (() -> Void)? = nil, back: (() -> Void)? = nil,
          action: @escaping (Action) -> Void) {
         self.page = page
         self.needsReview = needsReview
+        self.openAccount = openAccount
+        self.back = back
         self.action = action
         _email = State(initialValue: email)
         _code = State(initialValue: code)
@@ -181,80 +260,29 @@ struct CloudSettingsContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Self.sectionSpacing) {
-            HStack(spacing: 8) {
-                Text("Capso Cloud").font(.system(size: 20, weight: .bold))
-                #if DEBUG || CAPSO_DEV_PREVIEW
-                Text("Preview")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
-                #endif
-            }
-            SettingGroup(title: "Account") {
-                SettingCard {
-                    if let recipient = page.recipient, page.selection != nil {
-                        SettingRow(label: "\(recipient)", sublabel: "Signing in on this Mac") { EmptyView() }
-                    } else if page.issue == .storage && page.email == nil {
-                        DeviceNotice.keychain
-                        Divider()
-                        HStack {
-                            Spacer()
-                            Button("Try Again") {
-                                if page.recipient != nil, code.count == 6 { action(.verify(code)) }
-                                else if let recipient = page.recipient { action(.send(recipient)) }
-                                else if email.isEmpty { action(.refresh) }
-                                else { action(.send(email)) }
-                            }
-                        }.padding(12).disabled(page.offline)
-                    } else if let address = page.email {
-                        signedIn(address)
-                    } else if page.checkingAccount {
-                        progress("Checking your account…")
-                    } else if let recipient = page.recipient {
-                        verification(recipient).disabled(page.offline)
-                    } else {
-                        if page.issue == .deviceRemoved {
-                            DeviceNotice.removed
-                            Divider()
+            if openAccount == nil {
+                HStack(spacing: 8) {
+                    if let back {
+                        Button(action: back) {
+                            Label("Back", systemImage: "chevron.left").labelStyle(.iconOnly)
                         }
-                        signIn.disabled(page.offline)
+                        .buttonStyle(.plain)
                     }
+                    Text("Capso Cloud Account").font(.system(size: 20, weight: .bold))
                 }
-                if page.offline {
-                    message("Capso Cloud is unavailable in Offline Mode.") {
-                        Button("Open General Settings") { action(.general) }
-                    }
-                } else if let issue = page.issue, issue != .invalidCode, issue != .deviceRemoved,
-                          (issue != .storage || page.email != nil),
-                          issue != .tooManyAttempts || waitingToVerify {
-                    notice(issue)
-                }
-                if !showsSubscription { CloudPolicyLinks() }
+                SettingGroup(title: "Account") { identitySection }
+            } else {
+                SettingGroup(title: "Capso Cloud") { identitySection }
             }
             if let selection = page.selection {
                 CloudDevicePicker(list: selection, offline: page.offline, action: action)
                     .id(selection)
                     .disabled(page.state != .awaitingCode)
             }
-            if showsSubscription {
-                SettingGroup(title: "Subscription") {
-                    VStack(alignment: .leading, spacing: Self.sectionSpacing) {
-                        if page.showStatus {
-                            SettingCard { subscription }
-                        }
-                        if page.showOffers, !page.ended || showRenewal, let snapshot = page.status {
-                            SettingCard { plans(snapshot) }
-                        }
-                    }
-                    .disabled(confirmSignOut || page.state == .loading)
-                    if page.showOffers, !page.ended || showRenewal, let snapshot = page.status {
-                        Text(CloudRefundCopy.promise(snapshot.refund.days))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    CloudPolicyLinks()
-                }
+            if openAccount != nil {
+                if showsSubscription && !page.activeSummary { subscriptionSection }
+            } else if showsSubscription {
+                SettingGroup(title: "Subscription") { subscriptionSection }
                 if let status = page.status, let storage = status.storage,
                    status.availableUntil != nil || storage.usedBytes > 0 || page.ended || needsReview {
                     CloudStorageCard(usage: storage, active: status.availableUntil != nil, needsReview: needsReview) { action(.files) }
@@ -283,10 +311,10 @@ struct CloudSettingsContent: View {
                     }
                 }
             }
-            Spacer(minLength: 0)
+            if openAccount == nil { Spacer(minLength: 0) }
         }
         .controlSize(.small)
-        .frame(minHeight: 432, alignment: .topLeading)
+        .frame(minHeight: openAccount == nil ? 432 : nil, alignment: .topLeading)
         .sheet(isPresented: $confirmRefund) {
             CloudRefundSheet(cancel: { confirmRefund = false }) { reason in
                 confirmRefund = false
@@ -315,6 +343,85 @@ struct CloudSettingsContent: View {
                 email = ""
             default: break
             }
+        }
+    }
+
+    @ViewBuilder
+    private var subscriptionSection: some View {
+        if openAccount == nil && page.showStatus {
+            SettingCard { subscription }
+                .disabled(confirmSignOut || page.state == .loading)
+        }
+        if page.showOffers, !page.ended || showRenewal, let snapshot = page.status {
+            SettingCard { plans(snapshot) }
+                .disabled(confirmSignOut || page.state == .loading)
+            Text(CloudRefundCopy.promise(snapshot.refund.days))
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+        CloudPolicyLinks()
+    }
+
+    @ViewBuilder
+    private var identitySection: some View {
+        SettingCard {
+            if let openAccount, page.email != nil {
+                if page.inlineStatus {
+                    subscription.disabled(page.state == .loading)
+                    Divider()
+                } else if page.state == .signedIn && page.status == nil && page.issue == nil && !page.offline {
+                    HStack {
+                        Text("Status unknown")
+                        Spacer()
+                        Button("Try Again") { action(.refresh) }
+                    }.padding(14)
+                    Divider()
+                }
+                CloudAccountRow(page: page, ownStorage: false, needsReview: needsReview, open: openAccount)
+            } else {
+                identity
+            }
+        }
+        if page.offline {
+            message("Capso Cloud is unavailable in Offline Mode.") {
+                Button("Open General Settings") { action(.general) }
+            }
+        } else if let issue = page.issue, issue != .invalidCode, issue != .deviceRemoved,
+                  (issue != .storage || page.email != nil),
+                  issue != .tooManyAttempts || waitingToVerify {
+            notice(issue)
+        }
+        if !showsSubscription { CloudPolicyLinks() }
+    }
+
+    @ViewBuilder
+    private var identity: some View {
+        if let recipient = page.recipient, page.selection != nil {
+            let label: LocalizedStringKey = "\(recipient)"
+            SettingRow(label: label, sublabel: "Signing in on this Mac") { EmptyView() }
+        } else if page.issue == .storage && page.email == nil {
+            DeviceNotice.keychain
+            Divider()
+            HStack {
+                Spacer()
+                Button("Try Again") {
+                    if page.recipient != nil, code.count == 6 { action(.verify(code)) }
+                    else if let recipient = page.recipient { action(.send(recipient)) }
+                    else if email.isEmpty { action(.refresh) }
+                    else { action(.send(email)) }
+                }
+            }.padding(12).disabled(page.offline)
+        } else if let address = page.email {
+            signedIn(address)
+        } else if page.checkingAccount {
+            progress("Checking your account…")
+        } else if let recipient = page.recipient {
+            verification(recipient).disabled(page.offline)
+        } else {
+            if page.issue == .deviceRemoved {
+                DeviceNotice.removed
+                Divider()
+            }
+            signIn.disabled(page.offline)
         }
     }
 
@@ -497,11 +604,11 @@ struct CloudSettingsContent: View {
                 status("No active subscription", manage: snapshot.canManage)
             }
 
-            if refund.state == .eligible && snapshot.problem != .onHold {
+            if openAccount == nil && refund.state == .eligible && snapshot.problem != .onHold {
                 SettingRow(label: "Not happy with it?", sublabel: refundDetail(refund.until), showDivider: true) {
                     Button("Request a Refund…") { confirmRefund = true }
                 }
-            } else if snapshot.availableUntil != nil && snapshot.problem == nil {
+            } else if openAccount == nil && snapshot.availableUntil != nil && snapshot.problem == nil {
                 SettingRow(label: "Problem with a payment?", showDivider: true) {
                     Link("Contact Us…", destination: URL(string: "mailto:hello@awesomemacapp.com")!)
                         .buttonStyle(.bordered)
@@ -540,14 +647,26 @@ struct CloudSettingsContent: View {
             Circle().fill(color).frame(width: 7, height: 7).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(label).font(.system(size: 13))
-                if let detail { Text(detail).font(.system(size: 11)).foregroundStyle(.secondary) }
+                if let detail {
+                    Text(detail).font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let note {
                     Text(note).font(.system(size: 11)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer()
-            if manage { Button("Manage…") { action(.manage) } }
+            if manage {
+                if openAccount != nil {
+                    Button("Manage…") { action(.manage) }.buttonStyle(.borderedProminent)
+                } else {
+                    Button("Manage…") { action(.manage) }
+                }
+            }
+            if openAccount != nil, !manage, page.status?.isUnrecognized == true {
+                Button("Try Again") { action(.refresh) }
+            }
             if renew { Button("Renew for One Year") { action(.checkout(.annual)) } }
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
