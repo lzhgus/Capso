@@ -79,6 +79,22 @@ extension CapturePreset {
         }
         return nil
     }
+
+    /// Whether an area of `size` could have been selected with this preset on a
+    /// screen of `screenSize`. Fixed sizes are clamped to the screen, as they are
+    /// during capture; small differences are ignored.
+    public func matches(_ size: CGSize, onScreenOf screenSize: CGSize) -> Bool {
+        switch self {
+        case .freeform:
+            return true
+        case .aspectRatio(let w, let h, _):
+            return size.height > 0
+                && abs(size.width - size.height * CGFloat(w) / CGFloat(h)) <= 1
+        case .fixedSize(let w, let h, _):
+            return abs(size.width - min(CGFloat(w), screenSize.width)) <= 0.5
+                && abs(size.height - min(CGFloat(h), screenSize.height)) <= 0.5
+        }
+    }
 }
 
 // MARK: - Built-in Presets

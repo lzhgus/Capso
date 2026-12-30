@@ -8,6 +8,7 @@ public enum AutomationURLAction: Equatable, Sendable {
     case captureScrolling
     case captureSelfTimer
     case captureLastArea
+    case adjustPreviousArea
     case captureAreaToClipboard
     case captureAreaAndShare
     case captureAreaAndAnnotate
@@ -47,6 +48,7 @@ public enum AutomationURLAction: Equatable, Sendable {
         case "/scrolling": self = .captureScrolling
         case "/self-timer": self = .captureSelfTimer
         case "/last-area": self = .captureLastArea
+        case "/adjust-last-area": self = .adjustPreviousArea
         case "/clipboard", "/area-to-clipboard": self = .captureAreaToClipboard
         case "/share", "/area-and-share": self = .captureAreaAndShare
         case "/annotate", "/area-and-annotate": self = .captureAreaAndAnnotate
