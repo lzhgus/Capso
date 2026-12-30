@@ -145,15 +145,20 @@ final class SettingsSearchTests: XCTestCase {
                     windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
                 ))
             }
-            // Dispatch through AppKit so the list sees the current event.
-            for event in events {
-                NSApp.postEvent(event, atStart: true)
-                let next = try XCTUnwrap(NSApp.nextEvent(
-                    matching: NSEvent.EventTypeMask(rawValue: 1 << event.type.rawValue),
-                    until: .distantPast, inMode: .default, dequeue: true
-                ))
-                XCTAssertEqual(next.windowNumber, window.windowNumber)
-                NSApp.sendEvent(next)
+            func next(_ type: NSEvent.EventType) -> NSEvent? {
+                NSApp.nextEvent(matching: NSEvent.EventTypeMask(rawValue: 1 << type.rawValue),
+                                until: .distantPast, inMode: .default, dequeue: true)
+            }
+            // Dispatch through AppKit so the list sees the current event. On macOS 26 the
+            // list waits for mouse up inside mouse down, so queue it before sending down.
+            NSApp.postEvent(events[0], atStart: true)
+            let down = try XCTUnwrap(next(.leftMouseDown))
+            XCTAssertEqual(down.windowNumber, window.windowNumber)
+            NSApp.postEvent(events[1], atStart: true)
+            NSApp.sendEvent(down)
+            if let up = next(.leftMouseUp) {
+                XCTAssertEqual(up.windowNumber, window.windowNumber)
+                NSApp.sendEvent(up)
             }
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
         }
