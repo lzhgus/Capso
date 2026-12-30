@@ -1256,9 +1256,9 @@ final class CaptureCoordinator {
     /// Even without animations, the display API can return the frame before
     /// orderOut reached WindowServer. Keep the freeze synchronous so no other
     /// window takes focus and dismisses an open menu before we sample it.
-    private func waitForWindowsToDisappear() {
+    private func waitForWindowsToDisappear(for interval: TimeInterval) {
         CATransaction.flush()
-        Thread.sleep(forTimeInterval: 1.0 / 60.0)
+        Thread.sleep(forTimeInterval: interval)
     }
 
     /// Quick Access previews show the preceding capture and must be absent
@@ -1270,7 +1270,7 @@ final class CaptureCoordinator {
             return try operation()
         }
         hideQuickAccessWindowsImmediately(visibleWindows)
-        waitForWindowsToDisappear()
+        waitForWindowsToDisappear(for: 1.0 / 60.0)
         defer { visibleWindows.forEach { $0.orderFrontRegardless() } }
         return try operation()
     }
@@ -1531,15 +1531,23 @@ final class CaptureCoordinator {
         freezeWindows.removeAll()
     }
 
-    private func dismissAllInOneToolbar() {
-        allInOneToolbarWindow?.close()
+    private func dismissAllInOneToolbar(forRecapture: Bool = false) {
+        allInOneToolbarWindow?.close(forRecapture: forRecapture)
         allInOneToolbarWindow = nil
     }
 
+    /// The freeze spans every screen. Allow two frames on the slowest one
+    /// in case the first composite misses the dismissal.
+    nonisolated static func recaptureDelay(refreshRates: [Int]) -> TimeInterval {
+        let slowest = refreshRates.map { $0 > 0 ? $0 : 60 }.min() ?? 60
+        return min(2.0 / Double(slowest), 0.1)
+    }
+
     private func dismissAllInOneForRecapture() {
-        dismissAllInOneToolbar()
+        dismissAllInOneToolbar(forRecapture: true)
         dismissFreezeWindows()
-        waitForWindowsToDisappear()
+        let delay = Self.recaptureDelay(refreshRates: NSScreen.screens.map(\.maximumFramesPerSecond))
+        waitForWindowsToDisappear(for: delay)
     }
 
     // MARK: - Scrolling Capture

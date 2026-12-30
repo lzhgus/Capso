@@ -138,9 +138,12 @@ final class CaptureAllInOneToolbarWindow {
         installKeyboardMonitor()
     }
 
-    func close() {
+    func close(forRecapture: Bool = false) {
         removeKeyboardMonitor()
         dismissColorPanel()
+        if forRecapture {
+            annotationOverlay?.session?.autoRedactor.dismissToastImmediately()
+        }
         annotationOverlay?.close()
         annotationOverlay = nil
         removeSelectionMouseMonitor()

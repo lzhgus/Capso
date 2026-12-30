@@ -58,6 +58,21 @@ final class CaptureSelectionActionTests: XCTestCase {
         }
     }
 
+    func testRecaptureWaitsTwoFramesOnTheSlowestScreen() {
+        XCTAssertEqual(CaptureCoordinator.recaptureDelay(refreshRates: [60]), 2.0 / 60)
+        XCTAssertEqual(CaptureCoordinator.recaptureDelay(refreshRates: [120]), 2.0 / 120)
+        XCTAssertEqual(CaptureCoordinator.recaptureDelay(refreshRates: [30]), 2.0 / 30)
+        XCTAssertEqual(CaptureCoordinator.recaptureDelay(refreshRates: [120, 30, 60]), 2.0 / 30)
+    }
+
+    func testRecaptureUsesSixtyHertzForMissingRatesAndCapsTheWait() {
+        XCTAssertEqual(CaptureCoordinator.recaptureDelay(refreshRates: []), 2.0 / 60)
+        XCTAssertEqual(CaptureCoordinator.recaptureDelay(refreshRates: [0]), 2.0 / 60)
+        XCTAssertEqual(CaptureCoordinator.recaptureDelay(refreshRates: [120, 0]), 2.0 / 60)
+        XCTAssertEqual(CaptureCoordinator.recaptureDelay(refreshRates: [30, 0]), 2.0 / 30)
+        XCTAssertEqual(CaptureCoordinator.recaptureDelay(refreshRates: [1]), 0.1)
+    }
+
     func testPreviousAreaNeedsASavedAreaOnAConnectedDisplay() throws {
         let rect = CGRect(x: 100, y: 200, width: 300, height: 150)
         let saved = StoredCaptureSelection.area(rect: rect, screenID: 2)
