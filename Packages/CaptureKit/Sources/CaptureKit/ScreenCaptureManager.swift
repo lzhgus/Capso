@@ -275,6 +275,19 @@ public enum ScreenCaptureManager {
 
     // MARK: - Area Capture
 
+    static func areaCaptureDimensions(
+        for size: CGSize,
+        pointPixelScale: Float
+    ) -> (width: Int, height: Int, pixelScale: CGFloat) {
+        let scale = CGFloat(pointPixelScale)
+        // Preserve the original Retina sizing: truncate to whole points before scaling.
+        return (
+            width: Int(size.width.rounded(.towardZero) * scale),
+            height: Int(size.height.rounded(.towardZero) * scale),
+            pixelScale: scale
+        )
+    }
+
     public static func captureArea(
         rect: CGRect,
         displayID: CGDirectDisplayID = CGMainDisplayID(),
@@ -290,8 +303,9 @@ public enum ScreenCaptureManager {
         config.captureResolution = .best
         config.showsCursor = showsCursor
         config.sourceRect = rect
-        config.width = Int(rect.width) * 2
-        config.height = Int(rect.height) * 2
+        let dimensions = areaCaptureDimensions(for: rect.size, pointPixelScale: filter.pointPixelScale)
+        config.width = dimensions.width
+        config.height = dimensions.height
 
         let image = try await SCScreenshotManager.captureImage(
             contentFilter: filter,
@@ -303,8 +317,7 @@ public enum ScreenCaptureManager {
             mode: .area,
             captureRect: rect,
             displayID: displayID,
-            // Area captures are always taken at 2× (see config above).
-            pixelScale: 2
+            pixelScale: dimensions.pixelScale
         )
     }
 }

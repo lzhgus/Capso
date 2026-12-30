@@ -75,6 +75,11 @@ final class AutoRedactor {
         toastWindow = nil
     }
 
+    func dismissToastImmediately() {
+        toastWindow?.closeImmediately()
+        toastWindow = nil
+    }
+
     private static func apply(
         _ result: Result<[SensitiveRegion], Error>,
         to document: AnnotationDocument,

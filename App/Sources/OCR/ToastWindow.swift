@@ -68,6 +68,14 @@ final class ToastWindow: NSPanel {
         }
     }
 
+    /// A screenshot is about to sample the display, even if the toast is still animating.
+    func closeImmediately() {
+        dismissTimer?.invalidate()
+        dismissTimer = nil
+        animationBehavior = .none
+        close()
+    }
+
     private func dismiss() {
         dismissTimer?.invalidate()
         dismissTimer = nil
