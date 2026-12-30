@@ -233,7 +233,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         )
     }
 
-    private func closeAfterExport() {
+    func closeAfterExport() {
         didExport = true
         close()
     }

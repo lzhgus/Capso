@@ -723,6 +723,39 @@ struct ShareCoordinatorTests {
         #expect(board.string(forType: .string) == (early ? "new selection" : url.absoluteString))
     }
 
+    @Test(arguments: [0, 1, 2])
+    func cancellationAfterPublicationKeepsHistoryWithoutCopying(mode: Int) async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let link = URL(string: "https://example.invalid/s/published")!
+        // Xcode 26.6 rejects a local Mutex captured by the nested main actor closure.
+        final class Notices: Sendable { let count = Mutex(0) }
+        let notices = Notices()
+        let replace: @MainActor @Sendable () -> Void = {
+            if mode == 2 { board.clearContents(); board.setString("new", forType: .string) }
+        }
+        let destination = ReportingDestination { events in
+            await events.linkReady(link)
+            await replace()
+            events.published(cancellationRequested: mode == 0, onLateCancel: {
+                notices.count.withLock { $0 += 1 }
+            }, discard: { Issue.record("Discarded a published link") })
+            if mode != 0 { withUnsafeCurrentTask { $0?.cancel() } }
+            return link
+        }
+        let coordinator = ShareCoordinator(pasteboard: board, destination: destination, copiesLinkWhenUploadStarts: { mode != 0 })
+        let task = Task {
+            var saved: URL?
+            try await coordinator.upload(file: URL(filePath: "/shot.png"), contentType: "image/png", progress: { _ in }) {
+                saved = $0
+            }
+            return saved
+        }
+        #expect(try await task.value == link)
+        #expect(notices.count.withLock { $0 } == 1)
+        #expect(board.string(forType: .string) == (mode == 2 ? "new" : nil))
+    }
+
     @Test("A failed transfer leaves an early link alone")
     func failureAfterEarlyLink() async {
         let board = NSPasteboard.withUniqueName()

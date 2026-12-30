@@ -1,4 +1,5 @@
 // App/Sources/Preferences/Tabs/CloudShareSettingsView.swift
+import AccountKit
 import SwiftUI
 import SharedKit
 import ShareKit
@@ -6,6 +7,9 @@ import ShareKit
 struct CloudShareSettingsView: View {
     @Environment(\.settingsSearchTarget) private var target
     @Bindable var viewModel: PreferencesViewModel
+    var access = CloudAccess.shared
+    var openAccount: () -> Void = {}
+    private var offline: Bool { viewModel.isOfflineModeActive || viewModel.offlineMode }
     @State private var showWizard = false
     @State private var testing = false
     @State private var testResult: TestResultAlert?
@@ -16,7 +20,7 @@ struct CloudShareSettingsView: View {
             Text("Cloud Share")
                 .font(.system(size: 20, weight: .bold))
                 .background {
-                    if target?.tab == .cloudShare {
+                    if target?.group == "Cloud Share" {
                         SettingHighlight().padding(-4)
                     }
                 }
@@ -25,10 +29,35 @@ struct CloudShareSettingsView: View {
                 offlineNoticeBanner
             }
 
-            if viewModel.isCloudShareConfigured {
+            if access.isAvailable {
+                CloudDestinationPicker(selected: access.selected) { value in
+                    let switched = value != access.selected
+                    access.select(value)
+                    if switched && value { access.visitSettings(.cloudShare, offline: offline) }
+                    AppDelegate.shared?.refreshShareCoordinator()
+                }
+            }
+
+            if access.selected {
+                if let account = access.openPage() {
+                    CloudSettingsView(access: access, account: account, offline: offline, openAccount: openAccount)
+                }
+                behavior
+            } else if viewModel.isCloudShareConfigured {
                 configuredView
             } else {
                 notConfiguredView
+            }
+            if access.showsAccountEntry {
+                let account = access.openedAccount
+                SettingGroup(title: "Capso Cloud Account") {
+                    SettingCard {
+                        CloudAccountRow(page: account.map { CloudPage($0, offline: offline) },
+                                        ownStorage: true,
+                                        needsReview: account.flatMap { access.settingsReviews(for: $0) }?.ids.isEmpty == false,
+                                        open: openAccount)
+                    }
+                }
             }
         }
         .sheet(isPresented: $showWizard) {
@@ -49,7 +78,7 @@ struct CloudShareSettingsView: View {
         ) {
             Button(String(localized: "Cancel"), role: .cancel) {}
             Button(String(localized: "Enable")) {
-                viewModel.cloudShareAutoUploadEnabled = true
+                setAutomatic(true)
             }
         } message: {
             Text(String(localized: "Every new screenshot and recording will be uploaded to your configured storage. Each successful share link will replace the current clipboard contents."))
@@ -147,29 +176,7 @@ struct CloudShareSettingsView: View {
                 }
             }
 
-            SettingGroup(title: "Behavior") {
-                SettingCard {
-                    SettingRow(
-                        label: "Automatically Upload New Captures",
-                        sublabel: "Upload new screenshots and recordings, then copy the share link"
-                    ) {
-                        Toggle("", isOn: automaticUploadBinding)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .disabled(viewModel.isOfflineModeActive)
-                    }
-                    SettingRow(
-                        label: "Copy Link When Upload Starts",
-                        sublabel: "Paste the link right away; it works once the upload finishes",
-                        showDivider: true
-                    ) {
-                        Toggle("", isOn: $viewModel.cloudShareCopyLinkWhenUploadStarts)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .disabled(viewModel.isOfflineModeActive)
-                    }
-                }
-            }
+            behavior
 
             SettingGroup(title: "Actions") {
                 SettingCard {
@@ -207,19 +214,29 @@ struct CloudShareSettingsView: View {
         }
     }
 
+    private var behavior: some View {
+        CloudUploadBehavior(automatic: automaticUploadBinding, early: $viewModel.cloudShareCopyLinkWhenUploadStarts,
+                            offline: viewModel.isOfflineModeActive)
+    }
+
     private var currentProvider: ShareProvider? {
         guard let raw = viewModel.cloudShareProvider else { return nil }
         return ShareProvider(rawValue: raw)
     }
 
+    private func setAutomatic(_ enabled: Bool) {
+        if access.selected { access.automatic = enabled }
+        else { viewModel.cloudShareAutoUploadEnabled = enabled }
+    }
+
     private var automaticUploadBinding: Binding<Bool> {
         Binding(
-            get: { viewModel.cloudShareAutoUploadEnabled },
+            get: { access.selected ? access.automatic : viewModel.cloudShareAutoUploadEnabled },
             set: { enabled in
                 if enabled {
                     showingAutoUploadConfirmation = true
                 } else {
-                    viewModel.cloudShareAutoUploadEnabled = false
+                    setAutomatic(false)
                 }
             }
         )
@@ -380,4 +397,69 @@ struct TestResultAlert: Identifiable {
     let id = UUID()
     let title: String
     let message: String
+}
+
+struct CloudDestinationPicker: View {
+    let selected: Bool
+    let select: (Bool) -> Void
+
+    var body: some View {
+        SettingGroup(title: "Upload To") {
+            SettingCard {
+                choice(true, title: "Capso Cloud", detail: "Nothing to set up. Links are ready to share.")
+                Divider()
+                choice(false, title: "Your own storage", detail: "Cloudflare R2, Amazon S3, and others")
+            }
+        }
+    }
+
+    private func choice(_ cloud: Bool, title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {
+        Button { select(cloud) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: cloud == selected ? "record.circle.fill" : "circle")
+                    .foregroundStyle(cloud == selected ? Color.accentColor : .secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 13))
+                    Text(detail).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(cloud == selected ? .isSelected : [])
+    }
+}
+
+struct CloudUploadBehavior: View {
+    @Binding var automatic: Bool
+    @Binding var early: Bool
+    var offline: Bool
+
+    var body: some View {
+        SettingGroup(title: "Behavior") {
+            SettingCard {
+                SettingRow(
+                    label: "Automatically Upload New Captures",
+                    sublabel: "Upload new screenshots and recordings, then copy the share link"
+                ) {
+                    Toggle("", isOn: $automatic)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .disabled(offline)
+                }
+                SettingRow(
+                    label: "Copy Link When Upload Starts",
+                    sublabel: "Paste the link right away; it works once the upload finishes",
+                    showDivider: true
+                ) {
+                    Toggle("", isOn: $early)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .disabled(offline)
+                }
+            }
+        }
+    }
 }

@@ -6,10 +6,12 @@ import SwiftUI
 @MainActor
 final class ToastWindow: NSPanel {
     private var dismissTimer: Timer?
+    private var interactive = false
 
-    init(message: String, icon: String = "checkmark.circle.fill", iconColor: NSColor = .systemGreen, screen: NSScreen? = nil) {
+    init(message: String, icon: String = "checkmark.circle.fill", iconColor: NSColor = .systemGreen, screen: NSScreen? = nil,
+         actions: [(String, @MainActor () -> Void)] = []) {
         // The hosting view sizes the panel to its content, so center on that size.
-        let hostingView = NSHostingView(rootView: ToastView(message: message, icon: icon, iconColor: Color(nsColor: iconColor)))
+        let hostingView = NSHostingView(rootView: ToastView(message: message, icon: icon, iconColor: Color(nsColor: iconColor), actions: actions))
         let windowWidth = hostingView.fittingSize.width
         let windowHeight = hostingView.fittingSize.height
 
@@ -34,6 +36,7 @@ final class ToastWindow: NSPanel {
         self.animationBehavior = .utilityWindow
 
         self.contentView = hostingView
+        interactive = !actions.isEmpty
     }
 
     func show(autoDismissAfter: TimeInterval = 1.5, withoutActivation: Bool = false) {
@@ -45,7 +48,7 @@ final class ToastWindow: NSPanel {
 
         if withoutActivation {
             collectionBehavior.insert(.fullScreenAuxiliary)
-            ignoresMouseEvents = true
+            ignoresMouseEvents = !interactive
             orderFrontRegardless()
         } else {
             makeKeyAndOrderFront(nil)
@@ -77,10 +80,11 @@ final class ToastWindow: NSPanel {
     }
 }
 
-private struct ToastView: View {
+struct ToastView: View {
     let message: String
     let icon: String
     let iconColor: Color
+    var actions: [(String, @MainActor () -> Void)] = []
 
     var body: some View {
         HStack(spacing: 8) {
@@ -90,6 +94,9 @@ private struct ToastView: View {
             Text(message)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.primary)
+            ForEach(actions.indices, id: \.self) { index in
+                Button(actions[index].0, action: actions[index].1).controlSize(.small)
+            }
         }
         .fixedSize()
         .padding(.horizontal, 16)

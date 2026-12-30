@@ -330,6 +330,14 @@ public final class RecordingTools {
         if deleted { exports?.delete(entry) }
     }
 
+    func reviewedMovie(entry: UUID, session: UUID) throws -> ReviewedMovie {
+        guard let run = recent.values.first(where: { $0.session == session && $0.saved?.id == entry }),
+              !run.revoked, let expires = run.expires, now() < expires, run.saved?.available() == true
+        else { throw AgentUploadFailure.restricted }
+        guard let video = run.video else { throw AgentUploadFailure.review }
+        return try video.reviewedMovie(expires: expires)
+    }
+
     func disconnect(_ session: UUID) {
         historyStopped.remove(session)
         last[session] = nil

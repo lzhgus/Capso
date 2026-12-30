@@ -108,7 +108,19 @@ public final class ShareCoordinator {
             events.markRequestSent()
             if let value = events.latest { publish(value) }
             // Commit success once, without suspending between this check and publication.
-            try Task.checkCancellation()
+            let publication = events.publication.withLock { $0 }
+            if let receipt = publication, receipt.cancelled || Task.isCancelled {
+                #if canImport(AppKit)
+                if let copiedAt, pasteboard.changeCount == copiedAt { pasteboard.clearContents() }
+                #endif
+                receipt.notify()
+                // History persistence is best effort here. Never erase a published
+                // file in response to a cancellation after the point of no return.
+                try? commit(url)
+                state = .succeeded(url)
+                return url
+            }
+            if publication == nil { try Task.checkCancellation() }
             try commit(url)
             state = .succeeded(url)
             if copiedAt == nil { copyToClipboard(url) }
@@ -123,7 +135,9 @@ public final class ShareCoordinator {
                 #endif
                 // Wait for the upload to unwind before deleting its generated key.
                 // Cleanup must not hold the queue slot or inherit cancellation.
-                if events.requestWasSent {
+                if let receipt = events.publication.withLock({ $0 }) {
+                    Task.detached(priority: .utility) { await receipt.discard() }
+                } else if events.requestWasSent {
                     Task.detached(priority: .utility) { [destination, cleanupDelay, acknowledged] in
                         try? await destination.delete(key: key)
                         // Disconnecting can hide a late server commit, even after a successful

@@ -1,6 +1,7 @@
 // Packages/HistoryKit/Sources/HistoryKit/HistoryStore.swift
 import Foundation
 import GRDB
+import OSLog
 
 /// Filter for querying history entries.
 public enum HistoryFilter: Sendable, Equatable {
@@ -36,8 +37,11 @@ public final class HistoryStore: Sendable {
         let dbPath = base.appendingPathComponent("history.sqlite").path
         var config = Configuration()
         config.foreignKeysEnabled = true
+        // Let brief external reads finish, but keep synchronous UI writes bounded.
+        config.busyMode = .timeout(0.05)
         dbQueue = try DatabaseQueue(path: dbPath, configuration: config)
         try Self.migrator().migrate(dbQueue)
+        HistoryImageStage.clean(in: self)
     }
 
     // A hosted test or OCR subprocess can have the same bundle ID as the app.
@@ -176,11 +180,25 @@ public final class HistoryStore: Sendable {
     }
 
     public func delete(id: UUID) throws {
+        try delete(ids: [id])
+    }
+
+    public func delete(ids: [UUID]) throws {
+        try deleteEntriesAndFiles(ids: ids)
+        HistoryImageStage.clean(in: self, for: .deleted(Set(ids)))
+    }
+
+    func deleteEntriesAndFiles(ids: [UUID]) throws {
+        guard !ids.isEmpty else { return }
         try dbQueue.write { db in
-            _ = try HistoryEntry.deleteOne(db, id: id)
+            for id in ids {
+                _ = try HistoryEntry.deleteOne(db, id: id)
+            }
         }
-        let directory = entriesDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
-        try? FileManager.default.removeItem(at: directory)
+        for id in ids {
+            let directory = entriesDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
+            try? FileManager.default.removeItem(at: directory)
+        }
     }
 
     /// Set or clear the cloud share URL for a capture.
@@ -198,11 +216,57 @@ public final class HistoryStore: Sendable {
         }
     }
 
+    /// A late confirmation must not overwrite a newer upload, even between reads.
+    public func restoreCloudURL(id: UUID, url: String, version: String?) throws -> Bool {
+        try dbQueue.write { db in
+            try HistoryEntry.filter(id: id)
+                .filter(Column("cloudURL") == nil || Column("cloudURL") == url)
+                .updateAll(db, Column("cloudURL").set(to: url), Column("cloudVersion").set(to: version)) > 0
+        }
+    }
+
+    /// Keep the revision check, conditional write and cache update in one main actor turn.
+    /// Only sleep between attempts. Nine 50 ms busy waits budget 450 ms across three seconds.
+    @MainActor
+    public func restoreCloudURLWhenReady(
+        id: UUID, url: String, version: String?, whileCurrent: () -> Bool, didRestore: () -> Void = {}
+    ) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(3)
+        var delay = Duration.milliseconds(100)
+        for attempt in 1...9 {
+            guard ContinuousClock.now < deadline, whileCurrent() else { return false }
+            do {
+                guard try restoreCloudURL(id: id, url: url, version: version) else { return false }
+                didRestore()
+                return true
+            } catch {
+                let code = (error as? DatabaseError)?.resultCode
+                if code == .SQLITE_BUSY, attempt < 9, ContinuousClock.now + delay < deadline {
+                    do { try await Task.sleep(for: delay) } catch { return false }
+                    delay = min(delay * 2, .milliseconds(400))
+                    continue
+                }
+                // The underlying error may include SQL arguments. Only log the code.
+                Logger(subsystem: "com.awesomemacapps.capso", category: "History")
+                    .error("History link recovery failed (SQLite code \(code?.rawValue ?? -1, privacy: .public))")
+                return false
+            }
+        }
+        return false
+    }
+
+    public func clearCloudURL(_ url: String) throws {
+        try dbQueue.write { db in
+            _ = try HistoryEntry.filter(Column("cloudURL") == url)
+                .updateAll(db, Column("cloudURL").set(to: nil), Column("cloudVersion").set(to: nil))
+        }
+    }
+
     /// Deletes entries older than `date`, excluding any entry currently referenced
     /// by a collection so imported PDFs and interleaved screenshots are protected
     /// from automatic retention cleanup.
     public func deleteOlderThan(_ date: Date) throws -> [HistoryEntry] {
-        try dbQueue.write { db in
+        let removed = try dbQueue.write { db in
             let protectedIDs = try UUID.fetchSet(
                 db,
                 sql: "SELECT DISTINCT entryID FROM \(HistoryCollectionItem.databaseTableName)"
@@ -216,6 +280,8 @@ public final class HistoryStore: Sendable {
             }
             return expired
         }
+        HistoryImageStage.clean(in: self, for: .deleted(Set(removed.map(\.id))))
+        return removed
     }
 
     public func count(filter: HistoryFilter = .all) throws -> Int {
@@ -383,7 +449,7 @@ public final class HistoryStore: Sendable {
         fromCollection collectionID: UUID
     ) throws -> [HistoryEntry] {
         guard !entryIDs.isEmpty else { return [] }
-        return try dbQueue.write { db in
+        let removed = try dbQueue.write { db in
             _ = try HistoryCollectionItem
                 .filter(Column("collectionID") == collectionID)
                 .filter(entryIDs.contains(Column("entryID")))
@@ -396,6 +462,8 @@ public final class HistoryStore: Sendable {
 
             return try Self.deleteOrphanedPDFPages(candidateEntryIDs: entryIDs, in: db)
         }
+        HistoryImageStage.clean(in: self, for: .deleted(Set(removed.map(\.id))))
+        return removed
     }
 
     /// Deletes a collection and returns any `.pdfPage` entries that are no longer referenced
@@ -403,7 +471,7 @@ public final class HistoryStore: Sendable {
     /// Regular screenshots linked into the collection remain untouched in History.
     @discardableResult
     public func deleteCollection(id: UUID) throws -> [HistoryEntry] {
-        try dbQueue.write { db in
+        let removed = try dbQueue.write { db in
             let linkedEntryIDs = try UUID.fetchAll(
                 db,
                 sql: "SELECT entryID FROM \(HistoryCollectionItem.databaseTableName) WHERE collectionID = ?",
@@ -412,6 +480,8 @@ public final class HistoryStore: Sendable {
             _ = try HistoryCollection.deleteOne(db, id: id)
             return try Self.deleteOrphanedPDFPages(candidateEntryIDs: linkedEntryIDs, in: db)
         }
+        HistoryImageStage.clean(in: self, for: .deleted(Set(removed.map(\.id))))
+        return removed
     }
 
     public func deleteAllCollections() throws {

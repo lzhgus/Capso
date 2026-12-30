@@ -43,6 +43,8 @@ packages:
     path: Packages/EffectsKit
   EditorKit:
     path: Packages/EditorKit
+  AccountKit:
+    path: Packages/AccountKit
   AgentKit:
     path: Packages/AgentKit
   HistoryKit:
@@ -73,7 +75,18 @@ targets:
           - "Info.plist"
       - path: THIRD_PARTY_NOTICES.md
         buildPhase: resources
+    preBuildScripts:
+      - name: Prepare Debug Info.plist
+        basedOnDependencyAnalysis: false
+        outputFiles: ["$(DERIVED_FILE_DIR)/CapsoDebug.plist"]
+        script: |
+          if [ "$CONFIGURATION" = Debug ]; then
+            python3 Config/cloud_info.py App/Resources/Info.plist Config/Cloud.local.plist "$SCRIPT_OUTPUT_FILE_0"
+          fi
     settings:
+      configs:
+        Debug:
+          INFOPLIST_FILE: "$(DERIVED_FILE_DIR)/CapsoDebug.plist"
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.awesomemacapps.capso
         INFOPLIST_FILE: App/Resources/Info.plist
@@ -92,6 +105,7 @@ targets:
       - package: ExportKit
       - package: EffectsKit
       - package: EditorKit
+      - package: AccountKit
       - package: AgentKit
       - package: HistoryKit
       - package: ShareKit
@@ -133,6 +147,7 @@ targets:
       - target: CompositionProbe
         link: false
         embed: false
+      - package: AccountKit
       - package: AgentKit
       - package: OCRKit
       - package: SharedKit

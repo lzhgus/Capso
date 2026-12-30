@@ -56,6 +56,7 @@ struct QuickAccessView: View {
     @State private var isHovering = false
     @State private var hoveredAction: HoverAction?
     @State private var visualState: PanelUploadState = .idle
+    @State private var cloudTransfer = false
     @State private var didStartAutoUpload = false
     @State private var dragFileStore = QuickAccessDragFileStore()
     @State private var dragFileID = UUID()
@@ -70,7 +71,7 @@ struct QuickAccessView: View {
     private enum PanelUploadState: Equatable {
         case idle
         case succeeded
-        case failed(ShareError)
+        case failed(ShareError, CloudUploadProblem?)
     }
 
     private enum HoverAction: Hashable {
@@ -130,8 +131,27 @@ struct QuickAccessView: View {
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
+        .background {
+            if !isCollapsed {
+                if let activity = uploadHandle.activity {
+                    if activity.waiting, !activity.dismissedWait {
+                        UploadCallout {
+                            UploadWaitBadge { activity.dismissedWait = true }
+                                .onHover(perform: onHoverChanged)
+                        }
+                    }
+                } else if case .failed(_, let problem?) = visualState, !problem.markerOnly {
+                    UploadCallout {
+                        CloudFailureBadge(problem: problem, retry: { startUpload() }, dismiss: { visualState = .idle })
+                            .onHover(perform: onHoverChanged)
+                    }
+                } else if visualState == .succeeded, cloudTransfer {
+                    UploadCallout { CloudCopiedBadge() }
+                }
+            }
+        }
         .overlay(alignment: .bottom) {
-            if case .failed(let err) = visualState, uploadHandle.activity == nil {
+            if case .failed(let err, nil) = visualState, uploadHandle.activity == nil {
                 FailureToast(error: err, compact: cardSize == .small) {
                     startUpload()  // retry
                 } onDismiss: {
@@ -217,6 +237,14 @@ struct QuickAccessView: View {
                 .padding(cardSize == .small ? 3 : 7)
                 .transition(.opacity)
                 .help("Close")
+            }
+        }
+        .overlay {
+            if case .failed(_, let problem?) = visualState, problem.markerOnly,
+               !isCollapsed, uploadHandle.activity == nil {
+                UploadRetryMarker(message: problem.message, cardSize: cardSize) {
+                    handleUploadClick { startUpload() }
+                }
             }
         }
     }
@@ -533,10 +561,12 @@ struct QuickAccessView: View {
         try? dragFileStore.removeFile(for: dragFileID)
     }
 
-    private func startUpload() {
-        guard let coord = shareCoordinator, uploadHandle.activity == nil, visualState != .succeeded else { return }
+    private func startUpload(automatic: Bool = false) {
+        let current = AppDelegate.shared
+        guard let coord = automatic || current == nil ? shareCoordinator : current?.shareCoordinator, uploadHandle.activity == nil, visualState != .succeeded else { return }
         visualState = .idle
-        let activity = uploadHandle.start { activity in
+        cloudTransfer = coord.destination is CloudDestination
+        let activity = uploadHandle.start(automatic: automatic) { activity in
             try await EditedImageUpload.upload(
                 captureImage, pixelScale: pixelScale, output: screenshotOutput,
                 using: coord, progress: activity.report
@@ -547,13 +577,14 @@ struct QuickAccessView: View {
         Task {
             do {
                 _ = try await activity.value()
+                guard !activity.publishedAfterCancel else { return }
                 visualState = .succeeded
                 try? await Task.sleep(for: .seconds(3))
                 if visualState == .succeeded { visualState = .idle }
             } catch is CancellationError {
                 visualState = .idle
             } catch {
-                visualState = .failed((error as? ShareError) ?? .unknown(error.localizedDescription))
+                visualState = .failed((error as? ShareError) ?? .unknown(error.localizedDescription), activity.cloudProblem)
             }
         }
     }
@@ -561,7 +592,7 @@ struct QuickAccessView: View {
     private func startAutoUploadIfNeeded() {
         guard autoUpload, !didStartAutoUpload, shareCoordinator != nil else { return }
         didStartAutoUpload = true
-        startUpload()
+        startUpload(automatic: true)
     }
 
     @ViewBuilder
@@ -678,7 +709,30 @@ struct QuickAccessView: View {
     }
 }
 
-// MARK: - Failure toast
+// MARK: - Upload failures
+
+/// Keep the button outside the thumbnail's preview and drag gestures.
+private struct UploadRetryMarker: View {
+    let message: String
+    let cardSize: QuickAccessCardSize
+    let retry: () -> Void
+
+    var body: some View {
+        let description = String(localized: "Upload failed: \(message)") + " — " + String(localized: "Retry")
+        Button(action: retry) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+                .frame(width: 24, height: 24)
+                .background(.regularMaterial, in: Circle())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(Text(description))
+        .accessibilityLabel(Text(description))
+        .padding(cardSize == .small ? 3 : 7)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+    }
+}
 
 private struct FailureToast: View {
     let error: ShareError

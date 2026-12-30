@@ -46,3 +46,5 @@ scripts/*
 .env
 .env.*
 !.env.example
+
+/Config/Cloud.local.plist

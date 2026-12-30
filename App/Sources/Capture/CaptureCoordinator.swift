@@ -972,9 +972,12 @@ final class CaptureCoordinator {
                 screen: screen,
                 sourceApp: self.pendingSourceApplication, date: captureDate
             )
+            let session = toolbar?.annotationOverlay?.session
+            var handle = session?.uploadHandle ?? .init()
+            handle.editedImage = session?.document.objects.isEmpty == false || session?.beautifyEnabled == true
             return await self.uploadEditedImage(
                 export.renderedImage, from: result, editor: toolbar?.toolbarWindow, snapshot: export.snapshot,
-                handle: toolbar?.annotationOverlay?.session?.uploadHandle ?? .init()
+                handle: handle
             )
         }
         let dismiss = { [weak self] in
@@ -1889,7 +1892,7 @@ final class CaptureCoordinator {
             }
             return  // history already saved above; skip the call below
         case .default:
-            let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && shareCoordinator != nil
+            let shouldAutoUpload = shareCoordinator?.automaticallyUploads(settings) == true
             let savedFileURL = applyDefaultPostCaptureActions(outputResult, entryID: entryID)
             if settings.screenshotShowPreview {
                 showQuickAccess(
@@ -1900,7 +1903,7 @@ final class CaptureCoordinator {
                     animationSourceFrame: quickAccessAnimationSourceFrame(for: outputResult)
                 )
             } else if shouldAutoUpload, let coord = shareCoordinator {
-                performShareAfterCapture(result: outputResult, entryID: entryID, coord: coord)
+                performShareAfterCapture(result: outputResult, entryID: entryID, coord: coord, automatic: true)
             }
         }
 
@@ -2769,16 +2772,18 @@ final class CaptureCoordinator {
 
     // MARK: - Cloud Share Upload
 
-    func performShareAfterCapture(result: CaptureResult, entryID: UUID, coord: ShareCoordinator) {
+    func performShareAfterCapture(result: CaptureResult, entryID: UUID, coord: ShareCoordinator, automatic: Bool = false) {
         let handle = historyCoordinator?.uploadHandle(for: entryID) ?? UploadRegistry.Handle()
         let output = settings.screenshotOutputOptions
-        handle.start { [weak historyCoordinator] activity in
+        handle.start(automatic: automatic) { [weak historyCoordinator] activity in
+            if automatic { activity.backgroundNotices = (coord.destination as? CloudDestination)?.access.notices }
             do {
                 return try await EditedImageUpload.upload(
                     result.image, pixelScale: result.pixelScale, output: output,
                     using: coord, progress: activity.report
                 ) { url in
                     historyCoordinator?.setCloudURL(id: entryID, url: url.absoluteString)
+                    guard !activity.publishedAfterCancel else { return }
                     Self.postNotification(
                         title: String(localized: "Cloud share ready"),
                         body: String(localized: "Link copied to clipboard.")
@@ -2828,12 +2833,22 @@ final class CaptureCoordinator {
         DiagnosticLogger.append(message, category: "Capture")
     }
 
-    static func uploadFailureMessage(_ error: Error) -> String? {
+    static func uploadFailureMessage(_ error: Error, activity: UploadActivity? = UploadActivity.current) -> String? {
         guard !Task.isCancelled, !(error is CancellationError),
               (error as? URLError)?.code != .cancelled else { return nil }
         if case ExportError.cancelled = error { return nil }
-        if let error = error as? ShareError { return humanizeShareError(error) }
-        return error.localizedDescription
+        if activity?.cloudProblem?.markerOnly == true { return nil }
+        if let problem = activity?.cloudProblem, let action = problem.action {
+            let notices = activity?.backgroundNotices ?? CloudAccess.shared.notices
+            notices.present(problem.message, actions: [(action.title, { @MainActor in action.open() })])
+            return nil
+        }
+        let message = (error as? ShareError).map(humanizeShareError) ?? error.localizedDescription
+        if let notices = activity?.backgroundNotices {
+            notices.present(message, actions: [])
+            return nil
+        }
+        return message
     }
 
     static func humanizeShareError(_ err: ShareError) -> String {

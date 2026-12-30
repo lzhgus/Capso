@@ -17,6 +17,22 @@ public final class UploadEvents: Sendable {
         var time: ContinuousClock.Instant?
     }
 
+    struct Publication: Sendable {
+        let cancelled: Bool
+        let notify: @MainActor @Sendable () -> Void
+        let discard: @Sendable () async -> Void
+    }
+
+    let publication = Mutex<Publication?>(nil)
+
+    /// For a destination with an irreversible server-side commit. A late cancel
+    /// offers a choice instead of silently discarding a live link.
+    public func published(cancellationRequested: Bool,
+                          onLateCancel: @escaping @MainActor @Sendable () -> Void,
+                          discard: @escaping @Sendable () async -> Void) {
+        publication.withLock { $0 = Publication(cancelled: cancellationRequested, notify: onLateCancel, discard: discard) }
+    }
+
     private let sample = Mutex(Sample())
     private let progress: @Sendable (UploadProgress) -> Void
     private let link: @MainActor @Sendable (URL) -> Void

@@ -355,7 +355,7 @@ extension HistoryCoordinator {
                 throw RecordingDeliveryError.cannotSaveLink
             }
         }
-        if deletePrevious, let warning = await deletePreviousFile(entry, replacingWith: link, using: sharing) {
+        if deletePrevious && UploadActivity.current?.publishedAfterCancel != true, let warning = await deletePreviousFile(entry, replacingWith: link, using: sharing) {
             warnings.append(warning)
         }
         if !warnings.isEmpty { recordingExports.notify(entry.id, warnings.joined(separator: " ")) }

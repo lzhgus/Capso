@@ -9,6 +9,50 @@ final class SettingsSearchTests: XCTestCase {
         SettingsSearch.matches(query, includeUpdates: true, localize: { $0 }).map(\.label)
     }
 
+    func testAgentUploadsFollowCloudVisibility() {
+        let label = "Allow Upload Requests"
+        XCTAssertTrue(labels(label).isEmpty)
+        let matches = SettingsSearch.matches(label, includeUpdates: true, includeCloud: true)
+        XCTAssertEqual(matches.map(\.tab), [.agents])
+        XCTAssertEqual(matches.first?.label, label)
+    }
+
+    func testDeviceSearchFollowsCloudVisibility() {
+        for query in ["device", "Mac", "sign out", "rename Mac", "sign out device"] {
+            let matches = SettingsSearch.matches(query, includeUpdates: true, includeCloud: true)
+            XCTAssertEqual(matches.filter { $0.tab == .cloud }.map(\.label), ["Account"], query)
+            let hidden = SettingsSearch.matches(query, includeUpdates: true, includeCloud: false)
+            XCTAssertFalse(hidden.contains { $0.tab == .cloud }, query)
+        }
+    }
+
+    @MainActor
+    func testDeviceSearchInEveryInterfaceLanguage() throws {
+        for language in InterfaceLanguage.options {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: language.code, ofType: "lproj"))
+            let bundle = try XCTUnwrap(Bundle(path: path))
+            func localize(_ key: String) -> String {
+                bundle.localizedString(forKey: key, value: nil, table: nil)
+            }
+            for key in ["Devices", "This Mac", "Rename Mac", "Sign Out…", "Choose a Mac to sign out"] {
+                let query = localize(key)
+                let context = "\(language.code): \(key)"
+                if language.code != "en" { XCTAssertNotEqual(query, key, context) }
+                let matches = SettingsSearch.matches(query, includeUpdates: true, includeCloud: true, localize: localize)
+                XCTAssertTrue(matches.contains { $0.tab == .cloud && $0.label == "Account" }, context)
+                let hidden = SettingsSearch.matches(query, includeUpdates: true, includeCloud: false, localize: localize)
+                XCTAssertFalse(hidden.contains { $0.tab == .cloud }, context)
+            }
+        }
+    }
+
+    func testTransientAccountRowsAreNotSearchable() {
+        for query in [#"\(recipient)"#, "Couldn’t load devices."] {
+            let matches = SettingsSearch.matches(query, includeUpdates: true, includeCloud: true)
+            XCTAssertFalse(matches.contains { $0.tab == .cloud }, query)
+        }
+    }
+
     func testInterfaceLanguageInEnglishAndChinese() {
         for query in ["language", "语言", "語言"] {
             XCTAssertEqual(labels(query).first, "Interface Language", query)
@@ -57,6 +101,87 @@ final class SettingsSearchTests: XCTestCase {
         for query in ["", " \t\n ", "xyznonexistent"] {
             XCTAssertTrue(labels(query).isEmpty)
         }
+    }
+
+    @MainActor
+    func testSidebarReselectsCloudShareFromAccountOnlyOnce() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Earlier systems use sidebar buttons.") }
+        final class SidebarWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+            var point = NSPoint.zero
+            override var mouseLocationOutsideOfEventStream: NSPoint { point }
+        }
+        let window = SidebarWindow(contentRect: NSRect(x: -10000, y: -10000, width: 244, height: 480),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var visits: [PreferencesTab] = []
+        func sidebar(_ current: PreferencesTab?) -> some View {
+            PreferencesSidebarList(current: current) { visits.append($0) }.listStyle(.sidebar)
+        }
+        let host = NSHostingView(rootView: sidebar(.cloud))
+        window.contentView = host
+        window.alphaValue = 0
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+
+        func findTable(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            for child in view.subviews {
+                if let table = findTable(in: child) { return table }
+            }
+            return nil
+        }
+        let table = try XCTUnwrap(findTable(in: host))
+        let row = try XCTUnwrap(PreferencesTab.visibleTabs.firstIndex(of: .cloudShare))
+        XCTAssertEqual(table.selectedRow, row)
+        let rect = table.rect(ofRow: row)
+        window.point = table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        func click() throws {
+            let events = try [NSEvent.EventType.leftMouseDown, .leftMouseUp].map { type in
+                try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: window.point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+                ))
+            }
+            func next(_ type: NSEvent.EventType) -> NSEvent? {
+                NSApp.nextEvent(matching: NSEvent.EventTypeMask(rawValue: 1 << type.rawValue),
+                                until: .distantPast, inMode: .default, dequeue: true)
+            }
+            // Dispatch through AppKit so the list sees the current event. On macOS 26 the
+            // list waits for mouse up inside mouse down, so queue it before sending down.
+            NSApp.postEvent(events[0], atStart: true)
+            let down = try XCTUnwrap(next(.leftMouseDown))
+            XCTAssertEqual(down.windowNumber, window.windowNumber)
+            NSApp.postEvent(events[1], atStart: true)
+            NSApp.sendEvent(down)
+            if let up = next(.leftMouseUp) {
+                XCTAssertEqual(up.windowNumber, window.windowNumber)
+                NSApp.sendEvent(up)
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        }
+        try click()
+        XCTAssertEqual(visits, [.cloudShare])
+
+        visits.removeAll()
+        XCTAssertTrue(window.makeFirstResponder(table))
+        let down = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{F701}",
+            charactersIgnoringModifiers: "\u{F701}", isARepeat: false, keyCode: 125
+        ))
+        window.sendEvent(down)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        XCTAssertEqual(visits, [.agents])
+
+        visits.removeAll()
+        host.rootView = sidebar(nil)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        XCTAssertEqual(table.selectedRow, -1)
+        try click()
+        XCTAssertEqual(visits, [.cloudShare])
     }
 
     @MainActor
@@ -219,6 +344,7 @@ final class SettingsSearchTests: XCTestCase {
             "GeneralSettingsView": .general, "UpdatesSettingsSection": .general, "MoreAppsSection": .general,
             "PermissionSettingsView": .permissions, "ScreenshotSettingsView": .screenshots,
             "RecordingSettingsView": .recording, "QuickAccessSettingsView": .quickAccess,
+            "CloudSettingsView": .cloud,
             "CloudShareSettingsView": .cloudShare, "AgentSettingsView": .agents,
             "ExportSettingsView": .export,
             "OCRSettingsView": .ocr, "ShortcutSettingsView": .shortcuts,
@@ -228,6 +354,9 @@ final class SettingsSearchTests: XCTestCase {
             .screenshots: ["Clipboard Format", "Position", "Format", "Color", "Font Size"],
             .export: ["Screenshot Quality"],
             .ocr: ["API Key", "Endpoint", "Model", "Connection"],
+            .cloud: ["Changed your mind?", "Not happy with it?", "Problem with a payment?",
+                "Monthly", "One year", "Sign in to use Capso Cloud",
+                "Sign out of Capso Cloud on this Mac?", "Still confirming. This can take a minute."],
             .cloudShare: [
                 "Provider", "Public URL Prefix", "Bucket", "Region / Endpoint", "Path Prefix",
                 "Automatically Upload New Captures", "Copy Link When Upload Starts",
@@ -252,6 +381,14 @@ final class SettingsSearchTests: XCTestCase {
                 }
                 let label = String(try XCTUnwrap(match.output.2))
                 let page = try XCTUnwrap(tab, "Map \(url.lastPathComponent) to a tab")
+                // The device-load error is status text, not a setting.
+                if page == .cloud, url.lastPathComponent == "CloudSettingsView.swift" {
+                    switch (group, label) {
+                    case ("Devices", "Couldn’t load devices."):
+                        continue
+                    default: break
+                    }
+                }
                 if excluded[page, default: []].contains(label) {
                     XCTAssertTrue(entries.contains { $0.keywords.contains(label) }, "Missing keyword: \(label)")
                     continue

@@ -34,10 +34,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let updateManager = UpdateManager(isOffline: NetworkPolicy.process.isOffline)
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let recordings = agentService?.recordings, recordings.isBusy else { return .terminateNow }
+        let recordings = agentService?.recordings
+        let history = historyCoordinator
+        guard recordings?.isBusy == true || history?.savingHistoryEdits == true else { return .terminateNow }
+        let pending = history?.finishHistoryEdits()
         Task {
-            await recordings.stopAndWait(.quit, timeout: .seconds(10))
-            sender.reply(toApplicationShouldTerminate: true)
+            let saved = await pending?.value ?? true
+            if saved, let recordings, recordings.isBusy {
+                await recordings.stopAndWait(.quit, timeout: .seconds(10))
+            }
+            sender.reply(toApplicationShouldTerminate: saved)
         }
         return .terminateLater
     }
@@ -54,7 +60,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        Task.detached(priority: .utility) { UploadStaging.removeAbandoned() }
+        Task.detached(priority: .utility) {
+            UploadStaging.removeAbandoned()
+            CloudAccess.cleanLocalFiles()
+        }
         Self.shared = self
         NSAppleEventManager.shared().setEventHandler(
             self, andSelector: #selector(handleReopen(_:withReplyEvent:)),
@@ -255,7 +264,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        CloudAccess.shared.becameActive()
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
+        let urls = CloudAccess.shared.route(urls) { preferencesWindow?.show(tab: .cloud) }
         let (imageFiles, nonImageURLs) = ImageFileOpenRequest.partition(urls: urls)
         let (pdfFiles, nonPDFURLs) = ImageFileOpenRequest.partitionPDFs(urls: nonImageURLs)
         let (projectFiles, remainder) = ImageFileOpenRequest.partitionProjects(urls: nonPDFURLs)
@@ -459,6 +473,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func makeShareCoordinator(settings: AppSettings) -> ShareCoordinator? {
         guard !networkPolicy.isOffline else { return nil }
+        if UserDefaults.standard.bool(forKey: "UploadToCapsoCloud"), CloudAccess.shared.selected {
+            guard let destination = CloudAccess.shared.destination(offline: NetworkPolicy().isOffline, history: historyCoordinator)
+            else { return nil }
+            CloudAccess.shared.checkPending()
+            return ShareCoordinator(destination: destination) { [settings] in
+                settings.cloudShareCopyLinkWhenUploadStarts
+            }
+        }
         guard
             settings.isCloudShareConfigured,
             let providerRaw = settings.cloudShareProvider,

@@ -478,6 +478,29 @@ struct S3CompatibleHTTPTests {
         )
     }
 
+    private final class FailedDelete: URLProtocol, @unchecked Sendable {
+        static let key = UUID().uuidString + ".png"
+        override class func canInit(with request: URLRequest) -> Bool {
+            request.httpMethod == "DELETE" && request.url?.host == "127.0.0.1" && request.url?.lastPathComponent == key
+        }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            let reply = HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: reply, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        override func stopLoading() {}
+    }
+
+    @Test func signedDeletePropagatesServerFailureToHistory() async throws {
+        try #require(URLProtocol.registerClass(FailedDelete.self))
+        defer { URLProtocol.unregisterClass(FailedDelete.self) }
+        let config = ShareConfig(provider: .s3, urlPrefix: "http://127.0.0.1", bucket: "test",
+                                 fields: ["region": "us-east-1", "endpoint": "http://127.0.0.1"])
+        let destination = S3Destination(config: config, accessKey: "test", secretKey: "test")
+        await #expect(throws: ShareError.serverFailure) { try await destination.delete(key: FailedDelete.key) }
+    }
+
     // MARK: - Destinations / public URL
 
     @Test("S3 and R2 destinations still construct through the factory")

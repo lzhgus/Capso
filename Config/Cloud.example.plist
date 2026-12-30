@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- Debug builds use Config/Cloud.local.plist. Copy this file and set an HTTPS
+     origin without credentials. Enable CloudPreviewEnabled in the development bundle.
+     A missing local file or an empty origin leaves Cloud hidden. -->
+<dict>
+    <key>CapsoCloudURL</key>
+    <string></string>
+</dict>
+</plist>

@@ -104,6 +104,15 @@ final class RecordingVideo {
     private var rendering: Task<Void, Never>?
     private var stage: URL?
     private var delivered: URL?
+    private var deliveredFingerprint: UploadFingerprint?
+
+    func reviewedMovie(expires: ContinuousClock.Instant) throws -> ReviewedMovie {
+        guard !revoked, hidden, let masked, masked.complete, !masked.interrupted, !masked.withheld,
+              let delivered, let deliveredFingerprint else { throw AgentUploadFailure.review }
+        guard try UploadFingerprint(delivered) == deliveredFingerprint else { throw AgentUploadFailure.changed }
+        return ReviewedMovie(file: delivered, fingerprint: deliveredFingerprint, duration: saved.duration, expires: expires)
+    }
+
     private var failed = false
     private var progress = 0.0
     private var hidden = true
@@ -199,7 +208,9 @@ final class RecordingVideo {
         if review.complete && !review.interrupted && !revoked && !running {
             if let stage, let files {
                 do {
-                    delivered = try files.publish(stage, id: saved.id)
+                    let output = try files.publish(stage, id: saved.id)
+                    deliveredFingerprint = try? UploadFingerprint(output)
+                    delivered = output
                     timing.emitEvent("Video delivered")
                     self.stage = nil
                 } catch {

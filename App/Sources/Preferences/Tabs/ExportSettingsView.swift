@@ -242,8 +242,8 @@ struct ExportSettingsView: View {
             tokenRow("{timestamp}", "2026-06-07 at 16.11.23")
             tokenRow("{source}", " - Safari")
             tokenRow("{app}", "Safari")
-            tokenRow("{window}", "Example Window")
-            tokenRow("{random}", "8-character random text")
+            tokenRow("{window}", String(localized: "Example Window"))
+            tokenRow("{random}", String(localized: "8-character random text"))
         }
         .padding(14)
         .frame(width: 300, alignment: .leading)

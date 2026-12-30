@@ -1,4 +1,5 @@
 import AgentKit
+import AVKit
 import AppKit
 import CaptureKit
 import HistoryKit
@@ -36,6 +37,7 @@ final class AgentService {
             didChange: {
                 Task { @MainActor in NotificationCenter.default.post(name: Self.approvalsChanged, object: nil) }
             },
+            uploadPrompt: { await ConsentPanel(upload: $0).ask() },
             recordingPrompt: { await ConsentPanel(recording: $0).ask() }
         ) { name, identity in
             await ConsentPanel(name: name, identity: identity).ask()
@@ -47,7 +49,8 @@ final class AgentService {
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1"
             return try AgentListener(endpoint: endpoint, approvals: approvals, tools: tools, version: version,
                                      windows: Self.windowSource(history: history, bundleID: bundleID, busy: busy),
-                                     recordings: coordinator?.agentTools)
+                                     recordings: coordinator?.agentTools,
+                                     uploads: Self.uploadHost(history: history, defaults: defaults))
         }
         observation = defaults.observe(\.agentHistoryStart, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.applySetting() }
@@ -156,7 +159,7 @@ final class AgentService {
                 }
             }
             guard let data = try? Data(contentsOf: capture.imageURL) else { throw AgentFailure.unavailable }
-            return AuthorizedImage(bytes: data, annotations: capture.annotations)
+            return AuthorizedImage(bytes: data, annotations: capture.annotations, isOriginal: capture.isOriginal)
         }, recognizeFrame: { image in
             try await TextRecognizer.recognize(image: image, detectURLs: false, usesLanguageCorrection: false).map {
                 RecognizedLine(text: $0.text, bounds: $0.boundingBox)
@@ -252,14 +255,139 @@ private extension UserDefaults {
 final class ConsentPanel: NSPanel, NSWindowDelegate {
     private var answer: CheckedContinuation<ApprovalChoice, Never>?
 
-    private init() {
-        super.init(contentRect: .zero, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+    private var player: AVPlayer?
+    private var playback: NSKeyValueObservation?
+    private var screenshot: NSImage?
+    private var compact: (view: NSView, frame: NSRect, deny: NSButtonCell)?
+
+    private init(nonactivating: Bool = false) {
+        var style: NSWindow.StyleMask = [.titled, .fullSizeContentView]
+        if nonactivating { style.insert(.nonactivatingPanel) }
+        super.init(contentRect: .zero, styleMask: style, backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
         isMovableByWindowBackground = true
         delegate = self
+    }
+
+    convenience init(upload: UploadConsent) {
+        self.init(nonactivating: true)
+        identifier = NSUserInterfaceItemIdentifier("AgentUploadConsent")
+        let deny = NSButton(title: String(localized: "Deny"), target: self, action: #selector(reject))
+        let send = NSButton(title: String(localized: "Upload"), target: self, action: #selector(once))
+        title = String(localized: "“\(upload.agent)” wants to share this file")
+        let buttons = NSStackView(views: [send, deny])
+        buttons.distribution = .fillEqually
+        let width: CGFloat = max(420, buttons.fittingSize.width)
+        buttons.widthAnchor.constraint(equalToConstant: width).isActive = true
+        func label(_ text: String, font: NSFont = .systemFont(ofSize: 13)) -> NSTextField {
+            let field = NSTextField(wrappingLabelWithString: text)
+            field.font = font
+            field.preferredMaxLayoutWidth = width
+            field.widthAnchor.constraint(equalToConstant: width).isActive = true
+            return field
+        }
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 22, bottom: 20, right: 22)
+        stack.addArrangedSubview(label(title, font: .boldSystemFont(ofSize: 16)))
+        let preview: NSView
+        if upload.duration != nil {
+            let video = AVPlayerView()
+            let item = AVPlayerItem(url: upload.file)
+            send.isEnabled = false
+            playback = item.observe(\.status, options: [.initial, .new]) { [weak send] item, _ in
+                let ready = item.status == .readyToPlay
+                Task { @MainActor in send?.isEnabled = ready }
+            }
+            player = AVPlayer(playerItem: item)
+            player?.allowsExternalPlayback = false
+            video.player = player
+            video.controlsStyle = .inline
+            video.allowsPictureInPicturePlayback = false
+            preview = video
+        } else {
+            let image = NSButton(title: "", target: self, action: #selector(enlarge))
+            image.isBordered = false
+            image.imagePosition = .imageOnly
+            image.imageScaling = .scaleProportionallyUpOrDown
+            screenshot = NSImage(contentsOf: upload.file)
+            image.image = screenshot
+            image.setAccessibilityLabel(String(localized: "Click to enlarge"))
+            image.isEnabled = screenshot != nil
+            send.isEnabled = image.isEnabled
+            preview = image
+        }
+        preview.widthAnchor.constraint(equalToConstant: width).isActive = true
+        preview.heightAnchor.constraint(equalToConstant: 250).isActive = true
+        stack.addArrangedSubview(preview)
+        var choices = [deny]
+        if let image = preview as? NSButton {
+            let zoom = NSButton(title: String(localized: "Click to enlarge"), target: self, action: #selector(enlarge))
+            zoom.isBordered = false
+            zoom.contentTintColor = .linkColor
+            zoom.font = .systemFont(ofSize: 13, weight: .medium)
+            zoom.image = NSImage(systemSymbolName: "plus.magnifyingglass", accessibilityDescription: nil)
+            zoom.imagePosition = .imageLeading
+            zoom.isEnabled = image.isEnabled
+            stack.setCustomSpacing(4, after: preview)
+            stack.addArrangedSubview(zoom)
+            choices.append(zoom)
+        }
+        stack.addArrangedSubview(label(String(localized: "Uploading to Capso Cloud creates a public link. Anyone with the link can view this file.")))
+        if upload.duration != nil {
+            stack.addArrangedSubview(label(String(localized: "Only some frames were checked for credentials. Please watch the video before uploading.")))
+        }
+        stack.addArrangedSubview(buttons)
+        install(stack, choices: choices + [send], deny: deny)
+    }
+
+    // Keep the original approval task and deadline while inspecting the same masked pixels.
+    @objc private func enlarge() {
+        guard compact == nil, let screenshot, let pixels = screenshot.representations.first,
+              let contentView, let deny = defaultButtonCell else { return }
+        compact = (contentView, frame, deny)
+        defaultButtonCell = nil
+        let size = NSSize(width: pixels.pixelsWide, height: pixels.pixelsHigh)
+        let image = NSImageView(image: screenshot)
+        image.imageScaling = .scaleAxesIndependently
+        image.setFrameSize(size)
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.allowsMagnification = true
+        scroll.minMagnification = 0.1
+        scroll.maxMagnification = 4
+        scroll.documentView = image
+
+        let back = NSButton(title: String(localized: "Back"), target: self, action: #selector(shrink))
+        let stack = NSStackView(views: [scroll, back])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        let visible = screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? frame
+        scroll.widthAnchor.constraint(equalToConstant: min(visible.width - 64, max(420, size.width))).isActive = true
+        scroll.heightAnchor.constraint(equalToConstant: min(visible.height - 112, max(250, size.height))).isActive = true
+        self.contentView = stack
+        setContentSize(stack.fittingSize)
+        setFrameOrigin(NSPoint(x: visible.midX - frame.width / 2, y: visible.midY - frame.height / 2))
+        layoutIfNeeded()
+        image.scroll(NSPoint(x: 0, y: max(0, size.height - scroll.contentSize.height)))
+        makeFirstResponder(back)
+    }
+
+    @objc private func shrink() {
+        guard let compact else { return }
+        self.compact = nil
+        contentView = compact.view
+        setFrame(compact.frame, display: true)
+        defaultButtonCell = compact.deny
+        makeFirstResponder(compact.deny.controlView)
     }
 
     convenience init(recording consent: RecordingConsent) {
@@ -386,9 +514,15 @@ final class ConsentPanel: NSPanel, NSWindowDelegate {
             await withCheckedContinuation { continuation in
                 guard !Task.isCancelled else { continuation.resume(returning: .deny); return }
                 answer = continuation
-                center()
-                NSApp.activate(ignoringOtherApps: true)
-                makeKeyAndOrderFront(nil)
+                if styleMask.contains(.nonactivatingPanel) {
+                    // Stay out of the key-window chain while the user is working.
+                    AgentUploadProgress.position(self)
+                    orderFront(nil)
+                } else {
+                    center()
+                    NSApp.activate(ignoringOtherApps: true)
+                    makeKeyAndOrderFront(nil)
+                }
             }
         } onCancel: {
             Task { @MainActor in self.resolve(.deny) }
@@ -398,7 +532,9 @@ final class ConsentPanel: NSPanel, NSWindowDelegate {
     @objc private func allow() { resolve(.allow) }
     @objc private func once() { resolve(.session) }
     @objc private func reject() { resolve(.deny) }
-    override func cancelOperation(_ sender: Any?) { resolve(.deny) }
+    override func cancelOperation(_ sender: Any?) {
+        if compact != nil { shrink() } else { resolve(.deny) }
+    }
 
     func windowWillClose(_ notification: Notification) {
         let pending = answer
@@ -409,6 +545,8 @@ final class ConsentPanel: NSPanel, NSWindowDelegate {
     private func resolve(_ choice: ApprovalChoice) {
         guard let answer else { return }
         self.answer = nil
+        playback = nil
+        player?.pause()
         delegate = nil
         if isVisible { close() }
         answer.resume(returning: choice)

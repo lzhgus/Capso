@@ -1,7 +1,9 @@
 import AppKit
+import AVKit
 import CaptureKit
 import HistoryKit
 import SharedKit
+import Synchronization
 import SwiftUI
 import UserNotifications
 import XCTest
@@ -10,6 +12,120 @@ import XCTest
 
 @MainActor
 final class AgentServiceTests: XCTestCase {
+    func testUploadProgressStaysHiddenForFastUploadsAndCancelOnlyFiresOnce() async throws {
+        let quick = AgentUploadProgress()
+        quick.begin(agent: "Demo", delay: .milliseconds(10)) { XCTFail("Unexpected cancellation") }
+        quick.finish()
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertNil(quick.panel)
+        XCTAssertFalse(quick.cancelled)
+
+        let display = AgentUploadProgress()
+        var cancellations = 0
+        let panel = display.makePanel(agent: "Demo")
+        defer { panel.close() }
+        display.begin(agent: "Demo") { cancellations += 1 }
+        defer { display.finish() }
+        XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
+        let stack = try XCTUnwrap(panel.contentView as? NSStackView)
+        let controls = try XCTUnwrap(stack.arrangedSubviews.last as? NSStackView)
+        let bar = try XCTUnwrap(controls.arrangedSubviews.first as? NSProgressIndicator)
+        display.update(5, 8)
+        display.update(2, 8)
+        XCTAssertEqual(bar.doubleValue, 62)
+        let cancel = try XCTUnwrap(controls.arrangedSubviews.last as? NSButton)
+        cancel.performClick(nil)
+        cancel.performClick(nil)
+        XCTAssertTrue(display.cancelled)
+        XCTAssertEqual(cancellations, 1)
+    }
+
+    func testEnlargingScreenshotKeepsTheOriginalConsentAndDeadline() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2400, pixelsHigh: 1600,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: file)
+        let consent = UploadConsent(agent: "Tester", file: file, duration: nil, expires: nil)
+        let panel = ConsentPanel(upload: consent)
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
+        defer { panel.close() }
+        let clock = Mutex(ContinuousClock.now)
+        let approvals = ApprovalCenter(store: SessionOnlyStore(), now: { clock.withLock { $0 } },
+            uploadPrompt: { _ in await panel.ask() }) { _, _ in .deny }
+        let session = UUID()
+        let task = Task {
+            try await approvals.approveUpload(consent, session: session,
+                identity: AgentIdentity(executable: "client", signer: nil, parentPID: 42), connected: { true })
+        }
+        defer { Task { await approvals.end(session) } }
+        let deadline = ContinuousClock.now + .seconds(4)
+        while !panel.isVisible && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(panel.isVisible)
+        let frame = panel.frame
+        let stack = try XCTUnwrap(panel.contentView as? NSStackView)
+        let preview = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? NSButton }.first)
+        let hint = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? NSButton }.last)
+        XCTAssertEqual(hint.title, String(localized: "Click to enlarge"))
+        XCTAssertEqual(preview.frame.size, NSSize(width: 420, height: 250))
+        let deny = try XCTUnwrap(panel.defaultButtonCell)
+        XCTAssertEqual(deny.title, String(localized: "Deny"))
+        clock.withLock { $0 += .seconds(44) }
+        preview.performClick(nil)
+        let enlarged = try XCTUnwrap(panel.contentView as? NSStackView)
+        let scroll = try XCTUnwrap(enlarged.arrangedSubviews.first as? NSScrollView)
+        let image = try XCTUnwrap(scroll.documentView as? NSImageView)
+        XCTAssertTrue(image.image === preview.image)
+        XCTAssertEqual(image.frame.size, NSSize(width: 2400, height: 1600))
+        XCTAssertTrue(scroll.allowsMagnification && scroll.hasHorizontalScroller && scroll.hasVerticalScroller)
+        try XCTUnwrap(enlarged.arrangedSubviews.last as? NSButton).performClick(nil)
+        XCTAssertTrue(panel.contentView === stack)
+        XCTAssertEqual(panel.frame, frame)
+        XCTAssertTrue(panel.defaultButtonCell === deny)
+        hint.performClick(nil)
+        XCTAssertFalse(panel.contentView === stack)
+        panel.cancelOperation(nil)
+        XCTAssertTrue(panel.contentView === stack)
+        preview.performClick(nil)
+        clock.withLock { $0 += .seconds(1) }
+        while panel.isVisible && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(panel.isVisible)
+        if panel.isVisible { await approvals.end(session) }
+        do {
+            try await task.value
+            XCTFail("Expired approval must not upload")
+        } catch { XCTAssertEqual(error as? AgentFailure, .timeout) }
+    }
+
+    func testUploadConsentDoesNotActivateOrDefaultToPublishingAndPlaysExactFile() async throws {
+        let movie = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 1)
+        defer { try? FileManager.default.removeItem(at: movie) }
+        let panel = ConsentPanel(upload: UploadConsent(agent: "Tester", file: movie, duration: 1, expires: nil))
+        defer { panel.close() }
+        XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
+        XCTAssertEqual(panel.defaultButtonCell?.title, String(localized: "Deny"))
+        XCTAssertEqual(panel.defaultButtonCell?.keyEquivalent, "\r")
+        let stack = try XCTUnwrap(panel.contentView as? NSStackView)
+        let buttons = try XCTUnwrap(stack.arrangedSubviews.last as? NSStackView)
+        let send = try XCTUnwrap(buttons.arrangedSubviews.first as? NSButton)
+        XCTAssertEqual(send.keyEquivalent, "")
+        XCTAssertFalse(send.cell === panel.defaultButtonCell)
+        let view = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? AVPlayerView }.first)
+        let player = try XCTUnwrap(view.player)
+        let asset = try XCTUnwrap(player.currentItem?.asset as? AVURLAsset)
+        XCTAssertEqual(asset.url, movie)
+        let playable = try await asset.load(.isPlayable)
+        XCTAssertTrue(playable)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !send.isEnabled && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertFalse(player.allowsExternalPlayback)
+    }
+
     func testShowingSettingsDoesNotLaunchChildProcesses() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -279,7 +395,8 @@ final class AgentServiceTests: XCTestCase {
         XCTAssertEqual(row.agentState, .original)
         XCTAssertEqual(row.sourceWindowTitle, "Title")
         XCTAssertEqual(row.sourceAppName, "Editor")
-        _ = try await history.agentCapture(id: id)
+        let original = try await history.agentCapture(id: id)
+        XCTAssertTrue(original.isOriginal)
         settings.historyEnabled = false
         do {
             _ = try await AgentService.saveWindow(result, agent: "Client", policy: policy, history: history)

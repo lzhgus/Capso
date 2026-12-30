@@ -42,9 +42,15 @@ enum ToolCatalog {
          ["recording_id": ["type": "string", "format": "uuid"], "discard": ["type": "boolean", "default": false]])
     ]
 
-    static func list(recording: Bool) -> JSON {
-        .array((definitions + (recording ? recordingDefinitions : [])).map { name, description, properties in
-            let writes = name == "capture_window" || recordingDefinitions.contains { $0.0 == name }
+    private static let uploadDefinitions: [(String, JSON, [String: JSON])] = [
+        ("upload_capture", "Ask to publish this connection’s unedited, redacted screenshot or checked MP4 to Capso Cloud with a public link. Use the capture id or finish_recording history_id. Call again with the same id every 2 seconds while waiting_for_confirmation, uploading or confirming. Never retry a cancelled or denied upload.",
+         ["id": ["type": "string", "format": "uuid"]])
+    ]
+
+    static func list(recording: Bool, upload: Bool = false) -> JSON {
+        let tools = definitions + (recording ? recordingDefinitions : []) + (upload ? uploadDefinitions : [])
+        return .array(tools.map { name, description, properties in
+            let writes = name == "upload_capture" || name == "capture_window" || recordingDefinitions.contains { $0.0 == name }
             var input: [String: JSON] = ["type": "object", "properties": .object(properties), "additionalProperties": false,
                                          "required": properties["id"] == nil ? [] : ["id"]]
             if properties["window_id"] != nil {
@@ -53,7 +59,7 @@ enum ToolCatalog {
             if name == "mark_click" { input["required"] = ["x", "y"] }
             return ["name": .string(name), "description": description, "inputSchema": .object(input),
                     "annotations": ["readOnlyHint": .bool(!writes), "destructiveHint": .bool(name == "finish_recording"),
-                                    "idempotentHint": .bool(!writes), "openWorldHint": false]]
+                                    "idempotentHint": .bool(!writes), "openWorldHint": .bool(name == "upload_capture")]]
         })
     }
 
@@ -106,6 +112,7 @@ actor AgentSession {
     private let tools: CaptureTools
     private let windows: WindowTools?
     private let recordings: RecordingTools?
+    private let uploads: UploadTools?
     private let version: String
     private var client: String?
     private var ready = false
@@ -113,7 +120,7 @@ actor AgentSession {
     init(identity: AgentIdentity, connected: @escaping @Sendable () -> Bool = { true },
          isCurrent: @escaping @Sendable () -> Bool,
          approvals: ApprovalCenter, tools: CaptureTools, version: String, windows: WindowSource? = nil,
-         recordings: RecordingTools? = nil) {
+         recordings: RecordingTools? = nil, uploads: AgentUploadHost? = nil) {
         self.identity = identity
         self.connected = connected
         self.isCurrent = isCurrent
@@ -122,6 +129,7 @@ actor AgentSession {
         self.version = version
         self.windows = windows.map(WindowTools.init)
         self.recordings = recordings
+        self.uploads = uploads.map(UploadTools.init)
     }
 
     private func verifyApproval() async throws {
@@ -131,8 +139,9 @@ actor AgentSession {
     }
 
     func close() async {
-        await recordings?.disconnect(session)
+        await uploads?.disconnect()
         await approvals.end(session)
+        await recordings?.disconnect(session)
     }
 
     func respond(to line: Data) async throws -> Data? {
@@ -178,7 +187,7 @@ actor AgentSession {
                 return try JSON.error(id, -32002, "Initialize the connection first.").data()
             }
             if method == "tools/list" {
-                result = ["tools": ToolCatalog.list(recording: recordings != nil)]
+                result = ["tools": ToolCatalog.list(recording: recordings != nil, upload: await uploads?.host.enabled() == true)]
                 break
             }
             guard let name = params?["name"]?.string else { return try invalid("Unknown tool name. See tools/list.") }
@@ -186,6 +195,18 @@ actor AgentSession {
                 return try invalid("arguments must be an object.")
             }
             do {
+                if name == "upload_capture", let uploads, await uploads.host.enabled() {
+                    guard args.count == 1, let value = args["id"]?.string, let entry = UUID(uuidString: value)
+                    else { return try invalid("Use only the id of a capture created in this connection.") }
+                    // Creation already required a grant. Polls never open a new access prompt.
+                    guard isCurrent(), let label = try await approvals.approvedName(session: session, identity: identity)
+                    else { throw AgentFailure.denied }
+                    _ = try await tools.policy()
+                    result = try await uploads.request(id: entry, session: session, agent: label, identity: identity,
+                                                       approvals: approvals, captures: tools, windows: windows,
+                                                       recordings: recordings, connected: isCurrent)
+                    break
+                }
                 let recording = recordings == nil ? nil : try RecordingRequest(name, args)
                 let request = recording == nil ? try ToolCatalog.parse(name, args) : nil
                 if case .start = recording { try await recordings?.checkAvailable() }
@@ -231,7 +252,8 @@ actor AgentSession {
 
 public extension AgentListener {
     convenience init(endpoint: AgentEndpoint, approvals: ApprovalCenter, tools: CaptureTools, version: String,
-                     windows: WindowSource? = nil, recordings: RecordingTools? = nil) throws {
+                     windows: WindowSource? = nil, recordings: RecordingTools? = nil,
+                     uploads: AgentUploadHost? = nil) throws {
         try self.init(endpoint: endpoint) { stream in
             guard let bridge = try? PeerIdentity.verify(stream.fd),
                   let identity = try? PeerIdentity.parent(of: bridge) else { return }
@@ -239,7 +261,7 @@ public extension AgentListener {
                 stream.connected && PeerIdentity.hasParent(identity, bridge: bridge)
             }, isCurrent: {
                 stream.connected && (try? PeerIdentity.parent(of: bridge)) == identity
-            }, approvals: approvals, tools: tools, version: version, windows: windows, recordings: recordings)
+            }, approvals: approvals, tools: tools, version: version, windows: windows, recordings: recordings, uploads: uploads)
             await stream.serve(session)
         }
     }

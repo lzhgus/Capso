@@ -35,17 +35,19 @@ public enum ProviderTranslationError: LocalizedError, Sendable, Equatable {
     public var errorDescription: String? {
         switch self {
         case .missingAPIKey:
-            return "Translation provider API key is missing."
+            return String(localized: "Translation provider API key is missing.")
         case .badEndpoint:
-            return "Translation provider endpoint is invalid."
+            return String(localized: "Translation provider endpoint is invalid.")
         case .badResponse:
-            return "Translation provider returned an unreadable response."
+            return String(localized: "Translation provider returned an unreadable response.")
         case .responseTooLarge:
-            return "Translation provider returned too much data."
+            return String(localized: "Translation provider returned too much data.")
         case .httpStatus(let code, let body):
-            return body.isEmpty ? "Translation provider returned HTTP \(code)." : "Translation provider returned HTTP \(code): \(body)"
+            return body.isEmpty
+                ? String(localized: "Translation provider returned HTTP \(String(code)).")
+                : String(localized: "Translation provider returned HTTP \(String(code)): \(body)")
         case .offline:
-            return "Online translation is disabled in Offline Mode."
+            return String(localized: "Online translation is disabled in Offline Mode.")
         }
     }
 }

@@ -54,8 +54,7 @@ public enum HistoryCleanup {
     public static func clearAll(store: HistoryStore) throws {
         try store.deleteAllCollections()
         let all = try store.fetchAllIncludingCollectionPages()
-        for entry in all {
-            try store.delete(id: entry.id)
-        }
+        try store.deleteEntriesAndFiles(ids: all.map(\.id))
+        HistoryImageStage.clean(in: store, for: .all)
     }
 }

@@ -7,6 +7,46 @@ import XCTest
 
 @MainActor
 final class TranslationResultUXTests: XCTestCase {
+    func testOCRCopyCountUsesLocalizedPluralForms() throws {
+        for (code, count, expected) in [
+            ("en", 1, "Copied 1 character"), ("en", 2, "Copied 2 characters"),
+            ("zh-Hans", 12, "已复制 12 个字符"), ("ja", 1, "1文字をコピーしました"),
+            ("ru", 1, "Скопирован 1 символ"), ("ru", 2, "Скопировано 2 символа"),
+            ("ru", 5, "Скопировано 5 символов"), ("ru", 21, "Скопирован 21 символ")
+        ] {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: code, ofType: "lproj"))
+            let bundle = try XCTUnwrap(Bundle(path: path))
+            XCTAssertEqual(OCRCoordinator.copiedCharacters(count, bundle: bundle, locale: Locale(identifier: code)), expected)
+        }
+    }
+
+    func testTranslationAndOCRMessagesArePresentInEveryLanguage() throws {
+        let keys = [
+            "TRANSLATION", "No text detected", "OCR: %@", "OCR failed: %@", "Translation: %@",
+            "No selected text found", "Allow Accessibility to translate selected text", "No text to translate",
+            "Source is already %@. Change target via the language pill above.",
+            "Translation returned no results. Try changing the target language.",
+            "Translation provider API key is missing.", "Translation provider endpoint is invalid.",
+            "Translation provider returned an unreadable response.", "Translation provider returned too much data.",
+            "Translation provider returned HTTP %@.", "Translation provider returned HTTP %@: %@",
+            "Online translation is disabled in Offline Mode.", "Example Window", "8-character random text"
+        ]
+        for language in InterfaceLanguage.options {
+            let url = try XCTUnwrap(Bundle.main.resourceURL)
+                .appendingPathComponent("\(language.code).lproj/Localizable.strings")
+            let strings = try PropertyListDecoder().decode([String: String].self, from: Data(contentsOf: url))
+            for key in keys {
+                let value = try XCTUnwrap(strings[key], "\(language.code): \(key)")
+                XCTAssertFalse(value.isEmpty)
+                XCTAssertEqual(value.components(separatedBy: "%@").count, key.components(separatedBy: "%@").count)
+            }
+            if language.code == "zh-Hans" {
+                XCTAssertEqual(strings["TRANSLATION"], "翻译")
+                XCTAssertEqual(strings["No text detected"], "未检测到文字")
+            }
+        }
+    }
+
     func testCancelledProviderRequestDoesNotProduceVisibleFailure() {
         XCTAssertNil(TranslationResultView.visibleFailureMessage(for: CancellationError()))
         XCTAssertNil(TranslationResultView.visibleFailureMessage(for: URLError(.cancelled)))

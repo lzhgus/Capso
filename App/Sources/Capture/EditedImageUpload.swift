@@ -16,6 +16,9 @@ enum EditedImageUpload {
         progress: @escaping @MainActor (UploadProgress) -> Void = { _ in },
         commit: @MainActor (URL) -> Void = { _ in }
     ) async throws -> URL {
+        // Encode directly from the rendered pixels instead of taking a lossy round trip.
+        let output = coordinator.destination is CloudDestination && output.format == .heic
+            ? ScreenshotOutputOptions(format: .png, quality: 1) : output
         // Encode + write off the main actor so large images don't block the UI.
         try Task.checkCancellation()
         let staging = try UploadStaging()
@@ -70,11 +73,12 @@ enum EditedImageUpload {
             return nil
         }
 
+        let activity = handle.start { activity in
+            try await upload(image, pixelScale: pixelScale, output: output, using: coordinator, progress: activity.report)
+        }
         do {
-            let activity = handle.start { activity in
-                try await upload(image, pixelScale: pixelScale, output: output, using: coordinator, progress: activity.report)
-            }
             let url = try await activity.value()
+            guard !activity.publishedAfterCancel else { return url }
             showToast(
                 String(localized: "Link copied to clipboard."),
                 icon: "checkmark.circle.fill",
@@ -84,7 +88,7 @@ enum EditedImageUpload {
             )
             return url
         } catch {
-            if let message = CaptureCoordinator.uploadFailureMessage(error) {
+            if let message = CaptureCoordinator.uploadFailureMessage(error, activity: activity) {
                 showFailure(message, editor: editor)
             }
             return nil
