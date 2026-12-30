@@ -131,21 +131,26 @@ private struct AllInOneAnnotationChrome: View {
                     tool: tool,
                     isActive: session.currentTool == tool,
                     tools: tools,
+                    numberHints: session.numberHints,
                     action: { session.switchTool(tool) }
                 )
             }
             if tools.count > state.visibleToolCount {
-                moreToolsMenu(Array(tools.dropFirst(state.visibleToolCount)))
+                moreToolsMenu(tools)
             }
         }
     }
 
-    private func moreToolsMenu(_ overflowTools: [AnnotationTool]) -> some View {
+    private func moreToolsMenu(_ tools: [AnnotationTool]) -> some View {
+        let overflowTools = tools.dropFirst(state.visibleToolCount)
         let showsActiveTool = overflowTools.contains(session.currentTool)
         return Menu {
             ForEach(overflowTools, id: \.self) { tool in
                 Button { session.switchTool(tool) } label: {
-                    Label(tool.localizedToolName, systemImage: tool.toolbarIconName)
+                    Label(
+                        AnnotationToolShortcut.helpTitle(tool.localizedToolName, for: tool, in: tools),
+                        systemImage: tool.toolbarIconName
+                    )
                 }
             }
         } label: {

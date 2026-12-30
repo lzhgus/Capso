@@ -182,6 +182,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         var allowsBeautify: Bool { self == .copy || self == .save || self == .upload }
     }
 
+    let numberHints = AnnotationToolNumberHints()
     @Published var sourceImage: CGImage
     @Published var displayScale: CGFloat
     @Published var currentTool: AnnotationTool
@@ -551,6 +552,7 @@ private struct AllInOneAnnotationCanvasView: View {
                 set: { session.switchTool($0) }
             ),
             tools: toolOrder.tools,
+            numberHints: session.numberHints,
             isEnabled: !session.isEditingText
         )
     }

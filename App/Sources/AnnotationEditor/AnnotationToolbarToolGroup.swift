@@ -17,6 +17,7 @@ struct AnnotationToolbarToolGroup: View {
 
     @AppStorage(AppSettings.annotationHiddenToolsKey) private var hiddenToolsRaw = ""
     @AppStorage(AppSettings.annotationToolOrderKey) private var toolOrderRaw = ""
+    @State private var numberHints = AnnotationToolNumberHints()
     @State private var showsOverflow = false
 
     private var orderedTools: [AnnotationTool] {
@@ -44,6 +45,7 @@ struct AnnotationToolbarToolGroup: View {
                     tool: tool,
                     isActive: currentTool == tool,
                     tools: tools,
+                    numberHints: numberHints,
                     action: { currentTool = tool }
                 )
                 .contextMenu {
@@ -55,7 +57,9 @@ struct AnnotationToolbarToolGroup: View {
                 overflowButton
             }
         }
-        .annotationToolShortcuts(currentTool: $currentTool, tools: tools, isEnabled: !isEditingText)
+        .annotationToolShortcuts(
+            currentTool: $currentTool, tools: tools, numberHints: numberHints, isEnabled: !isEditingText
+        )
     }
 
     /// Chevron button for the hidden tools. When the active tool is one of

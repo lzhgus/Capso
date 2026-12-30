@@ -148,6 +148,7 @@ private struct InlineAnnotationEditorView: View {
     let onPin: (AnnotationExport) -> Void
     let onCancel: () -> Void
 
+    @State private var numberHints = AnnotationToolNumberHints()
     @State private var currentTool = AnnotationTool.lastUsed
     @AppStorage("annotationLastColor") private var currentColor: AnnotationColor = .red
     @AppStorage("annotationFilled") private var filled: Bool = false
@@ -284,7 +285,8 @@ private struct InlineAnnotationEditorView: View {
         .onChange(of: textStrokeEnabled) { _, _ in updateSelectedStyle() }
         .onChange(of: redactionMode) { _, _ in updateSelectedStyle() }
         .annotationToolShortcuts(
-            currentTool: $currentTool, tools: InlineAnnotationToolbar.tools, isEnabled: !isEditingText
+            currentTool: $currentTool, tools: InlineAnnotationToolbar.tools,
+            numberHints: numberHints, isEnabled: !isEditingText
         )
     }
 
@@ -347,6 +349,7 @@ private struct InlineAnnotationEditorView: View {
 
     private var toolbar: some View {
         InlineAnnotationToolbar(
+            numberHints: numberHints,
             currentTool: $currentTool,
             currentColor: $currentColor,
             lineWidth: $lineWidth,
@@ -669,6 +672,7 @@ private struct InlineAnnotationToolbar: View {
         .select, .arrow, .line, .rectangle, .ellipse, .text, .freehand, .pixelate, .counter, .highlighter,
     ]
 
+    let numberHints: AnnotationToolNumberHints
     @Binding var currentTool: AnnotationTool
     @Binding var currentColor: AnnotationColor
     @Binding var lineWidth: CGFloat
@@ -933,6 +937,11 @@ private struct InlineAnnotationToolbar: View {
             .frame(width: 29, height: 28)
             .background(currentTool == tool ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.001))
             .clipShape(RoundedRectangle(cornerRadius: 7))
+            .overlay(alignment: .bottom) {
+                AnnotationToolNumberHint(tool: tool, tools: Self.tools, hints: numberHints)
+                    // The 28 pt inline button has extra room in the toolbar padding.
+                    .offset(y: 6)
+            }
         }
         .buttonStyle(.plain)
         .help(AnnotationToolShortcut.helpTitle(tool.localizedToolName, for: tool, in: Self.tools))
