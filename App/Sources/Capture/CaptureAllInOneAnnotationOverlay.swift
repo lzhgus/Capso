@@ -507,7 +507,7 @@ final class AllInOneAnnotationSession: ObservableObject {
 }
 
 private struct AllInOneAnnotationCanvasView: View {
-    private var toolOrder = AllInOneToolOrder()
+    fileprivate var toolOrder = AllInOneToolOrder()
     @ObservedObject var session: AllInOneAnnotationSession
 
     var body: some View {

@@ -86,7 +86,7 @@ private struct AllInOneAnnotationChrome: View {
     let onAction: (CaptureAllInOneAction) -> Void
     let onPresetSelected: (CapturePreset) -> Void
 
-    private var toolOrder = AllInOneToolOrder()
+    fileprivate var toolOrder = AllInOneToolOrder()
 
     var body: some View {
         VStack(spacing: 0) {
