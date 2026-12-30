@@ -28,23 +28,24 @@
     .footer { color: #a1a1a6; }
   }
 &lt;/style&gt;
-&lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
+&lt;h2&gt;What&amp;#x27;s New&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;feat: show upload progress and let users cancel uploads by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/559"&gt;#559&lt;/a&gt;
+&lt;li&gt;&lt;strong&gt;Capso Cloud, an optional way to share by link.&lt;/strong&gt; Upload a screenshot or recording and get a link right away, with no storage to set up. See and delete your shared files in Settings → Cloud Share. It is a paid add-on. Everything you use today stays free and works without an account. &lt;a href="https://capso.app"&gt;Learn more&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;fix: make automatic captions work in the language you choose by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/560"&gt;#560&lt;/a&gt;
+&lt;li&gt;Uploads now show their real progress, and you can cancel them at any time. This also works with your own storage.
 &lt;/li&gt;
-&lt;li&gt;fix: stop automatic captions from appearing during pauses by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/561"&gt;#561&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;Remove ended Infistar.cc sponsor banners from READMEs by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/564"&gt;#564&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;fix: stop the Command key from getting stuck after translating selected text by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/565"&gt;#565&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;feat: add Capso Cloud, an optional way to share by link by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/566"&gt;#566&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;chore: release 1.7.0 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/567"&gt;#567&lt;/a&gt;
+&lt;li&gt;Automatic captions now have a language menu. Pick the language spoken in your recording, then generate. Your audio stays on your Mac.
 &lt;/li&gt;&lt;/ul&gt;
-&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.6.1...v1.7.0"&gt;https://github.com/lzhgus/Capso/compare/v1.6.1...v1.7.0&lt;/a&gt;&lt;/p&gt;
+&lt;h2&gt;Fixes&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;Captions no longer show the next sentence during a pause.
+&lt;/li&gt;
+&lt;li&gt;Translating selected text no longer leaves the Command key stuck.
+&lt;/li&gt;
+&lt;li&gt;Saving an edited screenshot is safer. If a save fails, the editor opens again with your annotations still there.
+&lt;/li&gt;
+&lt;li&gt;Added missing translations.
+&lt;/li&gt;&lt;/ul&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://macward.lzhgus.com/"&gt;MacWard&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
       <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.7.0/Capso-1.7.0.dmg" type="application/octet-stream" sparkle:edSignature="DBkHxkX8lngem/0k0sIGnBsNHYFkmgcW3Od97Q1ltyILC2vXdXyOmdEUikU++qENdSFJUm0Poi4fCcqZvEPZBQ==" length="15771867" />
     </item>
