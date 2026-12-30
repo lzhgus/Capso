@@ -283,7 +283,7 @@ struct PreferencesView: View {
         VStack(spacing: 2) {
             searchBar
             ForEach(PreferencesTab.visibleTabs, id: \.self) { tab in
-                SidebarButton(tab: tab, isSelected: !isSearching && selectedTab.sidebarTab == tab) {
+                SidebarButton(tab: tab, isSelected: selectedTab.sidebarTab == tab) {
                     show(tab)
                 }
             }
