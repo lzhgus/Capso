@@ -31,7 +31,7 @@ struct CropEditorView: View {
     @State private var zoomScale: CGFloat = 1.0
     /// Non-nil when a user-defined ratio is the active constraint; its
     /// aspect overrides `preset.ratio(imageSize:)`. Cleared when the user
-    /// selects a built-in preset from the menu. Not persisted.
+    /// selects a built-in preset. Not persisted.
     @State private var selectedCustom: CustomCropRatio?
 
     /// Undo/redo stacks for modal-local edits. Each snapshot captures both
@@ -125,7 +125,8 @@ struct CropEditorView: View {
                                 pushHistory(rect: oldRect, preset: preset)
                             },
                             onCommit: commit,
-                            onCancel: onCancel
+                            onCancel: onCancel,
+                            onShortcut: handleShortcut
                         )
                         .frame(
                             width: imageSize.width * zoomScale,
@@ -161,23 +162,23 @@ struct CropEditorView: View {
             Divider()
             bottomBar
         }
-        .focusable()
-        .focusEffectDisabled()
-        .onKeyPress(keys: ["r"]) { press in
-            cyclePreset(forward: !press.modifiers.contains(.shift))
-            return .handled
+    }
+
+    private func handleShortcut(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        switch key {
+        case "r" where modifiers.isEmpty || modifiers == .shift:
+            cyclePreset(forward: modifiers.isEmpty)
+        case "z" where modifiers == .command || modifiers == [.command, .shift]:
+            if modifiers.contains(.shift) { redo() } else { undo() }
+        default:
+            guard modifiers.isEmpty || modifiers == .shift,
+                  let characters = event.characters, let digit = Int(characters),
+                  (1...CropPreset.allCases.count).contains(digit) else { return false }
+            selectPreset(CropPreset.allCases[digit - 1])
         }
-        .onKeyPress(keys: ["1", "2", "3", "4", "5", "6"]) { press in
-            selectPreset(byDigit: press.characters)
-            return .handled
-        }
-        .onKeyPress(keys: ["z"]) { press in
-            guard press.modifiers.contains(.command) else { return .ignored }
-            if press.modifiers.contains(.shift) {
-                redo(); return .handled
-            }
-            undo(); return .handled
-        }
+        return true
     }
 
     private func commit() {
@@ -217,12 +218,17 @@ struct CropEditorView: View {
         let next = forward
             ? (idx + 1) % cases.count
             : (idx - 1 + cases.count) % cases.count
-        preset = cases[next]
+        selectPreset(cases[next])
     }
 
-    private func selectPreset(byDigit digit: String) {
-        guard let n = Int(digit), (1...CropPreset.allCases.count).contains(n) else { return }
-        preset = CropPreset.allCases[n - 1]
+    private func selectPreset(_ newPreset: CropPreset) {
+        // Re-selecting the stored preset won't trigger onChange(of: preset).
+        if selectedCustom != nil, preset == newPreset {
+            pushHistory(rect: cropRect, preset: preset)
+            applyRatio(newPreset.ratio(imageSize: imageSize))
+        }
+        selectedCustom = nil
+        preset = newPreset
     }
 
     private var bottomBar: some View {
