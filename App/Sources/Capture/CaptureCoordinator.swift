@@ -799,6 +799,8 @@ final class CaptureCoordinator {
     }
 
     /// Freeze the screens and go straight to the All-in-One tools for a known area.
+    /// An area that doesn't match the active preset opens as Freeform, so it can
+    /// still be resized; the saved preset is left alone.
     private func showFrozenAllInOneToolbar(selectionRect: CGRect, screen: NSScreen) {
         dismissOverlay()
         let frozenScreens = captureFrozenScreens()
@@ -806,7 +808,8 @@ final class CaptureCoordinator {
         showAllInOneToolbar(
             selectionRect: selectionRect,
             screen: screen,
-            frozenImage: frozenScreens.first { $0.0.displayID == screen.displayID }?.1
+            frozenImage: frozenScreens.first { $0.0.displayID == screen.displayID }?.1,
+            freeformUnlessPresetMatches: true
         )
     }
 
@@ -831,12 +834,17 @@ final class CaptureCoordinator {
     private func showAllInOneToolbar(
         selectionRect: CGRect,
         screen: NSScreen,
-        frozenImage: CGImage? = nil
+        frozenImage: CGImage? = nil,
+        freeformUnlessPresetMatches: Bool = false
     ) {
         dismissAllInOneToolbar()
 
         let visiblePresets = settings.capturePresetsEnabled ? settings.visiblePresets : [.freeform]
-        let activePreset = settings.capturePresetsEnabled ? settings.capturePreset : .freeform
+        var activePreset = settings.capturePresetsEnabled ? settings.capturePreset : .freeform
+        if freeformUnlessPresetMatches,
+           !activePreset.matches(selectionRect.size, onScreenOf: screen.frame.size) {
+            activePreset = .freeform
+        }
         let toolbar = CaptureAllInOneToolbarWindow(
             selectionRect: selectionRect,
             screen: screen,
@@ -995,6 +1003,7 @@ final class CaptureCoordinator {
             guard let self else { return }
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
+            self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             self.pinRenderedImage(
                 export.renderedImage,
                 anchor: self.globalRect(fromScreenLocalRect: rect, screen: screen),

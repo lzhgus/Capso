@@ -74,6 +74,36 @@ struct CapturePresetTests {
         #expect(size?.height == 512)
     }
 
+    @Test("Freeform matches any area")
+    func freeformMatches() {
+        let screen = CGSize(width: 1440, height: 900)
+        #expect(CapturePreset.freeform.matches(CGSize(width: 480, height: 270), onScreenOf: screen))
+    }
+
+    @Test("Fixed size matches only its own size, clamped to the screen")
+    func fixedSizeMatches() {
+        let screen = CGSize(width: 1440, height: 900)
+        let square = CapturePreset.fixedSize(width: 512, height: 512, name: nil)
+        #expect(square.matches(CGSize(width: 512, height: 512), onScreenOf: screen))
+        #expect(square.matches(CGSize(width: 512.4, height: 511.6), onScreenOf: screen))
+        #expect(!square.matches(CGSize(width: 480, height: 270), onScreenOf: screen))
+        #expect(!square.matches(CGSize(width: 512, height: 400), onScreenOf: screen))
+
+        let fullHD = CapturePreset.fixedSize(width: 1920, height: 1080, name: "1080p")
+        #expect(fullHD.matches(screen, onScreenOf: screen))
+        #expect(!fullHD.matches(screen, onScreenOf: CGSize(width: 2560, height: 1440)))
+    }
+
+    @Test("Aspect ratio matches areas of its shape")
+    func aspectRatioMatches() {
+        let screen = CGSize(width: 1440, height: 900)
+        let widescreen = CapturePreset.aspectRatio(width: 16, height: 9, name: nil)
+        #expect(widescreen.matches(CGSize(width: 480, height: 270), onScreenOf: screen))
+        #expect(widescreen.matches(CGSize(width: 500, height: 281.25), onScreenOf: screen))
+        #expect(!widescreen.matches(CGSize(width: 270, height: 480), onScreenOf: screen))
+        #expect(!widescreen.matches(CGSize(width: 480, height: 300), onScreenOf: screen))
+    }
+
     @Test("Unique IDs for all built-in presets")
     func uniqueBuiltinIDs() {
         let ids = CapturePreset.allBuiltins.map(\.id)
