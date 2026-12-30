@@ -21,6 +21,7 @@ final class CropAreaNSView: NSView {
     var onCommitRequested: (() -> Void)?
     /// Escape pressed while the crop area has focus.
     var onCancelRequested: (() -> Void)?
+    var onShortcut: ((NSEvent) -> Bool)?
 
     private enum ActiveHandle {
         case topLeft, top, topRight
@@ -37,6 +38,11 @@ final class CropAreaNSView: NSView {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.makeFirstResponder(self)
+    }
 
     // MARK: - Drawing
 
@@ -238,6 +244,16 @@ final class CropAreaNSView: NSView {
         dragStartRect = cropRect
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // AppKit checks key equivalents (including ⌘Z) before dispatching keyDown.
+        guard let window, window.firstResponder === self, event.window === window,
+              window.attachedSheet == nil, event.modifierFlags.contains(.command),
+              onShortcut?(event) == true else {
+            return super.performKeyEquivalent(with: event)
+        }
+        return true
+    }
+
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
         case 36, 76: // Return, keypad Enter
@@ -245,7 +261,9 @@ final class CropAreaNSView: NSView {
         case 53: // Escape
             onCancelRequested?()
         default:
-            super.keyDown(with: event)
+            if onShortcut?(event) != true {
+                super.keyDown(with: event)
+            }
         }
     }
 

@@ -12,6 +12,7 @@ struct CropAreaView: NSViewRepresentable {
     var onDragEnded: ((CGRect) -> Void)?
     var onCommit: (() -> Void)?
     var onCancel: (() -> Void)?
+    let onShortcut: (NSEvent) -> Bool
 
     func makeNSView(context: Context) -> CropAreaNSView {
         let view = CropAreaNSView()
@@ -30,6 +31,7 @@ struct CropAreaView: NSViewRepresentable {
         }
         view.onCommitRequested = onCommit
         view.onCancelRequested = onCancel
+        view.onShortcut = onShortcut
         return view
     }
 
@@ -40,6 +42,7 @@ struct CropAreaView: NSViewRepresentable {
         nsView.snapEnabled = snapEnabled
         nsView.onCommitRequested = onCommit
         nsView.onCancelRequested = onCancel
+        nsView.onShortcut = onShortcut
         if nsView.cropRect != cropRect {
             nsView.cropRect = cropRect
         }
