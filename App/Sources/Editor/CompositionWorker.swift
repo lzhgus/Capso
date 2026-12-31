@@ -17,6 +17,19 @@ struct CompositionWorker: Codable, Sendable {
     let destination: URL
     let background: Bool
 
+    init(project: RecordingProject, visibleCaptions: [CaptionCue], telemetry: CursorTelemetryData?,
+         quality: String, codec: String, destination: URL, background: Bool) {
+        var snapshot = project
+        snapshot.transcript = nil
+        snapshot.captions = project.captionStyle.enabled ? visibleCaptions : []
+        self.project = snapshot
+        self.telemetry = telemetry
+        self.quality = quality
+        self.codec = codec
+        self.destination = destination
+        self.background = background
+    }
+
     private static let argument = "--compose-recording"
     private static let logger = Logger(subsystem: "com.awesomemacapps.capso", category: "CompositionWorker")
 

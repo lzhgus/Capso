@@ -483,3 +483,66 @@ struct RecordingProjectCaptionTests {
         #expect(partial == CaptionStyle(position: .top))
     }
 }
+
+@Suite("Visible speech")
+struct CaptionVisibilityTests {
+    private func project(_ words: [String], text: String, cut: Range<Int>) -> RecordingProject {
+        let duration = Double(words.count)
+        return RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "sample.mov"), videoDuration: duration, videoSize: .zero,
+            recordingAreaSize: .zero, trimRegions: [.init(startTime: Double(cut.lowerBound), endTime: Double(cut.upperBound))],
+            transcript: Transcript(locale: "en-US", trackIDs: [0], texts: words, times: words.indices.flatMap { [Double($0), Double($0 + 1)] }),
+            captions: [cue(0, duration, text)]
+        )
+    }
+
+    @Test func matchingAndCorrected() {
+        for text in ["one blue three", "One glue, three!", "one blue! three"] {
+            var p = project(["one", "blue", "three"], text: text, cut: 1..<2)
+            #expect(p.visibleCaptions.first?.text == (text == "One glue, three!" ? "One three!" : "one three"))
+            #expect(p.captionVisibility.changes.values.first?.needsReview == false)
+            p.trimRegions = []
+            #expect(p.visibleCaptions.first?.text == text)
+        }
+        let p = project(["甲", "乙", "丙"], text: "甲已，丙", cut: 1..<2)
+        #expect(p.visibleCaptions.first?.text == "甲丙")
+        #expect(p.captionVisibility.changes.values.first?.removedCharacters == IndexSet(integersIn: 1..<3))
+    }
+
+    @Test func importedAndRewritten() {
+        var p = project(["one", "two", "three", "four", "five"], text: "甲乙丙丁戊", cut: 0..<2)
+        #expect(p.visibleCaptions.first?.text == "丙丁戊")
+        #expect(p.captionVisibility.changes.values.first?.needsReview == true)
+        p.transcript = nil
+        p.captions = SubtitleFileCodec.parse("1\n00:00:00,000 --> 00:00:05,000\nshort verylong, three four five")
+        #expect(p.visibleCaptions.first?.text == "three four five")
+        #expect(p.captionVisibility.changes.values.first?.needsReview == true)
+    }
+
+    @Test func speedMuteAndEffectiveTimes() throws {
+        var p = project(["one", "two", "three", "four"], text: "one two three four", cut: 0..<1)
+        p.effectSegments = [.init(startTime: 1, endTime: 3, payload: .speed(.init(rate: 2, muteAudio: true)))]
+        #expect(p.visibleCaptions.map(\.text) == ["four"])
+        let word = try #require(p.visibleTranscript?.words.first)
+        #expect(word.text == "four")
+        #expect(word.start == 1 && word.end == 2)
+        #expect(p.captions[0].text == "one two three four")
+    }
+
+    @Test func randomCutsNeverPublishDeletedWords() throws {
+        let words = (0..<24).map { String(format: "w%02d", $0) }
+        var p = project(words, text: words.joined(separator: " "), cut: 0..<1)
+        var seed: UInt64 = 873
+        for _ in 0..<100 {
+            seed = seed &* 6364136223846793005 &+ 1
+            let indices = words.indices.filter { (seed >> ($0 + 24)) & 1 == 1 }
+            p.trimRegions = indices.map { .init(startTime: Double($0), endTime: Double($0 + 1)) }
+            let expected = words.indices.filter { !indices.contains($0) }.map { words[$0] }
+            let rendered = p.visibleCaptions
+            let srt = SubtitleFileCodec.serialize(SubtitleFileCodec.remapForExport(rendered, speedMap: p.speedMap), format: .srt)
+            #expect(rendered.map(\.text).joined() == expected.joined(separator: " "))
+            #expect(SubtitleFileCodec.parse(srt).map(\.text) == rendered.map(\.text))
+            #expect(p.visibleTranscript?.words.map(\.text) == expected)
+        }
+    }
+}

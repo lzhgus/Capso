@@ -125,6 +125,72 @@ final class EditorCameraTrackTests: XCTestCase {
         XCTAssertEqual(cameraPlayer.rate, 0)
     }
 
+    func testCameraFollowsEditedAndSourcePlaybackAcrossJoins() async throws {
+        if #available(macOS 26, *) { try await checkCamera(forceSource: false) }
+        try await checkCamera(forceSource: true)
+    }
+
+    private func checkCamera(forceSource: Bool) async throws {
+        let source = try await DualAudioFixture.make(audioTrackCount: 1, durationSeconds: 5)
+        let face = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 4)
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: face)
+        }
+        let size = CGSize(width: 160, height: 120)
+        let editor = EditorCoordinator(project: RecordingProject(
+            sourceVideoURL: source, cameraVideoURL: face, videoDuration: 5, videoSize: size,
+            recordingAreaSize: size, trimRegions: [.init(startTime: 1.5, endTime: 2),
+                                                   .init(startTime: 2.4, endTime: 3)]
+        ), outputFormat: .mp4, forceSourcePlayback: forceSource)
+        defer { editor.closeEditor() }
+        let camera = try XCTUnwrap(editor.cameraPlayer)
+        let original = try XCTUnwrap(camera.currentItem)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        original.add(output)
+        editor.play()
+        try await waitUntil { editor.isPlaying && editor.currentTime > 1 }
+        // Check the two clocks together after both joins, while the shorter
+        // camera is still running. A source seek can take several callbacks.
+        func waitForSyncAfterJoins() async throws {
+            try await waitUntil {
+                editor.currentTime > 3.2 && camera.rate > 0 && editor.player.rate > 0
+                    && abs(camera.currentTime().seconds - editor.player.currentTime().seconds) <= 0.08
+            }
+        }
+        if forceSource {
+            try await waitForSyncAfterJoins()
+            XCTAssertTrue(editor.playerItem.asset is AVURLAsset)
+            XCTAssertTrue(camera.currentItem === original)
+            XCTAssertTrue(camera.isMuted)
+            XCTAssertTrue(original.outputs.contains(output))
+            try await waitUntil { editor.currentTime > 4.3 && camera.rate == 0 }
+            XCTAssertEqual(camera.rate, 0)
+            XCTAssertEqual(camera.currentTime().seconds, 4, accuracy: 0.05)
+            editor.pause()
+            return
+        }
+        let item = try XCTUnwrap(camera.currentItem as? EditedPlayback)
+        XCTAssertTrue(item.outputs.contains(output))
+        XCTAssertTrue(camera.isMuted)
+        XCTAssertEqual(item.kept, (editor.playerItem as? EditedPlayback)?.kept)
+        XCTAssertEqual(item.timeline.totalDuration, 2.9, accuracy: 0.001)
+        do {
+            let observer = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemTimeJumped, object: item, queue: .main
+            ) { _ in XCTFail("The composed camera should cross both joins without seeking") }
+            defer { NotificationCenter.default.removeObserver(observer) }
+            try await waitForSyncAfterJoins()
+        }
+        try await waitUntil { editor.currentTime > 4.3 && camera.rate == 0 }
+        XCTAssertEqual(camera.currentTime().seconds, 2.9, accuracy: 0.01)
+        XCTAssertEqual(camera.rate, 0)
+        editor.pause()
+        XCTAssertTrue(camera.currentItem === original)
+        XCTAssertTrue(original.outputs.contains(output))
+        try await waitUntil { abs(camera.currentTime().seconds - 3.95) < 0.01 }
+    }
+
     // MARK: - Persistence
 
     func testBundlesCarryTheCamera() throws {
@@ -177,12 +243,17 @@ final class EditorCameraTrackTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0..<500 {
-            if condition() { return }
+    private func waitUntil(
+        file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + .seconds(20)
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Timed out waiting for camera playback", file: file, line: line)
+                return
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTFail("Timed out")
     }
 
     /// One second of a solid colour.

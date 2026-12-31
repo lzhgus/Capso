@@ -243,4 +243,25 @@ struct CaptionExportTests {
             #expect(abs(cue.startTime - times.0) < 0.001 && abs(cue.endTime - times.1) < 0.001, "\(cue)")
         }
     }
+
+    @Test("Cut and muted words are absent from both burned captions and subtitles")
+    func suppressedWords() async throws {
+        let source = try await makeSource(duration: 4)
+        defer { try? FileManager.default.removeItem(at: source) }
+        var project = RecordingProject(
+            sourceVideoURL: source, videoDuration: 4, videoSize: Self.size, recordingAreaSize: Self.size,
+            trimRegions: [TrimRegion(startTime: 1, endTime: 2)], backgroundStyle: BackgroundStyle(enabled: false),
+            transcript: Transcript(locale: "en", trackIDs: [0], texts: ["Hi", "removed", "muted", "there"],
+                                   times: [0, 1, 1, 2, 2, 3, 3, 4]),
+            captions: [cue(0, 4, "Hi removed muted there")], captionStyle: Self.style
+        )
+        project.effectSegments = [.init(startTime: 2, endTime: 3, payload: .speed(.init(rate: 2, muteAudio: true)))]
+        let visible = project.visibleCaptions
+        let file = SubtitleFileCodec.remapForExport(visible, speedMap: project.speedMap)
+        #expect(file.map(\.text) == ["Hi there"])
+        let url = try await export(source, as: .mp4, captions: visible, duration: 4,
+                                   trims: project.trimRegions, speeds: project.effectSegments).url
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await expect(url, [(0.5, "Hi there"), (2.0, "Hi there")])
+    }
 }

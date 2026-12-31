@@ -111,6 +111,23 @@ struct CompositionTimelineTests {
         #expect(abs(built.composition.duration.seconds - built.timeline.totalDuration) < 0.005)
     }
 
+    @Test("Preloaded preview and export tracks produce identical placements")
+    func preloadedTracks() async throws {
+        let url = try await DualAudioFixture.make(durationSeconds: 3, audioRange: 0.5...2.5)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let asset = AVURLAsset(url: url)
+        let source = try await CompositionTimeline.SourceTracks(asset: asset)
+        let ranges: [TrimRegion.TimeRange] = [.init(start: 0.013, end: 1.234), .init(start: 1.9, end: 4)]
+        let preview = try CompositionTimeline.buildComposition(from: source, keptRanges: ranges)
+        let exported = try await CompositionTimeline.buildComposition(from: asset, keptRanges: ranges)
+        #expect(preview.timeline == exported.timeline)
+        #expect(preview.duration == exported.duration)
+        #expect(preview.audioTracks.map(\.sourceIndex) == exported.audioTracks.map(\.sourceIndex))
+        for (lhs, rhs) in zip(preview.audioTracks, exported.audioTracks) {
+            #expect(lhs.track.segments.map { $0.timeMapping.target } == rhs.track.segments.map { $0.timeMapping.target })
+        }
+    }
+
     @Test("Audio that covers only part of the recording stays in sync across cuts")
     func partialAudioStaysInSync() async throws {
         let source = try await DualAudioFixture.make(audioTrackCount: 1, durationSeconds: 3, audioRange: 0.5...2.5)

@@ -50,6 +50,18 @@ struct MetalPreviewView: NSViewRepresentable {
         weak var mtkView: MTKView?
     }
 
+    /// Both the main view and the blurred backdrop may have an output.
+    static func replaceItem(on player: AVPlayer, with item: AVPlayerItem) {
+        let previous = player.currentItem
+        guard previous !== item else { return }
+        let outputs = previous?.outputs.compactMap { $0 as? AVPlayerItemVideoOutput } ?? []
+        for output in outputs {
+            previous?.remove(output)
+            item.add(output)
+        }
+        player.replaceCurrentItem(with: item)
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     // MARK: - NSViewRepresentable

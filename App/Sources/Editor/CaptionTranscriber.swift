@@ -1,6 +1,7 @@
 import AVFoundation
 import SharedKit
 import Speech
+import EditorKit
 
 protocol CaptionModelDownload: Sendable {
     var progress: Progress { get }
@@ -98,6 +99,44 @@ enum CaptionTranscriber {
         }
     }
 
+    /// Pull only as much audio as the analyzer consumes. Results must be
+    /// drained concurrently so neither side has to queue the whole recording.
+    static func recognize(
+        _ audio: URL, insertingAt offsets: [Int], with transcriber: SpeechTranscriber
+    ) async throws -> [SpeechCaptionGenerator.Word] {
+        try Task.checkCancellation()
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
+        else { throw SpeechCaptionError.unavailable }
+        let source = try TranscriptAudio(audio, insertingAt: offsets)
+        let converter = try AudioConversion(from: source.format, to: format, read: source.read)
+        let input = AsyncThrowingStream<AnalyzerInput, Error>(unfolding: {
+            try converter.read(8192).map { AnalyzerInput(buffer: $0) }
+        })
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let results = transcriber.results
+        return try await withTaskCancellationHandler {
+            async let feed: Void = {
+                do {
+                    _ = try await analyzer.analyzeSequence(input)
+                    try await analyzer.finalizeAndFinishThroughEndOfInput()
+                } catch {
+                    await analyzer.cancelAndFinishNow()
+                    throw error
+                }
+            }()
+            var words: [SpeechCaptionGenerator.Word] = []
+            for try await result in results where result.isFinal {
+                try Task.checkCancellation()
+                words += Self.words(in: result.text)
+            }
+            try await feed
+            try Task.checkCancellation()
+            return words
+        } onCancel: {
+            Task { await analyzer.cancelAndFinishNow() }
+        }
+    }
+
     private static func clean(_ text: String) -> String {
         guard text.contains(where: \.isWhitespace) else { return text }
         var output = ""
@@ -129,5 +168,111 @@ enum CaptionTranscriber {
         }
         if !words.isEmpty { words[words.count - 1].text += prefix }
         return words
+    }
+}
+
+/// One cursor per pass. The detector and recognizer see exactly the same
+/// resampled mono frames. Only the latter requests extra silence.
+/// The single consumer calls read serially, including converter callbacks.
+final class TranscriptAudio: @unchecked Sendable {
+    let format: AVAudioFormat
+    private let file: AVAudioFile
+    private let resampler: AudioConversion?
+    private var offsets: ArraySlice<Int>
+    private var position = 0
+    private var padding = 0
+
+    init(_ url: URL, insertingAt offsets: [Int] = []) throws {
+        let file = try AVAudioFile(forReading: url)
+        self.file = file
+        self.offsets = offsets[...]
+        let rate = Double(PauseDetector.sampleRate)
+        guard let mono = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
+              let target = AVAudioFormat(standardFormatWithSampleRate: rate, channels: file.processingFormat.channelCount)
+        else { throw SpeechCaptionError.recognitionFailed }
+        format = mono
+        resampler = file.processingFormat.sampleRate == rate ? nil : try AudioConversion(
+            from: file.processingFormat, to: target, read: { try Self.read(file, count: $0) }
+        )
+    }
+
+    private static func read(_ file: AVAudioFile, count: AVAudioFrameCount) throws -> AVAudioPCMBuffer? {
+        guard file.framePosition < file.length else { return nil }
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count)
+        else { throw SpeechCaptionError.recognitionFailed }
+        try file.read(into: buffer, frameCount: count)
+        return buffer.frameLength == 0 ? nil : buffer
+    }
+
+    func read(_ count: AVAudioFrameCount = 32768) throws -> AVAudioPCMBuffer? {
+        try Task.checkCancellation()
+        if offsets.first == position {
+            offsets.removeFirst()
+            padding = TranscriptAssembler.paddingSamples
+        }
+        if padding > 0 {
+            let n = min(Int(count), padding)
+            guard let zeros = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)),
+                  let samples = zeros.floatChannelData else { throw SpeechCaptionError.recognitionFailed }
+            zeros.frameLength = AVAudioFrameCount(n)
+            samples[0].update(repeating: 0, count: n)
+            padding -= n
+            return zeros
+        }
+        let limit = offsets.first.map { min(Int(count), $0 - position) } ?? Int(count)
+        let n = AVAudioFrameCount(limit)
+        let input = if let resampler { try resampler.read(n) } else { try Self.read(file, count: n) }
+        guard let input else { return nil }
+        position += Int(input.frameLength)
+        let channels = Int(input.format.channelCount)
+        if channels == 1 { return input }
+        guard let mono = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: input.frameLength),
+              let src = input.floatChannelData, let dst = mono.floatChannelData else {
+            throw SpeechCaptionError.recognitionFailed
+        }
+        mono.frameLength = input.frameLength
+        for i in 0..<Int(input.frameLength) {
+            var sum: Float = 0
+            for channel in 0..<channels { sum += src[channel][i] }
+            dst[0][i] = sum / Float(channels)
+        }
+        return mono
+    }
+}
+
+/// A continuous converter preserves filter state across input chunks and
+/// flushes once at EOF. Its input block runs synchronously on the reader.
+private final class AudioConversion: @unchecked Sendable {
+    private let converter: AVAudioConverter
+    private let input: (AVAudioFrameCount) throws -> AVAudioPCMBuffer?
+    private var failure: Error?
+
+    init(from: AVAudioFormat, to: AVAudioFormat,
+         read: @escaping (AVAudioFrameCount) throws -> AVAudioPCMBuffer?) throws {
+        guard let converter = AVAudioConverter(from: from, to: to) else { throw SpeechCaptionError.recognitionFailed }
+        self.converter = converter
+        input = read
+    }
+
+    func read(_ count: AVAudioFrameCount) throws -> AVAudioPCMBuffer? {
+        try Task.checkCancellation()
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: count)
+        else { throw SpeechCaptionError.recognitionFailed }
+        var error: NSError?
+        let status = converter.convert(to: buffer, error: &error) { [self] requested, status in
+            do {
+                let frames = try input(requested)
+                status.pointee = frames == nil ? .endOfStream : .haveData
+                return frames
+            } catch {
+                failure = error
+                status.pointee = .endOfStream
+                return nil
+            }
+        }
+        if let failure { throw failure }
+        if let error { throw error }
+        guard status != .error else { throw SpeechCaptionError.recognitionFailed }
+        return buffer.frameLength == 0 ? nil : buffer
     }
 }

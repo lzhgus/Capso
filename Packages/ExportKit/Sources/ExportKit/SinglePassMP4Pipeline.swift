@@ -263,6 +263,7 @@ enum SinglePassMP4Pipeline {
             sessionRange: CMTimeRange(start: .zero, duration: totalDuration),
             video: (output, input),
             timing: timing,
+            fades: AudioSeamFade(timeline: timeline),
             audioTracks: workingAudio,
             normalizationGain: normalizeAudio
                 ? normalizationGain(for: workingAsset, audioTracks: workingAudio, timeRange: nil) : nil,
@@ -315,6 +316,7 @@ enum SinglePassMP4Pipeline {
         sessionRange: CMTimeRange,
         video: (output: AVAssetReaderOutput, input: AVAssetWriterInput),
         timing: FrameEffects.Timing? = nil,
+        fades: AudioSeamFade? = nil,
         audioTracks: [MixTrack],
         normalizationGain: Float?,
         quality: ExportQuality,
@@ -342,7 +344,7 @@ enum SinglePassMP4Pipeline {
         }
         for (index, lane) in lanes.enumerated() {
             // Audio is changed in place, so it can't share memory with the reader.
-            lane.output.alwaysCopiesSampleData = index > 0 && normalizationGain != nil
+            lane.output.alwaysCopiesSampleData = index > 0 && (normalizationGain != nil || fades?.joins.isEmpty == false)
             lane.input.expectsMediaDataInRealTime = false
             guard reader.canAdd(lane.output), writer.canAdd(lane.input) else {
                 throw ExportError.exportSessionFailed("Unsupported media configuration")
@@ -353,7 +355,7 @@ enum SinglePassMP4Pipeline {
 
         let job = TranscodeJob(
             reader: reader, writer: writer, lanes: lanes, sessionRange: sessionRange, audioGain: normalizationGain,
-            timing: timing
+            timing: timing, fades: fades
         )
         try await job.run { fraction in
             progress?(fraction)
@@ -500,6 +502,7 @@ final class TranscodeJob: @unchecked Sendable {
     private let sessionRange: CMTimeRange
     /// Applied, with limiting, to every lane but the video's.
     private let audioGain: Float?
+    private let fades: AudioSeamFade?
     private let queue = DispatchQueue(label: "com.capso.export.drain", qos: .userInitiated)
     private let cancelled = OSAllocatedUnfairLock(initialState: false)
     private let reads = DispatchGroup()
@@ -507,8 +510,9 @@ final class TranscodeJob: @unchecked Sendable {
 
     init(
         reader: AVAssetReader, writer: AVAssetWriter, lanes: [Lane], sessionRange: CMTimeRange, audioGain: Float?,
-        timing: FrameEffects.Timing?
+        timing: FrameEffects.Timing?, fades: AudioSeamFade?
     ) {
+        self.fades = fades
         self.timing = timing
         self.reader = reader
         self.writer = writer
@@ -604,7 +608,7 @@ final class TranscodeJob: @unchecked Sendable {
                     if index == 0, timing?.holdsPreviousFrame(at: sample.presentationTimeStamp.seconds) == true {
                         return
                     }
-                    if index > 0, let audioGain { try applyGainAndLimiter(to: sample, gain: audioGain) }
+                    if index > 0 { try processAudio(sample) }
                     var frame = sample
                     if index == 0, !pendingJoins.isEmpty, let join = timing?.join(at: sample.presentationTimeStamp.seconds) {
                         pendingJoins.remove(join)
@@ -647,7 +651,13 @@ final class TranscodeJob: @unchecked Sendable {
     }
 
     /// Changes the Float32 samples in place, keeping the buffer's timing and format.
-    private func applyGainAndLimiter(to sample: CMSampleBuffer, gain: Float) throws {
+    private func processAudio(_ sample: CMSampleBuffer) throws {
+        guard audioGain != nil || fades?.joins.isEmpty == false else { return }
+        let start = Int(sample.presentationTimeStamp.convertScale(
+            CMTimeScale(AudioSeamFade.sampleRate), method: .roundHalfAwayFromZero
+        ).value)
+        let joins = fades?.overlapping(start: start, count: sample.numSamples) ?? []
+        guard audioGain != nil || !joins.isEmpty else { return }
         guard let data = CMSampleBufferGetDataBuffer(sample) else { return }
         var samples = [Float](repeating: 0, count: CMBlockBufferGetDataLength(data) / MemoryLayout<Float>.size)
         guard !samples.isEmpty else { return }
@@ -656,7 +666,10 @@ final class TranscodeJob: @unchecked Sendable {
         guard status == kCMBlockBufferNoErr else {
             throw ExportError.exportSessionFailed("Could not read audio samples")
         }
-        samples.withUnsafeMutableBufferPointer { AudioGainLimiter.processBuffer($0, gain: gain) }
+        if let audioGain {
+            samples.withUnsafeMutableBufferPointer { AudioGainLimiter.processBuffer($0, gain: audioGain) }
+        }
+        AudioSeamFade.apply(to: &samples, start: start, joins: joins)
         status = CMBlockBufferReplaceDataBytes(
             with: samples, blockBuffer: data, offsetIntoDestination: 0, dataLength: byteCount
         )

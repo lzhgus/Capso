@@ -129,6 +129,11 @@ enum SpeechCaptionGenerator {
     /// Writes the audible tracks to a file of their own. The recognizer would otherwise only
     /// listen to the first one, which is the system's audio rather than the microphone.
     static func mixdown(of url: URL, audioTracks: [AudioTrackMix]) async throws -> URL {
+        try await makeMix(of: url, audioTracks: audioTracks).url
+    }
+
+    static func makeMix(of url: URL, audioTracks: [AudioTrackMix]) async throws -> (url: URL, trackIDs: [Int]) {
+        var trackIDs: [Int] = []
         let asset = AVURLAsset(url: url)
         // Tracks don't keep their asset alive.
         defer { withExtendedLifetime(asset) {} }
@@ -144,6 +149,7 @@ enum SpeechCaptionGenerator {
             let parameters = AVMutableAudioMixInputParameters(track: copy)
             parameters.setVolume(volume, at: .zero)
             mix.inputParameters.append(parameters)
+            trackIDs.append(index)
         }
         guard !mix.inputParameters.isEmpty,
               let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetAppleM4A)
@@ -158,7 +164,7 @@ enum SpeechCaptionGenerator {
             try? FileManager.default.removeItem(at: destination)
             throw error
         }
-        return destination
+        return (destination, trackIDs)
     }
 
     // MARK: - Recognition
@@ -449,5 +455,61 @@ enum SpeechCaptionGenerator {
                 || (0xFF00...0xFF65).contains(value)
         }
         return isSpaceless ? "" : " "
+    }
+}
+
+@available(macOS 26, *)
+extension SpeechCaptionGenerator {
+    static func generateTranscript(
+        from url: URL, audioTracks: [AudioTrackMix], locale: Locale, duration: Double, report: Report
+    ) async throws -> Transcript {
+        try Task.checkCancellation()
+        let transcriber = try await CaptionTranscriber.prepare(locale: locale, report: report)
+        await report(.generating)
+        try Task.checkCancellation()
+        let (audio, trackIDs) = try await makeMix(of: url, audioTracks: audioTracks)
+        defer { try? FileManager.default.removeItem(at: audio) }
+        let assembler = TranscriptAssembler(pauses: try detectPauses(in: audio))
+        let words = try await CaptionTranscriber.recognize(
+            audio, insertingAt: assembler.insertionSamples, with: transcriber
+        )
+        try Task.checkCancellation()
+        guard !words.isEmpty else { throw SpeechCaptionError.noSpeech }
+        guard let transcript = assembler.assemble(
+            words: words, duration: duration, locale: locale.identifier(.bcp47), trackIDs: trackIDs,
+            insideTokens: { insideTokens(in: $0, locale: locale) }
+        ) else { throw SpeechCaptionError.recognitionFailed }
+        try Task.checkCancellation()
+        return transcript
+    }
+
+    static func detectPauses(in audio: URL) throws -> [TrimRegion.TimeRange] {
+        let source = try TranscriptAudio(audio)
+        var detector = PauseDetector()
+        while let buffer = try source.read() {
+            guard let samples = buffer.floatChannelData else { throw SpeechCaptionError.recognitionFailed }
+            detector.append(.init(start: samples[0], count: Int(buffer.frameLength)))
+        }
+        return try detector.pauses()
+    }
+
+    static func insideTokens(in text: String, locale: Locale) -> IndexSet {
+        let tokenizer: NLTokenizer
+        if let configured = wordTokenizer(for: locale) {
+            tokenizer = configured
+        } else {
+            tokenizer = NLTokenizer(unit: .word)
+            if let code = locale.language.languageCode?.identifier {
+                tokenizer.setLanguage(NLLanguage(rawValue: code))
+            }
+        }
+        tokenizer.string = text
+        var inside = IndexSet()
+        tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
+            let offsets = NSRange(range, in: text)
+            inside.insert(integersIn: (offsets.location + 1)..<NSMaxRange(offsets))
+            return !Task.isCancelled
+        }
+        return inside
     }
 }

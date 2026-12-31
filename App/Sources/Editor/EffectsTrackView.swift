@@ -50,6 +50,11 @@ struct EffectsTrackView: View {
         ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 4)
                 .fill(Color.black.opacity(0.08))
+                // Only empty space waits for a double click. A cut must select on mouse-up.
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { location in
+                    coordinator.addCut(at: xToTime(location.x, in: trackWidth))
+                }
 
             Text("Cut")
                 .font(.system(size: 9, weight: .medium))
@@ -62,10 +67,6 @@ struct EffectsTrackView: View {
             }
         }
         .frame(height: laneHeight)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) { location in
-            coordinator.addCut(at: xToTime(location.x, in: trackWidth))
-        }
     }
 
     private func effectLane(_ kind: RecordingEffectKind, title: LocalizedStringKey, trackWidth: Double) -> some View {

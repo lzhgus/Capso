@@ -24,9 +24,9 @@ final class EditorCoordinator {
 
     // MARK: - Playback
 
-    let player: AVPlayer
+    let player: PreviewPlayer
     /// Follows `player`. `nil` without a separately recorded camera.
-    let cameraPlayer: AVPlayer?
+    let cameraPlayer: PreviewPlayer?
     private(set) var isPlaying: Bool = false
     private(set) var currentTime: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
@@ -104,8 +104,6 @@ final class EditorCoordinator {
     /// such as History, when a save panel closes.
     @ObservationIgnored var onRestoreFocus: (() -> Void)?
 
-    @ObservationIgnored private var isClosed = false
-
     func closeEditor() {
         if let onClose {
             onClose()
@@ -116,8 +114,8 @@ final class EditorCoordinator {
 
     /// Both the close button and successful exports pass through the window's close().
     func prepareForClose() {
-        isClosed = true
         pause()
+        idlePreparation?.cancel()
         sourcePropertiesTask?.cancel()
         waveformTask?.cancel()
         normalizationTask?.cancel()
@@ -128,8 +126,26 @@ final class EditorCoordinator {
     // MARK: - Private
 
     nonisolated(unsafe) private var timeObserver: Any?
-    let playerItem: AVPlayerItem
+    @ObservationIgnored nonisolated(unsafe) private var endObserver: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var auditionObserver: Any?
+    @ObservationIgnored private var auditionEnd: TimeInterval?
+    @ObservationIgnored private(set) var pendingPlay: UUID?
+    @ObservationIgnored private var playbackCuts: [TrimRegion] = []
+    private static let seekScale: CMTimeScale = 60_000
+    private let sourceItem: AVPlayerItem
+    var playerItem: AVPlayerItem { player.currentItem ?? sourceItem }
+    @ObservationIgnored private var preparedSource: CompositionTimeline.SourceTracks?
+    @ObservationIgnored private var cachedPlayback: EditedPlayback?
+    @ObservationIgnored private var pendingTime: Double?
+    @ObservationIgnored private var idlePreparation: Task<Void, Never>?
+    @ObservationIgnored private var preparedPosition: Double?
+    private let allowsComposition: Bool
+    @ObservationIgnored private var fallback = false
+    @ObservationIgnored var buildPlayback = EditedPlayback.init(source:kept:)
     private var sourceAudioTracks: [AVAssetTrack] = []
+    private let cameraSourceItem: AVPlayerItem?
+    @ObservationIgnored private var preparedCamera: CompositionTimeline.SourceTracks?
+    @ObservationIgnored private var cachedCamera: EditedPlayback?
     @ObservationIgnored private var isCameraSeeking = false
 
     // MARK: - Init
@@ -139,9 +155,16 @@ final class EditorCoordinator {
         outputFormat: EditorOutputFormat,
         initialQuality: ExportQuality = .maximum,
         initialCodec: VideoCodec = .h264,
-        persistenceTarget: ProjectPersistenceTarget? = nil
+        persistenceTarget: ProjectPersistenceTarget? = nil,
+        forceSourcePlayback: Bool = false
     ) {
+        if #available(macOS 26, *) {
+            allowsComposition = !forceSourcePlayback
+        } else {
+            allowsComposition = false
+        }
         self.project = project
+        self.captionVisibility = project.captionVisibility
         self.outputFormat = outputFormat
         self.exportQuality = initialQuality
         self.videoCodec = initialCodec
@@ -150,11 +173,12 @@ final class EditorCoordinator {
             self.bundleMedia = (project.sourceVideoURL, project.cursorTelemetryURL, project.cameraVideoURL)
         }
         let asset = AVURLAsset(url: project.sourceVideoURL)
-        self.playerItem = AVPlayerItem(asset: asset)
-        playerItem.audioTimePitchAlgorithm = .spectral
-        self.player = AVPlayer(playerItem: playerItem)
-        self.cameraPlayer = project.cameraVideoURL.map { url in
-            let player = AVPlayer(url: url)
+        self.sourceItem = AVPlayerItem(asset: asset)
+        sourceItem.audioTimePitchAlgorithm = .spectral
+        self.player = PreviewPlayer(playerItem: sourceItem)
+        cameraSourceItem = project.cameraVideoURL.map { AVPlayerItem(url: $0) }
+        self.cameraPlayer = cameraSourceItem.map { item in
+            let player = PreviewPlayer(playerItem: item)
             player.isMuted = true
             return player
         }
@@ -163,6 +187,7 @@ final class EditorCoordinator {
             self.keystrokeTimeline = KeystrokeTimeline(events: data.keystrokes ?? [])
         }
 
+        updatePlaybackCuts()
         setupTimeObserver()
         setupEndObserver()
         sourcePropertiesTask = Task { [weak self] in await self?.loadSourceProperties(of: asset) }
@@ -209,12 +234,15 @@ final class EditorCoordinator {
     }
 
     deinit {
+        idlePreparation?.cancel()
         sourcePropertiesTask?.cancel()
         waveformTask?.cancel()
         normalizationTask?.cancel()
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
         }
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        if let auditionObserver { player.removeTimeObserver(auditionObserver) }
         cameraPlayer?.replaceCurrentItem(with: nil)
         NotificationCenter.default.removeObserver(self)
     }
@@ -256,6 +284,7 @@ final class EditorCoordinator {
     func endEditTransaction() {
         guard history.hasOpenTransaction else { return }
         history.commitTransaction(current: project)
+        if transactionSource == .gesture { updatePlaybackCuts() }
     }
 
     func undo() {
@@ -283,6 +312,14 @@ final class EditorCoordinator {
         guard next != project else { return }
         let previous = project
         project = next
+        if previous.captions != next.captions || previous.transcript != next.transcript ||
+            previous.trimRegions != next.trimRegions || previous.effectSegments.speedSegments != next.effectSegments.speedSegments {
+            captionVisibility = next.captionVisibility
+        }
+        if previous.trimRegions != next.trimRegions {
+            cancelAudition()
+            updatePlaybackCuts()
+        }
         if previous.cursorSmoothing != next.cursorSmoothing {
             _cursorTimelineBuilt = false
             cachedZoomInterpolator = nil
@@ -483,21 +520,31 @@ final class EditorCoordinator {
         }
     }
 
-    private func applyAudioMixToPlayer() {
-        guard project.hasCustomAudioMix || project.normalizeAudio else {
+    private func applyAudioMixToPlayer(to item: AVPlayerItem? = nil) {
+        let playerItem = item ?? self.playerItem
+        let edited = playerItem as? EditedPlayback
+        let cuts = edited?.seams ?? (fallback ? playbackCuts.map {
+            TrimRegion.TimeRange(start: $0.startTime, end: $0.endTime)
+        } : [])
+        guard project.hasCustomAudioMix || project.normalizeAudio || !cuts.isEmpty else {
             playerItem.audioMix = nil
             return
         }
         let mix = AVMutableAudioMix()
-        mix.inputParameters = sourceAudioTracks.enumerated().map { index, track in
+        let tracks: [(Int, AVAssetTrack)] = edited?.audio.map { ($0.sourceIndex, $0.track) }
+            ?? sourceAudioTracks.enumerated().map { ($0.offset, $0.element) }
+        mix.inputParameters = tracks.map { index, track in
             let parameters = AVMutableAudioMixInputParameters(track: track)
             let volume = project.audioTracks.first { $0.id == index }?.effectiveVolume ?? 1
-            if !normalizationPlan.isIdentity, volume > 0,
-               let tap = AudioGainTap.makeTap(gain: volume * normalizationPlan.linearGain) {
-                parameters.setVolume(1, at: .zero)
+            let gain = normalizationPlan.isIdentity ? nil : volume * normalizationPlan.linearGain
+            // Only normalization and source-file fallback need sample processing.
+            if volume > 0, gain != nil || (fallback && !cuts.isEmpty),
+               let tap = AudioGainTap.makeTap(gain: gain, cuts: cuts) {
+                parameters.setVolume(gain == nil ? volume : 1, at: .zero)
                 parameters.audioTapProcessor = tap
             } else {
                 parameters.setVolume(volume, at: .zero)
+                if volume > 0 { edited?.fadeSeams(on: parameters, volume: volume) }
             }
             return parameters
         }
@@ -507,10 +554,12 @@ final class EditorCoordinator {
     // MARK: - Playback Controls
 
     func togglePlayback() {
-        if isPlaying { pause() } else { play() }
+        if isPlaying || pendingPlay != nil { pause() } else { play() }
     }
 
     func play() {
+        // A cancelled drag can miss onEnded. Commit its cuts before choosing the start time.
+        if transactionSource == .gesture { endEditTransaction() }
         let start = effectiveStartTime
         let end = effectiveEndTime
 
@@ -522,32 +571,246 @@ final class EditorCoordinator {
             playFrom = start + 0.1
         }
         // If at or before effective start (inside head trim), jump past it
-        else if playFrom <= start + 0.05 {
+        else if playFrom <= start + 0.05, preparedPosition != playFrom {
             playFrom = start + 0.1
         }
 
-        let cmTime = CMTime(seconds: playFrom, preferredTimescale: 600)
-        let capturedTime = playFrom
-        seekCamera(to: playFrom)
-        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor [capturedTime] in
-                // Closing can race the seek that starts playback.
-                guard !self.isClosed else { return }
-                self.currentTime = capturedTime
-                let speed = self.project.speedMap.speed(atSourceTime: capturedTime)
-                self.player.isMuted = speed.muteAudio
-                self.player.rate = Float(speed.rate)
-                self.cameraPlayer?.rate = Float(speed.rate)
-                self.isPlaying = true
+        cancelAudition()
+        startPlayback(from: skipTrimRegions(from: playFrom))
+    }
+
+    /// Audition in edited time, skipping any other cuts on either side.
+    func auditionSeam(_ cut: TrimRegion) {
+        if transactionSource == .gesture { endEditTransaction() }
+        let map = project.speedMap
+        let join = map.effectiveTime(forSourceTime: cut.startTime)
+        let timeline = CompositionTimeline(keptRanges: keptRanges, speedSegments: project.effectSegments)
+        let start = timeline.sourceTime(forCompositionTime: max(0, join - 1.5))
+        let end = timeline.sourceTime(forCompositionTime: min(timeline.totalDuration, join + 1.5))
+        guard end > start else { return }
+        pause()
+        auditionEnd = end
+        startPlayback(from: start)
+    }
+
+    private func installAuditionObserver() {
+        guard let end = auditionEnd else { return }
+        let time = itemTime(for: end)
+        auditionObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: time)], queue: .main) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.auditionEnd == end, self.isPlaying, self.pendingPlay == nil else { return }
+                self.finishAudition(at: end)
             }
         }
     }
 
+    private func cancelAudition() {
+        if let auditionObserver { player.removeTimeObserver(auditionObserver) }
+        auditionObserver = nil
+        auditionEnd = nil
+    }
+
+    private func finishAudition(at end: Double) {
+        stopPlayback(at: end)
+    }
+
+    private var keptRanges: [TrimRegion.TimeRange] {
+        TrimRegion.keptRanges(duration: duration, removing: playbackCuts)
+    }
+
+    private var sourceTime: Double {
+        if let pendingTime { return pendingTime }
+        let clock = player.currentTime()
+        guard clock.isNumeric else { return currentTime }
+        return (playerItem as? EditedPlayback)?.timeline.sourceTime(forCompositionTime: clock.seconds) ?? clock.seconds
+    }
+
+    private func itemTime(for source: Double) -> CMTime {
+        let seconds = (playerItem as? EditedPlayback)?.itemTime(for: source) ?? source
+        // Never truncate a seek back into the cut it was meant to skip.
+        let ticks = (seconds * Double(Self.seekScale)).rounded(.up)
+        return CMTime(value: CMTimeValue(ticks), timescale: Self.seekScale)
+    }
+
+    private func updatePlaybackCuts() {
+        // Keep the running item's edit list stable until the drag commits.
+        let dragging = history.hasOpenTransaction
+        let old = playbackCuts
+        if !dragging {
+            playbackCuts = TrimRegion.merging(project.trimRegions, with: [], duration: duration)
+            guard old != playbackCuts else { return }
+        }
+        guard isPlaying || pendingPlay != nil else {
+            cancelPreparation()
+            if playerItem is EditedPlayback {
+                switchItem(to: sourceItem, fallback: false)
+                player.position(at: itemTime(for: currentTime))
+                seekCamera(to: currentTime)
+            }
+            prepareWhileIdle()
+            return
+        }
+        guard !dragging else { return }
+        let before = TrimRegion.keptRanges(duration: duration, removing: old)
+        let after = keptRanges
+        guard before.count > 1 || after.count > 1 else { return }
+        let time = sourceTime
+        if !allowsComposition {
+            switchItem(to: sourceItem, fallback: after.count > 1)
+            return
+        }
+        if (after.count > 1 || before.count <= 1),
+           EditedPlayback.sameRemainder(before, after, from: time) { return }
+        startPlayback(from: skipTrimRegions(from: time))
+    }
+
+    private func prepareTracks() async {
+        await sourcePropertiesTask?.value
+        if preparedSource == nil, let asset = sourceItem.asset as? AVURLAsset {
+            preparedSource = try? await CompositionTimeline.SourceTracks(asset: asset)
+        }
+        if preparedCamera == nil, let asset = cameraSourceItem?.asset as? AVURLAsset {
+            preparedCamera = try? await CompositionTimeline.SourceTracks(asset: asset)
+        }
+    }
+
+    private func cancelPreparation() {
+        guard let idlePreparation else { return }
+        idlePreparation.cancel()
+        self.idlePreparation = nil
+        preparedPosition = nil
+        player.cancelPendingPrerolls()
+    }
+
+    /// Only warm a new edit list. Ordinary resumes keep the cached-item path.
+    private func prepareWhileIdle() {
+        guard allowsComposition, !isPlaying, pendingPlay == nil, !history.hasOpenTransaction,
+              !playbackCuts.isEmpty, keptRanges.count > 1,
+              currentTime == skipTrimRegions(from: currentTime), currentTime < effectiveEndTime - 0.05,
+              cachedPlayback?.kept != keptRanges else { return }
+        cancelPreparation()
+        idlePreparation = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, let self else { return }
+            await prepareTracks()
+            guard !Task.isCancelled, let preparedSource else { return }
+            let kept = keptRanges
+            guard let item = try? buildPlayback(preparedSource, kept) else { return }
+            let time = currentTime
+            cachedPlayback = item
+            switchItem(to: item, fallback: false)
+            seekCamera(to: time)
+            let finished = await withCheckedContinuation { continuation in
+                player.position(at: itemTime(for: time)) { continuation.resume(returning: $0) }
+            }
+            guard !Task.isCancelled, finished else { return }
+            for _ in 0..<50 where item.status == .unknown && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            guard !Task.isCancelled, player.status == .readyToPlay, item.status == .readyToPlay else { return }
+            preparedPosition = time
+            _ = await player.preroll(atRate: Float(project.speedMap.speed(atSourceTime: time).rate))
+        }
+    }
+
+    private func startPlayback(from time: Double) {
+        if preparedPosition == time, let item = playerItem as? EditedPlayback,
+           item.kept == keptRanges, item.status == .readyToPlay {
+            idlePreparation = nil
+            preparedPosition = nil
+            resumePlayback(at: time)
+            return
+        }
+        cancelPreparation()
+        let request = UUID()
+        pendingPlay = request
+        pendingTime = time
+        let kept = keptRanges
+        guard allowsComposition, kept.count > 1 else {
+            beginPlayback(source: time, edited: nil, request: request, fallback: kept.count > 1)
+            return
+        }
+        player.pause()
+        cameraPlayer?.pause()
+        if preparedSource != nil && (cameraSourceItem == nil || preparedCamera != nil) {
+            playEdited(kept, from: time, request: request)
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self, self.pendingPlay == request else { return }
+            await self.prepareTracks()
+            guard self.pendingPlay == request else { return }
+            self.playEdited(kept, from: time, request: request)
+        }
+    }
+
+    private func playEdited(_ kept: [TrimRegion.TimeRange], from time: Double, request: UUID) {
+        if cachedPlayback?.kept != kept || cachedPlayback?.status == .failed {
+            cachedPlayback = preparedSource.flatMap { try? buildPlayback($0, kept) }
+        }
+        beginPlayback(source: time, edited: cachedPlayback, request: request, fallback: cachedPlayback == nil)
+    }
+
+    private func switchItem(to item: AVPlayerItem, fallback: Bool) {
+        let changed = playerItem !== item
+        guard changed || fallback || self.fallback else { return }
+        self.fallback = fallback
+        applyAudioMixToPlayer(to: item)
+        if changed {
+            player.show(item)
+            switchCameraItem(for: item as? EditedPlayback)
+            setupEndObserver()
+        }
+    }
+
+    private func beginPlayback(source time: Double, edited: EditedPlayback?, request: UUID, fallback: Bool) {
+        switchItem(to: edited ?? sourceItem, fallback: fallback)
+        seekCamera(to: time)
+        player.position(at: itemTime(for: time)) { [weak self] finished in
+            guard let self, self.pendingPlay == request else { return }
+            if !finished || self.playerItem.status == .failed {
+                if self.playerItem is EditedPlayback {
+                    self.beginPlayback(source: time, edited: nil, request: request, fallback: true)
+                } else {
+                    self.stopPlayback(at: time)
+                }
+                return
+            }
+            self.resumePlayback(at: time)
+        }
+    }
+
+    private func resumePlayback(at time: Double) {
+        pendingPlay = nil
+        pendingTime = nil
+        currentTime = time
+        installAuditionObserver()
+        let speed = project.speedMap.speed(atSourceTime: time)
+        player.isMuted = speed.muteAudio
+        player.rate = Float(speed.rate)
+        cameraPlayer?.rate = Float(speed.rate)
+        isPlaying = true
+    }
+
     func pause() {
+        stopPlayback(at: isPlaying && playerItem is EditedPlayback ? sourceTime : currentTime)
+    }
+
+    private func stopPlayback(at time: Double) {
+        cancelPreparation()
+        pendingPlay = nil
+        pendingTime = nil
+        cancelAudition()
         player.pause()
         cameraPlayer?.pause()
         isPlaying = false
+        let changed = playerItem !== sourceItem
+        switchItem(to: sourceItem, fallback: false)
+        if changed {
+            player.position(at: itemTime(for: time))
+            seekCamera(to: time)
+        }
+        currentTime = time
     }
 
     /// Keeps both players at the speed of the part being played. One that stopped by itself
@@ -562,16 +825,43 @@ final class EditorCoordinator {
     }
 
     func seek(to time: TimeInterval) {
+        cancelAudition()
+        seekPlayer(to: time)
+    }
+
+    private func seekPlayer(to time: TimeInterval) {
         let clamped = max(0, min(duration, time))
         let adjusted = skipTrimRegions(from: clamped)
-        let cmTime = CMTime(seconds: adjusted, preferredTimescale: 600)
-        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
+        let needsRefresh = allowsComposition && isPlaying && !fallback && !playbackCuts.isEmpty
+            && keptRanges.count > 1 && (playerItem as? EditedPlayback)?.kept != keptRanges
+        if pendingPlay != nil || needsRefresh {
+            startPlayback(from: adjusted)
+            return
+        }
+        if !isPlaying {
+            cancelPreparation()
+            if playerItem is EditedPlayback { switchItem(to: sourceItem, fallback: false) }
+        }
+        player.position(at: itemTime(for: adjusted))
         seekCamera(to: adjusted)
         currentTime = adjusted
     }
 
+    private func switchCameraItem(for edited: EditedPlayback?) {
+        guard let cameraPlayer, let cameraSourceItem else { return }
+        var item = cameraSourceItem
+        if let edited, let preparedCamera {
+            if cachedCamera?.kept != edited.kept || cachedCamera?.status == .failed {
+                cachedCamera = try? EditedPlayback(source: preparedCamera, kept: edited.kept)
+            }
+            if let cachedCamera { item = cachedCamera }
+        }
+        cameraPlayer.show(item)
+    }
+
     /// Past the end of a shorter camera video, its last frame stays.
     private func cameraTime(for time: TimeInterval) -> TimeInterval {
+        if let edited = cameraPlayer?.currentItem as? EditedPlayback { return edited.cameraTime(for: time) }
         guard let duration = cameraPlayer?.currentItem?.duration, duration.isNumeric else { return time }
         return min(time, max(0, duration.seconds - 0.05))
     }
@@ -579,13 +869,10 @@ final class EditorCoordinator {
     private func seekCamera(to time: TimeInterval) {
         guard let cameraPlayer else { return }
         isCameraSeeking = true
-        cameraPlayer.seek(
-            to: CMTime(seconds: cameraTime(for: time), preferredTimescale: 600),
-            toleranceBefore: .zero, toleranceAfter: .zero
-        ) { [weak self] finished in
+        cameraPlayer.position(at: CMTime(seconds: cameraTime(for: time), preferredTimescale: 600)) { [weak self] finished in
             // A newer seek interrupts this one and is still running.
             guard finished else { return }
-            Task { @MainActor in self?.isCameraSeeking = false }
+            self?.isCameraSeeking = false
         }
     }
 
@@ -595,9 +882,10 @@ final class EditorCoordinator {
         let rate = project.speedMap.speed(atSourceTime: time).rate
         // The same delay in reading the clocks spans more of the video at a higher speed.
         guard abs(cameraPlayer.currentTime().seconds - target) > 0.08 * max(1, rate) else { return }
-        seekCamera(to: target)
-        // It stops by itself at its end, which may come before the recording's.
-        if target == time { cameraPlayer.rate = Float(rate) }
+        seekCamera(to: time)
+        // Compare in the camera item's own time, including after a join.
+        let end = cameraPlayer.currentItem?.duration.seconds ?? .infinity
+        if target < end - 0.05 { cameraPlayer.rate = Float(rate) }
     }
 
     // MARK: - Trim
@@ -726,8 +1014,9 @@ final class EditorCoordinator {
     }
 
     func skipTrimRegions(from time: TimeInterval) -> TimeInterval {
-        let sorted = project.trimRegions.sorted { $0.startTime < $1.startTime }
-        return min(TrimRegion.playbackTime(time, skipping: sorted), duration)
+        let cuts = history.hasOpenTransaction && !isPlaying
+            ? TrimRegion.merging(project.trimRegions, with: [], duration: duration) : playbackCuts
+        return min(TrimRegion.playbackTime(time, skipping: cuts), duration)
     }
 
     // MARK: - Silences
@@ -759,7 +1048,7 @@ final class EditorCoordinator {
             kept.contains { min($0.end, silence.endTime) - max($0.start, silence.startTime) > 0.01 }
         }
         guard !added.isEmpty else { return 0 }
-        let merged = Self.mergingTrims(project.trimRegions, with: added, duration: duration)
+        let merged = TrimRegion.merging(project.trimRegions, with: added, duration: duration, tolerance: 0.01)
         let remaining = TrimRegion.keptRanges(duration: duration, removing: merged).reduce(0) { $0 + $1.duration }
         guard remaining >= SilenceDetector.minimumRemainingDuration else { return 0 }
 
@@ -769,26 +1058,14 @@ final class EditorCoordinator {
         return added.count
     }
 
-    /// Joins regions that overlap or touch. A joined region keeps the id of an existing one.
-    private static func mergingTrims(
-        _ existing: [TrimRegion], with added: [TrimRegion], duration: TimeInterval
-    ) -> [TrimRegion] {
-        let existingIDs = Set(existing.map(\.id))
-        var merged: [TrimRegion] = []
-        for var region in (existing + added).sorted(by: { $0.startTime < $1.startTime }) {
-            region.endTime = min(region.endTime, duration)
-            guard region.endTime > region.startTime else { continue }
-            guard let last = merged.last, region.startTime <= last.endTime + 0.01 else {
-                merged.append(region)
-                continue
-            }
-            merged[merged.count - 1] = TrimRegion(
-                id: existingIDs.contains(last.id) ? last.id : region.id,
-                startTime: last.startTime,
-                endTime: max(last.endTime, region.endTime)
-            )
-        }
-        return merged
+    @discardableResult
+    func applyTranscriptEdits(_ edits: [TranscriptEdit]) throws -> TranscriptChanges {
+        guard !isExporting else { throw TranscriptEditError.exportInProgress }
+        let result = try project.applyingTranscriptEdits(edits)
+        mutateProject { $0 = result.project }
+        if selectedCutRegion == nil { selectedCutRegionID = nil }
+        if skipTrimRegions(from: currentTime) != currentTime { seek(to: currentTime) }
+        return result.changes
     }
 
     // MARK: - Timeline Effects
@@ -1123,15 +1400,29 @@ final class EditorCoordinator {
     // MARK: - Captions
 
     var captionLanguages: CaptionLanguages?
+    private(set) var recognizingTranscript = false
+    private(set) var transcriptCancelled = false
     private(set) var captionPhase: SpeechCaptionGenerator.Phase?
     var isGeneratingCaptions: Bool { captionPhase != nil }
     /// Why the last import, export or recognition didn't work.
-    private(set) var captionStatusMessage: String?
-    @ObservationIgnored private var captionGeneration: (id: UUID, task: Task<[CaptionCue], Error>)?
+    private(set) var captionStatusMessage: String? {
+        didSet { statusIsTranscript = false }
+    }
+    private(set) var statusIsTranscript = false
+    private enum RecognitionResult {
+        case captions([CaptionCue])
+        case transcript(Transcript)
+    }
+
+    @ObservationIgnored private var captionGeneration: (id: UUID, task: Task<RecognitionResult, Error>)?
     /// Replaced in tests to avoid model downloads and permission prompts.
-    @ObservationIgnored var captionGenerator: @Sendable (
+    @ObservationIgnored var captionGenerator: (@Sendable (
         URL, [AudioTrackMix], Locale, CaptionLanguages.Engine, SpeechCaptionGenerator.Report
-    ) async throws -> [CaptionCue] = SpeechCaptionGenerator.generate
+    ) async throws -> [CaptionCue])?
+
+    @ObservationIgnored var transcriptGenerator: (@Sendable (
+        URL, [AudioTrackMix], Locale, Double, SpeechCaptionGenerator.Report
+    ) async throws -> Transcript)?
 
     func loadCaptionLanguages() async {
         guard captionLanguages == nil else { return }
@@ -1149,9 +1440,11 @@ final class EditorCoordinator {
         guard !isGeneratingCaptions, !isExporting, let locale else { return }
         captionLanguages?.select(locale)
         captionStatusMessage = nil
+        transcriptCancelled = false
     }
 
-    var captionTimeline: CaptionTimeline { CaptionTimeline(cues: project.captions) }
+    private(set) var captionVisibility: CaptionVisibility
+    var captionTimeline: CaptionTimeline { captionVisibility.timeline }
 
     var hasVisibleCaptions: Bool { project.captionStyle.enabled && !captionTimeline.isEmpty }
 
@@ -1211,7 +1504,7 @@ final class EditorCoordinator {
     /// The times match the exported video, with its cuts and speed changes.
     func exportSubtitles(to url: URL, format: SubtitleFormat) throws {
         do {
-            let cues = SubtitleFileCodec.remapForExport(project.captions, speedMap: project.speedMap)
+            let cues = SubtitleFileCodec.remapForExport(captionTimeline.cues, speedMap: project.speedMap)
             try Data(SubtitleFileCodec.serialize(cues, format: format).utf8).write(to: url, options: .atomic)
             captionStatusMessage = nil
         } catch {
@@ -1241,6 +1534,7 @@ final class EditorCoordinator {
     }
 
     func cancelCaptionGeneration() {
+        if isGeneratingCaptions && recognizingTranscript { transcriptCancelled = true }
         let previous = captionGeneration
         captionGeneration = nil
         captionPhase = nil
@@ -1249,15 +1543,39 @@ final class EditorCoordinator {
 
     /// Replaces all captions with what is said in the recording.
     func generateCaptions() async {
-        guard canGenerateCaptions, let languages = captionLanguages, let locale = languages.selected else { return }
+        guard let languages = captionLanguages, let locale = languages.selected else { return }
+        let generate = captionGenerator ?? SpeechCaptionGenerator.generate
+        await recognize { [url = project.sourceVideoURL, tracks = project.audioTracks] report in
+            .captions(try await generate(url, tracks, locale, languages.engine, report))
+        }
+    }
+
+    @available(macOS 26, *)
+    func generateTranscript() async {
+        guard captionLanguages?.engine == .transcriber, let locale = captionLanguages?.selected else { return }
+        let generate = transcriptGenerator ?? SpeechCaptionGenerator.generateTranscript
+        await recognize(transcript: true) { [url = project.sourceVideoURL, tracks = project.audioTracks,
+                           duration = project.videoDuration] report in
+            .transcript(try await generate(url, tracks, locale, duration, report))
+        }
+    }
+
+    private func recognize(
+        transcript: Bool = false,
+        _ run: @escaping @Sendable (SpeechCaptionGenerator.Report) async throws -> RecognitionResult
+    ) async {
+        guard canGenerateCaptions, let languages = captionLanguages else { return }
+        recognizingTranscript = transcript
+        transcriptCancelled = false
         captionPhase = .generating
         captionStatusMessage = nil
         let id = UUID()
-        let task = Task { [captionGenerator, url = project.sourceVideoURL, tracks = project.audioTracks] in
-            try await captionGenerator(url, tracks, locale, languages.engine) { [weak self] phase in
+        let task = Task { [weak self] in
+            let report: SpeechCaptionGenerator.Report = { [weak self] phase in
                 guard let self, self.captionGeneration?.id == id else { return }
                 self.captionPhase = phase
             }
+            return try await run(report)
         }
         captionGeneration = (id, task)
         let result = await task.result
@@ -1266,15 +1584,23 @@ final class EditorCoordinator {
         captionGeneration = nil
         captionPhase = nil
         do {
-            let cues = try result.get()
+            let generation = try result.get()
             // An export may have started in the meantime.
             guard !task.isCancelled, !isExporting else { return }
-            guard !cues.isEmpty else { throw SpeechCaptionError.noSpeech }
-            replaceCaptions(with: cues)
+            switch generation {
+            case .captions(let cues):
+                guard !cues.isEmpty else { throw SpeechCaptionError.noSpeech }
+                replaceCaptions(with: cues)
+            case .transcript(let transcript):
+                guard !transcript.texts.isEmpty else { throw SpeechCaptionError.noSpeech }
+                mutateProject { $0.transcript = transcript }
+            }
         } catch {
             guard !task.isCancelled, let message = SpeechCaptionError.message(for: error, languages: languages) else { return }
-            NSLog("[Capso] Failed to generate captions: %@", String(describing: error))
-            captionStatusMessage = message
+            NSLog("[Capso] Speech recognition failed: %@", String(describing: error))
+            captionStatusMessage = transcript && !(error is SpeechCaptionError)
+                ? SpeechCaptionError.recognitionFailed.errorDescription : message
+            statusIsTranscript = transcript
         }
     }
 
@@ -1382,21 +1708,24 @@ final class EditorCoordinator {
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: interval,
             queue: .main
-        ) { [weak self] cmTime in
-            guard let self else { return }
-            Task { @MainActor in
-                guard self.isPlaying else { return }
-                let time = cmTime.seconds
-                let adjusted = self.skipTrimRegions(from: time)
-                // Only seek if we're meaningfully inside a trim region (>0.05s difference).
-                // Small differences are floating-point noise at boundaries.
-                if adjusted - time > 0.05 {
-                    self.seek(to: adjusted)
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isPlaying, self.pendingPlay == nil else { return }
+                let time = self.sourceTime
+                if let end = self.auditionEnd, time >= end {
+                    self.finishAudition(at: end)
                     return
+                }
+                if !(self.playerItem is EditedPlayback) {
+                    let adjusted = self.skipTrimRegions(from: time)
+                    if ((adjusted - time) * Double(Self.seekScale)).rounded() > 1 {
+                        self.seekPlayer(to: adjusted)
+                        return
+                    }
                 }
                 self.currentTime = time
                 self.correctCameraDrift(at: time)
-                if time >= self.effectiveEndTime - 0.03 {
+                if !(self.playerItem is EditedPlayback), time >= self.effectiveEndTime - 0.03 {
                     self.pause()
                     self.currentTime = self.effectiveEndTime
                 } else {
@@ -1407,14 +1736,14 @@ final class EditorCoordinator {
     }
 
     private func setupEndObserver() {
-        NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: playerItem,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor in
-                self.pause()
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        let item = playerItem
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+        ) { [weak self, weak item] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.playerItem === item, self.isPlaying, self.pendingPlay == nil else { return }
+                self.stopPlayback(at: self.effectiveEndTime)
             }
         }
     }

@@ -89,12 +89,12 @@ public struct CompositionTimeline: Sendable, Equatable {
 // MARK: - Composition building
 
 extension CompositionTimeline {
-    struct BuiltComposition {
-        let composition: AVMutableComposition
+    public struct BuiltComposition {
+        public let composition: AVMutableComposition
         /// `sourceIndex` is the track's position among the source's audio tracks.
-        let audioTracks: [(track: AVMutableCompositionTrack, sourceIndex: Int)]
-        let timeline: CompositionTimeline
-        let duration: CMTime
+        public let audioTracks: [(track: AVMutableCompositionTrack, sourceIndex: Int)]
+        public let timeline: CompositionTimeline
+        public let duration: CMTime
     }
 
     /// Builds a composition holding only `keptRanges` of the first video track and
@@ -106,17 +106,41 @@ extension CompositionTimeline {
         keptRanges: [TrimRegion.TimeRange],
         speedSegments: [RecordingEffectSegment] = []
     ) async throws -> BuiltComposition {
-        let assetDuration = try await asset.load(.duration)
-        guard let sourceVideo = try await asset.loadTracks(withMediaType: .video).first else {
-            throw ExportError.frameExtractionFailed
-        }
+        let source = try await SourceTracks(asset: asset)
+        return try buildComposition(from: source, keptRanges: keptRanges, speedSegments: speedSegments)
+    }
 
+    /// Load once when opening a recording. Rebuilding the edit list then needs no asynchronous reads.
+    public struct SourceTracks {
+        public let duration: CMTime
+        fileprivate let transform: CGAffineTransform
+        fileprivate let tracks: [(track: AVAssetTrack, available: CMTimeRange, audioIndex: Int?)]
+
+        public init(asset: AVURLAsset) async throws {
+            duration = try await asset.load(.duration)
+            guard let video = try await asset.loadTracks(withMediaType: .video).first else {
+                throw ExportError.frameExtractionFailed
+            }
+            transform = try await video.load(.preferredTransform)
+            var loaded: [(AVAssetTrack, CMTimeRange, Int?)] = [(video, try await video.load(.timeRange), nil)]
+            for (index, audio) in try await asset.loadTracks(withMediaType: .audio).enumerated() {
+                loaded.append((audio, try await audio.load(.timeRange), index))
+            }
+            tracks = loaded
+        }
+    }
+
+    public static func buildComposition(
+        from source: SourceTracks,
+        keptRanges: [TrimRegion.TimeRange],
+        speedSegments: [RecordingEffectSegment] = []
+    ) throws -> BuiltComposition {
         var segments: [Segment] = []
         var placements: [(range: CMTimeRange, at: CMTime, rate: Double, muteAudio: Bool)] = []
         var cursor = CMTime.zero
         for piece in TimelineSpeedMap(keptRanges: keptRanges, speedSegments: speedSegments).pieces {
             let start = CMTime(seconds: piece.sourceStart, preferredTimescale: 600)
-            let end = CMTimeMinimum(CMTime(seconds: piece.sourceEnd, preferredTimescale: 600), assetDuration)
+            let end = CMTimeMinimum(CMTime(seconds: piece.sourceEnd, preferredTimescale: 600), source.duration)
             guard end > start else { continue }
             let range = CMTimeRange(start: start, end: end)
             let duration = scaled(range.duration, rate: piece.rate)
@@ -136,8 +160,7 @@ extension CompositionTimeline {
 
         let composition = AVMutableComposition()
         var audioTracks: [(track: AVMutableCompositionTrack, sourceIndex: Int)] = []
-        let sourceAudio = try await asset.loadTracks(withMediaType: .audio)
-        for (sourceTrack, audioIndex) in [(sourceVideo, nil)] + sourceAudio.enumerated().map({ ($1, $0 as Int?) }) {
+        for (sourceTrack, available, audioIndex) in source.tracks {
             guard let track = composition.addMutableTrack(
                 withMediaType: sourceTrack.mediaType,
                 preferredTrackID: kCMPersistentTrackID_Invalid
@@ -145,11 +168,10 @@ extension CompositionTimeline {
                 throw ExportError.exportSessionFailed("Could not add a track to the edited timeline")
             }
             if sourceTrack.mediaType == .video {
-                track.preferredTransform = try await sourceTrack.load(.preferredTransform)
+                track.preferredTransform = source.transform
             }
             // Tracks may start later or end earlier than the asset; keep each one in
             // sync by only inserting the part that exists, at its own offset.
-            let available = try await sourceTrack.load(.timeRange)
             var isEmpty = true
             for (range, at, rate, muteAudio) in placements {
                 if muteAudio, audioIndex != nil { continue }

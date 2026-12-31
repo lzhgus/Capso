@@ -22,10 +22,6 @@ struct EditorSettingsPanel: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text("Effects")
-                    .font(.system(size: 16, weight: .semibold))
-                    .padding(.top, 4)
-
                 backgroundSection
                 timelineEffectsSection
                 cursorSection
@@ -789,7 +785,7 @@ struct EditorSettingsPanel: View {
 
     @ViewBuilder
     private var captionSourceButtons: some View {
-        if coordinator.isGeneratingCaptions {
+        if coordinator.isGeneratingCaptions && !coordinator.recognizingTranscript {
             Button("Cancel") { coordinator.cancelCaptionGeneration() }
         } else {
             Button {
@@ -817,34 +813,15 @@ struct EditorSettingsPanel: View {
                 .font(.system(size: 13))
                 .accessibilityHidden(true)
             Spacer()
-            Picker("Language", selection: Binding(
-                get: { coordinator.captionLanguages?.selected },
-                set: { coordinator.selectCaptionLanguage($0) }
-            )) {
-                if languages?.selected == nil {
-                    Text("Choose a language").tag(nil as Locale?).disabled(true)
-                }
-                if let languages {
-                    ForEach(languages.preferred, id: \.self) { locale in
-                        Text(verbatim: languages.label(for: locale)).tag(Optional(locale))
-                    }
-                    if !languages.preferred.isEmpty && !languages.other.isEmpty { Divider() }
-                    ForEach(languages.other, id: \.self) { locale in
-                        Text(verbatim: languages.label(for: locale)).tag(Optional(locale))
-                    }
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .controlSize(.regular)
-            .frame(width: 146, alignment: .trailing)
+            RecognitionLanguagePicker(coordinator: coordinator)
+                .frame(width: 146, alignment: .trailing)
         }
         .disabled(coordinator.isGeneratingCaptions || languages == nil)
     }
 
     @ViewBuilder
     private var captionFeedback: some View {
-        switch coordinator.captionPhase {
+        switch coordinator.recognizingTranscript ? nil : coordinator.captionPhase {
         case .downloading(let locale, let progress):
             let language = coordinator.captionLanguages?.label(for: locale) ?? CaptionLanguages.name(locale)
             TimelineView(.periodic(from: .now, by: 0.25)) { _ in
@@ -864,7 +841,7 @@ struct EditorSettingsPanel: View {
         case .generating:
             Text("Generating captions…")
         case nil:
-            if let message = coordinator.captionStatusMessage {
+            if !coordinator.statusIsTranscript, let message = coordinator.captionStatusMessage {
                 Text(verbatim: message)
             }
         }
@@ -949,20 +926,39 @@ struct EditorSettingsPanel: View {
             .help("Go to Caption")
             .accessibilityHint(Text("Go to Caption"))
 
-            TextField("Caption", text: Binding(
-                get: { cue.text },
-                set: { text in
-                    guard text != cue.text else { return }
-                    coordinator.beginEditTransaction(for: .captionText(cue.id))
-                    coordinator.updateCaptionText(id: cue.id, text: text)
+            let change = coordinator.captionVisibility.changes[cue.id]
+            VStack(alignment: .leading, spacing: 2) {
+                if let change, change.needsReview || change.removedCharacters.count < cue.text.count {
+                    Label("Check caption", systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
                 }
-            ), axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .lineLimit(1...5)
-                .focused($focusedCaptionID, equals: cue.id)
-                .onSubmit { focusedCaptionID = nil }
-                .onExitCommand { focusedCaptionID = nil }
+                let markRemoved = focusedCaptionID != cue.id && change?.removedCharacters.isEmpty == false
+                TextField("Caption", text: Binding(
+                    get: { cue.text },
+                    set: { text in
+                        guard text != cue.text else { return }
+                        coordinator.beginEditTransaction(for: .captionText(cue.id))
+                        coordinator.updateCaptionText(id: cue.id, text: text)
+                    }
+                ), axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .lineLimit(1...5)
+                    .focused($focusedCaptionID, equals: cue.id)
+                    .onSubmit { focusedCaptionID = nil }
+                    .onExitCommand { focusedCaptionID = nil }
+                    .foregroundStyle(markRemoved ? Color.clear : Color.primary)
+                    .overlay(alignment: .leading) {
+                        if markRemoved, let change {
+                            Text(Self.markedCaption(cue.text, removed: change.removedCharacters))
+                                .font(.system(size: 12))
+                                .lineLimit(5)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+            }
 
             Button {
                 focusedCaptionID = nil
@@ -978,6 +974,17 @@ struct EditorSettingsPanel: View {
             .help("Delete Caption")
             .accessibilityLabel(Text("Delete Caption"))
         }
+    }
+
+    static func markedCaption(_ text: String, removed: IndexSet) -> AttributedString {
+        var result = AttributedString(text)
+        for range in removed.rangeView {
+            let start = result.characters.index(result.startIndex, offsetBy: range.lowerBound)
+            let end = result.characters.index(start, offsetBy: range.count)
+            result[start..<end].foregroundColor = .secondary
+            result[start..<end].strikethroughStyle = .single
+        }
+        return result
     }
 
     // MARK: - Export Section
@@ -1569,5 +1576,33 @@ private final class ColorPanelBridge: NSObject {
             green: Double(ns.greenComponent),
             blue: Double(ns.blueComponent)
         ))
+    }
+}
+
+struct RecognitionLanguagePicker: View {
+    let coordinator: EditorCoordinator
+
+    var body: some View {
+        let languages = coordinator.captionLanguages
+        Picker("Language", selection: Binding(
+            get: { coordinator.captionLanguages?.selected },
+            set: { coordinator.selectCaptionLanguage($0) }
+        )) {
+            if languages?.selected == nil {
+                Text("Choose a language").tag(nil as Locale?).disabled(true)
+            }
+            if let languages {
+                ForEach(languages.preferred, id: \.self) { locale in
+                    Text(verbatim: languages.label(for: locale)).tag(Optional(locale))
+                }
+                if !languages.preferred.isEmpty && !languages.other.isEmpty { Divider() }
+                ForEach(languages.other, id: \.self) { locale in
+                    Text(verbatim: languages.label(for: locale)).tag(Optional(locale))
+                }
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .controlSize(.regular)
     }
 }
