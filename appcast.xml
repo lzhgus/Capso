@@ -6,10 +6,10 @@
     <description>Open-source screenshot and screen recording for macOS</description>
     <language>en</language>
     <item>
-      <title>Version 1.7.1</title>
-      <pubDate>Thu, 31 Dec 2026 02:38:18 +0000</pubDate>
-      <sparkle:version>87</sparkle:version>
-      <sparkle:shortVersionString>1.7.1</sparkle:shortVersionString>
+      <title>Version 1.7.2</title>
+      <pubDate>Thu, 31 Dec 2026 20:10:47 +0000</pubDate>
+      <sparkle:version>88</sparkle:version>
+      <sparkle:shortVersionString>1.7.2</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <description>&lt;style&gt;
   :root { color-scheme: light dark; }
@@ -28,26 +28,15 @@
     .footer { color: #a1a1a6; }
   }
 &lt;/style&gt;
-&lt;h2&gt;What&amp;#x27;s New&lt;/h2&gt;
+&lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;Pick an annotation tool with a number key.&lt;/strong&gt; Press 1–9 to choose a tool by its position in the toolbar. Hold ⌘ for a moment to see the numbers on the tools. ⌘1–⌘9 works too, and the letter shortcuts still work.
+&lt;li&gt;fix: finish GIF exports with cuts and let stuck exports be canceled by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/574"&gt;#574&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Adjust Previous Area.&lt;/strong&gt; Open All-in-One with your last area already selected, then move or resize it before capturing. Set a shortcut in Settings → Shortcuts. Thanks to &lt;a href="https://github.com/AriSweedler"&gt;AriSweedler&lt;/a&gt; for this one.
+&lt;li&gt;chore: release 1.7.2 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/575"&gt;#575&lt;/a&gt;
 &lt;/li&gt;&lt;/ul&gt;
-&lt;h2&gt;Fixes&lt;/h2&gt;
-&lt;ul&gt;
-&lt;li&gt;After you select an area in All-in-One and then choose Area, Fullscreen or Window, the old toolbar no longer appears in the new screenshot.
-&lt;/li&gt;
-&lt;li&gt;Screenshots taken with the self-timer or Capture Previous Area now have the right size on non-Retina displays.
-&lt;/li&gt;
-&lt;li&gt;You can type any number into the custom crop ratio fields, and crop shortcuts work as soon as you start cropping.
-&lt;/li&gt;
-&lt;li&gt;Undo and redo in the crop editor now restore the crop ratio correctly.
-&lt;/li&gt;
-&lt;li&gt;The crop ratio menu shows which ratio is selected. Each crop now starts in Freeform.
-&lt;/li&gt;&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.7.1...v1.7.2"&gt;https://github.com/lzhgus/Capso/compare/v1.7.1...v1.7.2&lt;/a&gt;&lt;/p&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://macward.lzhgus.com/"&gt;MacWard&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
-      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.7.1/Capso-1.7.1.dmg" type="application/octet-stream" sparkle:edSignature="31otXWhPP17DlWagCXTpLsk2t4aHFls0e3vBrMXqJKcB1bpOl2aQ0x378GJwNWSQYbuAsKBjt4GAe3v15hYNBg==" length="15789386" />
+      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.7.2/Capso-1.7.2.dmg" type="application/octet-stream" sparkle:edSignature="K56a7kFfx7v5P1kWue6GpUCPZTWBiFakTBQn4avfWQgorYtm9rYIftsN99lskbBUGeqbxbsUFB6wljaQTMMHBQ==" length="15809393" />
     </item>
   </channel>
 </rss>
