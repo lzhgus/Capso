@@ -620,6 +620,99 @@ struct SinglePassExportTests {
         var all: [Double] { lock.withLock { values } }
     }
 
+    /// Simulate a synchronous read that won't return just because the Swift task was cancelled.
+    private final class HeldVideoOutput: AVAssetReaderTrackOutput {
+        var entered = DispatchSemaphore(value: 0)
+        var release = DispatchSemaphore(value: 0)
+
+        override func copyNextSampleBuffer() -> CMSampleBuffer? {
+            entered.signal()
+            _ = release.wait(timeout: .now() + 5)
+            return nil
+        }
+    }
+
+    private final class SignallingAudioOutput: AVAssetReaderTrackOutput {
+        var entered = DispatchSemaphore(value: 0)
+
+        override func copyNextSampleBuffer() -> CMSampleBuffer? {
+            entered.signal()
+            return super.copyNextSampleBuffer()
+        }
+    }
+
+    @Test("A blocked video read cannot prevent audio delivery or cancellation", arguments: [false, true])
+    func cancelBlockedRead(withAudio: Bool) async throws {
+        let source = try await DualAudioFixture.make(audioTrackCount: withAudio ? 1 : 0)
+        let folder = temporaryURL("dir")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { [source, folder].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let original = try Data(contentsOf: source)
+        let dest = folder.appendingPathComponent("movie.mp4")
+        try Data("existing".utf8).write(to: dest)
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let audioEntered = DispatchSemaphore(value: 0)
+        let completed = DispatchSemaphore(value: 0)
+        let task = Task.detached {
+            defer { completed.signal() }
+            try await ExportStaging.write(to: dest) { url in
+                let asset = AVURLAsset(url: source)
+                let video = try await SourceVideo.load(from: asset)
+                let reader = try AVAssetReader(asset: asset)
+                let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+                let output = HeldVideoOutput(track: video.track, outputSettings: nil)
+                output.entered = entered
+                output.release = release
+                let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil,
+                                              sourceFormatHint: video.formatDescription)
+                reader.add(output)
+                writer.add(input)
+                var lanes: [TranscodeJob.Lane] = [(output, input)]
+                if withAudio {
+                    let tracks = try await asset.loadTracks(withMediaType: .audio)
+                    let track = try #require(tracks.first)
+                    let audio = SignallingAudioOutput(track: track, outputSettings: nil)
+                    audio.entered = audioEntered
+                    let descriptions = try await track.load(.formatDescriptions)
+                    let sink = AVAssetWriterInput(mediaType: .audio, outputSettings: nil,
+                                                  sourceFormatHint: descriptions.first)
+                    reader.add(audio)
+                    writer.add(sink)
+                    lanes.append((audio, sink))
+                }
+                let job = TranscodeJob(reader: reader, writer: writer, lanes: lanes,
+                    sessionRange: CMTimeRange(start: .zero, duration: try await asset.load(.duration)),
+                    audioGain: nil, timing: nil)
+                try await job.run { _ in }
+            }
+        }
+        func signalled(_ semaphore: DispatchSemaphore) async -> Bool {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(returning: semaphore.wait(timeout: .now() + 2) == .success)
+                }
+            }
+        }
+        let started = await signalled(entered)
+        if withAudio {
+            let advanced = await signalled(audioEntered)
+            #expect(advanced)
+        }
+        task.cancel()
+        let finished = await signalled(completed)
+        release.signal()
+        #expect(started)
+        #expect(finished)
+        do {
+            try await task.value
+            Issue.record("Expected cancellation")
+        } catch ExportError.cancelled {}
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["movie.mp4"])
+        #expect(try Data(contentsOf: dest) == Data("existing".utf8))
+        #expect(try Data(contentsOf: source) == original)
+    }
+
     @Test("Progress advances while encoding")
     func progressAdvances() async throws {
         let source = try await DualAudioFixture.make(durationSeconds: 2)

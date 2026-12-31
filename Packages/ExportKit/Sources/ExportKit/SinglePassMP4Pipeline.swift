@@ -475,12 +475,48 @@ private extension VideoCodec {
 
 // MARK: - TranscodeJob
 
+/// One outstanding pull per output. A slow synchronous read must not stop
+/// the other input from feeding the writer, or prevent cancellation.
+private final class SamplePull: @unchecked Sendable {
+    enum State {
+        case idle, reading, ready(CMSampleBuffer?)
+    }
+
+    private let output: AVAssetReaderOutput
+    private let queue = DispatchQueue(label: "com.capso.export.read", qos: .userInitiated)
+    private let state = OSAllocatedUnfairLock<State>(uncheckedState: .idle)
+
+    init(_ output: AVAssetReaderOutput) {
+        self.output = output
+    }
+
+    /// Called only by the writer queue. The sample changes owners under the lock.
+    func poll(group: DispatchGroup, wake: DispatchSemaphore) -> State {
+        let previous = state.withLockUnchecked { slot in
+            let previous = slot
+            switch previous {
+            case .idle: slot = .reading
+            case .reading: break
+            case .ready: slot = .idle
+            }
+            return previous
+        }
+        if case .idle = previous {
+            queue.async(group: group) { [self] in
+                let sample = output.copyNextSampleBuffer()
+                state.withLockUnchecked { $0 = .ready(sample) }
+                wake.signal()
+            }
+        }
+        return previous
+    }
+}
+
 /// Drains reader outputs into writer inputs on a private queue.
 ///
-/// `@unchecked Sendable`: the AVFoundation objects are only touched from `queue`
-/// until draining ends, and from the awaiting task after that. Other threads
-/// only signal readiness or update the lock-protected cancellation flag.
-private final class TranscodeJob: @unchecked Sendable {
+/// `@unchecked Sendable`: each output belongs to one SamplePull. Only the drain
+/// queue operates the writer until it hands off finalization to the awaiting task.
+final class TranscodeJob: @unchecked Sendable {
     typealias Lane = (output: AVAssetReaderOutput, input: AVAssetWriterInput)
 
     private let reader: AVAssetReader
@@ -493,6 +529,7 @@ private final class TranscodeJob: @unchecked Sendable {
     private let audioGain: Float?
     private let queue = DispatchQueue(label: "com.capso.export.drain", qos: .userInitiated)
     private let cancelled = OSAllocatedUnfairLock(initialState: false)
+    private let reads = DispatchGroup()
     private let inputReady = DispatchSemaphore(value: 0)
 
     init(
@@ -546,8 +583,14 @@ private final class TranscodeJob: @unchecked Sendable {
             guard reader.status != .failed else { throw readerError() }
             writer.endSession(atSourceTime: sessionRange.end)
         } catch {
-            if reader.status == .reading { reader.cancelReading() }
+            // AVAssetReader forbids cancelReading during copyNextSampleBuffer.
+            // Stop writing and release staging immediately, then retire the reader
+            // once all in-flight pulls have returned.
             if writer.status == .writing { writer.cancelWriting() }
+            nonisolated(unsafe) let retiringReader = reader
+            reads.notify(queue: queue) {
+                if retiringReader.status == .reading { retiringReader.cancelReading() }
+            }
             throw error
         }
     }
@@ -563,6 +606,7 @@ private final class TranscodeJob: @unchecked Sendable {
         }
         defer { observations.forEach { $0.invalidate() } }
 
+        let pulls = lanes.map { SamplePull($0.output) }
         var pendingJoins = Set(timing?.joins.values.map { $0 } ?? [])
         var active = Set(lanes.indices)
         var reported = 0.0
@@ -576,9 +620,10 @@ private final class TranscodeJob: @unchecked Sendable {
             for index in lanes.indices where active.contains(index) {
                 let lane = lanes[index]
                 guard lane.input.isReadyForMoreMediaData else { continue }
+                guard case let .ready(next) = pulls[index].poll(group: reads, wake: inputReady) else { continue }
                 idle = false
                 try autoreleasepool {
-                    guard let sample = lane.output.copyNextSampleBuffer() else {
+                    guard let sample = next else {
                         lane.input.markAsFinished()
                         active.remove(index)
                         return
