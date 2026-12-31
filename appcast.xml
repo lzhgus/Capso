@@ -6,10 +6,10 @@
     <description>Open-source screenshot and screen recording for macOS</description>
     <language>en</language>
     <item>
-      <title>Version 1.7.0</title>
-      <pubDate>Wed, 30 Dec 2026 18:07:56 +0000</pubDate>
-      <sparkle:version>86</sparkle:version>
-      <sparkle:shortVersionString>1.7.0</sparkle:shortVersionString>
+      <title>Version 1.7.1</title>
+      <pubDate>Thu, 31 Dec 2026 02:38:18 +0000</pubDate>
+      <sparkle:version>87</sparkle:version>
+      <sparkle:shortVersionString>1.7.1</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <description>&lt;style&gt;
   :root { color-scheme: light dark; }
@@ -28,26 +28,29 @@
     .footer { color: #a1a1a6; }
   }
 &lt;/style&gt;
-&lt;h2&gt;What&amp;#x27;s New&lt;/h2&gt;
+&lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;Capso Cloud, an optional way to share by link.&lt;/strong&gt; Upload a screenshot or recording and get a link right away, with no storage to set up. See and delete your shared files in Settings → Cloud Share. It is a paid add-on. Everything you use today stays free and works without an account. &lt;a href="https://capso.app"&gt;Learn more&lt;/a&gt;
+&lt;li&gt;feat: open All-in-One with the previous area selected by @AriSweedler in &lt;a href="https://github.com/lzhgus/Capso/pull/563"&gt;#563&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;Uploads now show their real progress, and you can cancel them at any time. This also works with your own storage.
+&lt;li&gt;fix: keep the old toolbar out of new screenshots and use the right size on non-Retina displays by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/568"&gt;#568&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;Automatic captions now have a language menu. Pick the language spoken in your recording, then generate. Your audio stays on your Mac.
+&lt;li&gt;feat: pick annotation tools with number keys by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/569"&gt;#569&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;fix: let digits be typed into the custom crop ratio fields by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/570"&gt;#570&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;fix: let crop ratio changes be redone after undo by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/571"&gt;#571&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;fix: mark the current crop ratio and start each crop in Freeform by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/572"&gt;#572&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;chore: release 1.7.1 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/573"&gt;#573&lt;/a&gt;
 &lt;/li&gt;&lt;/ul&gt;
-&lt;h2&gt;Fixes&lt;/h2&gt;
+&lt;h2&gt;New Contributors&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;Captions no longer show the next sentence during a pause.
-&lt;/li&gt;
-&lt;li&gt;Translating selected text no longer leaves the Command key stuck.
-&lt;/li&gt;
-&lt;li&gt;Saving an edited screenshot is safer. If a save fails, the editor opens again with your annotations still there.
-&lt;/li&gt;
-&lt;li&gt;Added missing translations.
+&lt;li&gt;@AriSweedler made their first contribution in &lt;a href="https://github.com/lzhgus/Capso/pull/563"&gt;#563&lt;/a&gt;
 &lt;/li&gt;&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.7.0...v1.7.1"&gt;https://github.com/lzhgus/Capso/compare/v1.7.0...v1.7.1&lt;/a&gt;&lt;/p&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://macward.lzhgus.com/"&gt;MacWard&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
-      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.7.0/Capso-1.7.0.dmg" type="application/octet-stream" sparkle:edSignature="DBkHxkX8lngem/0k0sIGnBsNHYFkmgcW3Od97Q1ltyILC2vXdXyOmdEUikU++qENdSFJUm0Poi4fCcqZvEPZBQ==" length="15771867" />
+      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.7.1/Capso-1.7.1.dmg" type="application/octet-stream" sparkle:edSignature="31otXWhPP17DlWagCXTpLsk2t4aHFls0e3vBrMXqJKcB1bpOl2aQ0x378GJwNWSQYbuAsKBjt4GAe3v15hYNBg==" length="15789386" />
     </item>
   </channel>
 </rss>
