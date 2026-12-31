@@ -60,7 +60,7 @@ final class RecordingEditorWindow: NSPanel {
     }
 
     override func close() {
-        coordinator.flushPendingProjectSave()
+        coordinator.prepareForClose()
         super.close()
         onClosed?(self)
     }
@@ -70,6 +70,11 @@ final class RecordingEditorWindow: NSPanel {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.charactersIgnoringModifiers?.lowercased() == "w",
+           event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command {
+            performClose(nil)
+            return true
+        }
         if !coordinator.isExporting, event.charactersIgnoringModifiers?.lowercased() == "s" {
             switch event.modifierFlags.intersection([.command, .shift, .option, .control]) {
             case .command:

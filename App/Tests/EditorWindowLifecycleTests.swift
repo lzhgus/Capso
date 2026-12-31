@@ -140,4 +140,158 @@ final class EditorWindowLifecycleTests: XCTestCase {
         try FileManager.default.createDirectory(at: source.projectManifestURL, withIntermediateDirectories: false)
         XCTAssertFalse(owner.flushHistoryEdits(at: source.projectManifestURL))
     }
+
+    func testCloseButtonStopsPlaybackAndCancelsRecognition() async throws {
+        let media = try await DualAudioFixture.make(audioTrackCount: 1, durationSeconds: 15)
+        defer { try? FileManager.default.removeItem(at: media) }
+        owner.openProjectBundle(at: try bundle("Playing", video: media))
+        let (window, editor) = try XCTUnwrap(editors.first)
+        editor.play()
+        for _ in 0..<300 where editor.currentTime < 0.4 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertGreaterThan(editor.player.rate, 0)
+        editor.captionLanguages = CaptionLanguages(supported: [Locale(identifier: "en_US")], preferences: ["en"])
+        editor.captionGenerator = { _, _, _, _, _ in
+            try await Task.sleep(for: .seconds(10))
+            return []
+        }
+        let generation = Task { await editor.generateCaptions() }
+        defer { editor.cancelCaptionGeneration(); editor.pause() }
+        for _ in 0..<100 where !editor.isGeneratingCaptions { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(editor.isGeneratingCaptions)
+        try XCTUnwrap(window.standardWindowButton(.closeButton)).performClick(nil)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertFalse(editor.isPlaying)
+        XCTAssertEqual(editor.player.rate, 0)
+        XCTAssertFalse(editor.isGeneratingCaptions)
+        editor.cancelCaptionGeneration()
+        await generation.value
+    }
+
+    func testClosingDuringInitialSeekCannotRestartPlayback() async throws {
+        let media = try await DualAudioFixture.make(audioTrackCount: 1, durationSeconds: 2)
+        defer { try? FileManager.default.removeItem(at: media) }
+        owner.openProjectBundle(at: try bundle("Starting", video: media))
+        let (window, editor) = try XCTUnwrap(editors.first)
+        defer { editor.pause() }
+        editor.play()
+        window.close()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(editor.isPlaying)
+        XCTAssertEqual(editor.player.rate, 0)
+    }
+
+    private enum CloseAction: CaseIterable { case button, commandW, export }
+
+    private final class PlaybackReferences {
+        weak var main: AVPlayer?
+        weak var camera: AVPlayer?
+    }
+
+    func testClosingOneOfTwoEditorsSavesAndReleasesBothPlayers() {
+        // XCTest's async waiter retains autoreleased windows until the entire test finishes.
+        // Drain the AppKit references before checking whether the players are still owned.
+        let done = expectation(description: "all windows closed")
+        var closed: [(String, PlaybackReferences)] = []
+        autoreleasepool {
+            Task { @MainActor in
+                defer { done.fulfill() }
+                do { closed = try await exerciseWindows() }
+                catch { XCTFail(String(describing: error)) }
+            }
+            wait(for: [done], timeout: 60)
+        }
+        XCTAssertEqual(closed.count, 12)
+        // AVFoundation may finish releasing its renderers on a later run-loop turn.
+        let deadline = Date().addingTimeInterval(3)
+        while closed.contains(where: { $0.1.main != nil || $0.1.camera != nil }), Date() < deadline {
+            autoreleasepool { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        for (label, refs) in closed {
+            XCTAssertNil(refs.main, label)
+            XCTAssertNil(refs.camera, label)
+        }
+    }
+
+    private func exerciseWindows() async throws -> [(String, PlaybackReferences)] {
+        var closed: [(String, PlaybackReferences)] = []
+        let main = try await DualAudioFixture.make(audioTrackCount: 1, durationSeconds: 15)
+        defer { try? FileManager.default.removeItem(at: main) }
+        let camera = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 15)
+        defer { try? FileManager.default.removeItem(at: camera) }
+        let size = CGSize(width: 160, height: 120)
+        let url = root.appendingPathComponent("Closing.capso")
+        let project = RecordingProject(sourceVideoURL: main, cameraVideoURL: camera,
+                                       videoDuration: 15, videoSize: size, recordingAreaSize: size)
+        try CapsoProjectBundle.saveBundle(.init(outputFormat: "mp4", project: project), to: url)
+        for cut in [false, true] {
+            owner.openProjectBundle(at: try bundle(cut ? "B2" : "B1", video: main))
+            let (other, otherEditor) = try XCTUnwrap(editors.first)
+            otherEditor.play()
+            defer { otherEditor.closeEditor() }
+            for action in CloseAction.allCases {
+                for paused in [false, true] {
+                    let label = "\(action) cut=\(cut) paused=\(paused)"
+                    let refs = try await closeProject(url, action: action, cut: cut, paused: paused, label: label)
+                    closed.append((label, refs))
+                    XCTAssertTrue(other.isVisible, label)
+                    XCTAssertGreaterThan(otherEditor.player.rate, 0, label)
+                }
+            }
+        }
+        return closed
+    }
+
+    private func closeProject(_ url: URL, action: CloseAction, cut: Bool, paused: Bool,
+                              label: String) async throws -> PlaybackReferences {
+        // AppKit autoreleases window references. Drain them before checking weak players.
+        let (window, editor) = try autoreleasepool {
+            owner.openProjectBundle(at: url)
+            return try XCTUnwrap(editors.first { $0.1.projectBundleURL?.lastPathComponent == url.lastPathComponent })
+        }
+        let camera = try XCTUnwrap(editor.cameraPlayer)
+        if cut && editor.timelineCuts.isEmpty { editor.addCut(at: 6) }
+        editor.play()
+        for _ in 0..<200 where editor.currentTime < 0.2 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertGreaterThan(editor.player.rate, 0, label)
+        XCTAssertGreaterThan(camera.rate, 0, label)
+        XCTAssertEqual(editor.player.currentItem?.asset is AVComposition,
+                       camera.currentItem?.asset is AVComposition, label)
+        if paused { editor.pause() }
+        let refs = PlaybackReferences()
+        refs.main = editor.player
+        refs.camera = camera
+        if case .export = action {
+            let output = root.appendingPathComponent(UUID().uuidString + ".mp4")
+            _ = try await editor.exportVideo(format: .mp4, quality: .maximum, destination: output)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: output.path))
+        }
+        let enabled = !editor.project.backgroundStyle.enabled
+        editor.mutateProject { $0.backgroundStyle.enabled = enabled }
+        try autoreleasepool {
+            switch action {
+            case .button:
+                try XCTUnwrap(window.standardWindowButton(.closeButton)).performClick(nil)
+            case .commandW:
+                XCTAssertTrue(window.isKeyWindow)
+                for type in [NSEvent.EventType.keyDown, .keyUp] {
+                    NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                        with: type, location: .zero, modifierFlags: type == .keyDown ? .command : [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)))
+                }
+            case .export:
+                // File and clipboard exports both use this completion action.
+                editor.closeEditor()
+            }
+        }
+        if case .commandW = action {
+            for _ in 0..<30 where window.isVisible { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        XCTAssertFalse(window.isVisible, label)
+        XCTAssertEqual(editor.player.rate, 0, label)
+        XCTAssertEqual(camera.rate, 0, label)
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: url).project.backgroundStyle.enabled, enabled, label)
+        if window.isVisible { window.close() }
+        return refs
+    }
 }
