@@ -111,6 +111,46 @@ final class CapsoProjectBundleTests {
         #expect(loaded.exportQualityRawValue == nil)
     }
 
+    @Test("Version one carries optional transcript data alongside ordinary edits")
+    func transcriptCompatibility() throws {
+        var manifest = makeManifest()
+        manifest.project.transcript = Transcript(locale: "en-US", trackIDs: [0], texts: ["one"], times: [1, 2])
+        try CapsoProjectBundle.saveBundle(manifest, to: bundle)
+        let url = bundle.appendingPathComponent("project.json")
+        var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var project = try #require(json["project"] as? [String: Any])
+        project["futureField"] = true
+        json["project"] = project
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        let loaded = try CapsoProjectBundle.loadBundle(at: bundle)
+        #expect(loaded.schemaVersion == 1)
+        #expect(loaded.project.transcript?.texts == ["one"])
+        #expect(loaded.project.trimRegions == manifest.project.trimRegions)
+    }
+
+    @Test("Invalid transcripts leave edits and the on-disk manifest intact")
+    func unreadableTranscript() throws {
+        var manifest = makeManifest()
+        manifest.project.captions = [CaptionCue(startTime: 3, endTime: 4, text: "Test")]
+        try CapsoProjectBundle.saveBundle(manifest, to: bundle)
+        let url = bundle.appendingPathComponent("project.json")
+        var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var project = try #require(json["project"] as? [String: Any])
+        let invalid: [String: Any] = ["locale": "en", "engine": "transcriber", "trackIDs": [0],
+                                       "texts": ["one"], "times": [2, 1]]
+        for value in [invalid as Any, "unknown format"] {
+            project["transcript"] = value
+            json["project"] = project
+            let bytes = try JSONSerialization.data(withJSONObject: json)
+            try bytes.write(to: url)
+            let restored = try CapsoProjectBundle.loadBundle(at: bundle).project
+            #expect(restored.transcript == nil)
+            #expect(restored.captions == manifest.project.captions)
+            #expect(restored.trimRegions == manifest.project.trimRegions)
+            #expect(try Data(contentsOf: url) == bytes)
+        }
+    }
+
     // MARK: - Bundle
 
     @Test("A bundle is self-contained and opens after being moved")

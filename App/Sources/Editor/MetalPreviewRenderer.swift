@@ -58,6 +58,7 @@ final class MetalPreviewRenderer: NSObject {
     private var lastCameraFrame: CIImage?
 
     /// Last raw (unprocessed) frame — kept so we can re-composite when settings change while paused.
+    private weak var displayedItem: AVPlayerItem?
     private var lastRawFrame: CIImage?
     /// Last composited frame — displayed when paused and settings haven't changed.
     private var lastCompositedFrame: CIImage?
@@ -180,7 +181,7 @@ final class MetalPreviewRenderer: NSObject {
     }
 
     private func pullCameraFrame() {
-        guard let camera else { return }
+        guard let camera, (camera.player as? PreviewPlayer)?.isSwitchingItem != true else { return }
         let time = camera.player.currentTime()
         guard camera.output.hasNewPixelBuffer(forItemTime: time),
               let pixelBuffer = camera.output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil)
@@ -192,6 +193,7 @@ final class MetalPreviewRenderer: NSObject {
     /// Core rendering work — pulls a pixel buffer, composites it, and blits it to the drawable.
     /// Must be called on the main thread.
     private func renderFrame(in view: MTKView) {
+        guard (player as? PreviewPlayer)?.isSwitchingItem != true else { return }
         // 1. Obtain a drawable. Bail early if Metal isn't ready.
         guard
             let drawable = view.currentDrawable,
@@ -204,27 +206,32 @@ final class MetalPreviewRenderer: NSObject {
         // 2. Pull a fresh CVPixelBuffer from the video output, if one is available.
         pullCameraFrame()
         let clock = player.currentTime()
-        guard clock.isNumeric else { return }
-        let time = TrimRegion.playbackTime(clock.seconds, skipping: cuts)
-        let currentTime = time == clock.seconds ? clock : CMTime(seconds: time, preferredTimescale: 600)
+        guard clock.isNumeric, let item = player.currentItem else { return }
+        let edited = item as? EditedPlayback
+        let sampleTime = edited?.timeline.sourceTime(forCompositionTime: clock.seconds) ?? clock.seconds
+        let time = edited == nil ? TrimRegion.playbackTime(sampleTime, skipping: cuts) : sampleTime
+        let frameTime = time == sampleTime ? clock : CMTime(seconds: time, preferredTimescale: 600)
+        if videoOutput.hasNewPixelBuffer(forItemTime: frameTime),
+           let pixelBuffer = videoOutput.copyPixelBuffer(forItemTime: frameTime, itemTimeForDisplay: nil) {
+            lastRawFrame = CIImage(cvPixelBuffer: pixelBuffer)
+            displayedItem = item
+            needsRecomposite = true
+        }
+        // The replacement item's clock can briefly be zero. Keep the previous
+        // drawable, including its effects, until the replacement supplies a frame.
+        guard displayedItem === item else { return }
 
         // Keystrokes and captions also come and go while the recording has no new frames.
         let keystrokeDisplay = keystrokeOverlay.enabled
-            ? keystrokeTimeline.activeDisplay(at: currentTime.seconds, shortcutsOnly: keystrokeOverlay.shortcutsOnly)
+            ? keystrokeTimeline.activeDisplay(at: time, shortcutsOnly: keystrokeOverlay.shortcutsOnly)
             : nil
         if keystrokeDisplay != lastKeystrokeDisplay {
             lastKeystrokeDisplay = keystrokeDisplay
             needsRecomposite = true
         }
-        let captionText = captionStyle.enabled ? captionTimeline.activeCue(at: currentTime.seconds)?.text : nil
+        let captionText = captionStyle.enabled ? captionTimeline.activeCue(at: time)?.text : nil
         if captionText != lastCaptionText {
             lastCaptionText = captionText
-            needsRecomposite = true
-        }
-
-        if videoOutput.hasNewPixelBuffer(forItemTime: currentTime),
-           let pixelBuffer = videoOutput.copyPixelBuffer(forItemTime: currentTime, itemTimeForDisplay: nil) {
-            lastRawFrame = CIImage(cvPixelBuffer: pixelBuffer)
             needsRecomposite = true
         }
 
@@ -234,7 +241,9 @@ final class MetalPreviewRenderer: NSObject {
         )
         var blurParams = MotionBlurParameters.none
         if motionBlur != .off, let interp = zoomInterpolator {
-            let prevTime = TrimRegion.playbackTime(max(0, time - 1.0 / max(1, sourceFPS)), skipping: cuts)
+            let frameDuration = 1.0 / max(1, sourceFPS)
+            let prevTime = edited?.timeline.previousSourceTime(forCompositionTime: clock.seconds, frameDuration: frameDuration)
+                ?? TrimRegion.playbackTime(max(0, time - frameDuration), skipping: cuts)
             blurParams = .compute(
                 from: interp.transform(at: prevTime, cursorPosition: cursorTimeline?.position(at: prevTime)),
                 to: pointer.zoom,
@@ -246,9 +255,9 @@ final class MetalPreviewRenderer: NSObject {
         let frameImage: CIImage
         if let raw = lastRawFrame, needsRecomposite || lastPointer != pointer || lastMotionBlur != blurParams
             || blurEffects.blurChanges(from: lastCompositedTime, to: time)
-            || ((time != clock.seconds || lastSampleTime != lastCompositedTime)
-                && blurEffects.blurChanges(from: lastSampleTime, to: clock.seconds)) {
-            lastSampleTime = clock.seconds
+            || ((time != sampleTime || lastSampleTime != lastCompositedTime)
+                && blurEffects.blurChanges(from: lastSampleTime, to: sampleTime)) {
+            lastSampleTime = sampleTime
             lastCompositedTime = time
             lastPointer = pointer
             lastMotionBlur = blurParams
@@ -267,7 +276,7 @@ final class MetalPreviewRenderer: NSObject {
                     clickRipple: ripple,
                     blurEffects: blurEffects,
                     time: time,
-                    sampleTime: clock.seconds,
+                    sampleTime: sampleTime,
                     motionBlur: blurParams,
                     cameraFrame: lastCameraFrame,
                     cameraOverlay: cameraOverlay,

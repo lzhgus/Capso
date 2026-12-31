@@ -41,48 +41,64 @@ public struct TrimRegion: Codable, Sendable, Identifiable, Equatable {
         return result
     }
 
+    /// Joins regions that overlap or touch. A joined region keeps the id of an existing one.
+    public static func merging(
+        _ existing: [TrimRegion], with added: [TrimRegion], duration: TimeInterval, tolerance: TimeInterval = 0
+    ) -> [TrimRegion] {
+        let existingIDs = added.isEmpty ? [] : Set(existing.map(\.id))
+        var merged: [TrimRegion] = []
+        for var region in (existing + added).sorted(by: { $0.startTime < $1.startTime }) {
+            region.startTime = max(0, region.startTime)
+            region.endTime = min(region.endTime, duration)
+            guard region.endTime > region.startTime else { continue }
+            guard let last = merged.last, region.startTime <= last.endTime + tolerance else {
+                merged.append(region)
+                continue
+            }
+            merged[merged.count - 1] = TrimRegion(
+                id: existingIDs.contains(last.id) ? last.id : region.id,
+                startTime: last.startTime,
+                endTime: max(last.endTime, region.endTime)
+            )
+        }
+        return merged
+    }
+
+    /// Both arrays are disjoint and ordered. Only a split needs a new id.
+    static func subtracting(_ removed: [TrimRegion], from regions: [TrimRegion]) -> [TrimRegion] {
+        var result: [TrimRegion] = []
+        var first = 0
+        for var region in regions {
+            while first < removed.count && removed[first].endTime <= region.startTime { first += 1 }
+            for cut in removed[first...] {
+                if cut.startTime >= region.endTime { break }
+                if region.startTime < cut.startTime {
+                    result.append(TrimRegion(id: region.id, startTime: region.startTime, endTime: cut.startTime))
+                    region.id = UUID()
+                }
+                region.startTime = max(region.startTime, cut.endTime)
+            }
+            if region.duration > 0 { result.append(region) }
+        }
+        return result
+    }
+
+    var range: TimeRange { TimeRange(start: startTime, end: endTime) }
+
     public static func keptRanges(
         duration: TimeInterval,
         removing regions: [TrimRegion]
     ) -> [TimeRange] {
         guard duration > 0 else { return [] }
-
-        let cuts = regions
-            .map { region in
-                TimeRange(
-                    start: max(0, min(duration, region.startTime)),
-                    end: max(0, min(duration, region.endTime))
-                )
-            }
-            .filter { $0.end > $0.start }
-            .sorted { $0.start < $1.start }
-
-        guard !cuts.isEmpty else {
-            return [TimeRange(start: 0, end: duration)]
-        }
-
-        var merged: [TimeRange] = []
-        for cut in cuts {
-            guard var last = merged.last else {
-                merged.append(cut)
-                continue
-            }
-
-            if cut.start <= last.end {
-                last.end = max(last.end, cut.end)
-                merged[merged.count - 1] = last
-            } else {
-                merged.append(cut)
-            }
-        }
+        let merged = merging(regions, with: [], duration: duration)
 
         var kept: [TimeRange] = []
         var cursor: TimeInterval = 0
         for cut in merged {
-            if cut.start > cursor {
-                kept.append(TimeRange(start: cursor, end: cut.start))
+            if cut.startTime > cursor {
+                kept.append(TimeRange(start: cursor, end: cut.startTime))
             }
-            cursor = max(cursor, cut.end)
+            cursor = max(cursor, cut.endTime)
         }
 
         if cursor < duration {

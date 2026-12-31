@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import EditorKit
+import EffectsKit
 import ExportKit
 import HistoryKit
 import Observation
@@ -114,9 +115,32 @@ struct HistoryRecordingExport: Sendable {
         }
     }
 
+    /// Keep the saved project and its version even when only its metadata changed.
+    /// Decide at render time so opening a save panel never has to load telemetry.
+    var projectExporter: RecordingProjectExporter? {
+        guard let project else { return nil }
+        let exporter = RecordingProjectExporter(project: project)
+        if !project.trimRegions.isEmpty || !project.effectSegments.isEmpty ||
+            project.hasCustomAudioMix || project.normalizeAudio ||
+            RecordingProjectExporter.needsCompositor(
+                project, cursor: false, keystrokes: false,
+                captions: project.captionStyle.enabled && !project.captionVisibility.timeline.isEmpty
+            ) {
+            return exporter
+        }
+        guard project.showsCursor || project.keystrokeOverlay.enabled,
+              let url = project.cursorTelemetryURL,
+              let data = try? CursorTelemetry.load(from: url) else { return nil }
+        let cursor = project.showsCursor && !data.events.isEmpty
+        let keys = project.keystrokeOverlay.enabled && KeystrokeTimeline(events: data.keystrokes ?? [])
+            .hasVisibleEvents(shortcutsOnly: project.keystrokeOverlay.shortcutsOnly)
+        guard cursor || keys else { return nil }
+        return RecordingProjectExporter(project: project, loadedTelemetry: data)
+    }
+
     func render(to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
-        if let project {
-            _ = try await RecordingProjectExporter(project: project).export(
+        if let exporter = projectExporter {
+            _ = try await exporter.export(
                 format: format, quality: quality, codec: codec, destination: destination,
                 progress: progress, status: { progress($0.fractionCompleted) }
             )

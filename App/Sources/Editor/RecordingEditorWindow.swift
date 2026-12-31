@@ -60,13 +60,36 @@ final class RecordingEditorWindow: NSPanel {
     }
 
     override func close() {
+        finishWordCorrection()
         coordinator.prepareForClose()
         super.close()
         onClosed?(self)
     }
 
     @objc private func applicationWillTerminate() {
+        finishWordCorrection()
         coordinator.flushPendingProjectSave()
+    }
+
+    private var correctionReader: TranscriptTextView? {
+        let field = (firstResponder as? NSTextView)?.delegate as? NSTextField
+        return field?.superview as? TranscriptTextView
+    }
+
+    private func finishWordCorrection() {
+        if correctionReader != nil { makeFirstResponder(nil) }
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        // A click on a SwiftUI timeline segment need not take AppKit focus.
+        if event.type == .leftMouseDown,
+           let reader = firstResponder as? TranscriptTextView ?? correctionReader {
+            let area: NSView = reader.enclosingScrollView ?? reader
+            if !area.bounds.contains(area.convert(event.locationInWindow, from: nil)) {
+                makeFirstResponder(nil)
+            }
+        }
+        super.sendEvent(event)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -78,9 +101,11 @@ final class RecordingEditorWindow: NSPanel {
         if !coordinator.isExporting, event.charactersIgnoringModifiers?.lowercased() == "s" {
             switch event.modifierFlags.intersection([.command, .shift, .option, .control]) {
             case .command:
+                finishWordCorrection()
                 if !coordinator.saveCurrentProjectInPlace() { coordinator.presentSaveProjectPanel() }
                 return true
             case [.command, .shift]:
+                finishWordCorrection()
                 coordinator.presentSaveProjectPanel()
                 return true
             default:
@@ -106,6 +131,19 @@ final class RecordingEditorWindow: NSPanel {
         if isEditingText, event.charactersIgnoringModifiers == " ",
            event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
             return false
+        }
+        if let transcript = firstResponder as? TranscriptTextView, !coordinator.isExporting {
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            switch (event.charactersIgnoringModifiers?.lowercased(), modifiers) {
+            case ("\u{7F}", []), ("\u{F728}", []): transcript.toggleCut()
+            case ("c", .command): transcript.copy(nil)
+            case ("f", .command):
+                let item = NSMenuItem()
+                item.tag = NSTextFinder.Action.showFindInterface.rawValue
+                transcript.performTextFinderAction(item)
+            default: return super.performKeyEquivalent(with: event)
+            }
+            return true
         }
         let deleteKeys: Set<String> = ["\u{7F}", "\u{F728}"]
         if !coordinator.isExporting, !isEditingText,

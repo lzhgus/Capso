@@ -122,6 +122,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     /// How recorded keystrokes, if there are any, are drawn over the recording.
     public var keystrokeOverlay: KeystrokeOverlayStyle = .default
     /// Timed against the source video, like everything else.
+    public var transcript: Transcript?
     public var captions: [CaptionCue] = []
     /// How captions, if there are any, are drawn over the recording.
     public var captionStyle: CaptionStyle = .default
@@ -147,6 +148,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         audioTracks: [AudioTrackMix] = [],
         normalizeAudio: Bool = false,
         keystrokeOverlay: KeystrokeOverlayStyle = .default,
+        transcript: Transcript? = nil,
         captions: [CaptionCue] = [],
         captionStyle: CaptionStyle = .default,
         createdAt: Date = Date()
@@ -170,6 +172,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         self.audioTracks = audioTracks
         self.normalizeAudio = normalizeAudio
         self.keystrokeOverlay = keystrokeOverlay
+        self.transcript = transcript
         self.captions = captions
         self.captionStyle = captionStyle
         self.createdAt = createdAt
@@ -230,7 +233,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         case id, sourceVideoURL, cursorTelemetryURL, cameraVideoURL, showsCursor, cursorScale, videoDuration
         case videoSizeWidth, videoSizeHeight
         case recordingAreaWidth, recordingAreaHeight
-        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, motionBlur, cameraOverlay, audioTracks, normalizeAudio, keystrokeOverlay, captions, captionStyle, createdAt
+        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, motionBlur, cameraOverlay, audioTracks, normalizeAudio, keystrokeOverlay, transcript, captions, captionStyle, createdAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -263,6 +266,8 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         audioTracks = try c.decodeIfPresent([AudioTrackMix].self, forKey: .audioTracks) ?? []
         normalizeAudio = try c.decodeIfPresent(Bool.self, forKey: .normalizeAudio) ?? false
         keystrokeOverlay = try c.decodeIfPresent(KeystrokeOverlayStyle.self, forKey: .keystrokeOverlay) ?? .default
+        // Optional recognition data must never prevent recovery of the actual edits.
+        transcript = try? c.decode(Transcript.self, forKey: .transcript)
         captions = try c.decodeIfPresent([CaptionCue].self, forKey: .captions) ?? []
         captionStyle = try c.decodeIfPresent(CaptionStyle.self, forKey: .captionStyle) ?? .default
         createdAt = try c.decode(Date.self, forKey: .createdAt)
@@ -292,6 +297,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         try c.encode(audioTracks, forKey: .audioTracks)
         try c.encode(normalizeAudio, forKey: .normalizeAudio)
         try c.encode(keystrokeOverlay, forKey: .keystrokeOverlay)
+        try c.encodeIfPresent(transcript, forKey: .transcript)
         try c.encode(captions, forKey: .captions)
         try c.encode(captionStyle, forKey: .captionStyle)
         try c.encode(createdAt, forKey: .createdAt)
@@ -322,5 +328,47 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     public static func load(from url: URL) throws -> RecordingProject {
         let data = try Data(contentsOf: url)
         return try decoder.decode(RecordingProject.self, from: data)
+    }
+}
+
+/// Only retained speech, in playback time. No source transcript or deleted text
+/// crosses this boundary.
+public struct PublishedTranscript: Sendable, Equatable {
+    public struct Word: Sendable, Equatable {
+        public let text: String
+        public let start: TimeInterval
+        public let end: TimeInterval
+    }
+
+    public let words: [Word]
+
+    fileprivate init(_ words: [Word]) { self.words = words }
+}
+
+extension RecordingProject {
+    /// Resolve overlapping speed edits first. A later segment can unmute part of an earlier one.
+    private func hiddenSpeech(in map: TimelineSpeedMap) -> [TrimRegion] {
+        let muted = map.pieces.compactMap { piece in
+            piece.muteAudio ? TrimRegion(startTime: piece.sourceStart, endTime: piece.sourceEnd) : nil
+        }
+        return TrimRegion.merging(trimRegions, with: muted, duration: videoDuration)
+    }
+
+    public var visibleTranscript: PublishedTranscript? {
+        guard let transcript else { return nil }
+        let map = speedMap
+        let deleted = transcript.deletedWords(in: hiddenSpeech(in: map))
+        return PublishedTranscript(transcript.texts.indices.compactMap { i in
+            guard !deleted[i], !transcript.texts[i].isEmpty else { return nil }
+            return .init(text: transcript.texts[i], start: map.effectiveTime(forSourceTime: transcript.start(at: i)),
+                         end: map.effectiveTime(forSourceTime: transcript.end(at: i)))
+        })
+    }
+
+    public var visibleCaptions: [CaptionCue] { captionVisibility.timeline.cues }
+
+    public var captionVisibility: CaptionVisibility {
+        guard !captions.isEmpty else { return CaptionVisibility(cues: []) }
+        return CaptionVisibility(cues: captions, transcript: transcript, hidden: hiddenSpeech(in: speedMap))
     }
 }

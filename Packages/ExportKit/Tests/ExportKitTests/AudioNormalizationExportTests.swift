@@ -170,3 +170,42 @@ struct AudioNormalizationExportTests {
         #expect(try await asset.loadTracks(withMediaType: .video).count == 1)
     }
 }
+
+extension AudioNormalizationExportTests {
+    @Test("Both sides reach zero across a PCM buffer boundary, without fading speed-only changes")
+    func fadeAcrossBuffers() {
+        let fades = AudioSeamFade(timeline: CompositionTimeline(segments: [
+            .init(compositionStart: 0, sourceStart: 0, duration: 0.5, speed: 2),
+            .init(compositionStart: 0.5, sourceStart: 1, duration: 0.5),
+            .init(compositionStart: 1, sourceStart: 2, duration: 1),
+        ]))
+        #expect(fades.joins == [48_000])
+        var pcm: [Float] = []
+        for start in [47_700, 48_000] {
+            var samples = [Float](repeating: 1, count: 600)
+            AudioSeamFade.apply(to: &samples, start: start, joins: fades.overlapping(start: start, count: 300))
+            pcm += samples
+        }
+        #expect(pcm.count == 1200)
+        #expect(pcm[598...601].allSatisfy { $0 == 0 })
+        #expect(pcm[0...121].allSatisfy { $0 == 1 })
+        #expect(pcm[1078...].allSatisfy { $0 == 1 })
+        #expect(abs(pcm[360] - 0.5) < 0.01)
+    }
+
+    @Test("An AAC export smooths an opposite-phase splice without changing duration", arguments: [false, true])
+    func seam(normalize: Bool) async throws {
+        let source = try await DualAudioFixture.make(audioTrackCount: 1, durationSeconds: 2, audio: { _, time in
+            Float(0.4 * cos(2 * .pi * 441 * time))
+        })
+        defer { try? FileManager.default.removeItem(at: source) }
+        let output = try await export(source, .cut, normalize: normalize, trims: [.init(startTime: 1, endTime: 1.5)])
+        defer { try? FileManager.default.removeItem(at: output) }
+        let duration = try await AVURLAsset(url: output).load(.duration).seconds
+        #expect(abs(duration - 1.5) < 0.002)
+        let pcm = try await samples(of: output)
+        let join = 48_000 * 2
+        #expect(abs(pcm[join] - pcm[join - 2]) < 0.02)
+        #expect(level(pcm, from: 0.9995, to: 1.0005) < level(pcm, from: 0.98, to: 0.99) - 15)
+    }
+}

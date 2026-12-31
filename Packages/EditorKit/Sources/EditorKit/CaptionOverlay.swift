@@ -244,6 +244,157 @@ public struct CaptionTimeline: Sendable, Equatable {
     }
 }
 
+// MARK: - Caption edits
+
+/// A source-timed rendering snapshot. Character offsets always refer to the
+/// original cue, so the editor can show what was removed without rewriting it.
+public struct CaptionVisibility: Sendable {
+    public struct Change: Sendable {
+        public let removedCharacters: IndexSet
+        public let needsReview: Bool
+    }
+
+    public let timeline: CaptionTimeline
+    public private(set) var changes: [UUID: Change] = [:]
+
+    init(cues: [CaptionCue], transcript: Transcript? = nil, hidden: [TrimRegion] = []) {
+        guard !hidden.isEmpty else {
+            timeline = CaptionTimeline(cues: cues)
+            return
+        }
+        let deleted = transcript?.deletedWords(in: hidden) ?? []
+        var visible: [CaptionCue] = []
+        for var cue in cues where cue.isShowable {
+            guard let first = hidden.firstIndex(where: { $0.endTime > cue.startTime }),
+                  hidden[first].startTime < cue.endTime else {
+                visible.append(cue)
+                continue
+            }
+            if hidden[first].startTime <= cue.startTime && hidden[first].endTime >= cue.endTime {
+                changes[cue.id] = Change(removedCharacters: IndexSet(integersIn: 0..<cue.text.count), needsReview: false)
+                continue
+            }
+            let characters = Array(cue.text)
+            let aligned = transcript.flatMap { Self.align(characters, cue: cue, transcript: $0) }
+            let removed: IndexSet
+            if let aligned {
+                removed = IndexSet(aligned.indices.filter { deleted[aligned[$0]] })
+            } else {
+                removed = Self.proportionalRemoval(characters, cue: cue, hidden: hidden[first...])
+            }
+            if !removed.isEmpty || aligned == nil {
+                changes[cue.id] = Change(removedCharacters: removed, needsReview: aligned == nil)
+            }
+            if !removed.isEmpty {
+                cue.text = Self.cleaned(characters, removing: removed)
+            }
+            if cue.isShowable { visible.append(cue) }
+        }
+        timeline = CaptionTimeline(cues: visible)
+    }
+
+    static func align(_ edited: [Character], cue: CaptionCue, transcript: Transcript) -> [Int]? {
+        let words = transcript.words(in: cue)
+        var original: [Character] = []
+        var owners: [Int] = []
+        var previous: Int?
+        for i in words where !transcript.texts[i].isEmpty {
+            let word = transcript.texts[i]
+            if let previous, !Transcript.separator(between: transcript.texts[previous], and: word).isEmpty {
+                original.append(" ")
+                owners.append(previous)
+            }
+            original.append(contentsOf: word)
+            owners.append(contentsOf: repeatElement(i, count: original.count - owners.count))
+            previous = i
+        }
+        guard !original.isEmpty else { return nil }
+        if original == edited { return owners }
+        return alignedOwners(original: original, owners: owners, edited: edited)
+    }
+
+    /// Minimum edit distance. Substitutions keep their word, insertions follow
+    /// the character on their left. Bound the matrix for arbitrary imported text.
+    private static func alignedOwners(original: [Character], owners: [Int], edited: [Character]) -> [Int]? {
+        let rows = original.count + 1, cols = edited.count + 1
+        guard rows <= 65_536 / cols else { return nil }
+        var costs = Array(repeating: 0, count: rows * cols)
+        for j in edited.indices { costs[j + 1] = j + 1 }
+        for i in original.indices {
+            costs[(i + 1) * cols] = i + 1
+            for j in edited.indices {
+                let k = (i + 1) * cols + j + 1
+                let substitution = original[i] == edited[j] || original[i].lowercased() == edited[j].lowercased() ? 0 : 1
+                costs[k] = min(costs[k - 1] + 1, costs[k - cols] + 1, costs[k - cols - 1] + substitution)
+            }
+        }
+        var i = original.count, j = edited.count
+        guard costs[i * cols + j] * 2 <= max(i, j) else { return nil }
+        var result = Array(repeating: owners[0], count: j)
+        while j > 0 && i > 0 {
+            let k = i * cols + j
+            if costs[k] == costs[k - cols] + 1 {
+                i -= 1
+            } else {
+                result[j - 1] = owners[i - 1]
+                if costs[k] != costs[k - 1] + 1 { i -= 1 }
+                j -= 1
+            }
+        }
+        return result
+    }
+
+    /// With no usable word alignment, give each whole word (CJK character)
+    /// an equal share of the cue, including its trailing punctuation.
+    private static func proportionalRemoval(
+        _ text: [Character], cue: CaptionCue, hidden: ArraySlice<TrimRegion>
+    ) -> IndexSet {
+        var units: [Range<Int>] = []
+        var startsWord = true
+        for (i, character) in text.enumerated() {
+            if character.isWhitespace {
+                startsWord = true
+                continue
+            }
+            let cjk = character.unicodeScalars.contains { $0.properties.isIdeographic || (0x3040...0x30ff).contains($0.value) }
+            if units.isEmpty || cjk || (startsWord && !character.isPunctuation) {
+                units.append(i..<(i + 1))
+            } else {
+                units[units.count - 1] = units[units.count - 1].lowerBound..<(i + 1)
+            }
+            startsWord = cjk
+        }
+        var result = IndexSet()
+        let step = cue.duration / Double(units.count)
+        for (i, unit) in units.enumerated() {
+            let start = cue.startTime + Double(i) * step
+            if TrimRegion.isDeleted(start: start, end: start + step, in: hidden) {
+                result.insert(integersIn: unit)
+            }
+        }
+        return result
+    }
+
+    private static func cleaned(_ text: [Character], removing removed: IndexSet) -> String {
+        var result = ""
+        var space: Character?
+        for (i, character) in text.enumerated() where !removed.contains(i) {
+            if character.isWhitespace {
+                if !result.isEmpty { space = character }
+                continue
+            }
+            if ",.!?;:，。！？、；：…".contains(character) {
+                if result.isEmpty { continue }
+            } else if let space {
+                result.append(space)
+            }
+            space = nil
+            result.append(character)
+        }
+        return result
+    }
+}
+
 // MARK: - Renderer
 
 /// Where a caption was drawn, in Core Image's coordinates.

@@ -3,6 +3,7 @@ import SwiftUI
 import ImageIO
 import AVFoundation
 import EditorKit
+import EffectsKit
 import ExportKit
 import HistoryKit
 import SharedKit
@@ -253,6 +254,99 @@ final class HistoryRecordingExportTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: f.output.path))
         let files = try FileManager.default.contentsOfDirectory(atPath: f.output.deletingLastPathComponent().path)
         XCTAssertFalse(files.contains { $0.hasPrefix(".capso-export-") })
+    }
+
+    func testTranscriptOnlyUsesSourceExportAndKeepsProject() async throws {
+        var f = try await fixture()
+        f.project.transcript = try XCTUnwrap(Transcript(
+            locale: "en-US", trackIDs: [0], texts: ["Synthetic"], times: [0, 1]
+        ))
+        try f.save()
+        let original = try Data(contentsOf: f.manifest)
+        let snapshot = try f.history.recordingSnapshot(f.entry, action: .save)
+        XCTAssertNil(snapshot.projectExporter)
+        XCTAssertEqual(snapshot.version, HistoryRecordingExport.digest(original))
+        XCTAssertEqual(snapshot.format, .mp4)
+        XCTAssertEqual(snapshot.quality, .maximum)
+        XCTAssertEqual(snapshot.codec, .h264)
+        let saved = f.file("saved.mp4")
+        try await f.history.saveRecording(f.entry, to: saved, requiresProject: true)
+        _ = try await f.history.uploadEntry(f.entry)
+        let type = await f.stub.type
+        XCTAssertEqual(type, "video/mp4")
+        for url in [saved, f.output] {
+            let data = try Data(contentsOf: url)
+            XCTAssertEqual(String(decoding: data[4..<8], as: UTF8.self), "ftyp")
+            XCTAssertNotEqual(String(decoding: data[8..<12], as: UTF8.self), "qt  ")
+            let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .audio)
+            XCTAssertEqual(tracks.count, 1)
+        }
+        XCTAssertEqual(try Data(contentsOf: f.manifest), original)
+        let reopened = try f.history.recordingSnapshot(f.entry, action: .upload)
+        XCTAssertEqual(reopened.project?.transcript, f.project.transcript)
+        XCTAssertNil(reopened.projectExporter)
+    }
+
+    func testHistoryUsesProjectForEveryVisibleOrAudibleEdit() async throws {
+        var f = try await fixture()
+        let original = f.project
+        func requiresRender(_ edit: (inout RecordingProject) -> Void) throws -> Bool {
+            f.project = original
+            edit(&f.project)
+            try f.save()
+            return try f.history.recordingSnapshot(f.entry, action: .save).projectExporter != nil
+        }
+        XCTAssertFalse(try requiresRender { _ in })
+        XCTAssertTrue(try requiresRender { $0.trimRegions = [.init(startTime: 0, endTime: 0.5)] })
+        XCTAssertTrue(try requiresRender { $0.zoomSegments = [.init(startTime: 0, endTime: 1)] })
+        XCTAssertTrue(try requiresRender { $0.effectSegments = [.init(startTime: 0, endTime: 1, payload: .blur(.init()))] })
+        XCTAssertTrue(try requiresRender { $0.effectSegments = [.init(startTime: 0, endTime: 1, payload: .speed(.init(rate: 2)))] })
+        XCTAssertTrue(try requiresRender { $0.backgroundStyle.enabled = true; $0.backgroundStyle.aspectRatio = .square1x1 })
+        XCTAssertTrue(try requiresRender { $0.normalizeAudio = true })
+        XCTAssertTrue(try requiresRender { $0.audioTracks[0].volume = 0.25 })
+        XCTAssertTrue(try requiresRender { $0.audioTracks[0].isMuted = true })
+        let cue = CaptionCue(startTime: 0, endTime: 1, text: "Caption")
+        XCTAssertTrue(try requiresRender { $0.captions = [cue] })
+        XCTAssertFalse(try requiresRender { $0.captions = [cue]; $0.captionStyle.enabled = false })
+
+        let dir = f.manifest.deletingLastPathComponent()
+        let telemetry = CursorTelemetryData(recordingAreaWidth: 160, recordingAreaHeight: 120,
+            events: [.init(timestamp: 0, x: 0.2, y: 0.3, type: .move)],
+            keystrokes: [.init(timestamp: 0.5, label: "A", isCommand: false)])
+        try JSONEncoder().encode(telemetry).write(to: dir.appendingPathComponent(HistoryRecordingSource.cursorFileName))
+        XCTAssertTrue(try requiresRender { $0.showsCursor = true; $0.keystrokeOverlay.enabled = false })
+        XCTAssertTrue(try requiresRender { $0.keystrokeOverlay.enabled = true })
+        XCTAssertFalse(try requiresRender { $0.keystrokeOverlay.shortcutsOnly = true })
+        try Data().write(to: dir.appendingPathComponent(HistoryRecordingSource.cameraFileName))
+        XCTAssertTrue(try requiresRender { $0.keystrokeOverlay.enabled = false; $0.cameraOverlay.enabled = true })
+        XCTAssertFalse(try requiresRender { $0.keystrokeOverlay.enabled = false; $0.cameraOverlay.enabled = false })
+    }
+
+    func testMetadataOnlyExportPreservesRequestedOptionsAndMixesDefaultTracks() async throws {
+        var f = try await fixture()
+        let dual = try await DualAudioFixture.make(audioTrackCount: 2, durationSeconds: 2)
+        defer { try? FileManager.default.removeItem(at: dual) }
+        let source = f.project.sourceVideoURL
+        _ = try FileManager.default.replaceItemAt(source, withItemAt: dual)
+        f.project.audioTracks.append(AudioTrackMix(id: 1, label: "Second"))
+        try CapsoProjectBundle.saveManifest(.init(
+            outputFormat: "mp4", exportQualityRawValue: "web", videoCodecRawValue: "hevc", project: f.project
+        ), to: f.manifest)
+        let snapshot = try f.history.recordingSnapshot(f.entry, action: .upload)
+        XCTAssertNil(snapshot.projectExporter)
+        XCTAssertEqual(snapshot.quality, .web)
+        XCTAssertEqual(snapshot.codec, .hevc)
+        _ = try await f.history.uploadEntry(f.entry)
+        let asset = AVURLAsset(url: f.output)
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        let video = try await asset.loadTracks(withMediaType: .video)
+        let descriptions = try await XCTUnwrap(video.first).load(.formatDescriptions)
+        XCTAssertEqual(audio.count, 1)
+        XCTAssertEqual(CMFormatDescriptionGetMediaSubType(try XCTUnwrap(descriptions.first)), kCMVideoCodecType_HEVC)
+        try f.save(format: "gif")
+        let gif = try f.history.recordingSnapshot(f.entry, action: .save)
+        XCTAssertEqual(gif.format, .gif)
+        XCTAssertEqual(gif.contentType, "image/gif")
     }
 
     func testUploadBlursStripeOnlyDuringEffect() async throws {

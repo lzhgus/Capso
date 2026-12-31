@@ -4,6 +4,8 @@ import EditorKit
 struct RecordingEditorView: View {
     @Bindable var coordinator: EditorCoordinator
 
+    @State private var showsTranscript = false
+
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
@@ -36,8 +38,21 @@ struct RecordingEditorView: View {
 
             Divider()
 
-            EditorSettingsPanel(coordinator: coordinator)
-                .frame(width: 280)
+            VStack(spacing: 0) {
+                EditorTabs(transcript: $showsTranscript)
+                    .frame(height: 26)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 10)
+
+                if showsTranscript {
+                    TranscriptPanel(coordinator: coordinator)
+                } else {
+                    EditorSettingsPanel(coordinator: coordinator)
+                        .onDisappear { coordinator.endEditTransaction() }
+                }
+            }
+            .frame(width: 280)
         }
     }
 
@@ -71,5 +86,29 @@ struct RecordingEditorView: View {
             .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
         }
         .transition(.opacity)
+    }
+}
+
+private struct EditorTabs: NSViewRepresentable {
+    @Binding var transcript: Bool
+
+    @MainActor final class Target: NSObject {
+        let selection: Binding<Bool>
+        init(_ selection: Binding<Bool>) { self.selection = selection }
+        @objc func changed(_ sender: NSSegmentedControl) { selection.wrappedValue = sender.selectedSegment == 1 }
+    }
+
+    func makeCoordinator() -> Target { Target($transcript) }
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let control = NSSegmentedControl(labels: [String(localized: "Effects"), String(localized: "Transcript")],
+                                         trackingMode: .selectOne, target: context.coordinator, action: #selector(Target.changed))
+        control.segmentDistribution = .fillEqually
+        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return control
+    }
+
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        control.selectedSegment = transcript ? 1 : 0
     }
 }

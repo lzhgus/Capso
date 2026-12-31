@@ -28,6 +28,28 @@ private func makeProject(
 @Suite("RecordingProject")
 struct RecordingProjectTests {
 
+    @Test("Corrections keep word positions and source times, including empty slots")
+    func transcriptRoundTrip() throws {
+        var project = makeProject()
+        let times = [0.0, 0.2, 0.2, 0.5, 0.7, 1]
+        project.transcript = Transcript(locale: "zh-CN", trackIDs: [0, 1], texts: ["甲", "乙", "丙。"], times: times)
+        project.transcript?.replaceText(in: 0..<2, with: "A")
+        let decoded = try JSONDecoder().decode(RecordingProject.self, from: JSONEncoder().encode(project))
+        #expect(decoded == project)
+        #expect(decoded.transcript?.times == times)
+        #expect(decoded.transcript?.texts == ["A", "", "丙。"])
+    }
+
+    @Test("Unknown fields are ignored and broken timing arrays are rejected")
+    func transcriptValidation() throws {
+        let json = #"{"locale":"en-US","engine":"transcriber","trackIDs":[],"texts":["one"],"times":[0,1],"extra":1}"#
+        #expect(try JSONDecoder().decode(Transcript.self, from: Data(json.utf8)).end(at: 0) == 1)
+        for times in ["[0]", "[1,0]", "[-1,1]"] {
+            let data = Data(json.replacingOccurrences(of: "[0,1]", with: times).utf8)
+            #expect(throws: DecodingError.self) { try JSONDecoder().decode(Transcript.self, from: data) }
+        }
+    }
+
     @Test("Round-trip JSON encode/decode")
     func jsonRoundTrip() throws {
         let original = makeProject(duration: 42.5)
@@ -162,6 +184,7 @@ struct RecordingProjectTests {
         decoder.dateDecodingStrategy = .iso8601
         let decoded = try decoder.decode(RecordingProject.self, from: legacyJSON)
 
+        #expect(decoded.transcript == nil)
         #expect(decoded.effectSegments.count == 1)
         #expect(decoded.zoomSegments.count == 1)
         #expect(decoded.zoomSegments[0].source == .auto)

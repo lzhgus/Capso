@@ -759,7 +759,7 @@ struct SinglePassExportTests {
                 }
                 let job = TranscodeJob(reader: reader, writer: writer, lanes: lanes,
                     sessionRange: CMTimeRange(start: .zero, duration: try await asset.load(.duration)),
-                    audioGain: nil, timing: nil)
+                    audioGain: nil, timing: nil, fades: nil)
                 try await job.run { _ in }
             }
         }

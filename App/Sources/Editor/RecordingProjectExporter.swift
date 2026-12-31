@@ -8,6 +8,7 @@ import SharedKit
 struct RecordingProjectExporter: Sendable {
     let project: RecordingProject
     var workerLaunch = CompositionWorker.Launch()
+    var loadedTelemetry: CursorTelemetryData?
 
     static func needsCompositor(
         _ project: RecordingProject, cursor: Bool, keystrokes: Bool, captions: Bool
@@ -28,12 +29,14 @@ struct RecordingProjectExporter: Sendable {
         let data = if let worker {
             worker.telemetry
         } else {
-            project.cursorTelemetryURL.flatMap { try? CursorTelemetry.load(from: $0) }
+            loadedTelemetry ?? project.cursorTelemetryURL.flatMap { try? CursorTelemetry.load(from: $0) }
         }
         let keystrokeTimeline = KeystrokeTimeline(events: data?.keystrokes ?? [])
         let telemetry = data.flatMap { $0.events.isEmpty ? nil : $0 }
         let shouldRenderCursorOverlay = project.showsCursor && telemetry != nil
-        let captionTimeline = CaptionTimeline(cues: project.captions)
+        // A worker receives an already filtered snapshot. Filtering it again
+        // without the transcript would remove a second, proportional slice.
+        let captionTimeline = worker == nil ? project.captionVisibility.timeline : CaptionTimeline(cues: project.captions)
         let hasVisibleKeystrokeOverlay = project.keystrokeOverlay.enabled
             && keystrokeTimeline.hasVisibleEvents(shortcutsOnly: project.keystrokeOverlay.shortcutsOnly)
         let hasVisibleCaptions = project.captionStyle.enabled && !captionTimeline.isEmpty
@@ -52,7 +55,7 @@ struct RecordingProjectExporter: Sendable {
             do {
                 try await ExportStaging.write(to: destination, cleanup: child.removeAfterExit) { url in
                     try await CompositionWorker(
-                        project: project, telemetry: data, quality: quality.rawValue, codec: codec.rawValue,
+                        project: project, visibleCaptions: captionTimeline.cues, telemetry: data, quality: quality.rawValue, codec: codec.rawValue,
                         destination: url, background: ForegroundMedia.backgroundExport
                     ).run(child: child, launch: workerLaunch, progress: progress, status: status)
                 }
