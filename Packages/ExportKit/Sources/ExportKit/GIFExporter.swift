@@ -279,7 +279,9 @@ enum GIFExporter {
                 // Flush the previously-held frame with its true on-screen delay.
                 // A GIF delay is at least two centiseconds. Replace a pending
                 // frame too short to show rather than push a cut into the future.
-                if let prev = pendingImage, join == nil || Int((pts * 100).rounded()) - emittedCentiseconds >= 2 {
+                // Keep one slot for the final image, even if a short tail adds a video tick.
+                if let prev = pendingImage, emittedCount + 1 < budget.frameCount,
+                   join == nil || Int((pts * 100).rounded()) - emittedCentiseconds >= 2 {
                     emit(prev, until: pts)
                 }
 

@@ -171,6 +171,31 @@ struct CaptionExportTests {
         }
     }
 
+    @Test("A sub-frame tail after 302 cuts replaces the last pending GIF frame")
+    func gifFrameBudgetWithShortTail() async throws {
+        let duration = 50.0
+        var trims = (0..<301).map { i in
+            let start = Double(3 * i + 1) / 30
+            return TrimRegion(startTime: start, endTime: start + 1.0 / 30)
+        }
+        // The compositor extends the final 8 ms to reach the next video tick.
+        trims.append(TrimRegion(startTime: 45.01, endTime: 49.992))
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 0, durationSeconds: duration, width: 320, height: 240,
+            maxKeyFrameInterval: 1, color: { ($0.truncatingRemainder(dividingBy: 1), 0, 0) }
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+        let out = try await export(
+            source, as: .gif, captions: [cue(0.1, duration)], duration: duration, trims: trims
+        ).url
+        defer { try? FileManager.default.removeItem(at: out) }
+        let gif = try #require(CGImageSourceCreateWithURL(out as CFURL, nil))
+        let count = CGImageSourceGetCount(gif)
+        #expect(count == 600)
+        let seconds = try (0..<count).reduce(0.0) { try $0 + delay(of: $1, in: gif) }
+        #expect((seconds * 100).rounded() == 3500)
+    }
+
     @Test("Captions are burned in while they're active, unless switched off", arguments: [ExportFormat.mp4, .gif])
     func visibility(format: ExportFormat) async throws {
         let source = try await makeSource()
