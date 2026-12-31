@@ -5,7 +5,8 @@ import UniformTypeIdentifiers
 
 final class RecordingEditorWindow: NSPanel {
 
-    private let coordinator: EditorCoordinator
+    let coordinator: EditorCoordinator
+    var onClosed: ((RecordingEditorWindow) -> Void)?
 
     init(coordinator: EditorCoordinator) {
         self.coordinator = coordinator
@@ -59,8 +60,9 @@ final class RecordingEditorWindow: NSPanel {
     }
 
     override func close() {
-        coordinator.flushPendingProjectSave()
+        coordinator.prepareForClose()
         super.close()
+        onClosed?(self)
     }
 
     @objc private func applicationWillTerminate() {
@@ -68,6 +70,11 @@ final class RecordingEditorWindow: NSPanel {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.charactersIgnoringModifiers?.lowercased() == "w",
+           event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command {
+            performClose(nil)
+            return true
+        }
         if !coordinator.isExporting, event.charactersIgnoringModifiers?.lowercased() == "s" {
             switch event.modifierFlags.intersection([.command, .shift, .option, .control]) {
             case .command:

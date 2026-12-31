@@ -97,8 +97,7 @@ final class RecordingCoordinator {
     private var borderWindow: RecordingBorderWindow?
     private var cameraPiPWindow: CameraPiPWindow?
     private var recordingPreviewWindow: RecordingPreviewWindow?
-    private var editorWindow: RecordingEditorWindow?
-    private var editorCoordinator: EditorCoordinator?
+    private var editorWindows: [RecordingEditorWindow] = []
     private var clickMonitor: ClickMonitor?
     private var cursorTelemetry: CursorTelemetry?
     /// Copy of the cursor data kept up to date during a recording, for recovery after a crash.
@@ -1243,6 +1242,9 @@ final class RecordingCoordinator {
             let tracks = try? await asset.loadTracks(withMediaType: .video)
             let naturalSize = (try? await tracks?.first?.load(.naturalSize)) ?? .zero
 
+            // A second open can finish loading the same recording while we await its tracks.
+            if let persistenceTarget, focusEditor(savingTo: persistenceTarget.url) { return }
+
             let project = RecordingProject(
                 sourceVideoURL: tempURL,
                 cursorTelemetryURL: cursorTelemetryURL,
@@ -1284,16 +1286,12 @@ final class RecordingCoordinator {
             initialCodec: codec,
             persistenceTarget: persistenceTarget
         )
-        coordinator.onClose = { [weak self] in
-            self?.editorWindow?.close()
-            self?.editorWindow = nil
-            self?.editorCoordinator = nil
-        }
-        // The replaced editor may go away before its delayed save runs.
-        editorCoordinator?.flushPendingProjectSave()
         let window = RecordingEditorWindow(coordinator: coordinator)
-        editorCoordinator = coordinator
-        editorWindow = window
+        coordinator.onClose = { [weak window] in window?.close() }
+        window.onClosed = { [weak self] closed in
+            self?.editorWindows.removeAll { $0 === closed }
+        }
+        editorWindows.append(window)
         window.showCentered(on: screen)
     }
 
@@ -1310,13 +1308,29 @@ final class RecordingCoordinator {
         )
     }
 
+    // History points at project.json, Finder at its enclosing package. Resolve
+    // the parent separately because the first autosave may not have happened yet.
+    private static func manifestPath(for url: URL) -> String {
+        let name = CapsoProjectBundle.manifestFileName
+        let directory = url.lastPathComponent == name ? url.deletingLastPathComponent() : url
+        return directory.resolvingSymlinksInPath().appendingPathComponent(name).resolvingSymlinksInPath().path
+    }
+
+    private func editors(savingTo url: URL) -> [RecordingEditorWindow] {
+        let path = Self.manifestPath(for: url)
+        return editorWindows.filter { window in
+            // Save As can change this while the window is open.
+            guard let target = window.coordinator.persistenceTarget else { return false }
+            return Self.manifestPath(for: target.url) == path
+        }
+    }
+
     /// Two editors saving to the same place would overwrite each other's edits.
     private func focusEditor(savingTo url: URL) -> Bool {
-        guard let editorWindow, editorWindow.isVisible || editorWindow.isMiniaturized,
-              editorCoordinator?.persistenceTarget?.url.standardizedFileURL.path == url.standardizedFileURL.path
-        else { return false }
+        guard let window = editors(savingTo: url).first else { return false }
         NSApp.activate(ignoringOtherApps: true)
-        editorWindow.makeKeyAndOrderFront(nil)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
         return true
     }
 
@@ -1815,17 +1829,25 @@ final class RecordingCoordinator {
     }
 
     func flushHistoryEdits(at url: URL) -> Bool {
-        guard let editorCoordinator,
-              editorCoordinator.persistenceTarget?.url.standardizedFileURL.path == url.standardizedFileURL.path
-        else { return true }
-        editorCoordinator.endEditTransaction()
-        return editorCoordinator.flushPendingProjectSave()
+        var saved = true
+        for window in editors(savingTo: url) {
+            window.coordinator.endEditTransaction()
+            if !window.coordinator.flushPendingProjectSave() { saved = false }
+        }
+        return saved
     }
 
     /// Reopens a recording saved in history in the editor, with its earlier edits.
     func openEditor(for source: HistoryRecordingSource) {
         let manifestURL = source.projectManifestURL
         guard !focusEditor(savingTo: manifestURL) else { return }
+
+        // A package reached through history must keep its media file names on save.
+        let directory = source.entryDirectory.resolvingSymlinksInPath()
+        if directory.pathExtension.lowercased() == CapsoProjectBundle.fileExtension {
+            openProjectBundle(at: directory)
+            return
+        }
 
         var persistenceTarget: EditorCoordinator.ProjectPersistenceTarget? = .historyManifest(manifestURL)
         if source.hasSavedProject {

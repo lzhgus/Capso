@@ -72,6 +72,18 @@ struct EffectsTrackView: View {
         ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 4)
                 .fill(Color.black.opacity(0.08))
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { location in
+                    let time = xToTime(location.x, in: trackWidth)
+                    switch kind {
+                    case .zoom:
+                        coordinator.addZoomSegment(at: time)
+                    case .blur:
+                        coordinator.addBlurEffect(at: time)
+                    case .speed:
+                        coordinator.addSpeedSegment(at: time)
+                    }
+                }
 
             Text(title)
                 .font(.system(size: 9, weight: .medium))
@@ -89,18 +101,6 @@ struct EffectsTrackView: View {
             }
         }
         .frame(height: laneHeight)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) { location in
-            let time = xToTime(location.x, in: trackWidth)
-            switch kind {
-            case .zoom:
-                coordinator.addZoomSegment(at: time)
-            case .blur:
-                coordinator.addBlurEffect(at: time)
-            case .speed:
-                coordinator.addSpeedSegment(at: time)
-            }
-        }
     }
 
     private func effectSegmentView(_ segment: RecordingEffectSegment, trackWidth: Double) -> some View {

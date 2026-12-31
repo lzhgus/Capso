@@ -104,13 +104,25 @@ final class EditorCoordinator {
     /// such as History, when a save panel closes.
     @ObservationIgnored var onRestoreFocus: (() -> Void)?
 
+    @ObservationIgnored private var isClosed = false
+
     func closeEditor() {
+        if let onClose {
+            onClose()
+        } else {
+            prepareForClose()
+        }
+    }
+
+    /// Both the close button and successful exports pass through the window's close().
+    func prepareForClose() {
+        isClosed = true
+        pause()
         sourcePropertiesTask?.cancel()
         waveformTask?.cancel()
         normalizationTask?.cancel()
         cancelCaptionGeneration()
         flushPendingProjectSave()
-        onClose?()
     }
 
     // MARK: - Private
@@ -520,6 +532,8 @@ final class EditorCoordinator {
         player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor [capturedTime] in
+                // Closing can race the seek that starts playback.
+                guard !self.isClosed else { return }
                 self.currentTime = capturedTime
                 let speed = self.project.speedMap.speed(atSourceTime: capturedTime)
                 self.player.isMuted = speed.muteAudio
