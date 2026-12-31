@@ -1281,14 +1281,17 @@ final class RecordingCoordinator {
             initialCodec: codec,
             persistenceTarget: persistenceTarget
         )
-        coordinator.onClose = { [weak self] in
-            self?.editorWindow?.close()
-            self?.editorWindow = nil
-            self?.editorCoordinator = nil
-        }
         // The replaced editor may go away before its delayed save runs.
         editorCoordinator?.flushPendingProjectSave()
         let window = RecordingEditorWindow(coordinator: coordinator)
+        coordinator.onClose = { [weak self, weak window] in
+            // Another project may have opened while this one was exporting.
+            guard let window else { return }
+            window.close()
+            guard let self, self.editorWindow === window else { return }
+            self.editorWindow = nil
+            self.editorCoordinator = nil
+        }
         editorCoordinator = coordinator
         editorWindow = window
         window.showCentered(on: screen)

@@ -1,5 +1,7 @@
 import EditorKit
 import HistoryKit
+import SharedKit
+import SwiftUI
 import XCTest
 @testable import Capso
 
@@ -40,6 +42,39 @@ final class EditorProjectPersistenceTests: XCTestCase {
             outputFormat: .mp4,
             persistenceTarget: target
         )
+    }
+
+    func testExportCompletionClosesOnlyItsOwnEditor() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let owner = RecordingCoordinator(settings: AppSettings(defaults: defaults))
+        func open(_ name: String) throws -> (RecordingEditorWindow, EditorCoordinator) {
+            let url = dir.appendingPathComponent(name)
+            try makeCoordinator().saveProjectBundle(to: url)
+            owner.openProjectBundle(at: url)
+            let window = try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingEditorWindow }
+                .first { $0.title == name && $0.isVisible })
+            let host = try XCTUnwrap(window.contentView?.subviews.compactMap {
+                $0 as? NSHostingView<RecordingEditorView>
+            }.first)
+            return (window, host.rootView.coordinator)
+        }
+
+        let (first, exporting) = try open("First.capso")
+        defer { first.close() }
+        let (second, editing) = try open("Second.capso")
+        defer { second.close() }
+        editing.addCut(at: 5)
+        // Both export destinations call closeEditor() on success.
+        exporting.closeEditor()
+        XCTAssertFalse(first.isVisible)
+        XCTAssertTrue(second.isVisible)
+        let secondURL = dir.appendingPathComponent("Second.capso")
+        XCTAssertTrue(owner.flushHistoryEdits(at: secondURL))
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: secondURL).project.trimRegions.count, 1)
+        editing.closeEditor()
+        XCTAssertFalse(second.isVisible)
     }
 
     private func makeHistoryCoordinator() -> EditorCoordinator {
