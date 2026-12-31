@@ -641,6 +641,59 @@ struct SinglePassExportTests {
         }
     }
 
+    private func signalled(_ semaphore: DispatchSemaphore) async -> Bool {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: semaphore.wait(timeout: .now() + 2) == .success)
+            }
+        }
+    }
+
+    @Test("Cancelling a GIF retires a blocked read without waiting or publishing partial output")
+    func cancelBlockedGIFRead() async throws {
+        let source = try await DualAudioFixture.make(audioTrackCount: 0)
+        let folder = temporaryURL("dir")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { [source, folder].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let original = try Data(contentsOf: source)
+        let dest = folder.appendingPathComponent("movie.gif")
+        try Data("existing".utf8).write(to: dest)
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let completed = DispatchSemaphore(value: 0)
+        let task = Task.detached {
+            defer { completed.signal() }
+            try await ExportStaging.write(to: dest) { url in
+                let asset = AVURLAsset(url: source)
+                let video = try await SourceVideo.load(from: asset)
+                let reader = try AVAssetReader(asset: asset)
+                let output = HeldVideoOutput(track: video.track, outputSettings: nil)
+                output.entered = entered
+                output.release = release
+                reader.add(output)
+                try await GIFExporter.writeFrames(
+                    from: reader, output: output, timing: nil, totalSeconds: 0.5,
+                    budget: .init(duration: 0.5, fps: 25, joins: 0), maxWidth: 160,
+                    destination: url, onProgress: { _ in }
+                )
+            }
+        }
+        let started = await signalled(entered)
+        task.cancel()
+        let finished = await signalled(completed)
+        defer { release.signal() }
+        #expect(started)
+        #expect(finished)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["movie.gif"])
+        #expect(try Data(contentsOf: dest) == Data("existing".utf8))
+        #expect(try Data(contentsOf: source) == original)
+        guard finished else { return }
+        do {
+            try await task.value
+            Issue.record("Expected cancellation")
+        } catch ExportError.cancelled {}
+    }
+
     @Test("A blocked video read cannot prevent audio delivery or cancellation", arguments: [false, true])
     func cancelBlockedRead(withAudio: Bool) async throws {
         let source = try await DualAudioFixture.make(audioTrackCount: withAudio ? 1 : 0)
@@ -685,13 +738,6 @@ struct SinglePassExportTests {
                     sessionRange: CMTimeRange(start: .zero, duration: try await asset.load(.duration)),
                     audioGain: nil, timing: nil)
                 try await job.run { _ in }
-            }
-        }
-        func signalled(_ semaphore: DispatchSemaphore) async -> Bool {
-            await withCheckedContinuation { continuation in
-                DispatchQueue.global().async {
-                    continuation.resume(returning: semaphore.wait(timeout: .now() + 2) == .success)
-                }
             }
         }
         let started = await signalled(entered)

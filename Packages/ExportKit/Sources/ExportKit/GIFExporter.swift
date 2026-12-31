@@ -145,20 +145,12 @@ enum GIFExporter {
         reader.add(frameOutput)
 
         let stage: ExportStage = effects == nil ? .encoding : .compositing
-        try await BlockingWork.run { checkCancelled in
-            try writeFrames(
-                from: reader,
-                output: frameOutput,
-                timing: timing,
-                totalSeconds: totalSeconds,
-                budget: budget,
-                maxWidth: maxWidth,
-                destination: destination,
-                checkCancelled: checkCancelled
-            ) { fraction in
-                progress?(fraction)
-                status?(ExportStatus(stage: stage, fractionCompleted: fraction))
-            }
+        try await writeFrames(
+            from: reader, output: frameOutput, timing: timing, totalSeconds: totalSeconds,
+            budget: budget, maxWidth: maxWidth, destination: destination
+        ) { fraction in
+            progress?(fraction)
+            status?(ExportStatus(stage: stage, fractionCompleted: fraction))
         }
     }
 
@@ -179,9 +171,28 @@ enum GIFExporter {
         }
     }
 
-    private static func writeFrames(
+    static func writeFrames(
         from reader: AVAssetReader,
         output: AVAssetReaderOutput,
+        timing: FrameEffects.Timing?,
+        totalSeconds: Double,
+        budget: FrameBudget,
+        maxWidth: CGFloat,
+        destination: URL,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        try await BlockingWork.run(reader: reader, output: output) { next, checkCancelled in
+            try encodeFrames(
+                from: reader, next: next, timing: timing, totalSeconds: totalSeconds,
+                budget: budget, maxWidth: maxWidth, destination: destination,
+                checkCancelled: checkCancelled, onProgress: onProgress
+            )
+        }
+    }
+
+    private static func encodeFrames(
+        from reader: AVAssetReader,
+        next: () throws -> CMSampleBuffer?,
         timing: FrameEffects.Timing?,
         totalSeconds: Double,
         budget: FrameBudget,
@@ -193,7 +204,6 @@ enum GIFExporter {
         guard reader.startReading() else {
             throw ExportError.frameExtractionFailed
         }
-        defer { if reader.status == .reading { reader.cancelReading() } }
 
         // Open the GIF destination.
         let fileProperties: [String: Any] = [
@@ -236,7 +246,7 @@ enum GIFExporter {
         while !reachedEnd {
             try checkCancelled()
             try autoreleasepool {
-                guard let sampleBuffer = output.copyNextSampleBuffer() else {
+                guard let sampleBuffer = try next() else {
                     reachedEnd = true
                     return
                 }

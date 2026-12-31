@@ -475,43 +475,6 @@ private extension VideoCodec {
 
 // MARK: - TranscodeJob
 
-/// One outstanding pull per output. A slow synchronous read must not stop
-/// the other input from feeding the writer, or prevent cancellation.
-private final class SamplePull: @unchecked Sendable {
-    enum State {
-        case idle, reading, ready(CMSampleBuffer?)
-    }
-
-    private let output: AVAssetReaderOutput
-    private let queue = DispatchQueue(label: "com.capso.export.read", qos: .userInitiated)
-    private let state = OSAllocatedUnfairLock<State>(uncheckedState: .idle)
-
-    init(_ output: AVAssetReaderOutput) {
-        self.output = output
-    }
-
-    /// Called only by the writer queue. The sample changes owners under the lock.
-    func poll(group: DispatchGroup, wake: DispatchSemaphore) -> State {
-        let previous = state.withLockUnchecked { slot in
-            let previous = slot
-            switch previous {
-            case .idle: slot = .reading
-            case .reading: break
-            case .ready: slot = .idle
-            }
-            return previous
-        }
-        if case .idle = previous {
-            queue.async(group: group) { [self] in
-                let sample = output.copyNextSampleBuffer()
-                state.withLockUnchecked { $0 = .ready(sample) }
-                wake.signal()
-            }
-        }
-        return previous
-    }
-}
-
 /// Drains reader outputs into writer inputs on a private queue.
 ///
 /// `@unchecked Sendable`: each output belongs to one SamplePull. Only the drain
