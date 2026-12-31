@@ -294,4 +294,44 @@ final class EditorWindowLifecycleTests: XCTestCase {
         if window.isVisible { window.close() }
         return refs
     }
+
+    func testEffectBlocksCanBeDeletedOnMouseUpAndEmptyLanesStillAcceptDoubleClick() async throws {
+        owner.openProjectBundle(at: try bundle("Effects"))
+        let (window, editor) = try XCTUnwrap(editors.first)
+        editor.addZoomSegment(at: 6)
+        editor.addBlurEffect(at: 6)
+        editor.addSpeedSegment(at: 6)
+        editor.selectedEffectSegmentID = nil
+        window.makeFirstResponder(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        for _ in 0..<100 where !window.isKeyWindow { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(window.isKeyWindow)
+
+        func click(x: CGFloat, y: CGFloat, count: Int = 1) throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: x, y: y), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: count, pressure: 1)))
+            }
+        }
+
+        // The default editor's effect lanes are 36 pt apart, centered at x = 340 (7.5 s).
+        for (kind, y) in [(RecordingEffectKind.zoom, 122.0), (.blur, 86.0), (.speed, 50.0)] {
+            let block = try XCTUnwrap(editor.project.effectSegments.first { $0.kind == kind })
+            try click(x: 340, y: y)
+            XCTAssertEqual(editor.selectedEffectSegmentID, block.id)
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                    with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: "\u{7F}",
+                    charactersIgnoringModifiers: "\u{7F}", isARepeat: false, keyCode: 51)))
+            }
+            XCTAssertFalse(editor.project.effectSegments.contains { $0.id == block.id })
+            try click(x: 160, y: y)
+            try click(x: 160, y: y, count: 2)
+            let added = try XCTUnwrap(editor.project.effectSegments.first { $0.kind == kind && $0.id != block.id })
+            XCTAssertEqual(added.startTime, 3.34, accuracy: 0.05)
+        }
+    }
 }
