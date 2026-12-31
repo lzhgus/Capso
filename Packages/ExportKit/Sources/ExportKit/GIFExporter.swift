@@ -103,22 +103,9 @@ enum GIFExporter {
         // on long high-resolution recordings.
         let (baseFps, maxWidth) = ExportEncodingProfile.gifLimits(quality: quality)
 
-        // Hard cap on total emitted frames. Beyond this, drop fps
-        // proportionally so very long recordings still encode. The cap
-        // is empirical: ImageIO's GIF encoder gets unstable above a few
-        // thousand frames at typical Retina resolutions.
-        let maxTotalFrames = ExportEncodingProfile.maxGIFFrames
-        let estimatedRawFrameCount = max(1, Int(ceil(totalSeconds * baseFps)))
-        let targetFps: Double
-        if estimatedRawFrameCount > maxTotalFrames {
-            targetFps = Double(maxTotalFrames) / totalSeconds
-        } else {
-            targetFps = baseFps
-        }
-        let estimatedFrameCount = max(1, Int(ceil(totalSeconds * targetFps)))
-        status?(ExportStatus(stage: .encoding, fractionCompleted: 0.08))
-
         let timing = await effects?.timing(for: video, timeline: timeline)
+        let budget = FrameBudget(duration: totalSeconds, fps: baseFps, joins: timing?.joins.count ?? 0)
+        status?(ExportStatus(stage: .encoding, fractionCompleted: 0.08))
         timing?.extendShortTail(of: videoTrack, duration: totalSeconds)
 
         // AVAssetReader for sequential decoding into BGRA pixel buffers.
@@ -164,8 +151,7 @@ enum GIFExporter {
                 output: frameOutput,
                 timing: timing,
                 totalSeconds: totalSeconds,
-                targetFps: targetFps,
-                estimatedFrameCount: estimatedFrameCount,
+                budget: budget,
                 maxWidth: maxWidth,
                 destination: destination,
                 checkCancelled: checkCancelled
@@ -176,13 +162,29 @@ enum GIFExporter {
         }
     }
 
+    struct FrameBudget {
+        let fps: Double
+        let frameCount: Int
+        let forceJoins: Bool
+
+        init(duration: Double, fps: Double, joins: Int) {
+            let limit = ExportEncodingProfile.maxGIFFrames
+            // An exact join can add a frame between ticks. Reserve one more for
+            // rounding, but keep at least half the budget for regular sampling.
+            forceJoins = joins <= limit / 2
+            let reserve = forceJoins ? joins + 1 : 0
+            let regular = limit - reserve
+            self.fps = min(fps, Double(regular) / duration)
+            frameCount = min(regular, max(1, Int(ceil(duration * fps)))) + reserve
+        }
+    }
+
     private static func writeFrames(
         from reader: AVAssetReader,
         output: AVAssetReaderOutput,
         timing: FrameEffects.Timing?,
         totalSeconds: Double,
-        targetFps: Double,
-        estimatedFrameCount: Int,
+        budget: FrameBudget,
         maxWidth: CGFloat,
         destination: URL,
         checkCancelled: () throws -> Void,
@@ -202,7 +204,7 @@ enum GIFExporter {
         guard let dest = CGImageDestinationCreateWithURL(
             destination as CFURL,
             UTType.gif.identifier as CFString,
-            estimatedFrameCount,
+            budget.frameCount,
             nil
         ) else {
             throw ExportError.gifCreationFailed
@@ -212,9 +214,9 @@ enum GIFExporter {
         // Subsample to target fps and emit frames with their actual
         // presentation-time gaps as the GIF delay (so the GIF's total
         // duration always matches the source).
-        let targetInterval = 1.0 / targetFps
+        let targetInterval = 1.0 / budget.fps
         var nextSampleTime: Double = 0
-        var pendingJoins = Set(timing?.joins.values.map { $0 } ?? [])
+        var pendingJoins = budget.forceJoins ? Set(timing?.joins.values.map { $0 } ?? []) : []
         var pendingChange = false
         var pendingImage: CGImage?
         var emittedCount = 0
@@ -240,7 +242,7 @@ enum GIFExporter {
                 }
 
                 let tick = sampleBuffer.presentationTimeStamp.seconds
-                let join = timing?.join(at: tick)
+                let join = budget.forceJoins ? timing?.join(at: tick) : nil
                 let pts = join ?? tick
                 guard pts.isFinite else { throw ExportError.frameExtractionFailed }
 
