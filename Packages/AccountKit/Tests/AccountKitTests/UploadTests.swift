@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 import os
@@ -296,7 +297,8 @@ struct UploadTests {
                                                   ofItemAtPath: s.file.path)
         }
         await #expect(throws: UploadError.sourceChanged) { try await s.run(client) }
-        try await s.wait { !$0.cancelled.isEmpty }
+        try await waitForRelease(s)
+        #expect(try s.records.records(now: s.f.now()).isEmpty)
         #expect(s.snapshot.puts.isEmpty && !s.snapshot.ready)
         #expect(try slices(s).isEmpty)
         _ = try await s.run(s.uploader(session: session))
@@ -333,6 +335,17 @@ struct UploadTests {
         #expect(s.snapshot.puts.count == (expired ? 2 : 1))
     }
 
+    private func waitForRelease(_ s: UploadTestServer, attempts: Int = 1) async throws {
+        // Receiving /cancel precedes processing its reply. The background release
+        // holds UploadFiles.inUse()'s shared lock until it finishes with the journal.
+        let fd = open(s.records.root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        try await s.wait { log in
+            log.cancelled.count == attempts && flock(fd, LOCK_EX | LOCK_NB) == 0
+        }
+    }
+
     @Test func cancelDuringTransferDefersFailedRelease() async throws {
         let s = try UploadTestServer(size: 10)
         let client = s.uploader(session: try await s.makeSession())
@@ -341,13 +354,17 @@ struct UploadTests {
         try await s.wait { $0.started }
         job.cancel()
         await #expect(throws: CancellationError.self) { try await job.value }
-        try await s.wait { $0.cancelled.count == 1 }
+        try await waitForRelease(s)
+        let pending = try s.records.records(now: s.f.now())
+        #expect(pending.map(\.id) == s.snapshot.cancelled)
+        #expect(pending.first?.phase == .cancelling)
         #expect(s.snapshot.networkCancelled)
         #expect(s.snapshot.completed.isEmpty)
         #expect(try slices(s).isEmpty)
         s.log.withLock { $0.pause = nil; $0.failCancel = false }
         _ = try await s.run(client)
-        try await s.wait { $0.cancelled.count == 2 }
+        try await waitForRelease(s, attempts: 2)
+        #expect(try s.records.records(now: s.f.now()).isEmpty)
         #expect(Set(s.snapshot.cancelled).count == 1)
         #expect(Set(s.snapshot.ids).count == 2)
     }
@@ -663,7 +680,7 @@ struct UploadTests {
         try s.records.save(old)
         try handle.truncate(atOffset: UInt64(s.size))
         _ = try await s.run(client)
-        try await s.wait { $0.cancelled == [old.id] }
+        #expect(s.snapshot.cancelled == [old.id])
         #expect(s.snapshot.puts == [1,2,3,4,5])
         #expect(!s.snapshot.calls.contains("parts"))
     }
@@ -771,7 +788,8 @@ struct UploadTests {
         job.cancel()
         s.log.withLock { $0.pause = nil }
         await #expect(throws: CancellationError.self) { try await job.value }
-        try await s.wait { $0.cancelled.count == 1 }
+        try await waitForRelease(s)
+        #expect(try s.records.records(now: s.f.now()).isEmpty)
         #expect(s.snapshot.completed.isEmpty)
         #expect(s.f.store.item?.refreshToken == "long-new")
     }
