@@ -171,9 +171,8 @@ final class AnnotationZoomEventRoutingTests: XCTestCase {
             wheel2: deltaX,
             wheel3: 0
         ))
-        if command {
-            cgEvent.flags = .maskCommand
-        }
+        // A nil event source otherwise inherits the keyboard's current modifiers.
+        cgEvent.flags = command ? .maskCommand : []
         cgEvent.setIntegerValueField(.scrollWheelEventIsContinuous, value: precise ? 1 : 0)
         if momentum {
             // Any non-zero momentum phase marks a post-fling glide event.
