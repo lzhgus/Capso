@@ -5,7 +5,8 @@ import UniformTypeIdentifiers
 
 final class RecordingEditorWindow: NSPanel {
 
-    private let coordinator: EditorCoordinator
+    let coordinator: EditorCoordinator
+    var onClosed: ((RecordingEditorWindow) -> Void)?
 
     init(coordinator: EditorCoordinator) {
         self.coordinator = coordinator
@@ -61,6 +62,7 @@ final class RecordingEditorWindow: NSPanel {
     override func close() {
         coordinator.flushPendingProjectSave()
         super.close()
+        onClosed?(self)
     }
 
     @objc private func applicationWillTerminate() {
