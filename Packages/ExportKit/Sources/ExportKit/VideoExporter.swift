@@ -3,10 +3,12 @@ import Foundation
 
 public enum VideoExporter {
     /// Export a source .mov recording to the specified format with quality preset.
-    /// Returns the URL of the exported file.
+    /// - Parameter forRecovery: Keep transcoded recordings suitable for editing again in History.
+    /// - Returns: The URL of the exported file.
     public static func export(
         source: URL,
         options: ExportOptions,
+        forRecovery: Bool = false,
         progress: (@Sendable (Double) -> Void)? = nil,
         status: (@Sendable (ExportStatus) -> Void)? = nil
     ) async throws -> URL {
@@ -20,6 +22,7 @@ public enum VideoExporter {
                 source: source,
                 quality: options.quality,
                 codec: options.codec,
+                forRecovery: forRecovery,
                 destination: options.destination,
                 timeRange: options.timeRange,
                 audioMix: options.audioMix,

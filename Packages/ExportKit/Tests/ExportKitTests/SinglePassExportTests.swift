@@ -545,6 +545,29 @@ struct SinglePassExportTests {
         expectBlue(try await color(of: dest, at: 0.2))
     }
 
+    @Test("Recovered recordings remain editable without frame reordering", arguments: VideoCodec.allCases)
+    func recoveryTranscode(codec: VideoCodec) async throws {
+        // Force a transcode by changing either codec or dimensions.
+        let scale = codec == .h264
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 0, durationSeconds: 2, width: scale ? 1440 : 320, height: scale ? 810 : 180,
+            maxKeyFrameInterval: 1, color: { t in (t / 2, 0.2, 1 - t / 2) }
+        )
+        let dest = temporaryURL()
+        defer { [source, dest].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let options = ExportOptions(
+            format: .mp4, quality: scale ? .web : .maximum, codec: codec, destination: dest
+        )
+        _ = try await VideoExporter.export(source: source, options: options, forRecovery: true)
+        let media = try await inspect(dest)
+        #expect(media.codec == (scale ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC))
+        #expect(media.displaySize == (scale ? CGSize(width: 1280, height: 720) : CGSize(width: 320, height: 180)))
+        let tracks = try await AVURLAsset(url: dest).loadTracks(withMediaType: .video)
+        let track = try #require(tracks.first)
+        let reordered = try await track.load(.requiresFrameReordering)
+        #expect(!reordered)
+    }
+
     // MARK: - GIF
 
     @Test("A composited, cut GIF renders in one pass")

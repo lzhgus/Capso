@@ -20,6 +20,7 @@ enum SinglePassMP4Pipeline {
         effects: FrameEffects? = nil,
         quality: ExportQuality,
         codec: VideoCodec,
+        forRecovery: Bool = false,
         audioMix: [AudioTrackMix] = [],
         normalizeAudio: Bool = false,
         destination: URL,
@@ -77,6 +78,7 @@ enum SinglePassMP4Pipeline {
                     effects: effects,
                     quality: quality,
                     codec: codec,
+                    forRecovery: forRecovery,
                     destination: stagingURL,
                     progress: progress,
                     status: status
@@ -173,6 +175,7 @@ enum SinglePassMP4Pipeline {
         effects: FrameEffects?,
         quality: ExportQuality,
         codec: VideoCodec,
+        forRecovery: Bool,
         destination: URL,
         progress: ProgressHandler?,
         status: StatusHandler?
@@ -249,6 +252,7 @@ enum SinglePassMP4Pipeline {
             fps: fps,
             quality: quality,
             codec: codec,
+            forRecovery: forRecovery,
             colorProperties: colorProperties
         ))
         input.transform = transform
@@ -275,6 +279,7 @@ enum SinglePassMP4Pipeline {
         fps: Double,
         quality: ExportQuality,
         codec: VideoCodec,
+        forRecovery: Bool,
         colorProperties: [String: Any]?
     ) -> [String: Any] {
         var compression: [String: Any] = [
@@ -283,6 +288,11 @@ enum SinglePassMP4Pipeline {
             ),
             AVVideoExpectedSourceFrameRateKey: max(1, Int(fps.rounded())),
         ]
+        // Recovery can put the MP4 back into History as an editable source.
+        // Match the recorder: reordering across dense edits can stall AVAssetReader.
+        if forRecovery {
+            compression[AVVideoAllowFrameReorderingKey] = false
+        }
         if codec == .h264 {
             compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
         }
