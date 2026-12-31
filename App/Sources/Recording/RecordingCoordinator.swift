@@ -1826,11 +1826,12 @@ final class RecordingCoordinator {
     }
 
     func flushHistoryEdits(at url: URL) -> Bool {
-        guard let editorCoordinator = editorWindows.last?.coordinator,
-              editorCoordinator.persistenceTarget?.url.standardizedFileURL.path == url.standardizedFileURL.path
-        else { return true }
-        editorCoordinator.endEditTransaction()
-        return editorCoordinator.flushPendingProjectSave()
+        var saved = true
+        for window in editors(savingTo: url) {
+            window.coordinator.endEditTransaction()
+            if !window.coordinator.flushPendingProjectSave() { saved = false }
+        }
+        return saved
     }
 
     /// Reopens a recording saved in history in the editor, with its earlier edits.

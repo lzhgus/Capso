@@ -110,4 +110,34 @@ final class EditorWindowLifecycleTests: XCTestCase {
         XCTAssertTrue(editor.flushPendingProjectSave())
         XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: a).project.trimRegions.count, 1)
     }
+
+    func testHistoryFlushCommitsOnlyTheMatchingBackgroundEditor() throws {
+        let a = try bundle("A")
+        let source = history(try CapsoProjectBundle.loadBundle(at: a).project.sourceVideoURL)
+        owner.openProjectBundle(at: a)
+        let (_, background) = try XCTUnwrap(editors.first)
+        owner.openEditor(for: try recording("B"))
+        let (_, foreground) = try XCTUnwrap(editors.first)
+        background.beginEditTransaction()
+        background.setHeadTrim(to: 2)
+        foreground.beginEditTransaction()
+        foreground.setHeadTrim(to: 3)
+
+        XCTAssertTrue(owner.flushHistoryEdits(at: source.projectManifestURL))
+        XCTAssertFalse(background.history.hasOpenTransaction)
+        XCTAssertTrue(foreground.history.hasOpenTransaction)
+        let saved = try CapsoProjectBundle.loadBundle(at: a)
+        XCTAssertEqual(saved.project.trimRegions.first?.endTime, 2)
+    }
+
+    func testHistoryFlushReportsBackgroundSaveFailure() throws {
+        let source = try recording("A")
+        owner.openEditor(for: source)
+        let (_, background) = try XCTUnwrap(editors.first)
+        owner.openProjectBundle(at: try bundle("B"))
+        background.addCut(at: 2)
+        try FileManager.default.removeItem(at: source.projectManifestURL)
+        try FileManager.default.createDirectory(at: source.projectManifestURL, withIntermediateDirectories: false)
+        XCTAssertFalse(owner.flushHistoryEdits(at: source.projectManifestURL))
+    }
 }
