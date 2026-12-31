@@ -28,15 +28,20 @@
     .footer { color: #a1a1a6; }
   }
 &lt;/style&gt;
-&lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
+&lt;h2&gt;Fixes&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;fix: stop playback when the editor closes and keep edits from being overwritten by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/576"&gt;#576&lt;/a&gt;
+&lt;li&gt;Sound no longer keeps playing after you close the recording editor during playback.
 &lt;/li&gt;
-&lt;li&gt;test: keep editor close tests reliable on slower machines by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/578"&gt;#578&lt;/a&gt;
+&lt;li&gt;Opening a recording that is already open now brings its editor forward, so two windows can&amp;#x27;t overwrite each other&amp;#x27;s edits.
 &lt;/li&gt;
-&lt;li&gt;chore: release 1.7.3 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/577"&gt;#577&lt;/a&gt;
+&lt;li&gt;With two editors open, finishing an export in one no longer closes the other.
+&lt;/li&gt;
+&lt;li&gt;Exporting or uploading a recording from History now includes your latest edits.
+&lt;/li&gt;
+&lt;li&gt;You can delete a zoom, blur or speed block right after clicking it.
+&lt;/li&gt;
+&lt;li&gt;⌘W now closes the recording editor.
 &lt;/li&gt;&lt;/ul&gt;
-&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.7.2...v1.7.3"&gt;https://github.com/lzhgus/Capso/compare/v1.7.2...v1.7.3&lt;/a&gt;&lt;/p&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://macward.lzhgus.com/"&gt;MacWard&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
       <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.7.3/Capso-1.7.3.dmg" type="application/octet-stream" sparkle:edSignature="liTz77DYqjMpg5n5dj/bEbsTHYUetgkGmW7fJ4iTx7w3h7rIfH42dCR6o2BOIs3NI4upZodzlwgq/7Lv49PLCQ==" length="15814430" />
     </item>
