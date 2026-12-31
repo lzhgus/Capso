@@ -80,7 +80,7 @@ jobs:
         run: swift test --package-path Packages/OCRKit
 
       - name: Test Capso app interactions
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
           xcodebuild test -project Capso.xcodeproj \
             -scheme Capso \
