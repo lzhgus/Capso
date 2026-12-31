@@ -1044,6 +1044,7 @@ final class RecordingCoordinator {
         format: RecordingKit.RecordingFormat,
         destinationOverride: URL? = nil,
         deleteSourceOnSuccess: Bool = true,
+        forRecovery: Bool = false,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async -> URL? {
         let exportFormat: ExportFormat = format == .gif ? .gif : .mp4
@@ -1071,7 +1072,9 @@ final class RecordingCoordinator {
                let copyTask = automaticClipboardCopyTasks[tempURL] {
                 _ = await copyTask.value
             }
-            let result = try await VideoExporter.export(source: tempURL, options: options, progress: progress)
+            let result = try await VideoExporter.export(
+                source: tempURL, options: options, forRecovery: forRecovery, progress: progress
+            )
             if deleteSourceOnSuccess {
                 if let sourceTask = automaticUploadSourceTasks[tempURL] {
                     _ = await sourceTask.value
@@ -1150,7 +1153,7 @@ final class RecordingCoordinator {
                 suffix += 1
             }
             guard let saved = await exportRecording(url, format: .video, destinationOverride: output,
-                                                     deleteSourceOnSuccess: false) else { continue }
+                                                     deleteSourceOnSuccess: false, forRecovery: true) else { continue }
             finishRecovery()
             notify(String(localized: "Recording recovered"), String(localized: "The recording was recovered and saved to \(saved.path)."))
         }
@@ -1165,7 +1168,7 @@ final class RecordingCoordinator {
             }
             return
         }
-        guard let savedURL = await exportRecording(url, format: .video) else { return }
+        guard let savedURL = await exportRecording(url, format: .video, forRecovery: true) else { return }
         let info: HistoryRecordingInfo? = interrupted.recordingAreaSize.map {
             HistoryRecordingInfo(
                 showsCursor: interrupted.showsCursor ?? true,

@@ -20,6 +20,7 @@ enum SinglePassMP4Pipeline {
         effects: FrameEffects? = nil,
         quality: ExportQuality,
         codec: VideoCodec,
+        forRecovery: Bool = false,
         audioMix: [AudioTrackMix] = [],
         normalizeAudio: Bool = false,
         destination: URL,
@@ -77,6 +78,7 @@ enum SinglePassMP4Pipeline {
                     effects: effects,
                     quality: quality,
                     codec: codec,
+                    forRecovery: forRecovery,
                     destination: stagingURL,
                     progress: progress,
                     status: status
@@ -173,6 +175,7 @@ enum SinglePassMP4Pipeline {
         effects: FrameEffects?,
         quality: ExportQuality,
         codec: VideoCodec,
+        forRecovery: Bool,
         destination: URL,
         progress: ProgressHandler?,
         status: StatusHandler?
@@ -249,6 +252,7 @@ enum SinglePassMP4Pipeline {
             fps: fps,
             quality: quality,
             codec: codec,
+            forRecovery: forRecovery,
             colorProperties: colorProperties
         ))
         input.transform = transform
@@ -275,6 +279,7 @@ enum SinglePassMP4Pipeline {
         fps: Double,
         quality: ExportQuality,
         codec: VideoCodec,
+        forRecovery: Bool,
         colorProperties: [String: Any]?
     ) -> [String: Any] {
         var compression: [String: Any] = [
@@ -283,6 +288,11 @@ enum SinglePassMP4Pipeline {
             ),
             AVVideoExpectedSourceFrameRateKey: max(1, Int(fps.rounded())),
         ]
+        // Recovery can put the MP4 back into History as an editable source.
+        // Match the recorder: reordering across dense edits can stall AVAssetReader.
+        if forRecovery {
+            compression[AVVideoAllowFrameReorderingKey] = false
+        }
         if codec == .h264 {
             compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
         }
@@ -477,10 +487,9 @@ private extension VideoCodec {
 
 /// Drains reader outputs into writer inputs on a private queue.
 ///
-/// `@unchecked Sendable`: the AVFoundation objects are only touched from `queue`
-/// until draining ends, and from the awaiting task after that. Other threads
-/// only signal readiness or update the lock-protected cancellation flag.
-private final class TranscodeJob: @unchecked Sendable {
+/// `@unchecked Sendable`: each output belongs to one SamplePull. Only the drain
+/// queue operates the writer until it hands off finalization to the awaiting task.
+final class TranscodeJob: @unchecked Sendable {
     typealias Lane = (output: AVAssetReaderOutput, input: AVAssetWriterInput)
 
     private let reader: AVAssetReader
@@ -493,6 +502,7 @@ private final class TranscodeJob: @unchecked Sendable {
     private let audioGain: Float?
     private let queue = DispatchQueue(label: "com.capso.export.drain", qos: .userInitiated)
     private let cancelled = OSAllocatedUnfairLock(initialState: false)
+    private let reads = DispatchGroup()
     private let inputReady = DispatchSemaphore(value: 0)
 
     init(
@@ -546,8 +556,14 @@ private final class TranscodeJob: @unchecked Sendable {
             guard reader.status != .failed else { throw readerError() }
             writer.endSession(atSourceTime: sessionRange.end)
         } catch {
-            if reader.status == .reading { reader.cancelReading() }
+            // AVAssetReader forbids cancelReading during copyNextSampleBuffer.
+            // Stop writing and release staging immediately, then retire the reader
+            // once all in-flight pulls have returned.
             if writer.status == .writing { writer.cancelWriting() }
+            nonisolated(unsafe) let retiringReader = reader
+            reads.notify(queue: queue) {
+                if retiringReader.status == .reading { retiringReader.cancelReading() }
+            }
             throw error
         }
     }
@@ -563,6 +579,7 @@ private final class TranscodeJob: @unchecked Sendable {
         }
         defer { observations.forEach { $0.invalidate() } }
 
+        let pulls = lanes.map { SamplePull($0.output) }
         var pendingJoins = Set(timing?.joins.values.map { $0 } ?? [])
         var active = Set(lanes.indices)
         var reported = 0.0
@@ -576,9 +593,10 @@ private final class TranscodeJob: @unchecked Sendable {
             for index in lanes.indices where active.contains(index) {
                 let lane = lanes[index]
                 guard lane.input.isReadyForMoreMediaData else { continue }
+                guard case let .ready(next) = pulls[index].poll(group: reads, wake: inputReady) else { continue }
                 idle = false
                 try autoreleasepool {
-                    guard let sample = lane.output.copyNextSampleBuffer() else {
+                    guard let sample = next else {
                         lane.input.markAsFinished()
                         active.remove(index)
                         return

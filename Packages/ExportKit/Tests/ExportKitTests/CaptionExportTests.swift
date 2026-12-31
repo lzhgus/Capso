@@ -24,7 +24,7 @@ struct CaptionExportTests {
 
     private func export(
         _ source: URL, as format: ExportFormat, captions: [CaptionCue], style: CaptionStyle = style,
-        duration: Double = 3, trims: [TrimRegion] = [], speeds: [RecordingEffectSegment] = []
+        duration: Double = 3, quality: ExportQuality = .maximum, trims: [TrimRegion] = [], speeds: [RecordingEffectSegment] = []
     ) async throws -> (url: URL, project: RecordingProject) {
         var project = RecordingProject(
             sourceVideoURL: source, showsCursor: false, videoDuration: duration, videoSize: Self.size,
@@ -39,12 +39,12 @@ struct CaptionExportTests {
         case .mp4:
             return (try await CompositorExporter.export(
                 source: source, project: project, cursorTimeline: nil, zoomInterpolator: nil,
-                captionTimeline: timeline, captionStyle: style, destination: destination, quality: .maximum
+                captionTimeline: timeline, captionStyle: style, destination: destination, quality: quality
             ), project)
         case .gif:
             return (try await CompositorExporter.exportGIF(
                 source: source, project: project, cursorTimeline: nil, zoomInterpolator: nil,
-                captionTimeline: timeline, captionStyle: style, destination: destination, quality: .maximum
+                captionTimeline: timeline, captionStyle: style, destination: destination, quality: quality
             ), project)
         }
     }
@@ -105,6 +105,95 @@ struct CaptionExportTests {
             // The row is slightly shorter at the rounded corners.
             #expect(abs(CGFloat(width) - panel) < 14, "\(time) \(text ?? "-") \(width)", sourceLocation: sourceLocation)
         }
+    }
+
+    @Test("Exact GIF joins stop at half of the budget")
+    func gifJoinThreshold() {
+        let exact = GIFExporter.FrameBudget(duration: 60, fps: 25, joins: 300)
+        #expect(exact.forceJoins)
+        #expect(exact.fps == 299.0 / 60)
+        #expect(exact.frameCount == 600)
+        let dense = GIFExporter.FrameBudget(duration: 60, fps: 25, joins: 301)
+        #expect(!dense.forceJoins)
+        #expect(dense.fps == 10)
+        #expect(dense.frameCount == 600)
+    }
+
+    @Test("GIF reserves space for exact joins without exceeding the memory budget",
+          arguments: [1, 30, 1500], [false, true])
+    func gifFrameBudget(cuts: Int, still: Bool) async throws {
+        let duration: Double = cuts == 1 ? 4 : cuts == 30 ? 31 : 150
+        let removed: Double = cuts == 1 ? 1 : cuts == 30 ? 0.2 : 1.0 / 30
+        let trims = (0..<cuts).map { i in
+            let start = cuts == 1500 ? Double(3 * i + 1) / 30 : Double(i) + (cuts == 1 ? 1.025 : 0.425)
+            return TrimRegion(startTime: start, endTime: start + removed)
+        }
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 0, durationSeconds: duration, width: 320, height: 240,
+            frameTimes: still ? [0, 0.1, duration - 0.1] : nil, maxKeyFrameInterval: 1,
+            color: { time in (time.truncatingRemainder(dividingBy: 1), 0, 0) }
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+        let out = try await export(
+            source, as: .gif, captions: [cue(0.1, 0.3), cue(0.3, duration, "A longer caption")],
+            duration: duration, quality: cuts == 1 ? .web : .maximum, trims: trims
+        ).url
+        defer { try? FileManager.default.removeItem(at: out) }
+        let gif = try #require(CGImageSourceCreateWithURL(out as CFURL, nil))
+        let count = CGImageSourceGetCount(gif)
+        let budget = GIFExporter.FrameBudget(
+            duration: duration - Double(cuts) * removed, fps: cuts == 1 ? 15 : 25, joins: cuts
+        )
+        #expect(count <= budget.frameCount)
+        #expect(budget.frameCount <= 600)
+        var time = 0.0
+        var starts = [Double]()
+        for index in 0..<count {
+            starts.append(time)
+            time += try delay(of: index, in: gif)
+        }
+        // Compare against the movie's actual 600 Hz edit points. Rounding
+        // each endpoint independently matters over thousands of edits.
+        let expected = trims.reduce(duration) { seconds, trim in
+            let start = CMTime(seconds: trim.startTime, preferredTimescale: 600)
+            let end = CMTime(seconds: trim.endTime, preferredTimescale: 600)
+            return seconds - (end - start).seconds
+        }
+        #expect(abs(time - expected) <= 0.01, "GIF \(time) expected \(expected), \(count) frames")
+        if cuts <= 30 {
+            for (index, trim) in trims.enumerated() {
+                let join = trim.startTime - Double(index) * removed
+                #expect(starts.contains { abs($0 - join) <= 0.006 })
+            }
+        }
+        if cuts == 1 {
+            try await expect(out, [(0.05, nil), (0.18, "Hello"), (0.28, "Hello"), (0.38, "A longer caption")])
+        }
+    }
+
+    @Test("A sub-frame tail after 302 cuts replaces the last pending GIF frame")
+    func gifFrameBudgetWithShortTail() async throws {
+        let duration = 50.0
+        var trims = (0..<301).map { i in
+            let start = Double(3 * i + 1) / 30
+            return TrimRegion(startTime: start, endTime: start + 1.0 / 30)
+        }
+        // The compositor extends the final 8 ms to reach the next video tick.
+        trims.append(TrimRegion(startTime: 45.01, endTime: 49.992))
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 0, durationSeconds: duration, width: 320, height: 240,
+            maxKeyFrameInterval: 1, color: { ($0.truncatingRemainder(dividingBy: 1), 0, 0) }
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+        let out = try await export(
+            source, as: .gif, captions: [cue(0.1, duration)], duration: duration, trims: trims
+        ).url
+        defer { try? FileManager.default.removeItem(at: out) }
+        let gif = try #require(CGImageSourceCreateWithURL(out as CFURL, nil))
+        let count = CGImageSourceGetCount(gif)
+        #expect(count == 600)
+        let seconds = try (0..<count).reduce(0.0) { try $0 + delay(of: $1, in: gif) }
+        #expect((seconds * 100).rounded() == 3500)
     }
 
     @Test("Captions are burned in while they're active, unless switched off", arguments: [ExportFormat.mp4, .gif])

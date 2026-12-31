@@ -104,6 +104,20 @@ struct CameraTrackRecorderTests {
         return times
     }
 
+    @Test("The camera track can be read across edits without frame reordering")
+    func noFrameReordering() async throws {
+        let url = temporaryURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let recorder = CameraTrackRecorder(url: url)
+        recorder.setOrigin(hostTime: 100)
+        try await feed(recorder, 0..<60)
+        try #require(await recorder.finish() == url)
+        let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
+        let track = try #require(tracks.first)
+        let reordered = try await track.load(.requiresFrameReordering)
+        #expect(!reordered)
+    }
+
     @Test("Frames are written in sync across a pause")
     func recordsAcrossPause() async throws {
         let url = temporaryURL()
