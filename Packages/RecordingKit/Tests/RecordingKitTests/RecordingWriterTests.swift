@@ -93,6 +93,29 @@ struct RecordingWriterTests {
         #expect(samples == (planar ? [3, 4, 5, 10_003, 10_004, 10_005] : [3, 10_003, 4, 10_004, 5, 10_005]))
     }
 
+    @Test("The screen track can be read across edits without frame reordering")
+    func noFrameReordering() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("screen_\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = RecordingWriter()
+        try writer.setup(
+            outputURL: url, config: RecordingConfig(windowID: 1, fps: 30, captureSystemAudio: false),
+            videoWidth: 160, videoHeight: 120, pauseTimeline: PauseTimeline(), onFirstVideoFrame: nil
+        )
+        writer.activate(at: .zero)
+        for i in 0..<60 {
+            let pts = CMTime(value: Int64(i), timescale: 30)
+            writer.appendVideo(try makeVideo(at: pts, luma: UInt8(64 + i)))
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        _ = writer.deactivate(at: CMTime(value: 2, timescale: 1))
+        try await writer.finalize()
+        let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
+        let track = try #require(tracks.first)
+        let reordered = try await track.load(.requiresFrameReordering)
+        #expect(!reordered)
+    }
+
     @Test("Early and late images both cover a static recording from activation to stop", arguments: [true, false])
     func stillWindow(early: Bool) async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("still_\(UUID()).mov")
