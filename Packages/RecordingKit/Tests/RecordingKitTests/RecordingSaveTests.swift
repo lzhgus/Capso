@@ -84,7 +84,10 @@ struct RecordingSaveTests {
         #expect(retry == (kind != "indexed"))
         #expect(fm.fileExists(atPath: dir.path) == (kind != "partial"))
         #expect(fm.fileExists(atPath: camera.path))
-        #expect(InterruptedRecording.prepareRecovery(defaults: defaults).count == 1)
+        #expect(InterruptedRecording.prepareRecovery(defaults: defaults).count == (kind == "indexed" ? 0 : 1))
+        if kind == "indexed" {
+            #expect(try Data(contentsOf: dir.appendingPathComponent("camera.mov")) == Data(contentsOf: camera))
+        }
     }
 
     @Test func unreadableMovieIsDeliveredOrRetried() throws {
@@ -93,12 +96,11 @@ struct RecordingSaveTests {
         let destination = root.appendingPathComponent("saved.mov")
         try Data([42]).write(to: destination)
         #expect(throws: (any Error).self) {
-            try item.moveUnreadable(to: destination, defaults: defaults)
+            try item.handOffOriginal(to: destination, defaults: defaults)
         }
         #expect(fm.fileExists(atPath: video.path))
         #expect(InterruptedRecording.prepareRecovery(defaults: defaults).count == 1)
-        let other = root.appendingPathComponent("other.mov")
-        try item.moveUnreadable(to: other, defaults: defaults)
+        let other = try #require(try item.handOffOriginal(to: root.appendingPathComponent("exports"), defaults: defaults))
         #expect(try Data(contentsOf: other) == Data(repeating: 7, count: 8192))
         #expect(try Data(contentsOf: destination) == Data([42]))
         #expect(InterruptedRecording.prepareRecovery(defaults: defaults).isEmpty)
@@ -130,7 +132,9 @@ extension RecordingSaveTests {
         InterruptedRecording.mark(video, cameraVideoURL: camera, format: .gif, defaults: defaults)
         InterruptedRecording.awaitHistoryInsert(defaults: defaults)
         InterruptedRecording.updateFiles(RecordingSave(video: video, cursor: cursor), defaults: defaults)
-        ScreenRecorder.removeStaleRecordings(in: root, before: .distantFuture, defaults: defaults)
+        let moved = ScreenRecorder.removeStaleRecordings(in: root, before: .distantFuture, defaults: defaults,
+                                                         exportDirectory: root.appendingPathComponent("exports"))
+        #expect(moved.map(\.lastPathComponent) == [camera.lastPathComponent])
         let restored = try #require(InterruptedRecording.prepareRecovery(defaults: defaults).first)
         #expect(restored.format == .gif)
         #expect(restored.cursorTelemetryURL?.path == cursor.path)
@@ -142,7 +146,7 @@ extension RecordingSaveTests {
         defer { try? fm.removeItem(at: root) }
         let item = try pending()
         try Data([0,0,0,12, 102,116,121,112, 113,116,32,32]).write(to: video)
-        #expect(try !item.moveUnreadable(to: root.appendingPathComponent("empty.mov"), defaults: defaults))
+        #expect(try item.handOffOriginal(to: root.appendingPathComponent("exports"), defaults: defaults) == nil)
         #expect(!fm.fileExists(atPath: video.path))
         #expect(fm.fileExists(atPath: camera.path))
         #expect(!InterruptedRecording.isPending(video, defaults: defaults))
@@ -182,8 +186,11 @@ extension RecordingSaveTests {
             try RecordingSave(video: source).beginCopy(in: dir)
             let prefix = try Data(contentsOf: source).prefix(4096)
             try prefix.write(to: dir.appendingPathComponent(source.lastPathComponent))
+            // Darwin can return from raise before the signal takes effect. Do not exit normally first.
             raise(SIGKILL)
+            try await Task.sleep(for: .seconds(2))
         }
+        #expect(try Data(contentsOf: dir.appendingPathComponent(source.lastPathComponent)).count == 4096)
 
         let item = try #require(InterruptedRecording.prepareRecovery(defaults: defaults).first)
         #expect(try item.needsInsert(entries: root, defaults: defaults) { _ in false })

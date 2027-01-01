@@ -100,13 +100,19 @@ public final class ScreenRecorder {
         }
     }
 
-    /// Deletes files that failed recordings left behind long enough ago that nothing can still use them.
-    public static func removeStaleRecordings() {
-        removeStaleRecordings(in: inProgressDirectory, before: Date(timeIntervalSinceNow: -3 * 24 * 60 * 60),
-                              defaults: .standard)
+    public static func removeStaleRecordings(exportDirectory: URL) async -> [URL] {
+        let directory = inProgressDirectory
+        let cutoff = Date(timeIntervalSinceNow: -3 * 24 * 60 * 60)
+        // Moving a large orphan to a different volume may involve a full copy.
+        return await Task.detached(priority: .utility) {
+            removeStaleRecordings(in: directory, before: cutoff, defaults: .standard, exportDirectory: exportDirectory)
+        }.value
     }
 
-    static func removeStaleRecordings(in directory: URL, before cutoff: Date, defaults: UserDefaults? = nil) {
+    @discardableResult
+    nonisolated static func removeStaleRecordings(in directory: URL, before cutoff: Date, defaults: UserDefaults? = nil,
+                                      exportDirectory: URL? = nil) -> [URL] {
+        var delivered: [URL] = []
         let protected = Set((defaults.map { InterruptedRecording.pendingRecordings(defaults: $0) } ?? [])
             .flatMap { [$0.videoURL, $0.cursorTelemetryURL, $0.cameraVideoURL].compactMap { $0?.standardizedFileURL.path } })
         let files = (try? FileManager.default.contentsOfDirectory(
@@ -115,8 +121,22 @@ public final class ScreenRecorder {
         for file in files where !protected.contains(file.standardizedFileURL.path) {
             guard let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                   modified < cutoff else { continue }
-            try? FileManager.default.removeItem(at: file)
+            guard RecordingSave.regularFile(file) else { continue }
+            let ext = file.pathExtension.lowercased()
+            guard ext == "mov" || ext == "json" else { continue }
+            if ext == "mov", !RecordingSave.wasDelivered(file) {
+                if let exportDirectory {
+                    if let url = try? RecordingSave(video: file).moveOriginal(to: exportDirectory) {
+                        delivered.append(url)
+                    }
+                } else if (try? InterruptedRecording.emptyMovie(file)) == true {
+                    try? FileManager.default.removeItem(at: file)
+                }
+            } else {
+                try? FileManager.default.removeItem(at: file)
+            }
         }
+        return delivered
     }
 
     static let diskSpaceCheckInterval: TimeInterval = 10
@@ -260,7 +280,7 @@ public final class ScreenRecorder {
         // Do not revive a recording the user explicitly discarded, even if sealing stalls.
         InterruptedRecording.awaitHistoryInsert()
         if let reason, reason == .delete || reason == .restart, let url = outputFileURL {
-            RecordingSave(video: url).finish(reason)
+            RecordingSave(video: url, camera: recordingConfig?.cameraVideoURL).finish(reason)
         }
         if let s = stream, !streamInterrupted {
             do {

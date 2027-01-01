@@ -77,18 +77,21 @@ struct InterruptedRecordingTests {
         defer { try? fm.removeItem(at: folder) }
         let video = folder.appendingPathComponent("video.mov")
         let cursor = folder.appendingPathComponent("cursor.json")
+        let exports = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: exports) }
         let old = folder.appendingPathComponent("unrelated.mov")
         for file in [video, cursor, old] { try Data([1]).write(to: file) }
         let source = AgentRecordingSource(agentName: "Tester", appName: "Editor", bundleID: "test.app", windowTitle: "")
         InterruptedRecording.mark(video, cursorTelemetryURL: cursor, agentSource: source, defaults: defaults)
         #expect(InterruptedRecording.prepareAgentRecovery(defaults: defaults).count == 1)
         #expect(InterruptedRecording.take(defaults: defaults) == nil)
-        ScreenRecorder.removeStaleRecordings(in: folder, before: .distantFuture, defaults: defaults)
+        ScreenRecorder.removeStaleRecordings(in: folder, before: .distantFuture, defaults: defaults, exportDirectory: exports)
         #expect(try fm.contentsOfDirectory(atPath: folder.path).sorted() == ["cursor.json", "video.mov"])
         #expect(InterruptedRecording.prepareAgentRecovery(defaults: defaults).first?.cursorTelemetryURL != nil)
         InterruptedRecording.forget(video, defaults: defaults)
-        ScreenRecorder.removeStaleRecordings(in: folder, before: .distantFuture, defaults: defaults)
+        ScreenRecorder.removeStaleRecordings(in: folder, before: .distantFuture, defaults: defaults, exportDirectory: exports)
         #expect(try fm.contentsOfDirectory(atPath: folder.path).isEmpty)
+        #expect(try fm.contentsOfDirectory(atPath: exports.path).sorted() == ["unrelated.mov", "video.mov"])
     }
 
     @Test func pendingInsertKeepsEntryIDAcrossRelaunches() throws {

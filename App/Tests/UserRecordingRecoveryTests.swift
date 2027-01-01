@@ -75,7 +75,9 @@ final class UserRecordingRecoveryTests: XCTestCase {
         let f = try await makeFixture()
         let item = try f.pending()
         try FileManager.default.removeItem(at: f.cursor)
-        await f.owner.recoverUserRecording(item, defaults: f.defaults) { _, _ in XCTFail() }
+        var failures = [String]()
+        await f.owner.recoverUserRecording(item, defaults: f.defaults) { _, body in failures.append(body) }
+        XCTAssertEqual(failures, [String(localized: "The recording is still here. Capso will try to save it to History again the next time you open the app.")])
         XCTAssertTrue(try f.store.fetchAll().isEmpty)
         let retry = try XCTUnwrap(InterruptedRecording.prepareRecovery(defaults: f.defaults).first)
         let oldID = try XCTUnwrap(retry.entryID)
@@ -86,6 +88,36 @@ final class UserRecordingRecoveryTests: XCTestCase {
         let entry = try XCTUnwrap(f.store.fetchAll().first)
         XCTAssertNotEqual(entry.id, oldID)
         XCTAssertTrue(InterruptedRecording.prepareRecovery(defaults: f.defaults).isEmpty)
+    }
+
+    func testRepairCommittedMovieAndMissingCameraPreservesTheHistoryID() async throws {
+        let f = try await makeFixture()
+        await f.owner.recoverUserRecording(try f.pending(), defaults: f.defaults) { _, _ in }
+        let entry = try XCTUnwrap(f.store.fetchAll().first)
+        let dir = f.store.entriesDirectory.appendingPathComponent(entry.id.uuidString)
+        let movie = dir.appendingPathComponent(f.video.lastPathComponent)
+        let camera = dir.appendingPathComponent("camera.mov")
+        try FileManager.default.removeItem(at: movie)
+        try FileManager.default.removeItem(at: camera)
+        await f.owner.recoverUserRecording(try f.pending(id: entry.id), defaults: f.defaults) { _, _ in }
+        XCTAssertEqual(try f.store.fetchAll().map(\.id), [entry.id])
+        XCTAssertEqual(try Data(contentsOf: movie), try Data(contentsOf: f.video))
+        XCTAssertEqual(try Data(contentsOf: camera), try Data(contentsOf: f.camera))
+        XCTAssertFalse(InterruptedRecording.isPending(f.video, defaults: f.defaults))
+    }
+
+    func testOfflineExportFolderRecoversOriginalAfterReconnection() async throws {
+        let f = try await makeFixture(history: false)
+        let data = try Data(contentsOf: f.video)
+        try Data().write(to: f.exports)
+        await f.owner.recoverUserRecording(try f.pending(), defaults: f.defaults) { _, _ in XCTFail() }
+        let retry = try XCTUnwrap(InterruptedRecording.prepareRecovery(defaults: f.defaults).first)
+        try FileManager.default.removeItem(at: f.exports)
+        var messages = [String]()
+        await f.owner.recoverUserRecording(retry, defaults: f.defaults) { _, body in messages.append(body) }
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertEqual(try Data(contentsOf: f.exports.appendingPathComponent("capture.mov")), data)
+        XCTAssertFalse(InterruptedRecording.isPending(f.video, defaults: f.defaults))
     }
 
     func testInvalidCameraStaysOutsideHistory() async throws {

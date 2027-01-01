@@ -47,3 +47,48 @@ struct RecordingQuitTests {
         #expect(answers == [false])
     }
 }
+
+extension RecordingQuitTests {
+    @Test(arguments: [RecordingState.paused, .recording])
+    func cancellationRollsBackOnlyAnAutomaticPause(_ initial: RecordingState) {
+        for cancelRecording in [true, false] {
+            var events = [String]()
+            let result = RecordingQuit.decide(state: initial, stopping: false, system: false,
+                pause: { events.append("pause") }, askRecording: {
+                    events.append("recording")
+                    return cancelRecording ? .cancel : .save
+                }, askEditors: { events.append("editors"); return false }, resume: { events.append("resume") })
+            #expect(result == .stay)
+            var expected = cancelRecording ? ["recording"] : ["recording", "editors"]
+            if initial == .recording { expected = ["pause"] + expected + ["resume"] }
+            #expect(events == expected)
+        }
+    }
+
+    @Test func interruptedDuringThePromptSavesWithoutQuittingOrResuming() {
+        let result = RecordingQuit.decide(state: .recording, stopping: false, system: false,
+            pause: {}, askRecording: { .interrupted },
+            askEditors: { Issue.record("Should no longer quit"); return true },
+            resume: { Issue.record("Interrupted stream cannot resume") })
+        #expect(result == .stopAndStay)
+    }
+
+    @Test func onlyUnanimousConsentAllowsFinalization() {
+        var events = [String]()
+        let result = RecordingQuit.decide(state: .recording, stopping: false, system: false,
+            pause: { events.append("pause") }, askRecording: { events.append("recording"); return .save },
+            askEditors: { events.append("editors"); return true }, resume: { events.append("resume") })
+        #expect(result == .quit)
+        #expect(events == ["pause", "recording", "editors"])
+    }
+
+    @Test(arguments: [true, false])
+    func systemQuitAndOngoingStopKeepTheEditorVeto(system: Bool) {
+        for allow in [true, false] {
+            let result = RecordingQuit.decide(state: .recording, stopping: !system, system: system,
+                pause: { Issue.record("Unexpected pause") }, askRecording: { Issue.record("Unexpected prompt"); return .save },
+                askEditors: { allow }, resume: { Issue.record("Unexpected resume") })
+            #expect(result == (allow ? .quit : .stay))
+        }
+    }
+}

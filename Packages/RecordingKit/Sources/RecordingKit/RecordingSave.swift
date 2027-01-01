@@ -24,11 +24,28 @@ public struct RecordingSave: Sendable {
             guard expected.allSatisfy(Self.regularFile) else { return false }
             unlink(marker(in: directory).path)
         }
+        markDelivered()
         InterruptedRecording.forget(video, defaults: defaults)
         return true
     }
 
-    private static func regularFile(_ file: URL) -> Bool {
+    // Completed sources stay in InProgress while an editor, preview or export is using them.
+    // Without this receipt a lost preferences write is indistinguishable from a finished save.
+    private static let receipt = "com.awesomemacapps.capso.recording-delivered"
+
+    private func markDelivered() {
+        for file in [video, camera].compactMap({ $0 }) where Self.regularFile(file) {
+            var byte: UInt8 = 1
+            _ = setxattr(file.path, Self.receipt, &byte, 1, 0, XATTR_NOFOLLOW)
+        }
+    }
+
+    static func wasDelivered(_ file: URL) -> Bool {
+        var byte: UInt8 = 0
+        return getxattr(file.path, receipt, &byte, 1, 0, XATTR_NOFOLLOW) == 1 && byte == 1
+    }
+
+    static func regularFile(_ file: URL) -> Bool {
         (try? FileManager.default.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType) == .typeRegular
     }
 
@@ -70,27 +87,50 @@ extension InterruptedRecording {
         guard let entryID else { return true }
         let directory = entries.appendingPathComponent(entryID.uuidString, isDirectory: true)
         if try contains(entryID) {
-            save.finish(.history, historyVideo: directory.appendingPathComponent(videoURL.lastPathComponent),
-                        defaults: defaults)
+            // An indexed entry owns its ID and its edits. Restore only absent media.
+            let fm = FileManager.default
+            if !fm.fileExists(atPath: directory.path) {
+                try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+            }
+            guard try fm.attributesOfItem(atPath: directory.path)[.type] as? FileAttributeType == .typeDirectory
+            else { throw CocoaError(.fileWriteNoPermission) }
+            let movie = directory.appendingPathComponent(videoURL.lastPathComponent)
+            for (source, name) in [(videoURL, videoURL.lastPathComponent), (cursorTelemetryURL, "cursor.json"),
+                                   (cameraVideoURL, "camera.mov")] {
+                guard let source else { continue }
+                let target = directory.appendingPathComponent(name)
+                if RecordingSave.regularFile(target) { continue }
+                guard RecordingSave.regularFile(source) else { throw CocoaError(.fileReadNoSuchFile) }
+                // Publish a complete file even if interrupted during a multi-gigabyte copy.
+                let staging = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                         appropriateFor: directory, create: true)
+                defer { try? fm.removeItem(at: staging) }
+                let temporary = staging.appendingPathComponent(name)
+                try fm.copyItem(at: source, to: temporary)
+                try fm.moveItem(at: temporary, to: target)
+            }
+            guard save.finish(.history, historyVideo: movie, defaults: defaults) else {
+                throw CocoaError(.fileReadUnknown)
+            }
             return false
         }
         try save.removeInterruptedCopy(in: directory)
         return true
     }
 
-    /// Only discard a demonstrably empty movie. Even small unknown files go back to the user.
-    @discardableResult
-    public func moveUnreadable(to destination: URL, defaults: UserDefaults = .standard) throws -> Bool {
-        let fm = FileManager.default
-        let size = try videoURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
-        if let size, size <= 4096, Self.headerOnly(try Data(contentsOf: videoURL)) {
-            try fm.removeItem(at: videoURL)
-            Self.forget(videoURL, defaults: defaults)
-            return false
-        }
-        try fm.moveItem(at: videoURL, to: destination)
+    /// A failed move must leave the pending item and its source together.
+    public func handOffOriginal(to folder: URL, includeCamera: Bool = false,
+                                defaults: UserDefaults = .standard) throws -> URL? {
+        let source = RecordingSave(video: videoURL, camera: includeCamera ? cameraVideoURL : nil)
+        let moved = try source.moveOriginal(to: folder)
         Self.forget(videoURL, defaults: defaults)
-        return true
+        return moved
+    }
+
+    static func emptyMovie(_ url: URL) throws -> Bool {
+        guard RecordingSave.regularFile(url),
+              let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 4096 else { return false }
+        return headerOnly(try Data(contentsOf: url))
     }
 
     private static func headerOnly(_ data: Data) -> Bool {
@@ -131,8 +171,73 @@ extension RecordingSave {
                 if camera != nil { try? fm.removeItem(at: companion) }
                 return nil
             }
+            markDelivered()
             InterruptedRecording.forget(video, defaults: defaults)
             return output
         } catch { return nil }
+    }
+}
+
+extension InterruptedRecording {
+    public enum RecoveryDestination: Equatable { case exported(URL), original(URL) }
+    @MainActor
+    public func recoverToFolder(_ destination: URL, includeCamera: Bool = true, defaults: UserDefaults = .standard,
+                                export: (URL) async -> Bool) async -> RecoveryDestination? {
+        let save = RecordingSave(video: videoURL, camera: includeCamera ? cameraVideoURL : nil)
+        if !deliverOriginal {
+            if let url = await save.exportRecoveredMovie(to: destination, defaults: defaults, export: export) {
+                return .exported(url)
+            }
+            // If the export volume is offline, retry the move, not the entire transcode.
+            Self.requireOriginal(videoURL, defaults: defaults)
+        }
+        let folder = destination.deletingLastPathComponent()
+        guard let moved = try? handOffOriginal(to: folder, includeCamera: includeCamera, defaults: defaults) else { return nil }
+        return .original(moved)
+    }
+}
+
+extension RecordingSave {
+    /// Never replace a user file. A failed transfer keeps the original available for another launch.
+    func moveOriginal(to folder: URL) throws -> URL? {
+        let fm = FileManager.default
+        guard Self.regularFile(video) else { throw CocoaError(.fileReadNoSuchFile) }
+        if try InterruptedRecording.emptyMovie(video) {
+            try fm.removeItem(at: video)
+            return nil
+        }
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let base = video.deletingPathExtension().lastPathComponent
+        var output = folder.appendingPathComponent(video.lastPathComponent)
+        var companion: URL { output.deletingPathExtension().appendingPathExtension("camera.mov") }
+        var suffix = 2
+        while fm.fileExists(atPath: output.path) || (camera != nil && fm.fileExists(atPath: companion.path)) {
+            output = folder.appendingPathComponent("\(base) \(suffix).mov")
+            suffix += 1
+        }
+        if let camera { try fm.copyItem(at: camera, to: companion) }
+        do {
+            try fm.moveItem(at: video, to: output)
+        } catch {
+            if camera != nil { try? fm.removeItem(at: companion) }
+            throw error
+        }
+        markDelivered()
+        return output
+    }
+
+    @MainActor
+    public func insertWithRetry(entryID: UUID = UUID(), defaults: UserDefaults = .standard,
+                                prepareRetry: (InterruptedRecording) throws -> Bool,
+                                insert: (UUID) async -> URL?) async -> UUID? {
+        for id in [entryID, UUID()] {
+            InterruptedRecording.associate(video, with: id, defaults: defaults)
+            if finish(.history, historyVideo: await insert(id), defaults: defaults) { return id }
+            guard id == entryID,
+                  let item = InterruptedRecording.pendingRecordings(defaults: defaults).first(where: { $0.entryID == id }),
+                  let retry = try? prepareRetry(item) else { return nil }
+            if !retry { return id }
+        }
+        return nil
     }
 }

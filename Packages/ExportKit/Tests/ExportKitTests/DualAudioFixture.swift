@@ -127,7 +127,12 @@ enum DualAudioFixture {
             }
         }
         // In the exit test all three inputs are still open when the process dies.
-        if interruptedMovie != nil { raise(SIGKILL) }
+        if interruptedMovie != nil {
+            // Wait for delivery if Darwin returns from raise before killing the child.
+            raise(SIGKILL)
+            try await Task.sleep(for: .seconds(2))
+            throw FixtureError.writerFinishFailed(nil)
+        }
         writer.endSession(atSourceTime: CMTime(seconds: durationSeconds, preferredTimescale: 600))
 
         // Blocking here instead would starve the cooperative pool when tests run in parallel.

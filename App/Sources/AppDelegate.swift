@@ -40,16 +40,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if recordingQuit.waiting { return .terminateLater }
         let system = RecordingQuit.isSystemQuit(NSAppleEventManager.shared().currentAppleEvent)
         let user = recordingCoordinator
+        guard Self.confirmTermination(recording: user, system: system, windows: sender.windows) else {
+            return .terminateCancel
+        }
         let active = user?.recorder.state.isActive == true
-        if user?.confirmQuitIfNeeded(system: system) == false { return .terminateCancel }
         let agents = agentService?.recordings
-        // Quit bypasses NSWindow.close(). Ask every affected editor before
-        // cancelling any analysis in case the user decides to keep editing.
-        let editors = sender.windows.compactMap { $0 as? RecordingEditorWindow }
-            .filter { $0.coordinator.blurFollow.progress != nil }
-        guard editors.allSatisfy({ $0.canCloseEditor() }) else { return .terminateCancel }
-        for editor in editors { editor.coordinator.blurFollow.reset() }
-
         let history = historyCoordinator
         let stopping = active || user?.finishingRecording == true
         guard stopping || agents?.isBusy == true || history?.savingHistoryEdits == true else { return .terminateNow }
@@ -71,6 +66,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sender.reply(toApplicationShouldTerminate: saved)
         })
         return .terminateLater
+    }
+
+    static func confirmTermination(recording: RecordingCoordinator?, system: Bool, windows: [NSWindow]) -> Bool {
+        func askEditors() -> Bool {
+            let editors = windows.compactMap { $0 as? RecordingEditorWindow }
+                .filter { $0.coordinator.blurFollow.progress != nil }
+            // canCloseEditor temporarily disarms queued exports during its nested modal loop.
+            let pending = editors.map { window in
+                let session = window.coordinator.blurFollow
+                return (session, session.request, session.exportPrompt)
+            }
+            guard editors.allSatisfy({ $0.canCloseEditor() }) else {
+                if !system {
+                    for (session, request, prompt) in pending
+                        where session.request == request && session.progress != nil && session.exportPrompt == nil {
+                        session.exportPrompt = prompt
+                    }
+                }
+                return false
+            }
+            for editor in editors { editor.coordinator.blurFollow.reset() }
+            return true
+        }
+        return recording?.confirmQuitIfNeeded(system: system, askEditors: askEditors) ?? askEditors()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

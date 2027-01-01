@@ -1,5 +1,6 @@
 import AppKit
 import CoreMedia
+import EditorKit
 @testable import RecordingKit
 import SharedKit
 import XCTest
@@ -21,7 +22,7 @@ final class RecordingQuitAlertTests: XCTestCase {
 
     /// Drive just the host's modal loop. No global keyboard or mouse events.
     private func confirm(_ owner: RecordingCoordinator, system: Bool = false,
-                         action: @escaping @MainActor (NSAlert) -> Void) -> Bool {
+                         editors: [RecordingEditorWindow] = [], action: @escaping @MainActor (NSAlert) -> Void) -> Bool {
         var shown = false
         let timer = Timer(fire: Date(timeIntervalSinceNow: 0.1), interval: 0, repeats: false) { _ in
             MainActor.assumeIsolated {
@@ -48,7 +49,7 @@ final class RecordingQuitAlertTests: XCTestCase {
         }
         for timer in [timer, timeout] { RunLoop.main.add(timer, forMode: .modalPanel) }
         defer { timer.invalidate(); timeout.invalidate() }
-        let allowed = owner.confirmQuitIfNeeded(system: system)
+        let allowed = AppDelegate.confirmTermination(recording: owner, system: system, windows: editors)
         XCTAssertEqual(shown, !system)
         XCTAssertNil(owner.quitAlert)
         return allowed
@@ -145,5 +146,94 @@ final class RecordingQuitAlertTests: XCTestCase {
         owner.recorder.state = .stopping
         XCTAssertTrue(owner.confirmQuitIfNeeded(system: false))
         XCTAssertNil(owner.quitAlert)
+    }
+
+    private func analyzingEditor() -> RecordingEditorWindow {
+        let project = RecordingProject(sourceVideoURL: URL(fileURLWithPath: "/fixture.mov"),
+                                       videoDuration: 10, videoSize: .zero, recordingAreaSize: .zero)
+        let editor = EditorCoordinator(project: project, outputFormat: .mp4)
+        let window = RecordingEditorWindow(coordinator: editor)
+        editor.blurFollow.request = UUID()
+        editor.blurFollow.progress = 0.5
+        return window
+    }
+
+    func testEditorVetoRestoresRecordingAndPreservesBothAnalyses() throws {
+        for paused in [false, true] {
+            let owner = try makeOwner(paused: paused)
+            let first = analyzingEditor(), last = analyzingEditor()
+            defer {
+                for window in [first, last] { window.coordinator.blurFollow.reset(); window.close() }
+            }
+            first.coordinator.requestExport(.save) { _ in XCTFail("Started an export behind the prompt") }
+            var order = [String]()
+            first.confirmUnfinishedFollow = {
+                XCTAssertEqual(owner.recorder.state, .paused)
+                XCTAssertFalse(owner.stoppingRecording)
+                order.append("first")
+                return true
+            }
+            last.confirmUnfinishedFollow = {
+                XCTAssertNotNil(first.coordinator.blurFollow.progress)
+                order.append("last")
+                return false
+            }
+            let allowed = confirm(owner, editors: [first, last]) { alert in
+                order.append("recording")
+                alert.buttons[0].performClick(nil)
+            }
+            XCTAssertFalse(allowed)
+            XCTAssertEqual(order, ["recording", "first", "last"])
+            XCTAssertEqual(owner.recorder.state, paused ? .paused : .recording)
+            XCTAssertFalse(owner.quitting)
+            XCTAssertEqual(first.coordinator.blurFollow.exportPrompt?.destination, .save)
+            XCTAssertEqual(first.coordinator.blurFollow.progress, 0.5)
+            XCTAssertEqual(last.coordinator.blurFollow.progress, 0.5)
+            owner.recorder.pause()
+        }
+    }
+
+    func testRecordingVetoSkipsEditorsAndConsentClosesAnalysis() throws {
+        let owner = try makeOwner()
+        let window = analyzingEditor()
+        defer { window.coordinator.blurFollow.reset(); window.close() }
+        var calls = 0
+        window.confirmUnfinishedFollow = { calls += 1; return true }
+        XCTAssertFalse(confirm(owner, editors: [window]) { $0.buttons[1].performClick(nil) })
+        XCTAssertEqual(calls, 0)
+        XCTAssertTrue(confirm(owner, editors: [window]) { $0.buttons[0].performClick(nil) })
+        XCTAssertEqual(calls, 1)
+        XCTAssertNil(window.coordinator.blurFollow.progress)
+        XCTAssertEqual(owner.recorder.state, .paused)
+    }
+
+    func testSystemQuitAsksOnlyTheEditors() throws {
+        let owner = try makeOwner()
+        let window = analyzingEditor()
+        defer { window.coordinator.blurFollow.reset(); window.close() }
+        for allow in [false, true] {
+            window.confirmUnfinishedFollow = { allow }
+            XCTAssertEqual(confirm(owner, system: true, editors: [window]) { _ in XCTFail() }, allow)
+            XCTAssertEqual(owner.recorder.state, .recording)
+            XCTAssertEqual(window.coordinator.blurFollow.progress == nil, allow)
+        }
+    }
+
+    func testPassiveStopDismissesQuitWithoutEditorConsentOrResume() throws {
+        for lowSpace in [true, false] {
+            let owner = try makeOwner()
+            let window = analyzingEditor()
+            defer { window.coordinator.blurFollow.reset(); window.close() }
+            window.confirmUnfinishedFollow = { XCTFail("Unexpected editor prompt"); return true }
+            let allowed = confirm(owner, editors: [window]) { _ in
+                if lowSpace { owner.recorder.onDiskSpaceLow?() }
+                else { owner.recorder.onStreamInterrupted?(RecordingError.notRecording) }
+                // The synthetic session has no writer. Simulate an already-ended capture.
+                owner.recorder.state = .idle
+            }
+            XCTAssertFalse(allowed)
+            XCTAssertFalse(owner.quitting)
+            XCTAssertNotNil(window.coordinator.blurFollow.progress)
+        }
     }
 }

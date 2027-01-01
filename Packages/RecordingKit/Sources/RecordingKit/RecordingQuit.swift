@@ -37,3 +37,26 @@ public final class RecordingQuit {
         }
     }
 }
+
+extension RecordingQuit {
+    public enum Answer { case save, cancel, interrupted }
+    public enum Decision { case quit, stay, stopAndStay }
+
+    public static func decide(state: RecordingState, stopping: Bool, system: Bool,
+                              pause: () -> Void, askRecording: () -> Answer,
+                              askEditors: () -> Bool, resume: () -> Void) -> Decision {
+        guard !system, state.isActive, !stopping else { return askEditors() ? .quit : .stay }
+        let wasRecording = state == .recording
+        if wasRecording { pause() }
+        switch askRecording() {
+        case .interrupted:
+            return .stopAndStay
+        case .save:
+            if askEditors() { return .quit }
+        case .cancel:
+            break
+        }
+        if wasRecording { resume() }
+        return .stay
+    }
+}

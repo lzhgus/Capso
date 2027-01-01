@@ -10282,6 +10282,82 @@
         }
       }
     },
+    "The recording is still here. Capso will try to save it to History again the next time you open the app." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The recording is still here. Capso will try to save it to History again the next time you open the app."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Aufzeichnung ist noch vorhanden. Beim nächsten Öffnen versucht Capso erneut, sie im Verlauf zu speichern."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La grabación sigue aquí. La próxima vez que abras Capso, la app volverá a intentar guardarla en el Historial."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’enregistrement est toujours là. À la prochaine ouverture de Capso, l’app essaiera à nouveau de l’enregistrer dans l’historique."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La registrazione è ancora disponibile. Alla prossima apertura, Capso proverà di nuovo a salvarla nella cronologia."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "録画ファイルは残っています。次回Capsoを開いたときに、履歴への保存を再試行します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "녹화 파일이 남아 있습니다. 다음에 Capso를 열면 기록에 다시 저장을 시도합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A gravação continua aqui. Na próxima vez que você abrir o Capso, o app tentará salvá-la no Histórico novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл записи сохранён. При следующем запуске Capso снова попытается добавить запись в историю."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kayıt hâlâ burada. Capso’yu bir sonraki açışınızda uygulama kaydı tekrar Geçmiş’e kaydetmeyi deneyecek."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "录屏文件还在。下次打开 Capso 时，会再次尝试将它保存到历史记录。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "錄影檔案還在。下次開啟 Capso 時，會再次嘗試將它儲存至歷史記錄。"
+          }
+        }
+      }
+    },
     "The recording couldn’t be saved to History. The file is still here. Reopen Capso to recover it." : {
       "localizations" : {
         "en" : {
