@@ -39,6 +39,16 @@ struct AutoZoomDetectorTests {
         CursorEvent(timestamp: t, x: x, y: y, type: type)
     }
 
+    @Test func recordingWidths() throws {
+        for (width, expected) in [(1280.0, 1.5), (1920, 2.25), (2560, 2.5), (5120, 2.5)] {
+            let single = AutoZoomDetector.detect(events: [click(at: 2)], duration: 10, recordingWidth: width)
+            let burst = AutoZoomDetector.detect(events: [click(at: 2), click(at: 2.2), click(at: 2.4)],
+                                               duration: 10, recordingWidth: width)
+            #expect(try #require(single.first).zoomLevel == expected)
+            #expect(try #require(burst.first).zoomLevel == min(3, expected + 0.5))
+        }
+    }
+
     // MARK: - Empty / trivial
 
     @Test("empty events returns empty result")

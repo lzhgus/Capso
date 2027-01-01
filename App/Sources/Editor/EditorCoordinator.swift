@@ -1205,7 +1205,8 @@ final class EditorCoordinator {
 
         let suggested = AutoZoomDetector.detect(
             events: data.events,
-            duration: duration
+            duration: duration,
+            recordingWidth: project.recordingAreaSize.width > 0 ? project.recordingAreaSize.width : data.recordingAreaWidth
         )
 
         // Build the final segment list locally and assign once so `@Observable`
