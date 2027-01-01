@@ -6,10 +6,10 @@
     <description>Open-source screenshot and screen recording for macOS</description>
     <language>en</language>
     <item>
-      <title>Version 1.7.3</title>
-      <pubDate>Thu, 31 Dec 2026 21:20:42 +0000</pubDate>
-      <sparkle:version>89</sparkle:version>
-      <sparkle:shortVersionString>1.7.3</sparkle:shortVersionString>
+      <title>Version 1.8.0</title>
+      <pubDate>Fri, 01 Jan 2027 18:43:42 +0000</pubDate>
+      <sparkle:version>90</sparkle:version>
+      <sparkle:shortVersionString>1.8.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <description>&lt;style&gt;
   :root { color-scheme: light dark; }
@@ -28,22 +28,21 @@
     .footer { color: #a1a1a6; }
   }
 &lt;/style&gt;
-&lt;h2&gt;Fixes&lt;/h2&gt;
+&lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;Sound no longer keeps playing after you close the recording editor during playback.
+&lt;li&gt;feat: edit recordings by their transcript by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/579"&gt;#579&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;Opening a recording that is already open now brings its editor forward, so two windows can&amp;#x27;t overwrite each other&amp;#x27;s edits.
+&lt;li&gt;test: wait for a canceled upload to settle before retrying by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/580"&gt;#580&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;With two editors open, finishing an export in one no longer closes the other.
+&lt;li&gt;feat: highlight boxes, arrows, keycaps and speed labels for recordings by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/581"&gt;#581&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;Exporting or uploading a recording from History now includes your latest edits.
+&lt;li&gt;fix: keep imported and rewritten captions in muted speed segments by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/582"&gt;#582&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;You can delete a zoom, blur or speed block right after clicking it.
-&lt;/li&gt;
-&lt;li&gt;⌘W now closes the recording editor.
+&lt;li&gt;chore: release 1.8.0 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/583"&gt;#583&lt;/a&gt;
 &lt;/li&gt;&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.7.3...v1.8.0"&gt;https://github.com/lzhgus/Capso/compare/v1.7.3...v1.8.0&lt;/a&gt;&lt;/p&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://macward.lzhgus.com/"&gt;MacWard&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
-      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.7.3/Capso-1.7.3.dmg" type="application/octet-stream" sparkle:edSignature="liTz77DYqjMpg5n5dj/bEbsTHYUetgkGmW7fJ4iTx7w3h7rIfH42dCR6o2BOIs3NI4upZodzlwgq/7Lv49PLCQ==" length="15814430" />
+      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.8.0/Capso-1.8.0.dmg" type="application/octet-stream" sparkle:edSignature="EJegxgfAsNp6jzUKbEAoTxU5Q6edu2hnPZPLObFYox8UqesqQXr6bigZsVbYSZAzuaCDGOkl2NqTHhVgszcGCg==" length="16291105" />
     </item>
   </channel>
 </rss>
