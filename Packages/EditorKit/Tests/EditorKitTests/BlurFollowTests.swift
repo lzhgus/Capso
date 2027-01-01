@@ -4,7 +4,8 @@ import CoreText
 import Testing
 @testable import EditorKit
 
-@Suite("Content-following blur")
+// Bound concurrent AVAssetReader sessions when several movie fixtures run together.
+@Suite("Content-following blur", .serialized)
 struct BlurFollowTests {
     private typealias Track = BlurFollowTrack
     private let size = CGSize(width: 512, height: 512)
@@ -696,6 +697,27 @@ extension BlurFollowTests {
             let rect = track.rect(at: t, sampleTime: t).cgRect(in: size)
             #expect(rect.contains(CGRect(x: 128, y: 288 - (6 - i) * 6, width: 192, height: 32)))
             #expect(rect.height <= 200)
+        }
+    }
+}
+
+extension BlurFollowTests {
+    @Test("The editor receives the duplicate's source time and location", arguments: [-2, 2])
+    func duplicateLocation(rows: Int) async throws {
+        let url = try await movie(times: [0, 1, 2, 3]) { i in
+            try draw(home, i < 2 ? .clear : .twin(rows: rows, selected: true))
+        }
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            _ = try await BlurFollowAnalyzer.analyzeForEditing(
+                source: url, target: target, interval: 0...0.1, referenceTime: 0
+            )
+            Issue.record("Expected a duplicate")
+        } catch let duplicate as BlurFollowAnalyzer.Duplicate {
+            #expect(abs(duplicate.time - 2.0 / 30) < 0.0001)
+            #expect(duplicate.rect.x == target.x)
+            #expect(duplicate.rect.y == target.y + Double(rows * 48) / 512)
+            #expect(duplicate.rect.width == target.width && duplicate.rect.height == target.height)
         }
     }
 }

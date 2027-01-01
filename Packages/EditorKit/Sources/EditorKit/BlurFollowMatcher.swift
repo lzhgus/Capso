@@ -13,6 +13,7 @@ struct BlurFollowMatcher {
     private var uncertainty = 0
     private var lead = 0
     private(set) var ambiguous = false
+    private(set) var duplicateRows: (Int, Int)?
     private(set) var matchedRow: Int?
 
     init(reference: [UInt8], width: Int) {
@@ -26,7 +27,10 @@ struct BlurFollowMatcher {
         matchedRow = nil
         if ambiguous { return .init(time: time, span: 0..<length, state: .unknown) }
         let match = template.search(pixels, step: width)
-        if match.duplicate { ambiguous = true }
+        if let rows = match.copies {
+            duplicateRows = rows
+            ambiguous = true
+        }
         if let y = match.row {
             let span = max(0, y - 2)..<min(length, y + height + 2)
             if let lostSpan, !lostSpan.contains(y..<(y + height)) {
@@ -201,19 +205,20 @@ private struct BlurTemplate {
         allowedError = variance * (1 - threshold * threshold)
     }
 
-    func search(_ pixels: [UInt8], step: Int) -> (row: Int?, duplicate: Bool) {
-        guard contrast > 32 else { return (nil, false) }
+    func search(_ pixels: [UInt8], step: Int) -> (row: Int?, copies: (Int, Int)?) {
+        guard contrast > 32 else { return (nil, nil) }
         // Known limitation: an identical copy can take over if it and the
         // unobstructed target never appear clearly in the same frame.
         // Only separate runs with a pixel-consistent instance in each are duplicates.
         var match: Int?, lastHigh: Int?
-        var seenCopy = false, inCopy = false
+        var firstCopy: Int?
+        var inCopy = false
         var best = 0.0
         var values = vDSP.integerToFloatingPoint(pixels, floatingPointType: Float.self)
         vDSP.add(-128, values, result: &values)
         return values.withUnsafeBufferPointer { buffer in
             for offset in stride(from: 0, through: pixels.count - reference.count, by: step) {
-                if Task.isCancelled { return (nil, false) }
+                if Task.isCancelled { return (nil, nil) }
                 let fit = similarity(buffer.baseAddress! + offset)
                 let score = fit.score
                 guard abs(score) >= threshold else { continue }
@@ -223,8 +228,8 @@ private struct BlurTemplate {
                 let candidate = buffer.baseAddress! + offset
                 let exact = score > 0 && sameContent(candidate, fit: (score, 1, 0))
                 if !inCopy, exact || sameContent(candidate, fit: fit) {
-                    if seenCopy { return (nil, true) }
-                    seenCopy = true
+                    if let firstCopy { return (nil, (firstCopy, y)) }
+                    firstCopy = y
                     inCopy = true
                 }
                 if exact && score > best {
@@ -232,7 +237,7 @@ private struct BlurTemplate {
                     best = score
                 }
             }
-            return (match, false)
+            return (match, nil)
         }
     }
 

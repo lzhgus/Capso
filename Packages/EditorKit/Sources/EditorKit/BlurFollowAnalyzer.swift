@@ -6,9 +6,29 @@ public enum BlurFollowAnalyzer {
         case noTrackableContent, nonUniqueContent, mixedDirections
     }
 
+    public struct Duplicate: Error, Equatable {
+        public let time: Double
+        public let rect: NormalizedRect
+    }
+
     /// The caller keeps its fixed blur until this returns a complete track.
     /// Times are unedited source seconds, including the frame used to draw the box.
     public static func analyze(
+        source: URL, target: NormalizedRect,
+        interval: ClosedRange<Double>, referenceTime: Double,
+        progress: @Sendable (Double) -> Void = { _ in }
+    ) async throws -> BlurFollowTrack {
+        do {
+            return try await analyzeForEditing(source: source, target: target, interval: interval,
+                                               referenceTime: referenceTime, progress: progress)
+        } catch is Duplicate {
+            throw Failure.nonUniqueContent
+        }
+    }
+
+    /// Unlike the simple API, reports the competing location when both copies
+    /// are visible together. A failed reacquisition has no such evidence.
+    public static func analyzeForEditing(
         source: URL, target: NormalizedRect,
         interval: ClosedRange<Double>, referenceTime: Double,
         progress: @Sendable (Double) -> Void = { _ in }
@@ -111,6 +131,13 @@ public enum BlurFollowAnalyzer {
             guard let frame = matcher?.process(pixels, time: time) else { throw Failure.unreadableVideo }
             try Task.checkCancellation()
             // Either axis can reveal a duplicate, even if the other one wins.
+            if let (a, b) = matcher?.duplicateRows {
+                // The fixed mask stays at the drawn position. Outline the
+                // competing copy farther from that position, in source space.
+                let origin = strip.rows.lowerBound
+                let other = abs(a - origin) > abs(b - origin) ? a : b
+                throw Duplicate(time: time, rect: strip.rect(at: other))
+            }
             if matcher?.ambiguous == true { throw Failure.nonUniqueContent }
             if frame.state == .unknown {
                 let capacity = min(12, 6_000_000 / pixels.count)
@@ -184,6 +211,15 @@ public enum BlurFollowAnalyzer {
             columns = vertical ? bounds(target.x, target.width, breadth) : bounds(target.y, target.height, breadth)
             rows = vertical ? bounds(target.y, target.height, length) : bounds(target.x, target.width, length)
             guard !columns.isEmpty, !rows.isEmpty else { throw Failure.invalidRegion }
+        }
+
+        func rect(at row: Int) -> NormalizedRect {
+            let start = Double(row) / Double(length)
+            let extent = Double(rows.count) / Double(length)
+            let cross = Double(columns.lowerBound) / Double(breadth)
+            let width = Double(columns.count) / Double(breadth)
+            return vertical ? .init(x: cross, y: start, width: width, height: extent)
+                            : .init(x: start, y: cross, width: extent, height: width)
         }
 
         func pixels(_ buffer: CVPixelBuffer, referenceOnly: Bool = false) throws -> [UInt8] {
