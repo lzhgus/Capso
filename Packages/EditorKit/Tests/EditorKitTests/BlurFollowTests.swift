@@ -538,6 +538,36 @@ struct BlurFollowTests {
         }
     }
 
+    @Test("An inexact row between high peaks does not split a single copy")
+    func highScoreBridge() {
+        // The shifted template loses the strongest contrast pair in every
+        // block, yet almost all pixels agree. Peaks at rows 0 and 2 connect.
+        var row = [UInt8](repeating: 48, count: 512)
+        for i in 256..<512 { row[i] = 208 }
+        var accented = row
+        accented[0] = 0
+        accented[1] = 255
+        let pair = accented + row
+        let reference = Array(Array(repeating: pair, count: 40).joined())
+        var matcher = BlurFollowMatcher(reference: reference, width: row.count)
+        let frame = matcher.process(reference + pair, time: 0)
+        #expect(frame.state == .visible)
+        #expect(!matcher.ambiguous)
+    }
+
+    @Test("A distant copy survives an arbitrarily small nonzero contrast after inversion")
+    func lowContrastCopy() {
+        let reference: [UInt8] = (0..<8192).map { i in
+            ((i * 71 + i / 3) % 157 < 70) ? 0 : 255
+        }
+        let faint: [UInt8] = reference.map { $0 == 0 ? 129 : 128 }
+        let gap = [UInt8](repeating: 180, count: reference.count)
+        var matcher = BlurFollowMatcher(reference: reference, width: 256)
+        _ = matcher.process(reference + gap + faint, time: 0)
+        #expect(matcher.duplicateRows?.0 == 0)
+        #expect(matcher.duplicateRows?.1 == 64)
+    }
+
     @Test("An inverted copy counts even if all of its brightness probes differ")
     func invertedCopy() throws {
         let strip = try BlurFollowAnalyzer.Strip(size: size, target: target, axis: .vertical)

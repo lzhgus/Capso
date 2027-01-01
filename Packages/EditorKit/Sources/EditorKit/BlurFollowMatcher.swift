@@ -186,6 +186,7 @@ private struct BlurTemplate {
     private let blocks: [Block]
     private let samples: [Float]
     private let allowedError: Double
+    private let pairs: [(dark: Int, light: Int)]
 
     init(_ reference: [UInt8]) {
         self.reference = reference
@@ -202,6 +203,18 @@ private struct BlurTemplate {
             parts.append(Block(range: range, sum: Double(sum), squares: Double(squares)))
         }
         blocks = parts.sorted { $0.energy > $1.energy }
+        // sameContent permits at most contrast / 3 error per pixel. Two
+        // samples further than twice that apart must keep their order after
+        // the affine fit. An inverted copy reverses every such pair together.
+        var pairs: [(Int, Int)] = []
+        for block in blocks.prefix(32) {
+            let dark = block.range.min { reference[$0] < reference[$1] }!
+            let light = block.range.max { reference[$0] < reference[$1] }!
+            if 3 * (Int(reference[light]) - Int(reference[dark])) > 2 * contrast {
+                pairs.append((dark, light))
+            }
+        }
+        self.pairs = pairs
         let sum = parts.reduce(0.0) { $0 + $1.sum }
         let squares = parts.reduce(0.0) { $0 + $1.squares }
         let variance = squares - sum * sum / Double(reference.count)
@@ -213,7 +226,7 @@ private struct BlurTemplate {
         // Known limitation: an identical copy can take over if it and the
         // unobstructed target never appear clearly in the same frame.
         // Only separate runs with a pixel-consistent instance in each are duplicates.
-        var match: Int?, lastHigh: Int?
+        var match: Int?
         var firstCopy: Int?
         var inCopy = false
         var best = 0.0
@@ -222,13 +235,17 @@ private struct BlurTemplate {
         return values.withUnsafeBufferPointer { buffer in
             for offset in stride(from: 0, through: pixels.count - reference.count, by: step) {
                 if Task.isCancelled { return (nil, nil) }
-                let fit = similarity(buffer.baseAddress! + offset)
-                let score = fit.score
-                guard abs(score) >= threshold else { continue }
-                let y = offset / step
-                if let lastHigh, y > lastHigh + 1 { inCopy = false }
-                lastHigh = y
                 let candidate = buffer.baseAddress! + offset
+                // Once inside a copy, only the full score may end its run.
+                // A high-scoring but inexact neighbour can bridge two peaks.
+                if !inCopy && !canMatch(candidate) { continue }
+                let fit = similarity(candidate)
+                let score = fit.score
+                guard abs(score) >= threshold else {
+                    inCopy = false
+                    continue
+                }
+                let y = offset / step
                 let exact = score > 0 && sameContent(candidate, fit: (score, 1, 0))
                 if !inCopy, exact || sameContent(candidate, fit: fit) {
                     if let firstCopy { return (nil, (firstCopy, y)) }
@@ -242,6 +259,16 @@ private struct BlurTemplate {
             }
             return (match, nil)
         }
+    }
+
+    private func canMatch(_ candidate: UnsafePointer<Float>) -> Bool {
+        var polarity: Float = 0
+        for pair in pairs {
+            let delta = candidate[pair.light] - candidate[pair.dark]
+            if delta == 0 || delta * polarity < 0 { return false }
+            polarity = delta
+        }
+        return true
     }
 
     private typealias Fit = (score: Double, scale: Double, bias: Double)
