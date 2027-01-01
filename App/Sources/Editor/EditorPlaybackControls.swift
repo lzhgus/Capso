@@ -41,6 +41,17 @@ struct AddEffectButtons: View {
     }
 }
 
+// Observe the playback clock separately so the effect menus stay intact between ticks.
+private struct PlaybackTimeLabel: View {
+    let coordinator: EditorCoordinator
+
+    var body: some View {
+        Text(coordinator.formatTime(coordinator.effectiveCurrentTime))
+            .font(.system(size: 12, weight: .medium, design: .monospaced))
+            .foregroundStyle(.secondary)
+    }
+}
+
 struct EditorPlaybackControls: View {
     @Bindable var coordinator: EditorCoordinator
 
@@ -57,9 +68,7 @@ struct EditorPlaybackControls: View {
             .keyboardShortcut(.space, modifiers: [])
 
             // Time display
-            Text(coordinator.formatTime(coordinator.effectiveCurrentTime))
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary)
+            PlaybackTimeLabel(coordinator: coordinator)
 
             Text("/")
                 .font(.system(size: 11))

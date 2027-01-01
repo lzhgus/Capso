@@ -32,6 +32,8 @@ final class MetalPreviewRenderer: NSObject {
     // MARK: - Compositing state (mutated only on MainActor)
 
     private var compositor: FrameCompositor?
+    private var compositorSize: CGSize = .zero
+    private var compositorStyle: EditorKit.BackgroundStyle?
     private var zoomInterpolator: ZoomInterpolator?
     private var zoomSegments: [ZoomSegment] = []
     private var zoomFrameSize: CGSize = .zero
@@ -98,6 +100,9 @@ final class MetalPreviewRenderer: NSObject {
 
     /// Creates (or recreates) the `FrameCompositor` when source size or background changes.
     func updateCompositor(sourceSize: CGSize, backgroundStyle: EditorKit.BackgroundStyle) {
+        guard compositorSize != sourceSize || compositorStyle != backgroundStyle else { return }
+        compositorSize = sourceSize
+        compositorStyle = backgroundStyle
         compositor = FrameCompositor(
             sourceSize: sourceSize,
             backgroundStyle: backgroundStyle,

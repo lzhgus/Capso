@@ -195,3 +195,77 @@ struct VideoAnnotationTests {
         #expect(row(covered)[96 * 4 + 1] > 240)
     }
 }
+
+extension VideoAnnotationTests {
+    @Test func retainsOnlyActiveLayersAcrossFadesAndEdits() throws {
+        let renderer = VideoAnnotationRenderer(size: CGSize(width: 3840, height: 2160))
+        var marks = (0..<10).map { index in
+            VideoAnnotation(startTime: 0, endTime: index < 5 ? 2 : 4,
+                            shape: .box(.init(x: 0.1, y: 0.1, width: 0.7, height: 0.7)))
+        }
+        let first = try #require(renderer.overlay(marks, at: 1))
+        #expect(renderer.cachedCount == 10)
+        for frame in 0..<90 {
+            #expect(renderer.overlay(marks, at: 0.2 + Double(frame) / 60) === first)
+        }
+        #expect(renderer.overlay(marks, at: 1.95) !== first)
+        #expect(renderer.cachedCount == 10)
+        let second = try #require(renderer.overlay(marks, at: 2))
+        #expect(renderer.cachedCount == 5)
+        marks[7].color = .blue
+        #expect(renderer.overlay(marks, at: 2.2) !== second)
+        #expect(renderer.overlay([], at: 2.2) == nil)
+        #expect(renderer.cachedCount == 0)
+        #expect(renderer.overlay(marks, at: 0.1) != nil)
+        #expect(renderer.cachedCount == 10)
+        #expect(renderer.overlay(marks, at: 4) == nil)
+        #expect(renderer.cachedCount == 0)
+    }
+
+    @Test func squareCornersAndRotatedArrow() throws {
+        let renderer = VideoAnnotationRenderer(size: CGSize(width: 320, height: 240))
+        let context = CIContext()
+        func alpha(_ mark: VideoAnnotation, _ x: Int, _ y: Int) throws -> UInt8 {
+            let image = try #require(renderer.overlay([mark], at: 1))
+            var bytes = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 4,
+                           bounds: CGRect(x: x, y: y, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            return bytes[3]
+        }
+        var box = VideoAnnotation(startTime: 0, endTime: 2,
+                                  shape: .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)))
+        #expect(try alpha(box, 78, 58) < 5)
+        box.rounded = false
+        #expect(try alpha(box, 78, 58) > 245)
+        #expect(try alpha(box, 160, 120) == 0)
+        let arrow = VideoAnnotation(startTime: 0, endTime: 2,
+                                    shape: .arrow(start: .init(x: 0.75, y: 0.25), end: .init(x: 0.25, y: 0.75)))
+        #expect(try alpha(arrow, 160, 120) > 245)
+        #expect(try alpha(arrow, 120, 90) > 245)
+        #expect(try alpha(arrow, 120, 150) == 0)
+    }
+
+    @Test func strokesStaySharpAtTwiceSourceSize() throws {
+        let size = CGSize(width: 320, height: 240)
+        let renderer = VideoAnnotationRenderer(size: size)
+        let context = CIContext()
+        func scan(_ shape: VideoAnnotation.Shape, x: Int, y: Int, vertical: Bool) throws -> [Int] {
+            let mark = VideoAnnotation(startTime: 0, endTime: 2, shape: shape, color: .white)
+            let image = try #require(renderer.overlay([mark], at: 1)).transformed(by: .init(scaleX: 2, y: 2))
+            let line = CGRect(x: x, y: y, width: vertical ? 1 : 20, height: vertical ? 20 : 1)
+            var bytes = [UInt8](repeating: 0, count: 80)
+            context.render(image, toBitmap: &bytes, rowBytes: vertical ? 4 : 80, bounds: line,
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            return (0..<20).map { Int(bytes[$0 * 4 + 3]) }
+        }
+        let box = VideoAnnotation.Shape.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        let arrow = VideoAnnotation.Shape.arrow(start: .init(x: 0.25, y: 0.5), end: .init(x: 0.75, y: 0.5))
+        for row in [try scan(box, x: 150, y: 240, vertical: false),
+                    try scan(arrow, x: 320, y: 230, vertical: true)] {
+            #expect(row[6..<14].allSatisfy { $0 >= 245 })
+            #expect(row.prefix(5).allSatisfy { $0 < 10 })
+            #expect(row.suffix(5).allSatisfy { $0 < 10 })
+        }
+    }
+}

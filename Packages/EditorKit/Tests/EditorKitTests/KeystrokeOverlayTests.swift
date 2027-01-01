@@ -352,6 +352,12 @@ extension KeystrokeOverlayRenderingTests {
         #expect(released.press == 0)
         let down = ActiveKeystrokeDisplay(text: released.text, opacity: 1, scale: 1, isCommand: true, press: 6)
         #expect(render(down, style: style).bitmap != render(released, style: style).bitmap)
+        let animation = KeystrokeOverlayRenderer()
+        for press in 0...6 {
+            let display = ActiveKeystrokeDisplay(text: "⌘S", opacity: 1, scale: 1, isCommand: true, press: press)
+            _ = animation.draw(display, style: style, over: .empty(), canvasSize: size)
+        }
+        #expect(animation.cachedBadgeCount == 1)
     }
 
     @Test func legacyAppearanceAndUnknownPresentation() throws {

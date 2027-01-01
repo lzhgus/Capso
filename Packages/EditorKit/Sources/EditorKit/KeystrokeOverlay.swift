@@ -223,12 +223,20 @@ public final class KeystrokeOverlayRenderer: @unchecked Sendable {
         let image: CIImage
         /// Without the shadow.
         let size: CGSize
+        // The last key moves independently of the panel and modifier keys.
+        var movingKey: CIImage?
+        var step: CGFloat = 0
+
+        func image(press: Int) -> CIImage {
+            guard let movingKey else { return image }
+            let dy = -(CGFloat(press) * step).rounded()
+            return movingKey.transformed(by: .init(translationX: 0, y: dy)).composited(over: image)
+        }
     }
 
     private struct Key: Hashable {
         let text: String
         let caps: [String]?
-        let press: Int
         let extraScale: Double
         let size: KeystrokeOverlaySize
         let appearance: KeystrokeOverlayAppearance
@@ -288,13 +296,13 @@ public final class KeystrokeOverlayRenderer: @unchecked Sendable {
     ) -> CIImage {
         guard display.opacity > 0,
               let badge = badge(text: display.text, style: style, canvasSize: canvasSize,
-                                press: display.press, grouped: display.grouped) else { return background }
+                                grouped: display.grouped) else { return background }
         let origin = Self.badgeOrigin(
             badgeSize: badge.size, canvasSize: canvasSize, position: style.position, avoiding: caption
         )
         let center = CGPoint(x: badge.size.width / 2, y: badge.size.height / 2)
         // Whole pixels keep the text sharp.
-        var image = badge.image.transformed(
+        var image = badge.image(press: display.press).transformed(
             by: CGAffineTransform(translationX: origin.x.rounded() + center.x, y: origin.y.rounded() + center.y)
                 .scaledBy(x: display.scale, y: display.scale)
                 .translatedBy(x: -center.x, y: -center.y)
@@ -308,15 +316,15 @@ public final class KeystrokeOverlayRenderer: @unchecked Sendable {
     }
 
     func badge(text: String, style: KeystrokeOverlayStyle, canvasSize: CGSize,
-               press: Int = 0, grouped: Bool = false) -> Badge? {
+               grouped: Bool = false) -> Badge? {
         let caps = style.presentation == .keycaps && !grouped ? Self.keycaps(text, names: style.showsKeyNames) : nil
         let key = Key(
-            text: text, caps: caps, press: caps == nil ? 0 : press, extraScale: style.extraScale,
+            text: text, caps: caps, extraScale: style.extraScale,
             size: style.size, appearance: style.appearance,
             canvasWidth: Int(canvasSize.width.rounded()), canvasHeight: Int(canvasSize.height.rounded())
         )
         if let cached = cache.withLockUnchecked({ $0[key] }) { return cached }
-        guard let badge = Self.makeBadge(text: text, style: style, canvasSize: canvasSize, caps: caps, press: press) else { return nil }
+        guard let badge = Self.makeBadge(text: text, style: style, canvasSize: canvasSize, caps: caps) else { return nil }
         cache.withLockUnchecked { cache in
             // Simple cap: clears when full; evict oldest if redrawing ever shows up in a profile.
             if cache.count >= Self.cacheLimit { cache.removeAll() }
@@ -335,7 +343,7 @@ public final class KeystrokeOverlayRenderer: @unchecked Sendable {
     }
 
     private static func keycapBadge(_ keys: [String], colors: Colors, font: CGFloat,
-                                    available: CGSize, press: Int) -> Badge? {
+                                    available: CGSize) -> Badge? {
         let gap = font * 1.1
         let padding = font * 0.38
         let height = font * 1.7
@@ -356,37 +364,56 @@ public final class KeystrokeOverlayRenderer: @unchecked Sendable {
         drawPanel(in: ctx, size: size, radius: size.height * 0.23, fill: colors.fill, border: colors.border,
                   borderWidth: 1, shadowBlur: font * scale * 0.4, shadowDrop: font * scale * 0.12, shadowInset: inset)
         ctx.scaleBy(x: scale, y: scale)
-        func draw(_ line: CTLine, at x: CGFloat, _ y: CGFloat) {
+        func draw(_ line: CTLine, in ctx: CGContext, at x: CGFloat, _ y: CGFloat) {
             let m = measure(line)
             ctx.textPosition = CGPoint(x: x - m.width / 2, y: y - (m.ascent - m.descent) / 2)
             CTLineDraw(line, ctx)
         }
         let plus = makeLine("+", fontSize: font * 0.78, color: colors.text)
+        var movingKey: CIImage?
         var x = padding
         for i in lines.indices {
             let last = i == lines.count - 1
-            let y = padding - (last ? CGFloat(press) * font * 0.025 : 0)
-            let rect = CGRect(x: x, y: y, width: widths[i], height: height)
+            let rect = CGRect(x: x, y: padding, width: widths[i], height: height)
+            let bounds = rect.insetBy(dx: -font * 0.04, dy: -font * 0.04)
+                .applying(.init(scaleX: scale, y: scale)).integral
+            let target: CGContext
+            if last {
+                guard let cap = CGContext(data: nil, width: Int(bounds.width), height: Int(bounds.height),
+                    bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+                cap.translateBy(x: -bounds.minX, y: -bounds.minY)
+                cap.scaleBy(x: scale, y: scale)
+                target = cap
+            } else {
+                target = ctx
+            }
             let radius = font * 0.34
             let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-            ctx.setFillColor(last ? CGColor(srgbRed: 0.96, green: 0.49, blue: 0.01, alpha: 1)
-                                  : colors.text.copy(alpha: 0.14)!)
-            ctx.setStrokeColor(colors.border)
-            ctx.setLineWidth(font * 0.04)
-            ctx.addPath(path)
-            ctx.drawPath(using: .fillStroke)
-            draw(lines[i], at: rect.midX, rect.midY)
-            if !last { draw(plus, at: rect.maxX + gap / 2, totalHeight / 2) }
+            target.setFillColor(last ? CGColor(srgbRed: 0.96, green: 0.49, blue: 0.01, alpha: 1)
+                                     : colors.text.copy(alpha: 0.14)!)
+            target.setStrokeColor(colors.border)
+            target.setLineWidth(font * 0.04)
+            target.addPath(path)
+            target.drawPath(using: .fillStroke)
+            draw(lines[i], in: target, at: rect.midX, rect.midY)
+            if last {
+                guard let image = target.makeImage() else { return nil }
+                movingKey = CIImage(cgImage: image).transformed(by: .init(translationX: bounds.minX, y: bounds.minY))
+            } else {
+                draw(plus, in: ctx, at: rect.maxX + gap / 2, totalHeight / 2)
+            }
             x += widths[i] + gap
         }
         guard let image = ctx.makeImage() else { return nil }
-        return Badge(image: CIImage(cgImage: image).transformed(by: .init(translationX: -inset, y: -inset)), size: size)
+        return Badge(image: CIImage(cgImage: image).transformed(by: .init(translationX: -inset, y: -inset)),
+                     size: size, movingKey: movingKey, step: font * 0.025 * scale)
     }
 
     // MARK: - Drawing
 
     private static func makeBadge(text: String, style: KeystrokeOverlayStyle, canvasSize: CGSize,
-                                  caps: [String]?, press: Int) -> Badge? {
+                                  caps: [String]?) -> Badge? {
         let margin = margins(canvasSize: canvasSize)
         let available = CGSize(width: canvasSize.width - 2 * margin.width, height: canvasSize.height - 2 * margin.height)
         guard available.width > 0, available.height > 0 else { return nil }
@@ -395,7 +422,7 @@ public final class KeystrokeOverlayRenderer: @unchecked Sendable {
         var fontSize = min(96, max(14, min(canvasSize.width, canvasSize.height) * style.size.fontFraction))
         if let caps {
             return keycapBadge(caps, colors: colors, font: fontSize * style.extraScale,
-                               available: available, press: press)
+                               available: available)
         }
         var line = makeLine(text, fontSize: fontSize, color: colors.text)
         var size = badgeSize(for: line, fontSize: fontSize)

@@ -7,8 +7,8 @@ import Foundation
 /// Composites a single video frame with optional zoom transform, cursor overlay,
 /// and decorative background canvas.
 ///
-/// `FrameCompositor` is a pure value-oriented pipeline — it holds no mutable state
-/// and can safely be called from any actor or thread (hence `Sendable`).
+/// Layout is immutable and the current annotation layers are synchronized,
+/// so the compositor can safely be called from any actor or thread.
 public final class FrameCompositor: Sendable {
 
     // MARK: - Stored Properties
@@ -16,6 +16,7 @@ public final class FrameCompositor: Sendable {
     private static let defaultCursorHotspot = CGPoint(x: 0.12, y: 0.88)
 
     private let sourceSize: CGSize
+    private let annotationRenderer: VideoAnnotationRenderer
 
     // These immutable Core Image graphs depend only on the layout. A glass
     // background, camera and all timeline effects still use the current frame.
@@ -47,6 +48,7 @@ public final class FrameCompositor: Sendable {
     ///     radius values are multiplied by this factor before rendering.
     public init(sourceSize: CGSize, backgroundStyle: BackgroundStyle, outputScale: CGFloat) {
         self.sourceSize = sourceSize
+        annotationRenderer = VideoAnnotationRenderer(size: sourceSize)
         (outputSize, frameRect) = Self.canvasLayout(
             sourceSize: sourceSize,
             backgroundStyle: backgroundStyle,
@@ -129,8 +131,8 @@ public final class FrameCompositor: Sendable {
         // 1. Blur effects — before the zoom, so they stay on the content they hide.
         var result = applyBlurEffects(blurEffects, at: time, sampleTime: sampleTime ?? time, to: frame)
 
-        if !annotations.isEmpty {
-            result = VideoAnnotationRenderer.shared.draw(annotations, at: time, size: sourceSize, over: result)
+        if let overlay = annotationRenderer.overlay(annotations, at: time) {
+            result = overlay.composited(over: result)
         }
 
         // 2. Zoom

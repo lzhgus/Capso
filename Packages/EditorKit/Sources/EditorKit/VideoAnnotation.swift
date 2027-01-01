@@ -1,5 +1,6 @@
 import AnnotationKit
 import CoreImage
+import CoreImage.CIFilterBuiltins
 import Foundation
 import os
 
@@ -45,71 +46,116 @@ public struct VideoAnnotation: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// Each compositor owns the layers for its current frame. No source pixel buffer
+/// enters this cache. In-flight CI graphs retain their own immutable inputs.
 final class VideoAnnotationRenderer: Sendable {
-    static let shared = VideoAnnotationRenderer()
-    private struct Tile {
+    private struct Layer {
         let mark: VideoAnnotation
-        let size: CGSize
         let image: CIImage
-        let cost: Int
+        let opacity: Double
     }
 
-    // One tile per ID, so a drag replaces its old bitmap on every update.
-    private let cache = OSAllocatedUnfairLock<[UUID: Tile]>(uncheckedState: [:])
+    private struct State {
+        var layers: [Layer] = []
+        var overlay: CIImage?
 
-    func draw(_ marks: [VideoAnnotation], at time: Double, size: CGSize, over frame: CIImage) -> CIImage {
-        var result = frame
-        for mark in marks {
-            let alpha = mark.opacity(at: time)
-            guard alpha > 0, var image = tile(mark, size: size) else { continue }
-            if alpha < 1 {
-                image = image.applyingFilter("CIColorMatrix", parameters: [
-                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: alpha)
-                ])
+        func matches(_ marks: [VideoAnnotation], at time: Double) -> Bool {
+            var index = 0
+            for mark in marks {
+                let opacity = mark.opacity(at: time)
+                guard opacity > 0 else { continue }
+                guard index < layers.count, layers[index].mark == mark,
+                      layers[index].opacity == opacity else { return false }
+                index += 1
             }
-            result = image.composited(over: result)
+            return index == layers.count
         }
-        return result.cropped(to: frame.extent)
     }
 
-    private func tile(_ mark: VideoAnnotation, size: CGSize) -> CIImage? {
-        if let hit = cache.withLockUnchecked({ $0[mark.id] }), hit.mark == mark, hit.size == size {
-            return hit.image
+    private let cache = OSAllocatedUnfairLock(uncheckedState: State())
+    private let size: CGSize
+
+    init(size: CGSize) { self.size = size }
+
+    var cachedCount: Int { cache.withLockUnchecked { $0.layers.count } }
+
+    func overlay(_ marks: [VideoAnnotation], at time: Double) -> CIImage? {
+        cache.withLockUnchecked { state in
+            if state.matches(marks, at: time) { return state.overlay }
+            var previous: [UUID: Layer] = [:]
+            for layer in state.layers { previous[layer.mark.id] = layer }
+            var visible: [Layer] = []
+            for mark in marks {
+                let opacity = mark.opacity(at: time)
+                guard opacity > 0 else { continue }
+                let old = previous[mark.id]
+                guard let image = old?.mark == mark ? old?.image : makeImage(mark) else { continue }
+                visible.append(Layer(mark: mark, image: image, opacity: opacity))
+            }
+            var overlay: CIImage?
+            for layer in visible {
+                var image = layer.image
+                if layer.opacity < 1 {
+                    image = image.applyingFilter("CIColorMatrix", parameters: [
+                        "inputAVector": CIVector(x: 0, y: 0, z: 0, w: layer.opacity)
+                    ])
+                }
+                overlay = overlay.map { image.composited(over: $0) } ?? image
+            }
+            state.layers = visible
+            state.overlay = overlay?.cropped(to: CGRect(origin: .zero, size: size))
+            return state.overlay
         }
-        let style = StrokeStyle(color: mark.color, lineWidth: mark.lineWidth)
-        let object: any AnnotationObject
+    }
+
+    private func makeImage(_ mark: VideoAnnotation) -> CIImage? {
         switch mark.shape {
         case .box(let rect):
-            let box = RectangleObject(rect: rect.cgRect(in: size), style: style)
-            if mark.rounded { box.cornerRadius = min(mark.lineWidth * 2, min(box.rect.width, box.rect.height) / 2) }
-            object = box
+            // The generator strokes inward. Expand by half a stroke to center
+            // the line on the handles, in the same 2× coordinate space as arrows.
+            let bounds = rect.cgRect(in: size)
+            let radius = mark.rounded ? min(mark.lineWidth * 2, min(bounds.width, bounds.height) / 2) : 0
+            let stroke = CIFilter.roundedRectangleStrokeGenerator()
+            let doubled = bounds.applying(CGAffineTransform(scaleX: 2, y: 2))
+            stroke.extent = doubled.insetBy(dx: -mark.lineWidth, dy: -mark.lineWidth)
+            stroke.radius = mark.rounded ? Float(2 * radius + mark.lineWidth) : 0
+            stroke.width = Float(2 * mark.lineWidth)
+            stroke.color = CIColor(cgColor: mark.color.cgColor)
+            return stroke.outputImage?.transformed(by: .init(scaleX: 0.5, y: 0.5))
         case let .arrow(start, end):
-            func pixel(_ p: CGPoint) -> CGPoint {
-                CGPoint(x: p.x * size.width, y: (1 - p.y) * size.height)
+            let origin = CGPoint(x: start.x * size.width, y: (1 - start.y) * size.height)
+            let dx = (end.x - start.x) * size.width
+            let dy = (start.y - end.y) * size.height
+            let length = hypot(dx, dy)
+            let arrow = ArrowObject(start: .zero, end: CGPoint(x: length, y: 0),
+                                    style: StrokeStyle(color: .white, lineWidth: mark.lineWidth))
+            // Rasterize along the shaft at 2×. A long diagonal needs only a narrow strip.
+            let pad = ceil(mark.lineWidth / 2) + 1
+            let bounds = arrow.bounds.insetBy(dx: -pad, dy: -pad).integral
+            let pixels = CGSize(width: bounds.width * 2, height: bounds.height * 2)
+            // Only coverage varies along the strip. Keep one byte per pixel.
+            let stride = Int(pixels.width)
+            var data = Data(count: stride * Int(pixels.height))
+            let drawn = data.withUnsafeMutableBytes { bytes -> Bool in
+                guard let context = CGContext(
+                    data: bytes.baseAddress, width: stride, height: Int(pixels.height),
+                    bitsPerComponent: 8, bytesPerRow: stride, space: CGColorSpaceCreateDeviceGray(),
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue
+                ) else { return false }
+                context.scaleBy(x: 2, y: 2)
+                context.translateBy(x: -bounds.minX, y: -bounds.minY)
+                arrow.render(in: context)
+                return true
             }
-            object = ArrowObject(start: pixel(start), end: pixel(end), style: style)
+            guard drawn else { return nil }
+            let mask = CIImage(bitmapData: data, bytesPerRow: stride, size: pixels, format: .A8, colorSpace: nil)
+            let color = CIImage(color: CIColor(cgColor: mark.color.cgColor))
+            let transform = CGAffineTransform(translationX: origin.x, y: origin.y)
+                .rotated(by: atan2(dy, dx))
+                .translatedBy(x: bounds.minX, y: bounds.minY)
+                .scaledBy(x: 0.5, y: 0.5)
+            return color.applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: mask])
+                .transformed(by: transform)
         }
-        let pad = ceil(mark.lineWidth / 2) + 1
-        let bounds = object.bounds.insetBy(dx: -pad, dy: -pad).integral.intersection(CGRect(origin: .zero, size: size))
-        guard !bounds.isEmpty, let context = CGContext(
-            data: nil, width: Int(bounds.width * 2), height: Int(bounds.height * 2),
-            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
-        context.scaleBy(x: 2, y: 2)
-        context.translateBy(x: -bounds.minX, y: -bounds.minY)
-        object.render(in: context)
-        guard let bitmap = context.makeImage() else { return nil }
-        let image = CIImage(cgImage: bitmap).transformed(by:
-            CGAffineTransform(translationX: bounds.minX, y: bounds.minY).scaledBy(x: 0.5, y: 0.5))
-        let tile = Tile(mark: mark, size: size, image: image, cost: bitmap.bytesPerRow * bitmap.height)
-        cache.withLockUnchecked { tiles in
-            tiles[mark.id] = tile
-            var cost = tiles.values.reduce(0) { $0 + $1.cost }
-            while cost > 8_000_000, let key = tiles.keys.first, let old = tiles.removeValue(forKey: key) {
-                cost -= old.cost
-            }
-        }
-        return image
     }
 }
