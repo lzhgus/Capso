@@ -22,6 +22,22 @@ public struct RecordingEffectSegment: Codable, Sendable, Identifiable, Equatable
         self.payload = payload
     }
 
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(startTime, forKey: .startTime)
+        try c.encode(endTime, forKey: .endTime)
+        try c.encode(source, forKey: .source)
+        // Older readers discard the track. Include any newly exposed, unanalyzed time.
+        if case .blur(var blur) = payload, let track = blur.follow,
+           startTime < track.start || endTime > track.end {
+            blur.includeUnanalyzedTime()
+            try c.encode(RecordingEffectPayload.blur(blur), forKey: .payload)
+        } else {
+            try c.encode(payload, forKey: .payload)
+        }
+    }
+
     public init(zoom: ZoomSegment) {
         self.init(
             id: zoom.id,
@@ -173,8 +189,31 @@ public struct NormalizedRect: Codable, Sendable, Equatable {
 }
 
 public struct BlurEffectPayload: Codable, Sendable, Equatable {
-    public var rect: NormalizedRect
+    public var rect: NormalizedRect {
+        didSet { follow = nil }
+    }
     public var radius: Double
+    public private(set) var follow: BlurFollowTrack?
+
+    public init(follow: BlurFollowTrack, radius: Double = 18) {
+        self.rect = follow.envelope
+        self.radius = radius
+        self.follow = follow
+    }
+
+    fileprivate mutating func includeUnanalyzedTime() {
+        guard let track = follow else { return }
+        rect = track.strip
+        follow = track
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        rect = try c.decode(NormalizedRect.self, forKey: .rect)
+        radius = try c.decode(Double.self, forKey: .radius)
+        // A damaged or future track must never discard the legacy mask.
+        follow = try? c.decode(BlurFollowTrack.self, forKey: .follow)
+    }
 
     public init(rect: NormalizedRect = .centeredRedaction, radius: Double = 18) {
         self.rect = rect
@@ -226,7 +265,12 @@ public struct SpeedEffectPayload: Codable, Sendable, Equatable {
 public extension Array where Element == RecordingEffectSegment {
     /// Compare membership, not just the number of masks. One may replace another.
     func blurChanges(from previous: TimeInterval, to current: TimeInterval) -> Bool {
-        contains { $0.kind == .blur && $0.contains(previous) != $0.contains(current) }
+        contains { segment in
+            guard case .blur(let blur) = segment.payload else { return false }
+            if segment.contains(previous) != segment.contains(current) { return true }
+            guard segment.contains(current), let track = blur.follow else { return false }
+            return track.rect(at: previous, sampleTime: previous) != track.rect(at: current, sampleTime: current)
+        }
     }
 
     var speedSegments: [RecordingEffectSegment] {

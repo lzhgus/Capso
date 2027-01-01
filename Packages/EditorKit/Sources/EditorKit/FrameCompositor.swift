@@ -100,6 +100,7 @@ public final class FrameCompositor: Sendable {
     ///   - keystrokeDisplay: The keystrokes visible at this moment, if any.
     ///   - keystrokeStyle: Where and how the keystrokes are drawn.
     ///   - keystrokeRenderer: Draws and caches the keystrokes' badges.
+    ///   - displayTime: Source PTS of the cached preview pixels, which can lag both clocks.
     ///   - captionText: The caption visible at this moment, if any.
     ///   - captionStyle: Where and how the caption is drawn.
     ///   - captionRenderer: Draws and caches the captions.
@@ -117,6 +118,7 @@ public final class FrameCompositor: Sendable {
         speedLabel: SpeedLabel? = nil,
         time: TimeInterval = 0,
         sampleTime: TimeInterval? = nil,
+        displayTime: TimeInterval? = nil,
         motionBlur: MotionBlurParameters = .none,
         cameraFrame: CIImage? = nil,
         cameraOverlay: CameraOverlayStyle = .default,
@@ -128,7 +130,8 @@ public final class FrameCompositor: Sendable {
         captionRenderer: CaptionOverlayRenderer = .shared
     ) -> CIImage {
         // 1. Blur effects — before the zoom, so they stay on the content they hide.
-        var result = applyBlurEffects(blurEffects, at: time, sampleTime: sampleTime ?? time, to: frame)
+        var result = applyBlurEffects(blurEffects, at: time, sampleTime: sampleTime ?? time,
+                                      displayTime: displayTime, to: frame)
 
         if let overlay = annotationRenderer.overlay(annotations, at: time) {
             result = overlay.composited(over: result)
@@ -229,6 +232,7 @@ public final class FrameCompositor: Sendable {
         _ effects: [RecordingEffectSegment],
         at time: TimeInterval,
         sampleTime: TimeInterval,
+        displayTime: TimeInterval?,
         to image: CIImage
     ) -> CIImage {
         let viewport = CGRect(origin: .zero, size: sourceSize)
@@ -236,10 +240,14 @@ public final class FrameCompositor: Sendable {
         var appliedAny = false
 
         // A seek or a retimed edit frame may show pixels from either instant.
-        for effect in effects where effect.contains(time) || effect.contains(sampleTime) {
-            guard case .blur(let payload) = effect.payload else { continue }
+        for effect in effects {
+            guard case .blur(let payload) = effect.payload,
+                  effect.contains(time) || effect.contains(sampleTime)
+                  || (payload.follow != nil && displayTime.map(effect.contains) == true) else { continue }
+            let region = payload.follow?.rect(at: time, sampleTime: sampleTime, displayTime: displayTime)
+                ?? payload.rect
             // Whole pixels, as a partly covered edge would let the content show through.
-            let rect = payload.rect.cgRect(in: sourceSize).integral
+            let rect = region.cgRect(in: sourceSize).integral
             guard rect.width > 0, rect.height > 0 else { continue }
 
             let radius = max(0, payload.radius)

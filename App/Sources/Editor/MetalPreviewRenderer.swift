@@ -65,6 +65,7 @@ final class MetalPreviewRenderer: NSObject {
     /// Last raw (unprocessed) frame — kept so we can re-composite when settings change while paused.
     private weak var displayedItem: AVPlayerItem?
     private var lastRawFrame: CIImage?
+    private var displayedSourceTime: TimeInterval?
     /// Last composited frame — displayed when paused and settings haven't changed.
     private var lastCompositedFrame: CIImage?
     /// Set to true when compositor/zoom/cursor settings change, forcing a re-composite of lastRawFrame.
@@ -226,8 +227,13 @@ final class MetalPreviewRenderer: NSObject {
         let sampleTime = edited?.timeline.sourceTime(forCompositionTime: clock.seconds) ?? clock.seconds
         let time = edited == nil ? TrimRegion.playbackTime(sampleTime, skipping: cuts) : sampleTime
         let frameTime = time == sampleTime ? clock : CMTime(seconds: time, preferredTimescale: 600)
+        var displayed = CMTime.invalid
         if videoOutput.hasNewPixelBuffer(forItemTime: frameTime),
-           let pixelBuffer = videoOutput.copyPixelBuffer(forItemTime: frameTime, itemTimeForDisplay: nil) {
+           let pixelBuffer = videoOutput.copyPixelBuffer(forItemTime: frameTime, itemTimeForDisplay: &displayed) {
+            // Keep the actual PTS with the cached pixels through holds and seeks.
+            displayedSourceTime = displayed.isNumeric
+                ? (edited?.timeline.sourceTime(forCompositionTime: displayed.seconds) ?? displayed.seconds)
+                : .nan
             lastRawFrame = CIImage(cvPixelBuffer: pixelBuffer)
             displayedItem = item
             needsRecomposite = true
@@ -296,6 +302,7 @@ final class MetalPreviewRenderer: NSObject {
                     speedLabel: speedLabels.active(at: time),
                     time: time,
                     sampleTime: sampleTime,
+                    displayTime: displayedSourceTime,
                     motionBlur: blurParams,
                     cameraFrame: lastCameraFrame,
                     cameraOverlay: cameraOverlay,
