@@ -283,14 +283,14 @@ struct RecordingProjectTests {
     func speedWithoutMute() throws {
         let json = #"{"type": "speed", "payload": {"rate": 4}}"#
         let payload = try JSONDecoder().decode(RecordingEffectPayload.self, from: Data(json.utf8))
-        #expect(payload == .speed(SpeedEffectPayload(rate: 4, muteAudio: false)))
+        #expect(payload == .speed(SpeedEffectPayload(rate: 4, muteAudio: false, showLabel: false)))
     }
 
     @Test("Rates are clamped and formatted")
     func speedPayload() {
         #expect(SpeedEffectPayload().rate == 2)
         #expect(SpeedEffectPayload.ratePresets.map { SpeedEffectPayload(rate: $0).formattedRate }
-            == ["0.5×", "1.25×", "1.5×", "2×", "4×"])
+            == ["0.5×", "1.25×", "1.5×", "2×", "4×", "8×"])
         #expect(SpeedEffectPayload(rate: 0).clampedRate == 0.25)
         #expect(SpeedEffectPayload(rate: 100).clampedRate == 8)
         #expect(SpeedEffectPayload(rate: .nan).clampedRate == 0.25)

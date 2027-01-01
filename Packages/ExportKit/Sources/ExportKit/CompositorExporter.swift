@@ -65,6 +65,9 @@ public enum CompositorExporter {
                 cursorTimeline: cursorTimeline,
                 zoomInterpolator: zoomInterpolator,
                 blurEffects: blurEffects,
+                annotations: project.annotations,
+                annotationPixelsPerPoint: project.annotationPixelsPerPoint,
+                speedLabels: project.speedLabels,
                 cursorImage: cursorImage,
                 cursorSprites: cursorSprites ?? defaultSprites(
                     for: project, cursorImage: cursorImage, provider: cursorOverlayProvider
@@ -118,6 +121,9 @@ public enum CompositorExporter {
                 cursorTimeline: cursorTimeline,
                 zoomInterpolator: zoomInterpolator,
                 blurEffects: blurEffects,
+                annotations: project.annotations,
+                annotationPixelsPerPoint: project.annotationPixelsPerPoint,
+                speedLabels: project.speedLabels,
                 cursorImage: cursorImage,
                 cursorSprites: cursorSprites ?? defaultSprites(
                     for: project, cursorImage: cursorImage, provider: cursorOverlayProvider
@@ -178,6 +184,8 @@ struct FrameEffects: Sendable {
     let compositor: FrameCompositor
     let cursorTimeline: SmoothedCursorTimeline?
     let zoomInterpolator: ZoomInterpolator?
+    let speedLabels: SpeedLabelTimeline
+    let annotations: [VideoAnnotation]
     let blurEffects: [RecordingEffectSegment]
     let cursorImage: SendableCIImage
     let cursorSprites: CursorSpriteBank?
@@ -198,6 +206,9 @@ struct FrameEffects: Sendable {
         cursorTimeline: SmoothedCursorTimeline?,
         zoomInterpolator: ZoomInterpolator?,
         blurEffects: [RecordingEffectSegment],
+        annotations: [VideoAnnotation] = [],
+        annotationPixelsPerPoint: CGFloat = 1,
+        speedLabels: SpeedLabelTimeline = .init(),
         cursorImage: SendableCIImage,
         cursorSprites: CursorSpriteBank?,
         cursorOverlayProvider: CursorOverlayProvider?,
@@ -213,10 +224,13 @@ struct FrameEffects: Sendable {
         self.compositor = FrameCompositor(
             sourceSize: sourceSize,
             backgroundStyle: backgroundStyle,
-            outputScale: 1.0
+            outputScale: 1.0,
+            annotationPixelsPerPoint: annotationPixelsPerPoint
         )
         self.cursorTimeline = cursorTimeline
         self.zoomInterpolator = zoomInterpolator
+        self.speedLabels = speedLabels
+        self.annotations = annotations
         self.blurEffects = blurEffects
         self.cursorImage = cursorImage
         self.cursorSprites = cursorSprites
@@ -275,7 +289,7 @@ struct FrameEffects: Sendable {
             let first = Int(ceil(piece.compositionStart * animated.fps - 1e-8))
             animated.joins[first] = piece.compositionStart
         }
-        if keystrokeTimeline != nil || captionTimeline != nil { return animated }
+        if !speedLabels.isEmpty || !annotations.isEmpty || keystrokeTimeline != nil || captionTimeline != nil { return animated }
         let needsIndependentFrames = !blurEffects.isEmpty || camera != nil
         guard cursorTimeline != nil || zoomInterpolator != nil || needsIndependentFrames else {
             return timeline.hasSpeedChanges ? Timing(fps: video.steadyFPS, fixed: true) : source
@@ -443,7 +457,7 @@ struct FrameEffects: Sendable {
         return cursorOverlayProvider.styledCursor(image, at: time).map { ($0, nil) }
     }
 
-    private func render(
+    func render(
         _ frame: CIImage,
         at time: TimeInterval,
         sampleTime: TimeInterval?,
@@ -475,6 +489,8 @@ struct FrameEffects: Sendable {
             cursorHotspot: cursor?.hotspot,
             clickRipple: ripple,
             blurEffects: masks,
+            annotations: annotations,
+            speedLabel: speedLabels.active(at: time),
             time: time,
             sampleTime: sampleTime,
             motionBlur: blurParams,

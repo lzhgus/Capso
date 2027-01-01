@@ -32,10 +32,15 @@ final class MetalPreviewRenderer: NSObject {
     // MARK: - Compositing state (mutated only on MainActor)
 
     private var compositor: FrameCompositor?
+    private var compositorSize: CGSize = .zero
+    private var compositorPixelsPerPoint: CGFloat = 1
+    private var compositorStyle: EditorKit.BackgroundStyle?
     private var zoomInterpolator: ZoomInterpolator?
     private var zoomSegments: [ZoomSegment] = []
     private var zoomFrameSize: CGSize = .zero
     private var cuts: [TrimRegion] = []
+    private var speedLabels = SpeedLabelTimeline()
+    private var annotations: [VideoAnnotation] = []
     private var blurEffects: [RecordingEffectSegment] = []
     private var cursorTimeline: SmoothedCursorTimeline?
     private var cursorCIImage: CIImage?
@@ -95,11 +100,18 @@ final class MetalPreviewRenderer: NSObject {
     // MARK: - Public API
 
     /// Creates (or recreates) the `FrameCompositor` when source size or background changes.
-    func updateCompositor(sourceSize: CGSize, backgroundStyle: EditorKit.BackgroundStyle) {
+    func updateCompositor(sourceSize: CGSize, backgroundStyle: EditorKit.BackgroundStyle,
+                          annotationPixelsPerPoint: CGFloat) {
+        guard compositorSize != sourceSize || compositorStyle != backgroundStyle
+            || compositorPixelsPerPoint != annotationPixelsPerPoint else { return }
+        compositorPixelsPerPoint = annotationPixelsPerPoint
+        compositorSize = sourceSize
+        compositorStyle = backgroundStyle
         compositor = FrameCompositor(
             sourceSize: sourceSize,
             backgroundStyle: backgroundStyle,
-            outputScale: 1.0
+            outputScale: 1.0,
+            annotationPixelsPerPoint: annotationPixelsPerPoint
         )
         needsRecomposite = true
     }
@@ -118,7 +130,10 @@ final class MetalPreviewRenderer: NSObject {
         needsRecomposite = true
     }
 
-    func updateEffects(_ effects: [RecordingEffectSegment], cuts: [TrimRegion]) {
+    func updateEffects(_ effects: [RecordingEffectSegment], annotations: [VideoAnnotation],
+                       speedLabels: SpeedLabelTimeline, cuts: [TrimRegion]) {
+        self.speedLabels = speedLabels
+        self.annotations = annotations
         self.cuts = cuts.sorted { $0.startTime < $1.startTime }
         blurEffects = effects.filter { $0.kind == .blur }
         needsRecomposite = true
@@ -254,6 +269,8 @@ final class MetalPreviewRenderer: NSObject {
 
         let frameImage: CIImage
         if let raw = lastRawFrame, needsRecomposite || lastPointer != pointer || lastMotionBlur != blurParams
+            || speedLabels.active(at: lastCompositedTime) != speedLabels.active(at: time)
+            || annotations.contains(where: { $0.opacity(at: lastCompositedTime) != $0.opacity(at: time) })
             || blurEffects.blurChanges(from: lastCompositedTime, to: time)
             || ((time != sampleTime || lastSampleTime != lastCompositedTime)
                 && blurEffects.blurChanges(from: lastSampleTime, to: sampleTime)) {
@@ -275,6 +292,8 @@ final class MetalPreviewRenderer: NSObject {
                     cursorHotspot: cursor?.hotspot,
                     clickRipple: ripple,
                     blurEffects: blurEffects,
+                    annotations: annotations,
+                    speedLabel: speedLabels.active(at: time),
                     time: time,
                     sampleTime: sampleTime,
                     motionBlur: blurParams,

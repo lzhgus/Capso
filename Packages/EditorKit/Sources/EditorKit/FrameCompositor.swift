@@ -7,8 +7,8 @@ import Foundation
 /// Composites a single video frame with optional zoom transform, cursor overlay,
 /// and decorative background canvas.
 ///
-/// `FrameCompositor` is a pure value-oriented pipeline — it holds no mutable state
-/// and can safely be called from any actor or thread (hence `Sendable`).
+/// Layout is immutable and the current annotation layers are synchronized,
+/// so the compositor can safely be called from any actor or thread.
 public final class FrameCompositor: Sendable {
 
     // MARK: - Stored Properties
@@ -16,6 +16,7 @@ public final class FrameCompositor: Sendable {
     private static let defaultCursorHotspot = CGPoint(x: 0.12, y: 0.88)
 
     private let sourceSize: CGSize
+    private let annotationRenderer: VideoAnnotationRenderer
 
     // These immutable Core Image graphs depend only on the layout. A glass
     // background, camera and all timeline effects still use the current frame.
@@ -44,8 +45,11 @@ public final class FrameCompositor: Sendable {
     ///   - backgroundStyle: Background canvas configuration.
     ///   - outputScale: Display scale factor (e.g. 2.0 for Retina).  All padding /
     ///     radius values are multiplied by this factor before rendering.
-    public init(sourceSize: CGSize, backgroundStyle: BackgroundStyle, outputScale: CGFloat) {
+    ///   - annotationPixelsPerPoint: Source pixels per point of the captured screen.
+    public init(sourceSize: CGSize, backgroundStyle: BackgroundStyle, outputScale: CGFloat,
+                annotationPixelsPerPoint: CGFloat = 1) {
         self.sourceSize = sourceSize
+        annotationRenderer = VideoAnnotationRenderer(size: sourceSize, pixelsPerPoint: annotationPixelsPerPoint)
         (outputSize, frameRect) = Self.canvasLayout(
             sourceSize: sourceSize,
             backgroundStyle: backgroundStyle,
@@ -70,7 +74,7 @@ public final class FrameCompositor: Sendable {
     /// Composites one video frame and returns the resulting `CIImage`.
     ///
     /// The pipeline is:
-    /// 1. Blur the regions hidden by `blurEffects`, in source coordinates.
+    /// 1. Blur the regions hidden by `blurEffects`, then draw annotations in source coordinates.
     /// 2. Apply zoom transform (scale + translate) and crop back to source viewport.
     /// 3. Composite the cursor image at the given normalized position (if provided).
     /// 4. Apply motion blur inside the viewport.
@@ -109,6 +113,8 @@ public final class FrameCompositor: Sendable {
         cursorHotspot: CGPoint? = nil,
         clickRipple: CIImage? = nil,
         blurEffects: [RecordingEffectSegment] = [],
+        annotations: [VideoAnnotation] = [],
+        speedLabel: SpeedLabel? = nil,
         time: TimeInterval = 0,
         sampleTime: TimeInterval? = nil,
         motionBlur: MotionBlurParameters = .none,
@@ -123,6 +129,10 @@ public final class FrameCompositor: Sendable {
     ) -> CIImage {
         // 1. Blur effects — before the zoom, so they stay on the content they hide.
         var result = applyBlurEffects(blurEffects, at: time, sampleTime: sampleTime ?? time, to: frame)
+
+        if let overlay = annotationRenderer.overlay(annotations, at: time) {
+            result = overlay.composited(over: result)
+        }
 
         // 2. Zoom
         result = applyZoom(to: result, transform: zoomTransform)
@@ -152,6 +162,11 @@ public final class FrameCompositor: Sendable {
             result = applyCameraOverlay(
                 cameraFrame, style: cameraOverlay, zoomScale: CGFloat(zoomTransform.scale), over: result
             )
+        }
+
+        if let speedLabel {
+            result = speedLabel.draw(over: result, canvas: outputSize, appearance: keystrokeStyle.appearance,
+                                     renderer: keystrokeRenderer)
         }
 
         // 7. Caption

@@ -4,6 +4,54 @@ import UniformTypeIdentifiers
 import SharedKit
 import ExportKit
 
+struct AddEffectButtons: View {
+    let coordinator: EditorCoordinator
+
+    var body: some View {
+        Button {
+            coordinator.addCut(at: coordinator.currentTime)
+        } label: {
+            Label("Cut", systemImage: "scissors")
+        }
+
+        Button {
+            coordinator.addZoomSegment(at: coordinator.currentTime)
+        } label: {
+            Label("Zoom", systemImage: "magnifyingglass")
+        }
+
+        Button {
+            coordinator.addBlurEffect(at: coordinator.currentTime)
+        } label: {
+            Label("Blur", systemImage: "drop.fill")
+        }
+
+        Button {
+            coordinator.addSpeedSegment(at: coordinator.currentTime)
+        } label: {
+            Label("Speed", systemImage: "speedometer")
+        }
+        Divider()
+        Button { coordinator.addAnnotation(at: coordinator.currentTime) } label: {
+            Label("Highlight Box", systemImage: "rectangle")
+        }
+        Button { coordinator.addAnnotation(at: coordinator.currentTime, arrow: true) } label: {
+            Label("Arrow", systemImage: "arrow.up.right")
+        }
+    }
+}
+
+// Observe the playback clock separately so the effect menus stay intact between ticks.
+private struct PlaybackTimeLabel: View {
+    let coordinator: EditorCoordinator
+
+    var body: some View {
+        Text(coordinator.formatTime(coordinator.effectiveCurrentTime))
+            .font(.system(size: 12, weight: .medium, design: .monospaced))
+            .foregroundStyle(.secondary)
+    }
+}
+
 struct EditorPlaybackControls: View {
     @Bindable var coordinator: EditorCoordinator
 
@@ -20,9 +68,7 @@ struct EditorPlaybackControls: View {
             .keyboardShortcut(.space, modifiers: [])
 
             // Time display
-            Text(coordinator.formatTime(coordinator.effectiveCurrentTime))
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary)
+            PlaybackTimeLabel(coordinator: coordinator)
 
             Text("/")
                 .font(.system(size: 11))
@@ -36,29 +82,7 @@ struct EditorPlaybackControls: View {
                 .frame(height: 18)
 
             Menu {
-                Button {
-                    coordinator.addCut(at: coordinator.currentTime)
-                } label: {
-                    Label("Cut", systemImage: "scissors")
-                }
-
-                Button {
-                    coordinator.addZoomSegment(at: coordinator.currentTime)
-                } label: {
-                    Label("Zoom", systemImage: "magnifyingglass")
-                }
-
-                Button {
-                    coordinator.addBlurEffect(at: coordinator.currentTime)
-                } label: {
-                    Label("Blur", systemImage: "drop.fill")
-                }
-
-                Button {
-                    coordinator.addSpeedSegment(at: coordinator.currentTime)
-                } label: {
-                    Label("Speed", systemImage: "speedometer")
-                }
+                AddEffectButtons(coordinator: coordinator)
             } label: {
                 Label("Add Effect", systemImage: "plus")
                     .labelStyle(.titleAndIcon)

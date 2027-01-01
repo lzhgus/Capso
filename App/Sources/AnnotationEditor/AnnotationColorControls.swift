@@ -5,6 +5,7 @@ import AnnotationKit
 struct AnnotationColorControls: View {
     @Binding var currentColor: AnnotationColor
 
+    var presetsOnly = false
     var swatchSize: CGFloat = 19
     var spacing: CGFloat = 3
     var selectedRingColor: Color = .accentColor
@@ -33,43 +34,45 @@ struct AnnotationColorControls: View {
                 .floatingHelp(verbatim: color.displayName)
             }
 
-            Button(action: showCustomColorPanel) {
-                ZStack {
-                    Circle()
-                        .fill(Color(nsColor: currentColor.nsColor))
-                        .overlay(Circle().stroke(Color.black.opacity(0.28), lineWidth: 0.5))
-                        .overlay(Circle().stroke(selectedRingColor.opacity(0.55), lineWidth: 1.5))
+            if !presetsOnly {
+                Button(action: showCustomColorPanel) {
+                    ZStack {
+                        Circle()
+                            .fill(Color(nsColor: currentColor.nsColor))
+                            .overlay(Circle().stroke(Color.black.opacity(0.28), lineWidth: 0.5))
+                            .overlay(Circle().stroke(selectedRingColor.opacity(0.55), lineWidth: 1.5))
 
-                    Image(systemName: "paintpalette.fill")
-                        .font(.system(size: max(10, swatchSize - 8), weight: .semibold))
-                        .foregroundStyle(readableGlyphColor(for: currentColor.nsColor))
-                }
-                .frame(width: swatchSize + 8, height: swatchSize + 8)
-                .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .floatingHelp("Custom Color")
-
-            Button(action: pickScreenColor) {
-                Image(systemName: "eyedropper")
-                    .font(.system(size: max(12, swatchSize - 6), weight: .medium))
-                    .foregroundStyle(Color.primary.opacity(0.88))
+                        Image(systemName: "paintpalette.fill")
+                            .font(.system(size: max(10, swatchSize - 8), weight: .semibold))
+                            .foregroundStyle(readableGlyphColor(for: currentColor.nsColor))
+                    }
                     .frame(width: swatchSize + 8, height: swatchSize + 8)
-                    .background(Circle().fill(Color.primary.opacity(0.08)))
-            }
-            .buttonStyle(.plain)
-            .floatingHelp("Pick Color From Screen")
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .floatingHelp("Custom Color")
 
-            Button(action: copyCurrentHex) {
-                Text(currentColor.hexRGB)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 56, height: swatchSize + 8)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.06)))
-                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
+                Button(action: pickScreenColor) {
+                    Image(systemName: "eyedropper")
+                        .font(.system(size: max(12, swatchSize - 6), weight: .medium))
+                        .foregroundStyle(Color.primary.opacity(0.88))
+                        .frame(width: swatchSize + 8, height: swatchSize + 8)
+                        .background(Circle().fill(Color.primary.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .floatingHelp("Pick Color From Screen")
+
+                Button(action: copyCurrentHex) {
+                    Text(currentColor.hexRGB)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 56, height: swatchSize + 8)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.06)))
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
+                }
+                .buttonStyle(.plain)
+                .floatingHelp("Copy HEX Color")
             }
-            .buttonStyle(.plain)
-            .floatingHelp("Copy HEX Color")
         }
     }
 

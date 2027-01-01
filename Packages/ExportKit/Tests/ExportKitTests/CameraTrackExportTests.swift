@@ -224,7 +224,8 @@ struct CameraTrackExportTests {
         )
         project.effectSegments = [.init(startTime: 3, endTime: 8, payload: .blur(.init()))]
         if edit == .doubleSpeed {
-            project.effectSegments.append(.init(startTime: 0, endTime: 10, payload: .speed(.init(rate: 2))))
+            // Keep the screen static. An animated speed label requires fixed-rate output.
+            project.effectSegments.append(.init(startTime: 0, endTime: 10, payload: .speed(.init(rate: 2, showLabel: false))))
         }
         let output = try await export(project, as: format)
         defer { try? FileManager.default.removeItem(at: output) }

@@ -374,6 +374,11 @@ struct EditorSettingsPanel: View {
 
     // MARK: - Keystroke Section
 
+    private enum KeySize: Hashable {
+        case regular(KeystrokeOverlaySize)
+        case extraLarge
+    }
+
     private var keystrokeSection: some View {
         let overlay = coordinator.project.keystrokeOverlay
         return VStack(alignment: .leading, spacing: 8) {
@@ -386,6 +391,24 @@ struct EditorSettingsPanel: View {
                 ))
 
                 if overlay.enabled {
+                    cardDivider
+                    settingPickerRow("Key Style", selection: Binding(
+                        get: { overlay.presentation },
+                        set: { style in
+                            coordinator.mutateProject {
+                                $0.keystrokeOverlay.presentation = style
+                                $0.keystrokeOverlay.size = style == .keycaps ? .large : .medium
+                                $0.keystrokeOverlay.extraScale = 1
+                            }
+                        }
+                    ), width: 146) {
+                        Text("Classic").tag(KeystrokeOverlayStyle.Presentation.classic)
+                        Text("Keycaps").tag(KeystrokeOverlayStyle.Presentation.keycaps)
+                    }
+                    if overlay.presentation == .keycaps {
+                        cardDivider
+                        settingToggleRow("Show Key Names", isOn: discreteBinding(\.keystrokeOverlay.showsKeyNames))
+                    }
                     cardDivider
 
                     keystrokeToggleRow(
@@ -412,12 +435,24 @@ struct EditorSettingsPanel: View {
                     cardDivider
 
                     settingPickerRow("Size", selection: Binding(
-                        get: { coordinator.project.keystrokeOverlay.size },
-                        set: { coordinator.setKeystrokeSize($0) }
+                        get: { overlay.extraScale > 1 ? KeySize.extraLarge : .regular(overlay.size) },
+                        set: { size in
+                            coordinator.mutateProject {
+                                switch size {
+                                case .regular(let value):
+                                    $0.keystrokeOverlay.size = value
+                                    $0.keystrokeOverlay.extraScale = 1
+                                case .extraLarge:
+                                    $0.keystrokeOverlay.size = .large
+                                    $0.keystrokeOverlay.extraScale = 1.3
+                                }
+                            }
+                        }
                     ), width: 146) {
-                        Text("Small").tag(KeystrokeOverlaySize.small)
-                        Text("Medium").tag(KeystrokeOverlaySize.medium)
-                        Text("Large").tag(KeystrokeOverlaySize.large)
+                        Text("Small").tag(KeySize.regular(.small))
+                        Text("Medium").tag(KeySize.regular(.medium))
+                        Text("Large").tag(KeySize.regular(.large))
+                        if overlay.presentation == .keycaps { Text("Extra Large").tag(KeySize.extraLarge) }
                     }
 
                     cardDivider
@@ -1123,7 +1158,7 @@ struct EditorSettingsPanel: View {
                     Text("Effects")
                         .font(.system(size: 13))
                     Spacer()
-                    Text("\(coordinator.project.effectSegments.count + coordinator.timelineCuts.count)")
+                    Text("\(coordinator.project.effectSegments.count + coordinator.timelineCuts.count + coordinator.project.annotations.count)")
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
@@ -1147,6 +1182,9 @@ struct EditorSettingsPanel: View {
                     .foregroundStyle(.red)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
+                } else if let mark = coordinator.selectedAnnotation {
+                    cardDivider
+                    annotationControls(mark)
                 } else if let segment = coordinator.selectedEffectSegment {
                     cardDivider
 
@@ -1182,29 +1220,7 @@ struct EditorSettingsPanel: View {
 
     private var addEffectMenu: some View {
         Menu {
-            Button {
-                coordinator.addCut(at: coordinator.currentTime)
-            } label: {
-                Label("Cut", systemImage: "scissors")
-            }
-
-            Button {
-                coordinator.addZoomSegment(at: coordinator.currentTime)
-            } label: {
-                Label("Zoom", systemImage: "magnifyingglass")
-            }
-
-            Button {
-                coordinator.addBlurEffect(at: coordinator.currentTime)
-            } label: {
-                Label("Blur", systemImage: "drop.fill")
-            }
-
-            Button {
-                coordinator.addSpeedSegment(at: coordinator.currentTime)
-            } label: {
-                Label("Speed", systemImage: "speedometer")
-            }
+            AddEffectButtons(coordinator: coordinator)
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "plus")
@@ -1218,6 +1234,48 @@ struct EditorSettingsPanel: View {
         .menuStyle(.button)
         .buttonStyle(.bordered)
         .controlSize(.small)
+    }
+
+    @ViewBuilder
+    private func annotationControls(_ mark: VideoAnnotation) -> some View {
+        let title: LocalizedStringKey = if case .box = mark.shape { "Selected Box" } else { "Selected Arrow" }
+        Text(title)
+            .font(.system(size: 11))
+            .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+            .padding(.bottom, 2)
+
+        HStack {
+            Text("Color").font(.system(size: 13))
+            Spacer()
+            AnnotationColorControls(currentColor: Binding(get: { mark.color }, set: { color in
+                coordinator.updateAnnotation(mark.id) { $0.color = color }
+            }), presetsOnly: true, swatchSize: 14, spacing: 2)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        cardDivider
+        verticalSliderRow("Line Width", value: Binding(get: { Double(mark.lineWidth) }, set: { width in
+            coordinator.updateAnnotation(mark.id) { $0.lineWidth = width }
+        }), range: 1...16, unit: " pt")
+        if case .box = mark.shape {
+            cardDivider
+            settingToggleRow("Rounded Corners", isOn: Binding(get: { mark.rounded }, set: { rounded in
+                coordinator.updateAnnotation(mark.id) { $0.rounded = rounded }
+            }))
+        }
+        cardDivider
+        Button(role: .destructive) {
+            coordinator.removeAnnotation(mark.id)
+        } label: {
+            Label("Delete Mark", systemImage: "trash").font(.system(size: 12))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.red)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
     }
 
     private func selectedCutControls(_ cut: TrimRegion) -> some View {
@@ -1279,6 +1337,13 @@ struct EditorSettingsPanel: View {
                 ForEach(speedRates(including: payload.rate), id: \.self) { rate in
                     Text(verbatim: SpeedEffectPayload(rate: rate).formattedRate).tag(rate)
                 }
+            }
+
+            if payload.clampedRate > 1 {
+                settingToggleRow("Show Label", isOn: Binding(
+                    get: { speedPayload(for: segment.id).showLabel },
+                    set: { coordinator.updateSpeedLabel(id: segment.id, show: $0) }
+                ))
             }
 
             if coordinator.outputFormat == .mp4 && coordinator.hasAudio {

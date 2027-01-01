@@ -14,6 +14,7 @@ struct RecordingProjectExporter: Sendable {
         _ project: RecordingProject, cursor: Bool, keystrokes: Bool, captions: Bool
     ) -> Bool {
         project.backgroundStyle.enabled || project.effectSegments.contains { $0.kind != .speed }
+            || !project.annotations.isEmpty || !project.speedLabels.isEmpty
             || cursor || project.hasVisibleCameraOverlay || keystrokes || captions
     }
 

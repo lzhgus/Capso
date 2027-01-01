@@ -45,7 +45,11 @@ public enum AutoZoomDetector {
     static let clickPostRoll: TimeInterval = 2.0
     /// Padding each side of a dwell run when computing segment length.
     static let dwellBuffer: TimeInterval = 0.5
-    static let defaultZoomLevel: Double = 1.5
+    /// Display points, independent of the backing pixel scale. Callers without
+    /// recording geometry keep the original 1.5× baseline.
+    static func zoomLevel(recordingWidth: Double) -> Double {
+        min(2.5, max(1.5, (recordingWidth / 880 * 4).rounded() / 4))
+    }
     static let defaultDuration: TimeInterval = 3.0
     /// Clicks join a burst when each follows the previous within this time…
     static let clickBurstGap: TimeInterval = 3.0
@@ -55,7 +59,6 @@ public enum AutoZoomDetector {
     static let quickClickGap: TimeInterval = 0.5
     /// Bursts at least this dense zoom in further.
     static let denseBurstScore: Double = 3.0
-    static let denseBurstZoomLevel: Double = 2.0
     static let maxSegmentDuration: TimeInterval = 60
     /// Telemetry can record the same click twice (event tap and event monitor).
     static let duplicateClickWindow: TimeInterval = 0.05
@@ -71,7 +74,7 @@ public enum AutoZoomDetector {
 
     private enum CandidateKind {
         case click
-        case clickBurst(first: TimeInterval, last: TimeInterval, zoomLevel: Double)
+        case clickBurst(first: TimeInterval, last: TimeInterval, dense: Bool)
         case typing(first: TimeInterval, last: TimeInterval, preRoll: TimeInterval)
         case dwell(duration: TimeInterval)
     }
@@ -90,7 +93,8 @@ public enum AutoZoomDetector {
 
     public static func detect(
         events: [CursorEvent],
-        duration: TimeInterval
+        duration: TimeInterval,
+        recordingWidth: Double = 0
     ) -> [ZoomSegment] {
         guard duration > 0 else { return [] }
 
@@ -106,7 +110,8 @@ public enum AutoZoomDetector {
         let accepted = filterBySpacing(candidates: all, videoDuration: duration)
 
         // Step C: build segments
-        let segments = accepted.map { makeSegment(from: $0, videoDuration: duration) }
+        let level = zoomLevel(recordingWidth: recordingWidth)
+        let segments = accepted.map { makeSegment(from: $0, videoDuration: duration, level: level) }
             .compactMap { $0 }
             .sorted { $0.startTime < $1.startTime }
 
@@ -145,7 +150,7 @@ public enum AutoZoomDetector {
                 kind: .clickBurst(
                     first: first.timestamp,
                     last: last.timestamp,
-                    zoomLevel: score >= denseBurstScore ? denseBurstZoomLevel : defaultZoomLevel
+                    dense: score >= denseBurstScore
                 ),
                 centerTime: (first.timestamp + last.timestamp) / 2,
                 focus: (burst.map(\.x).reduce(0, +) / count, burst.map(\.y).reduce(0, +) / count),
@@ -329,18 +334,19 @@ public enum AutoZoomDetector {
 
     private static func makeSegment(
         from candidate: Candidate,
-        videoDuration: TimeInterval
+        videoDuration: TimeInterval,
+        level: Double = 1.5
     ) -> ZoomSegment? {
         let (rawStart, rawEnd): (TimeInterval, TimeInterval)
-        var zoomLevel = defaultZoomLevel
+        var zoomLevel = level
         switch candidate.kind {
         case .click:
             rawStart = candidate.centerTime - clickPreRoll
             rawEnd = candidate.centerTime + clickPostRoll
-        case .clickBurst(let first, let last, let level):
+        case .clickBurst(let first, let last, let dense):
             rawStart = first - clickPreRoll
             rawEnd = min(last + clickPostRoll, rawStart + maxSegmentDuration)
-            zoomLevel = level
+            if dense { zoomLevel = min(3, level + 0.5) }
         case .typing(let first, let last, let preRoll):
             rawStart = first - preRoll
             rawEnd = min(last + typingPostRoll, rawStart + maxSegmentDuration)

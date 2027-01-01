@@ -297,6 +297,9 @@ final class HistoryRecordingExportTests: XCTestCase {
             return try f.history.recordingSnapshot(f.entry, action: .save).projectExporter != nil
         }
         XCTAssertFalse(try requiresRender { _ in })
+        XCTAssertTrue(try requiresRender {
+            $0.annotations = [.init(startTime: 0, endTime: 1, shape: .box(.centeredRedaction))]
+        })
         XCTAssertTrue(try requiresRender { $0.trimRegions = [.init(startTime: 0, endTime: 0.5)] })
         XCTAssertTrue(try requiresRender { $0.zoomSegments = [.init(startTime: 0, endTime: 1)] })
         XCTAssertTrue(try requiresRender { $0.effectSegments = [.init(startTime: 0, endTime: 1, payload: .blur(.init()))] })

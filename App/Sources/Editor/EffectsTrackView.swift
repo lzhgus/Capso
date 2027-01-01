@@ -3,6 +3,7 @@ import EditorKit
 
 struct EffectsTrackView: View {
     @Bindable var coordinator: EditorCoordinator
+    @Environment(\.colorScheme) private var colorScheme
     @State private var activeDrag: TimelineDragState?
 
     private let laneHeight: Double = 30
@@ -31,6 +32,7 @@ struct EffectsTrackView: View {
                 effectLane(.zoom, title: "Zoom", trackWidth: trackWidth)
                 effectLane(.blur, title: "Blur", trackWidth: trackWidth)
                 effectLane(.speed, title: "Speed", trackWidth: trackWidth)
+                annotationLane(trackWidth: trackWidth)
             }
             // None at the sides: the lanes share their time scale with the track above.
             .padding(.vertical, 6)
@@ -39,11 +41,103 @@ struct EffectsTrackView: View {
             .onTapGesture {
                 coordinator.selectedEffectSegmentID = nil
                 coordinator.selectedCutRegionID = nil
+                coordinator.selectedAnnotationID = nil
             }
         }
-        .frame(height: laneHeight * 4 + laneGap * 3 + 12)
+        .frame(height: laneHeight * 5 + laneGap * 4 + 12)
         .animation(.default, value: coordinator.project.effectSegments.map(\.id))
         .animation(.default, value: coordinator.timelineCuts.map(\.id))
+    }
+
+    private func laneTitle(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(.system(size: 9, weight: .medium))
+            .foregroundStyle(.secondary)
+            .opacity(colorScheme == .light ? 0.8 : 0.72)
+            .padding(.leading, 6)
+            .allowsHitTesting(false)
+    }
+
+    private func annotationLane(trackWidth: Double) -> some View {
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 4)
+                .fill(Color.black.opacity(0.08))
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { location in
+                    coordinator.addAnnotation(at: xToTime(location.x, in: trackWidth))
+                }
+            laneTitle("Mark")
+            ForEach(coordinator.project.annotations) { mark in
+                annotationBlock(mark, trackWidth: trackWidth)
+            }
+        }
+        .frame(height: laneHeight)
+    }
+
+    private func annotationBlock(_ mark: VideoAnnotation, trackWidth: Double) -> some View {
+        let (x, width) = capsuleSpan(from: mark.startTime, to: mark.endTime, in: trackWidth)
+        let selected = coordinator.selectedAnnotationID == mark.id
+        let box = if case .box = mark.shape { true } else { false }
+        let title: LocalizedStringKey = box ? "Box" : "Arrow"
+        let color = Color.green.mix(with: .black, by: colorScheme == .light ? 0.33 : 0.2)
+        return ZStack {
+            RoundedRectangle(cornerRadius: 5)
+                .fill(color.opacity(selected ? 1 : 0.88))
+                .overlay(RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(.white.opacity(selected ? 0.95 : 0.3), lineWidth: selected ? 1.5 : 0.5))
+            HStack(spacing: 5) {
+                Image(systemName: box ? "rectangle" : "arrow.up.right")
+                    .font(.system(size: 9, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .allowsHitTesting(false)
+            HStack {
+                annotationHandle(mark, action: .resizeLeading, width: trackWidth)
+                Spacer(minLength: 0)
+                annotationHandle(mark, action: .resizeTrailing, width: trackWidth)
+            }
+        }
+        .frame(width: width, height: laneHeight - 4)
+        .offset(x: x)
+        .gesture(annotationDrag(mark, action: .move, width: trackWidth))
+        .onTapGesture { coordinator.selectedAnnotationID = mark.id }
+        .contextMenu { Button("Delete") { coordinator.removeAnnotation(mark.id) } }
+    }
+
+    private func annotationHandle(_ mark: VideoAnnotation, action: TimelineDragAction, width: Double) -> some View {
+        resizeHandleChrome(isSelected: coordinator.selectedAnnotationID == mark.id)
+            .frame(width: handleWidth, height: laneHeight - 4)
+            .contentShape(Rectangle())
+            .highPriorityGesture(annotationDrag(mark, action: action, width: width))
+            .onHover { hovering in
+                if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+    }
+
+    private func annotationDrag(_ mark: VideoAnnotation, action: TimelineDragAction, width: Double) -> some Gesture {
+        DragGesture(minimumDistance: action == .move ? 4 : 2, coordinateSpace: .global)
+            .onChanged { value in
+                coordinator.selectedAnnotationID = mark.id
+                let state = dragState(id: mark.id, action: action, startTime: mark.startTime, endTime: mark.endTime)
+                let delta = timeDelta(for: value.translation.width, in: width)
+                let duration = coordinator.duration
+                let length = state.endTime - state.startTime
+                coordinator.updateAnnotation(mark.id) { item in
+                    switch action {
+                    case .move:
+                        item.startTime = max(0, min(duration - length, state.startTime + delta))
+                        item.endTime = item.startTime + length
+                    case .resizeLeading:
+                        item.startTime = max(0, min(state.endTime - min(length, 0.1), state.startTime + delta))
+                    case .resizeTrailing:
+                        item.endTime = min(duration, max(state.startTime + min(length, 0.1), state.endTime + delta))
+                    }
+                }
+            }
+            .onEnded { _ in endDrag() }
     }
 
     private func cutLane(trackWidth: Double) -> some View {
@@ -56,11 +150,7 @@ struct EffectsTrackView: View {
                     coordinator.addCut(at: xToTime(location.x, in: trackWidth))
                 }
 
-            Text("Cut")
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.quaternary)
-                .padding(.leading, 6)
-                .allowsHitTesting(false)
+            laneTitle("Cut")
 
             ForEach(coordinator.timelineCuts) { cut in
                 cutSegmentView(cut, trackWidth: trackWidth)
@@ -86,11 +176,7 @@ struct EffectsTrackView: View {
                     }
                 }
 
-            Text(title)
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.quaternary)
-                .padding(.leading, 6)
-                .allowsHitTesting(false)
+            laneTitle(title)
 
             ForEach(Array(effects(of: kind).enumerated()), id: \.element.id) { index, segment in
                 effectSegmentView(segment, trackWidth: trackWidth)
