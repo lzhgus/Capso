@@ -15,10 +15,11 @@ struct BlurFollowTests {
 
     private enum Scene {
         case clear, hover, occluded, similar, similarHorizontal, page, pointer(Int)
+        case blank, fields(String), twin(rows: Int, selected: Bool)
     }
 
     /// The oracle is the drawing rectangle, independent of the matcher's output.
-    private func draw(_ box: CGRect, _ scene: Scene) throws -> CVPixelBuffer {
+    private func draw(_ box: CGRect, _ scene: Scene, ink: Int = 0) throws -> CVPixelBuffer {
         var image: CVPixelBuffer?
         let status = CVPixelBufferCreate(nil, 512, 512, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                                          nil, &image)
@@ -35,22 +36,41 @@ struct BlurFollowTests {
         context.fill(CGRect(origin: .zero, size: size))
         func label(_ string: String, at rect: CGRect) {
             let text = NSAttributedString(string: string, attributes: [
-                NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Menlo" as CFString, 16, nil)
+                NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Menlo" as CFString, 16, nil),
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: CGFloat(ink) / 255, alpha: 1)
             ])
             context.textPosition = CGPoint(x: rect.minX + 3, y: 512 - rect.maxY + 10)
             CTLineDraw(CTLineCreateWithAttributedString(text), context)
+        }
+        if case .blank = scene { return buffer }
+        if case .fields(let value) = scene {
+            for dy: CGFloat in [0, 96] {
+                let field = CGRect(x: box.minX, y: 512 - box.maxY - dy, width: box.width, height: box.height)
+                context.setFillColor(gray: 0.59, alpha: 1)
+                context.fill(field.insetBy(dx: 2, dy: 2))
+                context.setFillColor(gray: 1, alpha: 1)
+                context.fill(field.insetBy(dx: 3, dy: 3))
+            }
+            label(value, at: box)
+            return buffer
         }
         if case .page = scene {
             label("Settings", at: home)
             return buffer
         }
         for i in -10...10 where i != 0 {
+            if case .twin(let rows, _) = scene, i == rows {
+                label("sam@example.com", at: box.offsetBy(dx: 0, dy: CGFloat(i * 48)))
+                continue
+            }
             if case .similar = scene, i == 2 { continue }
             label("Member \(i * 1357)", at: box.offsetBy(dx: 0, dy: CGFloat(i * 48)))
         }
-        if case .hover = scene {
+        switch scene {
+        case .hover, .twin(_, true):
             context.setFillColor(gray: 0.68, alpha: 1)
             context.fill(CGRect(x: box.minX, y: 512 - box.maxY, width: box.width, height: box.height))
+        default: break
         }
         label("sam@example.com", at: box)
         context.setFillColor(gray: 0.4, alpha: 1)
@@ -244,32 +264,14 @@ struct BlurFollowTests {
 
     @Test("Stream source samples, reference a middle frame and discard cancelled work")
     func video() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 512, AVVideoHeightKey: 512,
-            AVVideoCompressionPropertiesKey: [AVVideoAllowFrameReorderingKey: false, AVVideoAverageBitRateKey: 5_000_000]
-        ])
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
-        writer.add(input)
-        try #require(writer.startWriting())
-        writer.startSession(atSourceTime: .zero)
         let times = [0, 1, 7, 8, 10, 11, 20]
-        for (i, tick) in times.enumerated() {
-            let buffer = try draw(home.offsetBy(dx: 0, dy: CGFloat(i - 3) * 30), .clear)
-            while !input.isReadyForMoreMediaData {
-                try #require(writer.status == .writing)
-                try await Task.sleep(for: .milliseconds(1))
-            }
-            try #require(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(tick), timescale: 30)))
+        let url = try await movie(times: times) { i in
+            try draw(home.offsetBy(dx: 0, dy: CGFloat(i - 3) * 30), .clear)
         }
-        input.markAsFinished()
-        await writer.finishWriting()
-        try #require(writer.status == .completed)
-        let track = try await BlurFollowAnalyzer.analyze(source: url, target: target, axis: .vertical,
+        defer { try? FileManager.default.removeItem(at: url) }
+        let track = try await BlurFollowAnalyzer.analyze(source: url, target: target,
                                                         interval: 0...0.7, referenceTime: 8.0 / 30)
-        let held = try await BlurFollowAnalyzer.analyze(source: url, target: target, axis: .vertical,
+        let held = try await BlurFollowAnalyzer.analyze(source: url, target: target,
                                                        interval: 0...0.7, referenceTime: 0.302)
         #expect(held == track)
         for (i, tick) in times.enumerated() {
@@ -284,7 +286,7 @@ struct BlurFollowTests {
         let worker = Task {
             var payload = original
             do {
-                let result = try await BlurFollowAnalyzer.analyze(source: url, target: target, axis: .vertical,
+                let result = try await BlurFollowAnalyzer.analyze(source: url, target: target,
                                                                   interval: 0...0.7, referenceTime: 8.0 / 30) { progress in
                     if progress > 0 { withUnsafeCurrentTask { $0?.cancel() } }
                 }
@@ -345,5 +347,204 @@ struct BlurFollowTests {
         }
         #expect(frames.first?.state == .visible)
         #expect(frames.last?.state == .visible)
+    }
+
+    private func movie(times: [Int], frame: (Int) throws -> CVPixelBuffer) async throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 512, AVVideoHeightKey: 512,
+            AVVideoCompressionPropertiesKey: [AVVideoAllowFrameReorderingKey: false, AVVideoAverageBitRateKey: 5_000_000]
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        writer.add(input)
+        try #require(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for (i, tick) in times.enumerated() {
+            let buffer = try frame(i)
+            while !input.isReadyForMoreMediaData {
+                try #require(writer.status == .writing)
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            try #require(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(tick), timescale: 30)))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        try #require(writer.status == .completed)
+        return url
+    }
+
+    private func checkRows(_ scenes: [Scene], step: Int = 0, ink: Int = 0) throws {
+        let strip = try BlurFollowAnalyzer.Strip(size: size, target: target, axis: .vertical)
+        let reference = try strip.pixels(draw(home, scenes[0], ink: ink), referenceOnly: true)
+        var matcher = BlurFollowMatcher(reference: reference, width: strip.columns.count)
+        var frames: [Track.Frame] = []
+        for (i, scene) in scenes.enumerated() {
+            let box = home.offsetBy(dx: 0, dy: CGFloat(-i * step))
+            frames.append(matcher.process(try strip.pixels(draw(box, scene, ink: ink)), time: Double(i)))
+        }
+        let track = Track(axis: .vertical, target: target, interval: 0...Double(scenes.count),
+                          length: 512, breadth: 512, frames: frames)
+        for (i, frame) in frames.enumerated() {
+            let y = 192 - i * step
+            let actual = track.rect(at: frame.time, sampleTime: frame.time).cgRect(in: size).integral
+            #expect(frame.state != .visible || frame.span.contains(y + 16), "Wrong row at \(i): \(frame.span)")
+            #expect(actual.contains(CGRect(x: 128, y: 512 - y - 32, width: 96, height: 32)), "Leak at \(i)")
+        }
+    }
+
+    @Test func typingIntoFirstField() throws {
+        try checkRows(["", "", "s", "sam@ex", "sam@example.com"].map(Scene.fields))
+    }
+
+    @Test func hoverFirstCopy() throws {
+        let both = Scene.twin(rows: 2, selected: false)
+        let hover = Scene.twin(rows: 2, selected: true)
+        try checkRows([both, both, hover, hover, both])
+    }
+
+    @Test func copyAppearsOnSelection() throws {
+        let selected = Scene.twin(rows: 2, selected: true)
+        try checkRows([.clear, .clear, selected, selected])
+    }
+
+    @Test func copyScrollsIntoView() throws {
+        try checkRows([.clear] + Array(repeating: .twin(rows: 9, selected: true), count: 21), step: 8)
+    }
+
+    @Test(arguments: [45, 55]) func faintNeighbour(contrast: Int) throws {
+        try checkRows([.clear, .clear, .similar, .similar, .clear], ink: 245 - contrast)
+    }
+
+    @Test func blankTemplate() async throws {
+        let url = try await movie(times: [0, 1, 2]) { _ in try draw(home, .blank) }
+        defer { try? FileManager.default.removeItem(at: url) }
+        await #expect(throws: BlurFollowAnalyzer.Failure.noTrackableContent) {
+            try await BlurFollowAnalyzer.analyze(source: url, target: target,
+                                                 interval: 0...0.1, referenceTime: 0)
+        }
+    }
+
+    @Test("Repeated content rejects the whole movie, including copies appearing after selection",
+          arguments: [0, 1, 2, 3])
+    func duplicateMovie(_ scenario: Int) async throws {
+        let count = scenario == 3 ? 22 : 5
+        let url = try await movie(times: Array(0..<count)) { i in
+            switch scenario {
+            case 0: return try draw(home, .fields(i < 2 ? "" : "sam@example.com"))
+            case 1: return try draw(home, .twin(rows: 2, selected: i >= 2))
+            case 2: return try draw(home, i < 2 ? .clear : .twin(rows: 2, selected: true))
+            default:
+                return try draw(home.offsetBy(dx: 0, dy: CGFloat(-8 * i)), i == 0 ? .clear : .twin(rows: 9, selected: true))
+            }
+        }
+        defer { try? FileManager.default.removeItem(at: url) }
+        await #expect(throws: BlurFollowAnalyzer.Failure.nonUniqueContent) {
+            try await BlurFollowAnalyzer.analyze(source: url, target: target, interval: 0...Double(count) / 30, referenceTime: 0)
+        }
+    }
+
+    @Test("Direction follows the most source matches, with vertical winning a tie",
+          arguments: [CGPoint.zero, CGPoint(x: 12, y: 0), CGPoint(x: 0, y: 12)])
+    func direction(step: CGPoint) async throws {
+        let url = try await movie(times: Array(0..<7)) { i in
+            try draw(home.offsetBy(dx: CGFloat(i) * step.x, dy: CGFloat(i) * step.y), .clear)
+        }
+        defer { try? FileManager.default.removeItem(at: url) }
+        let track = try await BlurFollowAnalyzer.analyze(source: url, target: target, interval: 0...0.2, referenceTime: 0)
+        #expect(track.axis == (step.x == 0 ? .vertical : .horizontal))
+        for i in 0..<7 {
+            let time = Double(i) / 30
+            let box = home.offsetBy(dx: CGFloat(i) * step.x, dy: CGFloat(i) * step.y)
+            let expected = CGRect(x: box.minX, y: 512 - box.maxY, width: box.width, height: box.height)
+            #expect(track.rect(at: time, sampleTime: time).cgRect(in: size).contains(expected))
+        }
+    }
+
+    @Test("Pointer over a row scrolling by 38 pixels per frame")
+    func pointerInMotion() throws {
+        let strip = try BlurFollowAnalyzer.Strip(size: size, target: target, axis: .vertical)
+        let template = try strip.pixels(draw(home, .clear), referenceOnly: true)
+        var matcher = BlurFollowMatcher(reference: template, width: strip.columns.count)
+        var frames: [Track.Frame] = []
+        for i in 0..<6 {
+            let box = home.offsetBy(dx: 0, dy: CGFloat(38 * i))
+            let scene: Scene = (1...4).contains(i) ? .pointer(30 + i * 12) : .clear
+            frames.append(matcher.process(try strip.pixels(draw(box, scene)), time: Double(i)))
+        }
+        let track = Track(axis: .vertical, target: target, interval: 0...6, length: 512, breadth: 512, frames: frames)
+        #expect(!matcher.ambiguous)
+        for i in frames.indices {
+            let rect = track.rect(at: Double(i), sampleTime: Double(i)).cgRect(in: size).integral
+            #expect(rect.height < 200, "Frame \(i), \(rect)")
+            #expect(rect.contains(CGRect(x: 128, y: 512 - 224 - i * 38, width: 192, height: 32)))
+        }
+    }
+
+    @Test("An inverted copy counts even if all of its brightness probes differ")
+    func invertedCopy() throws {
+        let strip = try BlurFollowAnalyzer.Strip(size: size, target: target, axis: .vertical)
+        var pixels = try strip.pixels(draw(home, .clear))
+        let width = strip.columns.count
+        let reference = Array(pixels[(192 * width)..<(224 * width)])
+        var matcher = BlurFollowMatcher(reference: reference, width: width)
+        pixels.replaceSubrange((288 * width)..<(320 * width), with: reference.map { 255 - $0 })
+        let frame = matcher.process(pixels, time: 0)
+        #expect(matcher.ambiguous)
+        #expect(frame.state == .unknown)
+    }
+
+    @Test("A copy outside the last estimated range cannot resume a lost track")
+    func reacquisition() throws {
+        let strip = try BlurFollowAnalyzer.Strip(size: size, target: target, axis: .vertical)
+        let reference = try strip.pixels(draw(home, .clear), referenceOnly: true)
+        var matcher = BlurFollowMatcher(reference: reference, width: strip.columns.count)
+        _ = matcher.process(try strip.pixels(draw(home, .clear)), time: 0)
+        let estimate = matcher.process(try strip.pixels(draw(home.offsetBy(dx: 0, dy: 5), .hover)), time: 1)
+        try #require(estimate.state == .lost)
+        let other = matcher.process(try strip.pixels(draw(home.offsetBy(dx: 0, dy: 96), .clear)), time: 2)
+        #expect(other.span == 0..<512)
+        #expect(matcher.ambiguous)
+    }
+
+    @Test("Dissent widens a strong majority; a split vote cannot justify a narrow mask")
+    func mixedVotes() throws {
+        // Distinct texture per row, with a stationary background. The target
+        // disappears while 16 nearby rows move in one or two directions.
+        let width = 64
+        var before = [UInt8](repeating: 240, count: width * 256)
+        for y in 0..<16 {
+            for x in 0..<width {
+                before[(100 + y) * width + x] = UInt8((x * (y + 1) * 13) % 230)
+            }
+        }
+        let ref = Array(before[100 * width..<116 * width])
+        func measure(_ minority: Int) -> Track.Frame {
+            var matcher = BlurFollowMatcher(reference: ref, width: width)
+            _ = matcher.process(before, time: 0)
+            var after = [UInt8](repeating: 240, count: before.count)
+            for y in 0..<16 {
+                let dest = y < minority ? 80 + y : 120 + y
+                let row = ref[(y * width)..<((y + 1) * width)]
+                after.replaceSubrange((dest * width)..<((dest + 1) * width), with: row)
+            }
+            return matcher.process(after, time: 1)
+        }
+        let majority = measure(2)
+        #expect(majority.state == .lost)
+        #expect(majority.span.contains(80..<136))
+        #expect(measure(8).state == .unknown)
+    }
+
+    @Test("A single track cannot cover movement in both directions")
+    func mixedDirections() async throws {
+        let url = try await movie(times: [0, 1, 2, 3]) { i in
+            let box = i < 2 ? home.offsetBy(dx: CGFloat(i * 20), dy: 0) : home.offsetBy(dx: 0, dy: 30)
+            return try draw(box, .clear)
+        }
+        defer { try? FileManager.default.removeItem(at: url) }
+        await #expect(throws: BlurFollowAnalyzer.Failure.mixedDirections) {
+            try await BlurFollowAnalyzer.analyze(source: url, target: target, interval: 0...0.1, referenceTime: 0)
+        }
     }
 }

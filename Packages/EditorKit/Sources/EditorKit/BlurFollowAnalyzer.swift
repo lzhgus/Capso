@@ -1,12 +1,15 @@
 import AVFoundation
 
 public enum BlurFollowAnalyzer {
-    public enum Failure: Error { case invalidRegion, unreadableVideo }
+    public enum Failure: Error, Equatable {
+        case invalidRegion, unreadableVideo
+        case noTrackableContent, nonUniqueContent, mixedDirections
+    }
 
     /// The caller keeps its fixed blur until this returns a complete track.
     /// Times are unedited source seconds, including the frame used to draw the box.
     public static func analyze(
-        source: URL, target: NormalizedRect, axis: BlurFollowTrack.Axis,
+        source: URL, target: NormalizedRect,
         interval: ClosedRange<Double>, referenceTime: Double,
         progress: @Sendable (Double) -> Void = { _ in }
     ) async throws -> BlurFollowTrack {
@@ -20,7 +23,8 @@ public enum BlurFollowAnalyzer {
         guard let track = try await asset.loadTracks(withMediaType: .video).first,
               try await track.load(.preferredTransform) == .identity else { throw Failure.unreadableVideo }
         let size = try await track.load(.naturalSize)
-        let strip = try Strip(size: size, target: target, axis: axis)
+        var vertical = try Pass(size: size, target: target, axis: .vertical)
+        var horizontal = try Pass(size: size, target: target, axis: .horizontal)
         let duration = interval.upperBound - interval.lowerBound
         let start = interval.lowerBound
         let end = interval.upperBound
@@ -47,28 +51,69 @@ public enum BlurFollowAnalyzer {
             }
             return current
         }
-        var template: [UInt8] = []
         try read(asset, track, from: sample(at: referenceTime), through: end) { buffer, _ in
-            template = try strip.pixels(buffer, referenceOnly: true)
+            try vertical.prepare(buffer)
+            try horizontal.prepare(buffer)
             return false
         }
-        guard !template.isEmpty else { throw Failure.unreadableVideo }
-        var matcher = BlurFollowMatcher(reference: template, width: strip.columns.count)
-        var frames: [BlurFollowTrack.Frame] = []
+        var lastTime = -Double.infinity
+        var referenceVerified = false
         try read(asset, track, from: sample(at: start), through: end) { buffer, pts in
             let time = max(start, pts)
-            guard time > (frames.last?.time ?? -.infinity) else { throw Failure.unreadableVideo }
-            frames.append(matcher.process(try strip.pixels(buffer), time: time))
+            guard time > lastTime else { throw Failure.unreadableVideo }
+            lastTime = time
+            try vertical.process(buffer, time: time)
+            try horizontal.process(buffer, time: time)
+            // Verify the actual sample held under the user's box, before
+            // neighbouring frames or uncertainty can expand it.
+            if time <= referenceTime {
+                referenceVerified = vertical.atTarget && horizontal.atTarget
+            }
             progress((time - start) / duration)
             return true
         }
-        guard !frames.isEmpty else { throw Failure.unreadableVideo }
-        let result = BlurFollowTrack(axis: axis, target: target, interval: interval,
-                                     length: strip.length, breadth: strip.breadth, frames: frames)
         try Task.checkCancellation()
+        guard lastTime.isFinite else { throw Failure.unreadableVideo }
+        guard referenceVerified else { throw Failure.noTrackableContent }
+        guard !vertical.moved || !horizontal.moved else { throw Failure.mixedDirections }
+        let best = horizontal.visible > vertical.visible ? horizontal : vertical
+        let result = BlurFollowTrack(axis: best.strip.vertical ? .vertical : .horizontal,
+                                     target: target, interval: interval, length: best.strip.length,
+                                     breadth: best.strip.breadth, frames: best.frames)
         progress(1)
         try Task.checkCancellation()
         return result
+    }
+
+    private struct Pass {
+        let strip: Strip
+        var matcher: BlurFollowMatcher?
+        var frames: [BlurFollowTrack.Frame] = []
+        var visible = 0
+        var moved = false
+
+        init(size: CGSize, target: NormalizedRect, axis: BlurFollowTrack.Axis) throws {
+            strip = try Strip(size: size, target: target, axis: axis)
+        }
+
+        var atTarget: Bool { matcher?.matchedRow == strip.rows.lowerBound }
+
+        mutating func prepare(_ buffer: CVPixelBuffer) throws {
+            matcher = BlurFollowMatcher(reference: try strip.pixels(buffer, referenceOnly: true),
+                                        width: strip.columns.count)
+        }
+
+        mutating func process(_ buffer: CVPixelBuffer, time: Double) throws {
+            guard let frame = try matcher?.process(strip.pixels(buffer), time: time) else { throw Failure.unreadableVideo }
+            try Task.checkCancellation()
+            // Either axis can reveal a duplicate, even if the other one wins.
+            if matcher?.ambiguous == true { throw Failure.nonUniqueContent }
+            frames.append(frame)
+            if let row = matcher?.matchedRow {
+                visible += 1
+                if abs(row - strip.rows.lowerBound) > 2 { moved = true }
+            }
+        }
     }
 
     private static func read(_ asset: AVAsset, _ track: AVAssetTrack, from start: CMTime, through end: Double,

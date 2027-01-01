@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 /// One row per possible offset along the scroll axis. Horizontal strips are
@@ -5,113 +6,75 @@ import Foundation
 struct BlurFollowMatcher {
     private let width: Int
     private let height: Int
-    private let reference: [UInt8]
-    private let probes: [Int]
+    private let template: BlurTemplate
     private var previous: [UInt8] = []
-    private var lastSeen: Range<Int>?
-    private var travel = 0
+    private var position: Int?
+    private var lostSpan: Range<Int>?
+    private var uncertainty = 0
+    private var lead = 0
+    private(set) var ambiguous = false
+    private(set) var matchedRow: Int?
 
     init(reference: [UInt8], width: Int) {
-        self.reference = reference
         self.width = width
         height = reference.count / width
-        // Probe contrasting pixels throughout the template to skip blank rows.
-        // A probe can only reject a position, never authorize a narrow mask.
-        var probes: [Int] = []
-        let step = max(1, reference.count / 16)
-        for start in stride(from: 0, to: reference.count, by: step) {
-            let range = start..<min(reference.count, start + step)
-            let dark = range.min { reference[$0] < reference[$1] }!
-            let light = range.max { reference[$0] < reference[$1] }!
-            if Int(reference[light]) - Int(reference[dark]) > 32 {
-                probes += [dark, light]
-            }
-        }
-        self.probes = probes
+        template = BlurTemplate(reference)
     }
 
     mutating func process(_ pixels: [UInt8], time: Double) -> BlurFollowTrack.Frame {
         let length = pixels.count / width
         defer { previous = pixels }
-
-        if let y = uniqueMatch(in: pixels) {
-            travel = 0
+        matchedRow = nil
+        if ambiguous { return .init(time: time, span: 0..<length, state: .unknown) }
+        let match = template.search(pixels, step: width)
+        if match.duplicate { ambiguous = true }
+        if let y = match.row {
             let span = max(0, y - 2)..<min(length, y + height + 2)
-            lastSeen = span
+            if let lostSpan, !lostSpan.contains(y..<(y + height)) {
+                ambiguous = true
+                return .init(time: time, span: 0..<length, state: .unknown)
+            }
+            position = y
+            matchedRow = y
+            lostSpan = nil
+            uncertainty = 0
+            lead = 0
             return .init(time: time, span: span, state: .visible)
         }
 
-        guard let lastSeen, let distance = movement(in: pixels, near: lastSeen) else {
-            // Once continuity breaks, only a fresh unique match may narrow the mask.
-            self.lastSeen = nil
-            return .init(time: time, span: 0..<length, state: .unknown)
-        }
-        travel = min(length, travel + distance)
-        let reach = height + travel
-        let span = max(0, lastSeen.lowerBound - reach)..<min(length, lastSeen.upperBound + reach)
-        return .init(time: time, span: span, state: .lost)
-    }
-
-    private func uniqueMatch(in pixels: [UInt8]) -> Int? {
-        guard !probes.isEmpty else { return nil }
-        var match: Int?
-        var peak: Int?
-        for y in 0...(pixels.count / width - height) {
-            let offset = y * width
-            var misses = 0
-            for index in probes {
-                if abs(Int(reference[index]) - Int(pixels[offset + index])) > 48 {
-                    misses += 1
-                    if misses > probes.count / 4 { break }
-                }
+        if !match.duplicate, let y = position,
+           let motion = movement(in: pixels, near: y..<(y + height)) {
+            let next = y + motion.delta
+            // Allow another step in the direction of travel. Accumulate rounding
+            // error and dissent even across a reversal; never extrapolate offscreen.
+            // Small displacements can also be local animation. Include the
+            // stationary position in the uncertainty budget for those steps.
+            let small = abs(motion.delta) <= height / 4
+            if motion.delta != 0 { lead = small ? 0 : motion.delta }
+            uncertainty = min(length, uncertainty + motion.extra + (small ? abs(motion.delta) : 0))
+            let margin = height / 4 + 4 + uncertainty
+            let lo = next - margin + min(0, lead)
+            let hi = next + height + margin + max(0, lead)
+            if lo >= 0 && hi <= length {
+                position = next
+                lostSpan = lo..<hi
+                return .init(time: time, span: lo..<hi, state: .lost)
             }
-            guard misses <= probes.count / 4 else { continue }
-            if Task.isCancelled { return nil }
-            let candidate = similarity(pixels, offset: offset)
-            guard candidate.score >= 0.9 else { continue }
-            // Adjacent peaks can be the same rasterized text. Distinct matches
-            // or a changed glyph, pointer or background are never trusted.
-            if let peak, y - peak > 2 { return nil }
-            if peak == nil { peak = y }
-            if candidate.unchanged { match = y }
         }
-        return match
+        position = nil
+        lostSpan = nil
+        return .init(time: time, span: 0..<length, state: .unknown)
     }
 
-    private func similarity(_ pixels: [UInt8], offset: Int) -> (score: Double, unchanged: Bool) {
-        var x = 0, y = 0, xx = 0, yy = 0, xy = 0, error = 0, peak = 0
-        for i in reference.indices {
-            let a = Int(reference[i]), b = Int(pixels[offset + i])
-            x += a
-            y += b
-            xx += a * a
-            yy += b * b
-            xy += a * b
-            let difference = abs(a - b)
-            error += difference
-            peak = max(peak, difference)
-        }
-        let n = Double(reference.count)
-        let covariance = Double(xy) - Double(x) * Double(y) / n
-        let varianceX = Double(xx) - Double(x) * Double(x) / n
-        let varianceY = Double(yy) - Double(y) * Double(y) / n
-        guard varianceX > 0, varianceY > 0 else { return (0, false) }
-        let score = covariance / sqrt(varianceX * varianceY)
-        // An isolated compression edge can have a large residual on an otherwise
-        // nearly identical frame. Reject local substitutions even on a long label.
-        let sameEdges = peak <= 48 || (peak <= 64 && score >= 0.998)
-        return (score, sameEdges && error <= reference.count * 6)
-    }
-
-    /// Only changed, textured rows next to the protected content vote. Stationary
-    /// headers cannot outvote scrolling text. Reject conflicting or repeated offsets.
-    private func movement(in pixels: [UInt8], near span: Range<Int>) -> Int? {
+    /// Only changed, textured rows near the target vote. A row with multiple
+    /// destinations provides no evidence for any of them.
+    private func movement(in pixels: [UInt8], near span: Range<Int>) -> (delta: Int, extra: Int)? {
         let length = pixels.count / width
-        let radius = 2 * height + travel
+        let radius = 3 * height
         let lo = max(0, span.lowerBound - radius)
         let hi = min(length, span.upperBound + radius)
-        var votes = 0, changed = 0
-        var displacement: Int?
+        var votes: [Int: Int] = [:]
+        var changed = 0, total = 0
         for row in lo..<hi {
             if Task.isCancelled { return nil }
             let start = row * width
@@ -139,12 +102,118 @@ struct BlurFollowMatcher {
                 offset = destination - row
             }
             guard let offset, offset != 0 else { continue }
-            if let displacement, displacement != offset { return nil }
-            displacement = offset
-            votes += 1
+            votes[offset, default: 0] += 1
+            total += 1
         }
-        if changed == 0 && previous == pixels { return 0 }
-        guard let displacement, votes >= 4, votes * 4 >= changed else { return nil }
-        return abs(displacement) + 2
+        if changed == 0 { return (0, 0) }
+        // Require at least eight independently located rows and an 80% majority.
+        // A tiny patch in an otherwise replaced view is not a scroll estimate.
+        guard let best = votes.max(by: { $0.value < $1.value }),
+              best.value >= 8, best.value * 5 >= total * 4, best.value * 8 >= changed else { return nil }
+        let dissent = votes.keys.map { abs($0 - best.key) }.max() ?? 0
+        return (best.key, 2 + dissent)
+    }
+}
+
+/// Normalized correlation detects a second copy even after a background change
+/// or contrast inversion. Only a positive, pixel-consistent match may narrow a mask.
+private struct BlurTemplate {
+    private let reference: [UInt8]
+    private let contrast: Int
+    private let threshold = 0.9
+    private struct Block {
+        let range: Range<Int>
+        let sum: Double
+        let squares: Double
+        var energy: Double { squares - sum * sum / Double(range.count) }
+    }
+    private let blocks: [Block]
+    private let samples: [Float]
+    private let allowedError: Double
+
+    init(_ reference: [UInt8]) {
+        self.reference = reference
+        contrast = Int(reference.max()!) - Int(reference.min()!)
+        let values = reference.map { Float($0) - 128 }
+        samples = values
+        // At most 1024 signed bytes per block: sums and dot products are exact
+        // in Float. Evaluate high-contrast blocks first to reject blank rows early.
+        var parts: [Block] = []
+        for i in stride(from: 0, to: reference.count, by: 1024) {
+            let range = i..<min(i + 1024, reference.count)
+            let sum = values[range].reduce(0, +)
+            let squares = values[range].reduce(Float.zero) { $0 + $1 * $1 }
+            parts.append(Block(range: range, sum: Double(sum), squares: Double(squares)))
+        }
+        blocks = parts.sorted { $0.energy > $1.energy }
+        let sum = parts.reduce(0.0) { $0 + $1.sum }
+        let squares = parts.reduce(0.0) { $0 + $1.squares }
+        let variance = squares - sum * sum / Double(reference.count)
+        allowedError = variance * (1 - threshold * threshold)
+    }
+
+    func search(_ pixels: [UInt8], step: Int) -> (row: Int?, duplicate: Bool) {
+        guard contrast > 32 else { return (nil, false) }
+        var match: Int?, peak: Int?
+        var best = 0.0
+        var values = vDSP.integerToFloatingPoint(pixels, floatingPointType: Float.self)
+        vDSP.add(-128, values, result: &values)
+        return values.withUnsafeBufferPointer { buffer in
+            for offset in stride(from: 0, through: pixels.count - reference.count, by: step) {
+                if Task.isCancelled { return (nil, false) }
+                let score = similarity(buffer.baseAddress! + offset)
+                guard abs(score) >= threshold else { continue }
+                let y = offset / step
+                if let peak, y - peak > 2 { return (nil, true) }
+                if peak == nil { peak = y }
+                if score > best && unchanged(pixels, offset: offset, score: score) {
+                    match = y
+                    best = score
+                }
+            }
+            return (match, false)
+        }
+    }
+
+    private func similarity(_ candidate: UnsafePointer<Float>) -> Double {
+        samples.withUnsafeBufferPointer { template in
+            var n = 0.0, x = 0.0, y = 0.0, xx = 0.0, yy = 0.0, xy = 0.0
+            for block in blocks {
+                let offset = block.range.lowerBound
+                let count = vDSP_Length(block.range.count)
+                var sum: Float = 0, square: Float = 0, dot: Float = 0
+                vDSP_sve(candidate + offset, 1, &sum, count)
+                vDSP_svesq(candidate + offset, 1, &square, count)
+                vDSP_dotpr(candidate + offset, 1, template.baseAddress! + offset, 1, &dot, count)
+                n += Double(count)
+                x += block.sum
+                xx += block.squares
+                y += Double(sum)
+                yy += Double(square)
+                xy += Double(dot)
+
+                // The best affine fit has squared error (1-r²) * template energy.
+                // Error on a subset is a lower bound for the full fit. Pruning
+                // here preserves both positive and inverted matches.
+                let vx = xx - x * x / n
+                let vy = yy - y * y / n
+                let covariance = xy - x * y / n
+                if vx > allowedError + 1e-6,
+                   vy <= 0 || covariance * covariance < (vx - allowedError - 1e-6) * vy { return 0 }
+            }
+            let product = (xx - x * x / n) * (yy - y * y / n)
+            return product > 0 ? (xy - x * y / n) / sqrt(product) : 0
+        }
+    }
+
+    private func unchanged(_ pixels: [UInt8], offset: Int, score: Double) -> Bool {
+        let limit = contrast / (score >= 0.998 ? 3 : 5)
+        var error = 0
+        for i in reference.indices {
+            let delta = abs(Int(reference[i]) - Int(pixels[offset + i]))
+            if delta > limit { return false }
+            error += delta
+        }
+        return error <= reference.count * min(6, contrast / 12)
     }
 }
