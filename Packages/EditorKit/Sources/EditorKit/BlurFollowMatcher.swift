@@ -97,13 +97,16 @@ struct BlurFollowMatcher {
                 if previous[i] < previous[dark] { dark = i }
                 if previous[i] > previous[light] { light = i }
             }
-            if !span.contains(row) {
-                if delta > 16 { changedOutside += 1 }
-                else if Int(previous[light]) - Int(previous[dark]) > 48 { stationaryOutside += 1 }
+            let textured = Int(previous[light]) - Int(previous[dark]) > 48
+            if delta > 16 { changed += 1 }
+            // Occluding the target can make its own rows match a similar
+            // neighbour. Only independent rows can establish page motion.
+            guard !span.contains(row), textured else { continue }
+            guard delta > 16 else {
+                stationaryOutside += 1
+                continue
             }
-            guard delta > 16 else { continue }
-            changed += 1
-            guard Int(previous[light]) - Int(previous[dark]) > 48 else { continue }
+            changedOutside += 1
             var offset: Int?
             for destination in 0..<length {
                 let shift = (destination - row) * width
@@ -125,7 +128,7 @@ struct BlurFollowMatcher {
         if changed == 0 { return (0, 0) }
         // A highlight or cursor can change the entire target without scrolling.
         // Require evidence both in the target and in the surrounding list.
-        if changedOutside <= 2, stationaryOutside >= 8, votes.isEmpty,
+        if stationaryOutside > changedOutside, stationaryOutside >= 8, votes.isEmpty,
            follows(pixels, span: span, shift: 0) || follows(pixels, span: span, shift: 0, fromTemplate: true) {
             return (0, 0)
         }

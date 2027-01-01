@@ -525,17 +525,26 @@ struct BlurFollowTests {
             }
         }
         let ref = Array(before[100 * width..<116 * width])
-        func measure(_ minority: Int) -> Track.Frame {
+        func measure(_ minority: Int, outside: Bool = true) -> Track.Frame {
+            var before = before
+            let origin = outside ? 60 : 100
+            if outside {
+                for i in ref.indices {
+                    before[origin * width + i] = UInt8((i % width * (i / width + 17) * 11) % 241)
+                }
+            }
             var matcher = BlurFollowMatcher(reference: ref, width: width)
-            _ = matcher.process(before, time: 0)
+            let first = matcher.process(before, time: 0)
+            #expect(first.state == .visible)
             var after = [UInt8](repeating: 240, count: before.count)
             for y in 0..<16 {
-                let dest = y < minority ? 80 + y : 120 + y
-                let row = ref[(y * width)..<((y + 1) * width)]
+                let dest = origin + y + (y < minority ? -20 : 20)
+                let row = before[(origin + y) * width..<(origin + y + 1) * width]
                 after.replaceSubrange((dest * width)..<((dest + 1) * width), with: row)
             }
             return matcher.process(after, time: 1)
         }
+        #expect(measure(2, outside: false).state == .unknown)
         let majority = measure(2)
         #expect(majority.state == .lost)
         #expect(majority.span.contains(80..<136))
@@ -718,6 +727,74 @@ extension BlurFollowTests {
             #expect(duplicate.rect.x == target.x)
             #expect(duplicate.rect.y == target.y + Double(rows * 48) / 512)
             #expect(duplicate.rect.width == target.width && duplicate.rect.height == target.height)
+        }
+    }
+}
+
+extension BlurFollowTests {
+    @Test func stationaryNames() throws {
+        try checkStaticList(["Chen Wei", "Chen Wen", "Li Ming", "Li Min", "Wang Fang", "Wang Feng", "Lin Chen", "Lin Chun"])
+    }
+
+    @Test func stationaryAmounts() throws {
+        try checkStaticList(["¥168,300", "¥168,800", "¥132,760", "¥132,700", "¥85,180", "¥95,180", "¥102,870", "¥102,670"])
+    }
+
+    private func checkStaticList(_ labels: [String]) throws {
+        // Centre the text across the edge of the obscuring window so that
+        // the right half of the label is still readable.
+        let width = 224
+        for (font, points) in [("Helvetica", 15), ("Menlo", 16), ("HelveticaNeue", 17)] {
+            var list = [UInt8](repeating: 245, count: width * 640)
+            for (i, text) in labels.enumerated() {
+                let rows = try textRows(text, font: font, points: points, width: 124)
+                for r in 0..<32 {
+                    let start = (120 + i * 46 + r) * width + 80
+                    list.replaceSubrange(start..<(start + 124), with: rows[r * 124..<(r + 1) * 124])
+                }
+            }
+            for i in labels.indices {
+                let y = 120 + i * 46
+                let reference = Array(list[y * width..<(y + 32) * width])
+                var matcher = BlurFollowMatcher(reference: reference, width: width)
+                var covered = list
+                for r in (y - 3)..<(y + 35) {
+                    let start = r * width
+                    covered.replaceSubrange(start..<(start + width / 2), with: repeatElement(112, count: width / 2))
+                }
+                let frames = (0..<8).map { matcher.process($0 < 2 ? list : covered, time: Double($0)) }
+                #expect(!matcher.ambiguous)
+                let track = Track(axis: .vertical, target: target, interval: 0...8, length: 640, breadth: 512, frames: frames)
+                let misses = frames.filter {
+                    let rect = track.rect(at: $0.time, sampleTime: $0.time)
+                    return rect.y * 640 > Double(y) || (rect.y + rect.height) * 640 < Double(y + 32)
+                }
+                #expect(misses.isEmpty, "\(font) \(labels[i]) missed \(misses.count)")
+            }
+        }
+    }
+
+    @Test("In-place highlight and pointer may extend past the target", arguments: [0, 2, 7, 14])
+    func extendedHover(extra: Int) throws {
+        let strip = try BlurFollowAnalyzer.Strip(size: size, target: target, axis: .vertical)
+        let width = strip.columns.count
+        let reference = try strip.pixels(draw(home, .clear), referenceOnly: true)
+        var matcher = BlurFollowMatcher(reference: reference, width: width)
+        _ = matcher.process(try strip.pixels(draw(home, .clear)), time: 0)
+        for i in 1...4 {
+            let pointer = extra == 14
+            var pixels = try strip.pixels(draw(home, pointer ? .pointer(50) : .hover))
+            for row in (192 - extra)..<(224 + extra) where !(192..<224).contains(row) {
+                if pointer {
+                    if row >= 224 {
+                        for x in 51..<56 { pixels[row * width + x] = 0 }
+                    }
+                } else {
+                    for x in 0..<width { pixels[row * width + x] = 173 }
+                }
+            }
+            let frame = matcher.process(pixels, time: Double(i))
+            #expect(frame.span.contains(192..<224) && frame.span.count == 56)
         }
     }
 }
