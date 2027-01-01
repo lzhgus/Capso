@@ -13,24 +13,13 @@ extension RecordingEffectSegment {
         return blurTrack?.runs(in: startTime..<endTime) ?? []
     }
 
-    /// Retain the motion estimates on either side of each sighting. A run
-    /// with only estimates and no sighting cannot form a part by itself.
+    /// Even a single sighting can be stored as widened at both edges.
+    /// Only discard intervals with no known position.
     var foundRanges: [Range<Double>] {
-        var result: [Range<Double>] = []
-        var start: Double?
-        var found = false
-        for run in blurRuns {
-            if run.state == .unknown {
-                if let start, found { result.append(start..<run.range.lowerBound) }
-                start = nil
-                found = false
-            } else {
-                if start == nil { start = run.range.lowerBound }
-                if run.state == .visible { found = true }
-            }
+        blurRuns.split { $0.state == .unknown }.compactMap { group in
+            guard let first = group.first, let last = group.last else { return nil }
+            return first.range.lowerBound..<last.range.upperBound
         }
-        if let start, found { result.append(start..<endTime) }
-        return result
     }
 }
 
@@ -43,6 +32,7 @@ final class BlurFollowSession {
     }
 
     var review: Review?
+    var playheadOutside = false
     var failure: BlurFollowAnalyzer.Failure?
     var duplicate: BlurFollowAnalyzer.Duplicate?
     var progress: Double?
@@ -63,6 +53,7 @@ final class BlurFollowSession {
         analyzingSegment = nil
         progress = nil
         duplicate = nil
+        playheadOutside = false
         failure = nil
         review = nil
         previewRect = nil
@@ -76,6 +67,7 @@ final class BlurFollowSession {
         }
         if let source = analyzingSegment, !new.effectSegments.contains(source) { reset() }
         duplicate = nil
+        playheadOutside = false
         failure = nil
         previewRect = nil
     }
@@ -96,7 +88,7 @@ extension EditorCoordinator {
             reference = original
         } else {
             guard segment.contains(currentTime) else {
-                state.failure = .invalidRegion
+                state.playheadOutside = true
                 return
             }
             reference = currentTime

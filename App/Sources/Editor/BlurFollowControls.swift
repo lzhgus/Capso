@@ -86,6 +86,8 @@ struct BlurFollowControls: View {
                     Button("Cancel") { session.reset() }
                 }
                 .controlSize(.small)
+            } else if session.playheadOutside {
+                note("Move the playhead into this blur segment, then try again.")
             } else if let failure = session.failure {
                 failureCard(failure)
             } else if let track = segment.blurTrack {

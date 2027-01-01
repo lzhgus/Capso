@@ -38,7 +38,12 @@ public struct BlurFollowTrack: Codable, Equatable, Sendable {
         for i in frames.indices {
             let window = frames[max(0, i - 1)...min(i + 1, frames.count - 1)]
             let span = window.reduce(frames[i].span) { $0.covering($1.span) }
-            let state = window.reduce(frames[i].state) { $0.rawValue < $1.state.rawValue ? $1.state : $0 }
+            // Neighbours can widen the mask, but only the current sample
+            // can be discarded when shortening the segment.
+            var state = frames[i].state
+            if state == .visible && window.contains(where: { $0.state != .visible }) {
+                state = .lost
+            }
             if runs.last?.span != span || runs.last?.state != state {
                 runs.append(Frame(time: frames[i].time, span: span, state: state))
             }
