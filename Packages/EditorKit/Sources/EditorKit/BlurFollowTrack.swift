@@ -14,7 +14,7 @@ public struct BlurFollowTrack: Codable, Equatable, Sendable {
     public let axis: Axis
     public let target: NormalizedRect
     /// The user's original box is meaningful on this source frame, even
-    /// after extending a segment or splitting it into several parts.
+    /// after extending a segment.
     public let referenceTime: Double?
     public let start: Double
     public let end: Double
@@ -38,8 +38,7 @@ public struct BlurFollowTrack: Codable, Equatable, Sendable {
         for i in frames.indices {
             let window = frames[max(0, i - 1)...min(i + 1, frames.count - 1)]
             let span = window.reduce(frames[i].span) { $0.covering($1.span) }
-            // Neighbours can widen the mask, but only the current sample
-            // can be discarded when shortening the segment.
+            // Neighbours widen the mask without erasing a known position.
             var state = frames[i].state
             if state == .visible && window.contains(where: { $0.state != .visible }) {
                 state = .lost

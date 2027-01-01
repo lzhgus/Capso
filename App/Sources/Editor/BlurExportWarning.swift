@@ -71,6 +71,29 @@ struct BlurExportWarning: Identifiable {
     }
 }
 
+/// A nil warning means we are waiting for the analyzed project. Dismissing
+/// the popover drops this action without cancelling the analysis itself.
+struct BlurExportPrompt {
+    enum Destination { case save, copy }
+    let destination: Destination
+    let warning: BlurExportWarning?
+    let perform: @MainActor (EditorCoordinator) -> Void
+}
+
+extension EditorCoordinator {
+    func requestExport(_ destination: BlurExportPrompt.Destination,
+                       perform: @escaping @MainActor (EditorCoordinator) -> Void) {
+        guard !isExporting else { return }
+        let waiting = blurFollow.progress != nil
+        let warning = waiting ? nil : BlurExportWarning(project)
+        if waiting || warning != nil {
+            blurFollow.exportPrompt = .init(destination: destination, warning: warning, perform: perform)
+        } else {
+            perform(self)
+        }
+    }
+}
+
 struct BlurWarningPopover: View {
     let warning: BlurExportWarning
     let review: () -> Void
@@ -85,7 +108,7 @@ struct BlurWarningPopover: View {
             if warning.count > 1 {
                 Text("Not found: \(warning.count)").font(.caption).foregroundStyle(.secondary)
             }
-            Text("For \(warning.duration.formatted(.number.precision(.fractionLength(1)))) s the whole strip is blurred instead of just the content. Take a look before you export.")
+            Text("For \(warning.duration.formatted(.number.precision(.fractionLength(1)))) s Capso couldn't find the content. The whole strip is blurred there, but anything that moved out of the strip is not covered. Check before you export.")
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()

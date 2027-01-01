@@ -134,7 +134,7 @@ final class EditorCoordinator {
     @ObservationIgnored private var auditionEnd: TimeInterval?
     @ObservationIgnored private(set) var pendingPlay: UUID?
     @ObservationIgnored private var playbackCuts: [TrimRegion] = []
-    static let seekScale: CMTimeScale = 60_000
+    private static let seekScale: CMTimeScale = 60_000
     private let sourceItem: AVPlayerItem
     var playerItem: AVPlayerItem { player.currentItem ?? sourceItem }
     @ObservationIgnored private var preparedSource: CompositionTimeline.SourceTracks?
@@ -565,7 +565,6 @@ final class EditorCoordinator {
     }
 
     func play() {
-        blurFollow.review = nil
         // A cancelled drag can miss onEnded. Commit its cuts before choosing the start time.
         if transactionSource == .gesture { endEditTransaction() }
         let start = effectiveStartTime
@@ -833,7 +832,6 @@ final class EditorCoordinator {
     }
 
     func seek(to time: TimeInterval) {
-        blurFollow.review = nil
         cancelAudition()
         seekPlayer(to: time)
     }
@@ -1160,7 +1158,7 @@ final class EditorCoordinator {
         let segment = RecordingEffectSegment(
             startTime: time,
             endTime: time + dur,
-            payload: .blur(BlurEffectPayload())
+            payload: .blur(BlurEffectPayload(boxTime: currentTime))
         )
         mutateProject { $0.effectSegments.append(segment) }
         selectedEffectSegmentID = segment.id
@@ -1323,11 +1321,11 @@ final class EditorCoordinator {
         updateProject { $0.effectSegments[index].payload = .blur(payload) }
     }
 
-    func setBlurRect(id: UUID, rect: NormalizedRect) {
+    func setBlurRect(id: UUID, rect: NormalizedRect, at time: Double? = nil) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
-              case .blur(var payload) = project.effectSegments[index].payload else { return }
-        payload.rect = rect.clamped(minSize: 0.04)
-        updateProject { $0.effectSegments[index].payload = .blur(payload) }
+              case .blur(let payload) = project.effectSegments[index].payload else { return }
+        let box = BlurEffectPayload(rect: rect.clamped(minSize: 0.04), radius: payload.radius, boxTime: time ?? currentTime)
+        updateProject { $0.effectSegments[index].payload = .blur(box) }
     }
 
     func updateSpeedRate(id: UUID, rate: Double) {

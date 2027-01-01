@@ -14,6 +14,39 @@ struct BlurFollowTests {
         NormalizedRect(x: home.minX / 512, y: home.minY / 512, width: home.width / 512, height: home.height / 512)
     }
 
+    @Test func optionalBoxTimeIsCompatibleWithFixedBlurs() throws {
+        struct Legacy: Codable { let rect: NormalizedRect; let radius: Double }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let decoder = JSONDecoder()
+        let old = try encoder.encode(Legacy(rect: target, radius: 20))
+        let fixed = try decoder.decode(BlurEffectPayload.self, from: old)
+        #expect(try encoder.encode(fixed) == old)
+        var object = try #require(JSONSerialization.jsonObject(with: old) as? [String: Any])
+        object["boxTime"] = 0.3
+        let current = try decoder.decode(BlurEffectPayload.self, from: JSONSerialization.data(withJSONObject: object))
+        let bytes = try encoder.encode(current)
+        let restored = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        #expect(restored["boxTime"] as? Double == 0.3)
+        #expect(try encoder.encode(decoder.decode(Legacy.self, from: bytes)) == old)
+        object["boxTime"] = "invalid"
+        #expect(try decoder.decode(BlurEffectPayload.self, from: JSONSerialization.data(withJSONObject: object)) == fixed)
+    }
+
+    @Test func uncertainNeighboursWidenWithoutChangingASightingToUnknown() {
+        let frames = (0..<8).map { tick in
+            let seen = (2...5).contains(tick)
+            return Track.Frame(time: Double(tick), span: seen ? 192..<224 : 0..<512,
+                               state: seen ? .visible : .unknown)
+        }
+        let track = Track(axis: .vertical, target: target, interval: 0...8,
+                          length: 512, breadth: 512, frames: frames)
+        #expect(track.runs(in: 0..<8).map(\.state) == [.unknown, .lost, .visible, .lost, .unknown])
+        for time in [2.0, 5.0] {
+            #expect(track.rect(at: time, sampleTime: time) == track.strip)
+        }
+    }
+
     @Test func statusRunsClipToEditsAndMarkUnanalyzedExtensions() throws {
         let frames = (2...6).map { i in
             Track.Frame(time: Double(i), span: (150 + i)..<(190 + i), state: .visible)

@@ -5,7 +5,7 @@ struct BlurRegionOverlay: View {
     @Bindable var coordinator: EditorCoordinator
     @GestureState private var dragging = false
     @State private var activeGestureRect: NormalizedRect?
-    @State private var proposedRect: NormalizedRect?
+    @State private var proposedRect: (rect: NormalizedRect, time: Double)?
     @State private var confirmMove = false
 
     private let handleSize: Double = 12
@@ -16,7 +16,7 @@ struct BlurRegionOverlay: View {
             if let segment = coordinator.selectedEffectSegment,
                case .blur(let payload) = segment.payload,
                let current = payload.follow == nil ? payload.rect : coordinator.blurFollow.previewRect {
-                let rect = proposedRect ?? current
+                let rect = proposedRect?.rect ?? current
                 let zoom = payload.follow == nil ? coordinator.currentZoomTransform : coordinator.blurFollow.previewZoom
                 if let duplicate = coordinator.blurFollow.duplicate,
                    abs(duplicate.time - coordinator.currentTime) < 0.001 {
@@ -70,8 +70,8 @@ struct BlurRegionOverlay: View {
         .alert("Moving this box turns off Follow Content.", isPresented: $confirmMove) {
             Button("Cancel", role: .cancel) { proposedRect = nil }
             Button("Move and Stop Following") {
-                if let rect = proposedRect, let segment = coordinator.selectedEffectSegment, segment.blurTrack != nil {
-                    coordinator.setBlurRect(id: segment.id, rect: rect)
+                if let proposedRect, let segment = coordinator.selectedEffectSegment, segment.blurTrack != nil {
+                    coordinator.setBlurRect(id: segment.id, rect: proposedRect.rect, at: proposedRect.time)
                 }
                 proposedRect = nil
             }
@@ -80,7 +80,7 @@ struct BlurRegionOverlay: View {
 
     private func drag(_ rect: NormalizedRect, id: UUID) {
         if coordinator.selectedEffectSegment?.blurTrack != nil {
-            proposedRect = rect.clamped(minSize: minSide)
+            proposedRect = (rect.clamped(minSize: minSide), coordinator.currentTime)
         } else {
             coordinator.beginEditTransaction()
             coordinator.setBlurRect(id: id, rect: rect)

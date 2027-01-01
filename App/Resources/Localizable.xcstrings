@@ -101867,6 +101867,538 @@
         }
       }
     },
+    "Still following the content…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Still following the content…"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inhalt wird noch verfolgt …"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aún se está siguiendo el contenido…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suivi du contenu en cours…"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Monitoraggio del contenuto in corso…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コンテンツを追跡中…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "콘텐츠를 추적하는 중…"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ainda seguindo o conteúdo…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отслеживание объекта продолжается…"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İçerik hâlâ takip ediliyor…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在跟随内容…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在跟隨內容…"
+          }
+        }
+      }
+    },
+    "Export starts when this finishes." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Export starts when this finishes."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Export startet, sobald die Analyse abgeschlossen ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La exportación comenzará al terminar el análisis."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’exportation commencera à la fin de l’analyse."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’esportazione inizierà al termine dell’analisi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解析が終わると書き出しが始まります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "분석이 끝나면 내보내기가 시작됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A exportação começará quando a análise terminar."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Экспорт начнётся после завершения анализа."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Analiz tamamlandığında dışa aktarma başlayacak."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分析完成后将开始导出。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分析完成後將開始匯出。"
+          }
+        }
+      }
+    },
+    "Follow Content hasn't finished." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Follow Content hasn't finished."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„Inhalt folgen“ ist noch nicht abgeschlossen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«Seguir contenido» aún no ha terminado."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le suivi du contenu n’est pas terminé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«Segui il contenuto» non è ancora terminato."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コンテンツの追跡が完了していません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "콘텐츠 따라가기가 끝나지 않았습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“Seguir conteúdo” ainda não terminou."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отслеживание объекта ещё не завершено."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İçerik takibi henüz tamamlanmadı."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“跟随内容”尚未完成。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「跟隨內容」尚未完成。"
+          }
+        }
+      }
+    },
+    "If you close now, the blur stays fixed where you drew it." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If you close now, the blur stays fixed where you drew it."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn du das Fenster jetzt schließt, bleibt die Unschärfe an der gezeichneten Stelle."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si cierras ahora, el desenfoque quedará fijo donde lo dibujaste."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si vous fermez maintenant, le flou restera là où vous l’avez tracé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se chiudi ora, la sfocatura resterà fissa dove l’hai disegnata."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今閉じると、ぼかしは描いた位置に固定されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "지금 닫으면 그린 위치에 흐림 효과가 고정됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se fechar agora, o desfoque ficará fixo onde você o desenhou."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Если закрыть окно сейчас, размытие останется там, где вы нарисовали рамку."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Şimdi kapatırsanız bulanıklık çizdiğiniz yerde sabit kalır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "现在关闭，模糊区域将固定在你画框的位置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在關閉，模糊區域將固定在你畫框的位置。"
+          }
+        }
+      }
+    },
+    "Keep Editing" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Editing"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weiter bearbeiten"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seguir editando"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continuer à modifier"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continua a modificare"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "編集を続ける"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "계속 편집"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continuar editando"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Продолжить редактирование"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Düzenlemeye Devam Et"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续编辑"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "繼續編輯"
+          }
+        }
+      }
+    },
+    "Close Anyway" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Close Anyway"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trotzdem schließen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cerrar de todos modos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermer quand même"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chiudi comunque"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このまま閉じる"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "그래도 닫기"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fechar mesmo assim"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Всё равно закрыть"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yine de Kapat"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仍然关闭"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仍要關閉"
+          }
+        }
+      }
+    },
+    "Following what was in the box at %@." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Following what was in the box at %@."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Inhalt im Rahmen bei %@ wird verfolgt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se sigue lo que estaba en el recuadro en %@."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suivi du contenu du cadre à %@."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seguo il contenuto del riquadro al minuto %@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ の時点で枠内にあった内容を追跡しています。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 시점에 상자 안에 있던 콘텐츠를 따라갑니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seguindo o que estava no quadro em %@."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отслеживается содержимое рамки на отметке %@."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ anında kutuda olan içerik takip ediliyor."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在跟随 %@ 时框内的内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在跟隨 %@ 時框內的內容。"
+          }
+        }
+      }
+    },
     "Follow Content" : {
       "localizations" : {
         "en" : {
@@ -102323,230 +102855,154 @@
         }
       }
     },
-    "The whole strip is blurred. Check for content that moved sideways." : {
+    "Not found here. The whole strip is blurred, but content that moved sideways out of it is not covered." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The whole strip is blurred. Check for content that moved sideways."
+            "value" : "Not found here. The whole strip is blurred, but content that moved sideways out of it is not covered."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der ganze Streifen ist unscharf. Prüfe seitlich verschobene Inhalte."
+            "value" : "Hier nicht gefunden. Der ganze Streifen ist unscharf, aber seitlich herausbewegte Inhalte sind nicht verdeckt."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Se desenfoca toda la franja. Revisa si el contenido se desplazó hacia los lados."
+            "value" : "No se encontró aquí. Se desenfoca toda la franja, pero no se cubre lo que se desplazó fuera de ella hacia los lados."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Toute la bande est floutée. Vérifiez les déplacements latéraux du contenu."
+            "value" : "Introuvable ici. Toute la bande est floutée, mais le contenu sorti par les côtés n’est pas masqué."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "L’intera fascia è sfocata. Controlla se il contenuto si è spostato di lato."
+            "value" : "Non trovato qui. L’intera fascia è sfocata, ma il contenuto uscito di lato non è coperto."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "帯全体をぼかしています。横に移動した部分を確認してください。"
+            "value" : "ここでは見つかりません。帯全体をぼかしていますが、横に移動して帯から外れた部分は隠れていません。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "띠 전체를 흐리게 처리했습니다. 옆으로 이동한 콘텐츠를 확인하세요."
+            "value" : "여기서는 찾지 못했습니다. 띠 전체가 흐려지지만 옆으로 벗어난 콘텐츠는 가려지지 않습니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Toda a faixa está desfocada. Confira se o conteúdo se moveu para os lados."
+            "value" : "Não encontrado aqui. Toda a faixa está desfocada, mas o conteúdo que saiu pelas laterais não está coberto."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Размыта вся полоса. Проверьте, не сместился ли объект в сторону."
+            "value" : "Здесь объект не найден. Вся полоса размыта, но сместившееся в сторону за её пределы содержимое не скрыто."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tüm şerit bulanık. Yana kayan içerik olup olmadığını kontrol edin."
+            "value" : "Burada bulunamadı. Şeridin tamamı bulanık, ancak yana kayıp şeritten çıkan içerik gizlenmiyor."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已模糊整条区域。内容如果横向移动过，可能没盖住，请检查。"
+            "value" : "这里没跟上。已模糊整条区域，但从侧面移出这条区域的内容没有被遮住。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已模糊整條區域。內容若曾橫向移動，可能沒蓋住，請檢查。"
+            "value" : "這裡未跟上。已模糊整條區域，但從側面移出這條區域的內容沒有被遮住。"
           }
         }
       }
     },
-    "Pause on a clear frame, draw a box around the content, then turn this on." : {
+    "Draw the box on a frame where the content is clear, then turn this on." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pause on a clear frame, draw a box around the content, then turn this on."
+            "value" : "Draw the box on a frame where the content is clear, then turn this on."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Halte bei einem klaren Bild an, rahme den Inhalt ein und aktiviere diese Option."
+            "value" : "Ziehe den Rahmen in einem Bild mit gut erkennbarem Inhalt und schalte dann diese Option ein."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pausa en un fotograma nítido, enmarca el contenido y activa esta opción."
+            "value" : "Dibuja el recuadro en un fotograma donde el contenido se vea claro y activa esta opción."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Faites une pause sur une image nette, encadrez le contenu, puis activez cette option."
+            "value" : "Tracez le cadre sur une image où le contenu est bien visible, puis activez cette option."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fermati su un fotogramma nitido, inquadra il contenuto e attiva questa opzione."
+            "value" : "Disegna il riquadro su un fotogramma in cui il contenuto è chiaro, poi attiva l’opzione."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "鮮明なフレームで一時停止し、内容を枠で囲んでからオンにしてください。"
+            "value" : "内容がはっきり見えるフレームで枠を描いてから、この設定をオンにしてください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "선명한 프레임에서 멈추고 콘텐츠에 상자를 그린 후 켜세요."
+            "value" : "콘텐츠가 선명하게 보이는 프레임에 상자를 그린 다음 이 기능을 켜세요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pause em um quadro nítido, marque o conteúdo e ative esta opção."
+            "value" : "Desenhe o quadro em um momento em que o conteúdo esteja nítido e ative esta opção."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Остановитесь на чётком кадре, обведите объект и включите отслеживание."
+            "value" : "Нарисуйте рамку на кадре, где объект хорошо виден, затем включите эту функцию."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Net bir karede duraklatın, içeriği çerçeveleyin ve bu seçeneği açın."
+            "value" : "İçeriğin net göründüğü bir kareye kutu çizin, ardından bu seçeneği açın."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "停在内容清楚的一帧，框住它，再打开跟随。"
+            "value" : "先在内容清晰的一帧上画框，再打开这个开关。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "停在內容清楚的一格，框住它，再開啟跟隨。"
-          }
-        }
-      }
-    },
-    "Keep Only Where Found" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keep Only Where Found"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nur Fundstellen behalten"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Conservar solo donde se encontró"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Garder les passages détectés"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mantieni solo dove rilevato"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "見つかった部分だけを残す"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "찾은 구간만 유지"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Manter só onde foi encontrado"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Оставить найденные участки"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Yalnızca bulunan yerleri tut"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "只保留看到内容的几段"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "只保留看到內容的片段"
+            "value" : "先在內容清楚的影格上畫框，再開啟此選項。"
           }
         }
       }
@@ -102703,154 +103159,154 @@
         }
       }
     },
-    "Where it's not found, the whole strip is blurred. Check the striped parts before you export." : {
+    "Where it's not found, the whole strip is blurred. To blur less, drag the ends of this blur, then check the preview." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Where it's not found, the whole strip is blurred. Check the striped parts before you export."
+            "value" : "Where it's not found, the whole strip is blurred. To blur less, drag the ends of this blur, then check the preview."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bei fehlendem Inhalt wird der ganze Streifen unscharf. Prüfe die schraffierten Teile vor dem Export."
+            "value" : "Wo der Inhalt nicht gefunden wird, ist der ganze Streifen unscharf. Ziehe die Enden des Unschärfeabschnitts nach innen und prüfe die Vorschau."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Si no se encuentra, se desenfoca toda la franja. Revisa las partes rayadas antes de exportar."
+            "value" : "Cuando no se encuentra, se desenfoca toda la franja. Para reducir el desenfoque, arrastra los extremos del tramo y revisa la vista previa."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Si le contenu est introuvable, toute la bande est floutée. Vérifiez les zones hachurées avant l’export."
+            "value" : "Si le contenu est introuvable, toute la bande est floutée. Pour réduire le flou, faites glisser les extrémités du segment, puis vérifiez l’aperçu."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Quando non viene trovato, viene sfocata l’intera fascia. Controlla le parti tratteggiate prima di esportare."
+            "value" : "Quando il contenuto non viene trovato, l’intera fascia è sfocata. Per ridurre la sfocatura, trascina le estremità del segmento e controlla l’anteprima."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "見つからない箇所は帯全体をぼかします。書き出す前に斜線部分を確認してください。"
+            "value" : "見つからない間は帯全体をぼかします。ぼかす時間を短くするには、この区間の両端をドラッグしてプレビューを確認してください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "찾지 못하면 띠 전체가 흐려집니다. 내보내기 전에 빗금 친 부분을 확인하세요."
+            "value" : "찾지 못한 구간에서는 띠 전체가 흐려집니다. 흐림 효과를 줄이려면 구간 양 끝을 드래그한 후 미리보기를 확인하세요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Onde o conteúdo não for encontrado, toda a faixa ficará desfocada. Confira as partes listradas antes de exportar."
+            "value" : "Quando o conteúdo não é encontrado, toda a faixa fica desfocada. Para reduzir o desfoque, arraste as pontas do trecho e confira a prévia."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Там, где объект не найден, размыта вся полоса. Проверьте заштрихованные участки перед экспортом."
+            "value" : "Если объект не найден, размывается вся полоса. Чтобы сократить размытие, перетащите края участка и проверьте результат в окне просмотра."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bulunamadığı yerlerde tüm şerit bulanıklaştırılır. Dışa aktarmadan önce taralı bölümleri kontrol edin."
+            "value" : "İçerik bulunamadığında şeridin tamamı bulanıklaştırılır. Süreyi kısaltmak için bölümün uçlarını sürükleyip önizlemeyi kontrol edin."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "没跟上时会模糊整条区域。导出前请检查斜线部分。"
+            "value" : "没跟上时会模糊整条区域。想减少遮挡，可拖动这段模糊的两端，再检查预览。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未跟上時會模糊整條區域。輸出前請檢查斜線部分。"
+            "value" : "未跟上時會模糊整條區域。想減少遮擋，可拖曳這段模糊的兩端，再檢查預覽。"
           }
         }
       }
     },
-    "Following is approximate. Check before exporting if the content was covered, changed, or moved sideways." : {
+    "Following is approximate. Where it says Not found, play the video and check that the content is covered." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Following is approximate. Check before exporting if the content was covered, changed, or moved sideways."
+            "value" : "Following is approximate. Where it says Not found, play the video and check that the content is covered."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die Verfolgung ist ungenau, wenn der Inhalt verdeckt, verändert oder seitlich verschoben wurde. Vor dem Export prüfen."
+            "value" : "Die Verfolgung ist nicht exakt. Spiele Stellen mit „Nicht gefunden“ ab und prüfe, ob der Inhalt verdeckt ist."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "El seguimiento es aproximado. Antes de exportar, comprueba si el contenido se tapó, cambió o se movió de lado."
+            "value" : "El seguimiento es aproximado. Donde diga «No encontrado», reproduce el vídeo y comprueba que el contenido esté cubierto."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Le suivi est approximatif. Vérifiez avant l’export si le contenu a été masqué, modifié ou décalé latéralement."
+            "value" : "Le suivi est approximatif. Là où « Introuvable » s’affiche, lancez la lecture et vérifiez que le contenu est masqué."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Il tracciamento è approssimativo. Prima di esportare, controlla se il contenuto è stato coperto, modificato o spostato di lato."
+            "value" : "Il tracciamento è approssimativo. Dove appare «Non trovato», riproduci il video e verifica che il contenuto sia coperto."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "追跡には誤差があります。内容が隠れたり、変化したり、横に移動した場合は、書き出す前に確認してください。"
+            "value" : "追跡には誤差があります。「見つかりません」の区間を再生し、内容が隠れているか確認してください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "추적에 오차가 있을 수 있습니다. 콘텐츠가 가려지거나 바뀌거나 옆으로 이동했다면 내보내기 전에 확인하세요."
+            "value" : "추적에 오차가 있을 수 있습니다. ‘찾지 못함’ 구간을 재생해 콘텐츠가 가려졌는지 확인하세요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O rastreamento é aproximado. Antes de exportar, verifique se o conteúdo foi coberto, mudou ou se moveu para os lados."
+            "value" : "O acompanhamento é aproximado. Onde aparecer “Não encontrado”, reproduza o vídeo e confira se o conteúdo está coberto."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Отслеживание приблизительное. Перед экспортом проверьте, не был ли объект закрыт, изменён или смещён в сторону."
+            "value" : "Отслеживание может быть неточным. Воспроизведите участки с пометкой «Не найдено» и проверьте, скрыт ли объект."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Takipte sapmalar olabilir. İçerik kapandıysa, değiştiyse veya yana kaydıysa dışa aktarmadan önce kontrol edin."
+            "value" : "Takip yaklaşık sonuç verir. “Bulunamadı” yazan bölümleri oynatıp içeriğin gizlendiğini kontrol edin."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "跟随是尽力而为。内容被挡住、变了样、横向移动时可能盖不准，导出前请检查。"
+            "value" : "跟随可能有误差。请播放标为“没跟上”的片段，检查内容是否已被遮住。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "跟隨未必準確。內容被遮住、變了樣或橫向移動時可能蓋不準，輸出前請檢查。"
+            "value" : "跟隨可能有誤差。請播放標為「未跟上」的片段，檢查內容是否已被遮住。"
           }
         }
       }
@@ -102927,538 +103383,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 秒"
-          }
-        }
-      }
-    },
-    "Blur shortened" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Blur shortened"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unschärfe gekürzt"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Desenfoque acortado"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Flou raccourci"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sfocatura accorciata"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ぼかしを短縮しました"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "흐림 구간 단축됨"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Desfoque encurtado"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Размытие сокращено"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bulanıklık kısaltıldı"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已缩短模糊段"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已縮短模糊片段"
-          }
-        }
-      }
-    },
-    "Shortened to %lld parts" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Shortened to %lld parts"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Auf %lld Teile gekürzt"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reducido a %lld partes"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Réduit à %lld parties"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ridotto a %lld parti"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 区間に短縮"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld개 구간으로 단축"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reduzido a %lld partes"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Осталось участков: %lld"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld parçaya kısaltıldı"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已缩短为 %lld 段"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已縮短為 %lld 段"
-          }
-        }
-      }
-    },
-    "Edge %lld of %lld" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Edge %lld of %lld"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kante %lld von %lld"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Borde %lld de %lld"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bord %lld sur %lld"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bordo %lld di %lld"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "境界 %lld / %lld"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "경계 %lld / %lld"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Borda %lld de %lld"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Граница %lld из %lld"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kenar %lld / %lld"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切口 %lld / %lld"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切口 %lld / %lld"
-          }
-        }
-      }
-    },
-    "This is the first frame after the blur. Still see the content? Drag the edge over it." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This is the first frame after the blur. Still see the content? Drag the edge over it."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Erstes Bild nach der Unschärfe. Inhalt noch sichtbar? Ziehe die Kante darüber."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Primer fotograma tras el desenfoque. ¿Aún ves el contenido? Arrastra el borde para cubrirlo."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Première image après le flou. Contenu encore visible ? Faites glisser le bord pour le couvrir."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Primo fotogramma dopo la sfocatura. Vedi ancora il contenuto? Trascina il bordo per coprirlo."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ぼかし直後のフレームです。まだ見える場合は端をドラッグして覆ってください。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "흐림 직후 첫 프레임입니다. 아직 보인다면 가장자리를 끌어 덮으세요."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Primeiro quadro após o desfoque. Ainda vê o conteúdo? Arraste a borda para cobri-lo."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Первый кадр после размытия. Объект ещё виден? Перетащите границу, чтобы закрыть его."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bulanıklık sonrası ilk kare. İçerik hâlâ görünüyor mu? Kenarı sürükleyip kapatın."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这是模糊结束后的第一帧。还能看到内容吗？拖动边缘盖住它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "這是模糊結束後的第一格。還看得到內容嗎？拖動邊緣蓋住它。"
-          }
-        }
-      }
-    },
-    "This is the last frame before the blur. Still see the content? Drag the edge over it." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This is the last frame before the blur. Still see the content? Drag the edge over it."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Letztes Bild vor der Unschärfe. Inhalt noch sichtbar? Ziehe die Kante darüber."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Último fotograma antes del desenfoque. ¿Aún ves el contenido? Arrastra el borde para cubrirlo."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dernière image avant le flou. Contenu visible ? Faites glisser le bord pour le couvrir."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ultimo fotogramma prima della sfocatura. Vedi il contenuto? Trascina il bordo per coprirlo."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ぼかし直前のフレームです。まだ見える場合は端をドラッグして覆ってください。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "흐림 직전 마지막 프레임입니다. 아직 보인다면 가장자리를 끌어 덮으세요."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Último quadro antes do desfoque. Ainda vê o conteúdo? Arraste a borda para cobri-lo."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Последний кадр перед размытием. Объект виден? Перетащите границу, чтобы закрыть его."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bulanıklık öncesi son kare. İçerik görünüyor mu? Kenarı sürükleyip kapatın."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这是模糊开始前的最后一帧。还能看到内容吗？拖动边缘盖住它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "這是模糊開始前的最後一格。還看得到內容嗎？拖動邊緣蓋住它。"
-          }
-        }
-      }
-    },
-    "Next Edge" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Next Edge"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nächste Kante"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Siguiente borde"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bord suivant"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bordo successivo"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "次の境界"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "다음 경계"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Próxima borda"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Далее"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sonraki kenar"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "下一个切口"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "下一個切口"
-          }
-        }
-      }
-    },
-    "⌘Z to undo" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌘Z to undo"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌘Z zum Widerrufen"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌘Z para deshacer"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌘Z pour annuler"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌘Z per annullare"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌘Z で戻す"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌘Z로 실행 취소"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌘Z para desfazer"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌘Z — отменить"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Geri al: ⌘Z"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌘Z 撤销"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌘Z 復原"
           }
         }
       }
@@ -104451,78 +104375,78 @@
         }
       }
     },
-    "For %@ s the whole strip is blurred instead of just the content. Take a look before you export." : {
+    "For %@ s Capso couldn't find the content. The whole strip is blurred there, but anything that moved out of the strip is not covered. Check before you export." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "For %@ s the whole strip is blurred instead of just the content. Take a look before you export."
+            "value" : "For %@ s Capso couldn't find the content. The whole strip is blurred there, but anything that moved out of the strip is not covered. Check before you export."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Für %@ s ist der gesamte Streifen unscharf. Prüfe ihn vor dem Export."
+            "value" : "Capso konnte den Inhalt für %@ s nicht finden. Dort ist der ganze Streifen unscharf, aber alles außerhalb des Streifens bleibt sichtbar. Prüfe das vor dem Export."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Durante %@ s se desenfoca toda la franja. Revísala antes de exportar."
+            "value" : "Capso no encontró el contenido durante %@ s. Se desenfoca toda la franja en esos momentos, pero lo que salió de ella no queda cubierto. Revísalo antes de exportar."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pendant %@ s, toute la bande est floutée. Vérifiez-la avant d’exporter."
+            "value" : "Capso n’a pas trouvé le contenu pendant %@ s. Toute la bande est alors floutée, mais ce qui en est sorti n’est pas masqué. Vérifiez avant d’exporter."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Per %@ s viene sfocata l’intera fascia. Controllala prima di esportare."
+            "value" : "Per %@ s Capso non ha trovato il contenuto. In quei momenti l’intera fascia è sfocata, ma ciò che ne è uscito non è coperto. Controlla prima di esportare."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ 秒間、帯全体にぼかしがかかります。書き出す前に確認してください。"
+            "value" : "%@ 秒間、Capso が内容を見つけられませんでした。その間は帯全体をぼかしていますが、帯から外れた部分は隠れていません。書き出す前に確認してください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@초 동안 띠 전체에 흐림 효과가 적용됩니다. 내보내기 전에 확인하세요."
+            "value" : "%@초 동안 Capso가 콘텐츠를 찾지 못했습니다. 이 구간에서는 띠 전체가 흐려지지만 밖으로 벗어난 콘텐츠는 가려지지 않습니다. 내보내기 전에 확인하세요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Por %@ s, toda a faixa fica desfocada. Confira antes de exportar."
+            "value" : "O Capso não encontrou o conteúdo por %@ s. Nesses momentos, toda a faixa fica desfocada, mas o que saiu dela não está coberto. Confira antes de exportar."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "На %@ с размыта вся полоса. Проверьте её перед экспортом."
+            "value" : "Capso не удалось найти объект в течение %@ с. В это время размыта вся полоса, но то, что вышло за её пределы, не скрыто. Проверьте видео перед экспортом."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ sn boyunca şeridin tamamı bulanıklaştırılıyor. Dışa aktarmadan önce kontrol edin."
+            "value" : "Capso %@ sn boyunca içeriği bulamadı. Bu sırada şeridin tamamı bulanıklaştırıldı, ancak şeritten çıkan içerik gizlenmiyor. Dışa aktarmadan önce kontrol edin."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "有 %@ 秒模糊盖住了整条区域。请在导出前检查。"
+            "value" : "Capso 有 %@ 秒没跟上内容。这段时间已模糊整条区域，但移出这条区域的内容没有被遮住。请在导出前检查。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "有 %@ 秒模糊涵蓋了整條區域。請在輸出前檢查。"
+            "value" : "Capso 有 %@ 秒未跟上內容。這段時間已模糊整條區域，但移出這條區域的內容沒有被遮住。請在匯出前檢查。"
           }
         }
       }

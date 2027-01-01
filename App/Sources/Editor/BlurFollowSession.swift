@@ -12,26 +12,11 @@ extension RecordingEffectSegment {
         guard endTime > startTime else { return [] }
         return blurTrack?.runs(in: startTime..<endTime) ?? []
     }
-
-    /// Even a single sighting can be stored as widened at both edges.
-    /// Only discard intervals with no known position.
-    var foundRanges: [Range<Double>] {
-        blurRuns.split { $0.state == .unknown }.compactMap { group in
-            guard let first = group.first, let last = group.last else { return nil }
-            return first.range.lowerBound..<last.range.upperBound
-        }
-    }
 }
 
 @MainActor @Observable
 final class BlurFollowSession {
-    struct Review {
-        let parts: Int
-        let edges: [(id: UUID, time: Double, after: Bool)]
-        var index = 0
-    }
-
-    var review: Review?
+    var exportPrompt: BlurExportPrompt?
     var playheadOutside = false
     var failure: BlurFollowAnalyzer.Failure?
     var duplicate: BlurFollowAnalyzer.Duplicate?
@@ -55,12 +40,12 @@ final class BlurFollowSession {
         duplicate = nil
         playheadOutside = false
         failure = nil
-        review = nil
+        exportPrompt = nil
         previewRect = nil
     }
 
     func projectWillChange(from old: RecordingProject, to new: RecordingProject) {
-        review = nil
+        if exportPrompt?.warning != nil { exportPrompt = nil }
         guard old.effectSegments != new.effectSegments else { return }
         for segment in old.effectSegments where segment.blurTrack != nil {
             if !new.effectSegments.contains(segment) { BlurExportWarning.invalidate(segment.id) }
@@ -79,23 +64,14 @@ extension EditorCoordinator {
               segment.duration > 0 else { return }
         let state = blurFollow
         state.reset()
-        let reference: Double
-        if let track = payload.follow {
-            guard let original = track.referenceTime else {
-                state.failure = .noTrackableContent
-                return
-            }
-            reference = original
-        } else {
-            guard segment.contains(currentTime) else {
-                state.playheadOutside = true
-                return
-            }
-            reference = currentTime
+        let reference = payload.boxTime ?? payload.follow?.referenceTime ?? currentTime
+        guard segment.contains(reference) else {
+            state.playheadOutside = true
+            return
         }
-        // A shortened part may no longer include the original reference.
-        // Verify it again without changing the boundaries of the user's edit.
-        let interval = min(segment.startTime, reference)...max(segment.endTime, reference)
+        pause()
+        seek(to: reference)
+        let interval = segment.startTime...segment.endTime
         let source = project.sourceVideoURL
         let target = payload.follow?.target ?? payload.rect
         let id = UUID()
@@ -121,13 +97,20 @@ extension EditorCoordinator {
                 worker.cancel()
             }
             guard let self, self.blurFollow.request == id, !Task.isCancelled else { return }
+            let pending = self.blurFollow.exportPrompt
+            self.blurFollow.task = nil
             self.blurFollow.reset()
             guard self.selectedEffectSegment == segment, !self.isExporting else { return }
             switch result {
             case .success(let track):
                 self.mutateProject { project in
                     guard let index = project.effectSegments.firstIndex(of: segment) else { return }
-                    project.effectSegments[index].payload = .blur(.init(follow: track, radius: payload.radius))
+                    project.effectSegments[index].payload = .blur(
+                        .init(follow: track, radius: payload.radius, boxTime: payload.boxTime)
+                    )
+                }
+                if let pending {
+                    self.requestExport(pending.destination, perform: pending.perform)
                 }
             case .failure(let error as BlurFollowAnalyzer.Duplicate):
                 self.pause()
@@ -147,7 +130,9 @@ extension EditorCoordinator {
               case .blur(let payload) = segment.payload else { return }
         mutateProject { project in
             guard let index = project.effectSegments.firstIndex(of: segment) else { return }
-            project.effectSegments[index].payload = .blur(.init(rect: track.target, radius: payload.radius))
+            project.effectSegments[index].payload = .blur(
+                .init(rect: track.target, radius: payload.radius, boxTime: payload.boxTime ?? track.referenceTime)
+            )
         }
     }
 
@@ -157,45 +142,5 @@ extension EditorCoordinator {
         selectedEffectSegmentID = id
         seek(to: time)
         blurFollow.revealEffects = UUID()
-    }
-
-    func keepFoundBlur() {
-        guard let segment = selectedEffectSegment, !isExporting else { return }
-        let ranges = segment.foundRanges
-        guard !ranges.isEmpty else { return }
-        var edges: [(UUID, Double, Bool)] = []
-        let parts = ranges.enumerated().map { index, range in
-            var part = segment
-            if index > 0 { part.id = UUID() }
-            part.startTime = range.lowerBound
-            // Segment ends are inclusive. Leave the next sample unblurred.
-            if range.upperBound < segment.endTime {
-                part.endTime = range.upperBound.nextDown
-                edges.append((part.id, range.upperBound, true))
-            }
-            if range.lowerBound > segment.startTime {
-                // Seek inside the preceding held sample, including VFR media.
-                let ticks = (range.lowerBound * Double(Self.seekScale)).rounded(.up)
-                let before = max(0, (ticks - 1) / Double(Self.seekScale))
-                edges.append((part.id, before.nextDown, false))
-            }
-            return part
-        }
-        guard !edges.isEmpty else { return }
-        mutateProject { project in
-            guard let index = project.effectSegments.firstIndex(of: segment) else { return }
-            project.effectSegments.replaceSubrange(index...index, with: parts)
-        }
-        showBlurEdge(.init(parts: parts.count, edges: edges))
-    }
-
-    func showBlurEdge(_ review: BlurFollowSession.Review) {
-        guard review.edges.indices.contains(review.index) else {
-            blurFollow.review = nil
-            return
-        }
-        let edge = review.edges[review.index]
-        reviewBlur(id: edge.id, time: edge.time)
-        blurFollow.review = review
     }
 }

@@ -190,12 +190,18 @@ public struct NormalizedRect: Codable, Sendable, Equatable {
 
 public struct BlurEffectPayload: Codable, Sendable, Equatable {
     public var rect: NormalizedRect {
-        didSet { follow = nil }
+        didSet {
+            follow = nil
+            boxTime = nil
+        }
     }
     public var radius: Double
+    /// Source playhead time when the user last placed or resized this box.
+    public private(set) var boxTime: Double?
     public private(set) var follow: BlurFollowTrack?
 
-    public init(follow: BlurFollowTrack, radius: Double = 18) {
+    public init(follow: BlurFollowTrack, radius: Double = 18, boxTime: Double? = nil) {
+        self.boxTime = boxTime
         self.rect = follow.envelope
         self.radius = radius
         self.follow = follow
@@ -203,7 +209,7 @@ public struct BlurEffectPayload: Codable, Sendable, Equatable {
 
     fileprivate mutating func includeUnanalyzedTime() {
         guard let track = follow else { return }
-        rect = track.strip
+        self = BlurEffectPayload(rect: track.strip, radius: radius, boxTime: boxTime)
         follow = track
     }
 
@@ -211,11 +217,13 @@ public struct BlurEffectPayload: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         rect = try c.decode(NormalizedRect.self, forKey: .rect)
         radius = try c.decode(Double.self, forKey: .radius)
+        boxTime = try? c.decode(Double.self, forKey: .boxTime)
         // A damaged or future track must never discard the legacy mask.
         follow = try? c.decode(BlurFollowTrack.self, forKey: .follow)
     }
 
-    public init(rect: NormalizedRect = .centeredRedaction, radius: Double = 18) {
+    public init(rect: NormalizedRect = .centeredRedaction, radius: Double = 18, boxTime: Double? = nil) {
+        self.boxTime = boxTime
         self.rect = rect
         self.radius = radius
     }

@@ -14,7 +14,7 @@ private extension BlurFollowTrack.State {
         switch self {
         case .visible: "Following the content."
         case .lost: "The content is unclear here. The blur widens with the motion."
-        case .unknown: "The whole strip is blurred. Check for content that moved sideways."
+        case .unknown: "Not found here. The whole strip is blurred, but content that moved sideways out of it is not covered."
         }
     }
 }
@@ -88,12 +88,15 @@ struct BlurFollowControls: View {
                 .controlSize(.small)
             } else if session.playheadOutside {
                 note("Move the playhead into this blur segment, then try again.")
+                if case .blur(let box) = segment.payload, box.boxTime != nil || box.follow != nil {
+                    note("Draw the box on a frame where the content is clear, then turn this on.")
+                }
             } else if let failure = session.failure {
                 failureCard(failure)
             } else if let track = segment.blurTrack {
                 summary(track)
             } else {
-                note("Pause on a clear frame, draw a box around the content, then turn this on.")
+                note("Draw the box on a frame where the content is clear, then turn this on.")
             }
         }
         .font(.system(size: 12))
@@ -110,6 +113,9 @@ struct BlurFollowControls: View {
         let runs = segment.blurRuns
         let missing = runs.filter { $0.state == .unknown }
         let following = runs.filter { $0.state == .visible }.reduce(0) { $0 + $1.duration }
+        if let reference = track.referenceTime {
+            note("Following what was in the box at \(coordinator.formatTime(reference)).")
+        }
         status(.visible, seconds: following)
         status(.lost, seconds: runs.filter { $0.state == .lost }.reduce(0) { $0 + $1.duration })
         if !missing.isEmpty {
@@ -121,26 +127,16 @@ struct BlurFollowControls: View {
             }
             .buttonStyle(.plain)
         }
-        if let review = session.review {
-            edgeCard(review)
-        } else {
-            if !missing.isEmpty && !segment.foundRanges.isEmpty {
-                Button { coordinator.keepFoundBlur() } label: {
-                    Text("Keep Only Where Found").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-            }
-            if segment.startTime < track.start || segment.endTime > track.end {
-                Button("Analyze Again") { coordinator.followBlur() }
-            }
-            if following < 0.5 {
-                note("Only found for \(following.formatted(.number.precision(.fractionLength(1)))) s. Try a different frame or keep the blur fixed.")
-            }
-            if !missing.isEmpty {
-                note("Where it's not found, the whole strip is blurred. Check the striped parts before you export.")
-            }
+        if segment.startTime < track.start || segment.endTime > track.end {
+            Button("Analyze Again") { coordinator.followBlur() }
         }
-        note("Following is approximate. Check before exporting if the content was covered, changed, or moved sideways.")
+        if following < 0.5 {
+            note("Only found for \(following.formatted(.number.precision(.fractionLength(1)))) s. Try a different frame or keep the blur fixed.")
+        }
+        if !missing.isEmpty {
+            note("Where it's not found, the whole strip is blurred. To blur less, drag the ends of this blur, then check the preview.")
+        }
+        note("Following is approximate. Where it says Not found, play the video and check that the content is covered.")
     }
 
     private func status(_ state: BlurFollowTrack.State, seconds: Double) -> some View {
@@ -155,38 +151,6 @@ struct BlurFollowControls: View {
         }
         .contentShape(Rectangle())
         .help(state.hint)
-    }
-
-    private func edgeCard(_ review: BlurFollowSession.Review) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                if review.parts == 1 { Text("Blur shortened").bold() }
-                else { Text("Shortened to \(review.parts) parts").bold() }
-                Spacer()
-                Text("Edge \(review.index + 1) of \(review.edges.count)").foregroundStyle(.secondary)
-            }
-            if review.edges[review.index].after {
-                Text("This is the first frame after the blur. Still see the content? Drag the edge over it.")
-            } else {
-                Text("This is the last frame before the blur. Still see the content? Drag the edge over it.")
-            }
-            HStack {
-                Button {
-                    var next = review
-                    next.index += 1
-                    coordinator.showBlurEdge(next)
-                } label: {
-                    if review.index + 1 < review.edges.count { Text("Next Edge") } else { Text("Done") }
-                }
-                .buttonStyle(.borderedProminent)
-                Spacer()
-                Text("⌘Z to undo").foregroundStyle(.secondary)
-            }
-        }
-        .font(.caption)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(10)
-        .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 9))
     }
 
     private func failureCard(_ failure: BlurFollowAnalyzer.Failure) -> some View {
@@ -212,7 +176,7 @@ struct BlurFollowControls: View {
             if failure == .nonUniqueContent {
                 Text("Try a bigger box that also covers the name next to it, then turn this on again.")
             } else {
-                Text("Pause on a clear frame, draw a box around the content, then turn this on.")
+                Text("Draw the box on a frame where the content is clear, then turn this on.")
             }
             if segment.blurTrack != nil { Button("Analyze Again") { coordinator.followBlur() } }
         }

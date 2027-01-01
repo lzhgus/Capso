@@ -1,6 +1,8 @@
 import AVFoundation
 import ExportKit
 import SharedKit
+import SwiftUI
+import Vision
 import XCTest
 @testable import EditorKit
 @testable import Capso
@@ -29,29 +31,219 @@ final class BlurFollowEditorTests: XCTestCase {
         return editor
     }
 
-    func testShortenAndReviewEveryOutsideEdge() throws {
-        let editor = editor(track())
-        let original = editor.project
-        let initial = try XCTUnwrap(editor.selectedEffectSegment)
-        XCTAssertEqual(initial.foundRanges, [2..<9, 11..<18])
-        editor.keepFoundBlur()
-        XCTAssertEqual(editor.project.effectSegments.count, 2)
-        XCTAssertFalse(editor.project.effectSegments.contains { $0.contains(9) })
-        XCTAssertEqual(editor.currentTime, 9)
-        XCTAssertTrue(editor.project.effectSegments.allSatisfy { $0.blurTrack != nil })
-        XCTAssertNil(BlurExportWarning(editor.project))
-        for index in 0..<4 {
-            var review = try XCTUnwrap(editor.blurFollow.review)
-            XCTAssertEqual(review.index, index)
-            XCTAssertFalse(editor.project.effectSegments.contains { $0.contains(editor.currentTime) })
-            review.index += 1
-            editor.showBlurEdge(review)
+    // Stay on the main actor until the action has been requested. Even when
+    // the decoder is fast it cannot install the result before the assertions.
+    private func startAnalysis(_ editor: EditorCoordinator, missing: Bool = false, fail: Bool = false) {
+        let result = track(unknown: missing)
+        editor.blurFollow.analyze = { _, _, _, _, progress in
+            progress(0.25)
+            if fail { throw BlurFollowAnalyzer.Failure.noTrackableContent }
+            return result
         }
-        XCTAssertNil(editor.blurFollow.review)
-        editor.undo()
-        XCTAssertEqual(editor.project, original)
-        editor.redo()
-        XCTAssertEqual(editor.project.effectSegments.count, 2)
+        editor.followBlur()
+        XCTAssertNotNil(editor.blurFollow.progress)
+    }
+
+    func testSaveAndCopyWaitForInstalledTrack() async {
+        for destination in [BlurExportPrompt.Destination.save, .copy] {
+            let editor = editor()
+            startAnalysis(editor)
+            var exports: [RecordingProject] = []
+            editor.requestExport(destination) { exports.append($0.project) }
+            XCTAssertTrue(exports.isEmpty)
+            XCTAssertEqual(editor.blurFollow.exportPrompt?.destination, destination)
+            await editor.blurFollow.task?.value
+            XCTAssertEqual(exports.count, 1)
+            XCTAssertEqual(exports.first?.effectSegments.first?.blurTrack, track(unknown: false))
+            XCTAssertNil(editor.blurFollow.exportPrompt)
+        }
+    }
+
+    func testCancelWaitOnlyCancelsTheExport() async {
+        let editor = editor()
+        startAnalysis(editor)
+        editor.requestExport(.save) { _ in XCTFail("Cancelled export started") }
+        editor.blurFollow.exportPrompt = nil
+        await editor.blurFollow.task?.value
+        XCTAssertNotNil(editor.selectedEffectSegment?.blurTrack)
+        XCTAssertNil(editor.blurFollow.exportPrompt)
+    }
+
+    func testFailureAndCancelledAnalysisNeverResumeExport() async {
+        for cancel in [false, true] {
+            let editor = editor()
+            startAnalysis(editor, fail: !cancel)
+            let task = editor.blurFollow.task
+            editor.requestExport(.copy) { _ in XCTFail("Exported a fixed blur") }
+            if cancel { editor.blurFollow.reset() }
+            await task?.value
+            XCTAssertNil(editor.selectedEffectSegment?.blurTrack)
+            XCTAssertNil(editor.blurFollow.exportPrompt)
+            if !cancel { XCTAssertEqual(editor.blurFollow.failure, .noTrackableContent) }
+        }
+    }
+
+    func testWaitingExportStillRequiresReview() async throws {
+        let editor = editor()
+        startAnalysis(editor, missing: true)
+        editor.requestExport(.save) { _ in XCTFail("Skipped warning") }
+        await editor.blurFollow.task?.value
+        let warning = try XCTUnwrap(editor.blurFollow.exportPrompt?.warning)
+        XCTAssertEqual(warning.count, 3)
+        XCTAssertEqual(warning.segmentID, editor.selectedEffectSegmentID)
+        editor.reviewBlur(id: warning.segmentID, time: warning.time)
+        XCTAssertEqual(editor.currentTime, warning.time)
+    }
+
+    func testCloseAndQuitNeedConsentWhileFollowing() {
+        for quit in [false, true] {
+            let editor = editor()
+            let window = RecordingEditorWindow(coordinator: editor)
+            window.orderFront(nil)
+            defer {
+                editor.blurFollow.reset()
+                if window.isVisible { window.close() }
+            }
+            // AppKit may spin a nested run loop while ordering a window.
+            // Keep the worker suspended until consent cancels the request.
+            let gate = AsyncStream<Void>.makeStream()
+            defer { gate.continuation.finish() }
+            editor.blurFollow.analyze = { _, _, _, _, _ in
+                for await _ in gate.stream { break }
+                throw CancellationError()
+            }
+            editor.followBlur()
+            var allow = false
+            var prompts = 0
+            window.confirmUnfinishedFollow = {
+                prompts += 1
+                return allow
+            }
+            let app = AppDelegate()
+            if quit {
+                XCTAssertEqual(app.applicationShouldTerminate(NSApp), .terminateCancel)
+            } else {
+                window.performClose(nil)
+            }
+            XCTAssertEqual(prompts, 1)
+            XCTAssertTrue(window.isVisible)
+            XCTAssertNotNil(editor.blurFollow.progress)
+            allow = true
+            if quit {
+                XCTAssertEqual(app.applicationShouldTerminate(NSApp), .terminateNow)
+            } else {
+                window.close()
+                XCTAssertFalse(window.isVisible)
+            }
+            XCTAssertEqual(prompts, 2)
+            XCTAssertNil(editor.blurFollow.progress)
+        }
+    }
+
+    func testReferenceFollowsCreationAndLastBoxEditAcrossSave() async throws {
+        for edit in [false, true] {
+            let original = editor()
+            original.seek(to: 0.3)
+            if edit {
+                let id = try XCTUnwrap(original.selectedEffectSegmentID)
+                original.setBlurRect(id: id, rect: .init(x: 0.1, y: 0.2, width: 0.4, height: 0.2))
+                original.seek(to: 1.2)
+                original.setBlurRadius(id: id, radius: 21)
+            } else {
+                original.addBlurEffect(at: original.currentTime)
+            }
+            let id = try XCTUnwrap(original.selectedEffectSegmentID)
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: file) }
+            try original.project.save(to: file)
+            let saved = try RecordingProject.load(from: file)
+            let reopened = EditorCoordinator(project: saved, outputFormat: .mp4)
+            reopened.selectedEffectSegmentID = id
+            for editor in [original, reopened] {
+                editor.seek(to: 2.5)
+                editor.blurFollow.analyze = { _, _, _, reference, _ in
+                    XCTAssertEqual(reference, 0.3, accuracy: 0.00001)
+                    throw BlurFollowAnalyzer.Failure.noTrackableContent
+                }
+                editor.followBlur()
+                XCTAssertEqual(editor.currentTime, 0.3, accuracy: 0.00001)
+                await editor.blurFollow.task?.value
+                XCTAssertEqual(editor.blurFollow.failure, .noTrackableContent)
+            }
+        }
+    }
+
+    func testConfirmedMoveUsesDragTimeRatherThanConfirmationTime() async throws {
+        let editor = editor(track())
+        let id = try XCTUnwrap(editor.selectedEffectSegmentID)
+        editor.seek(to: 2.5)
+        editor.setBlurRect(id: id, rect: target, at: 0.3)
+        editor.blurFollow.analyze = { _, _, _, reference, _ in
+            XCTAssertEqual(reference, 0.3, accuracy: 0.00001)
+            throw BlurFollowAnalyzer.Failure.noTrackableContent
+        }
+        editor.followBlur()
+        XCTAssertEqual(editor.currentTime, 0.3, accuracy: 0.00001)
+        await editor.blurFollow.task?.value
+    }
+
+    func testLegacyReferenceUsesPlayheadButTrimmedReferenceNeedsNewBox() async throws {
+        let editor = editor()
+        editor.seek(to: 2.5)
+        editor.blurFollow.analyze = { _, _, _, reference, _ in
+            XCTAssertEqual(reference, 2.5)
+            throw BlurFollowAnalyzer.Failure.noTrackableContent
+        }
+        editor.followBlur()
+        await editor.blurFollow.task?.value
+        XCTAssertEqual(editor.blurFollow.failure, .noTrackableContent)
+        let id = try XCTUnwrap(editor.selectedEffectSegmentID)
+        editor.setBlurRect(id: id, rect: .init(x: 0.1, y: 0.1, width: 0.2, height: 0.2))
+        editor.resizeEffectSegment(id: id, newStart: 4)
+        editor.seek(to: 6)
+        editor.blurFollow.analyze = { _, _, _, _, _ in throw BlurFollowAnalyzer.Failure.noTrackableContent }
+        editor.followBlur()
+        XCTAssertTrue(editor.blurFollow.playheadOutside)
+        XCTAssertNil(editor.blurFollow.task)
+        await editor.blurFollow.task?.value
+    }
+
+    /// Render just the tested control, independent of system accessibility permissions.
+    private func labels<V: View>(_ view: V) throws -> String {
+        let root = view.environment(\.locale, Locale(identifier: "en"))
+            .environment(\.colorScheme, .light)
+            .frame(width: 400).fixedSize().background(Color.white)
+        let host = NSHostingView(rootView: root)
+        host.appearance = NSAppearance(named: .aqua)
+        host.setFrameSize(host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(host.bounds.width * 3),
+            pixelsHigh: Int(host.bounds.height * 3), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.size = host.bounds.size
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["en-US"]
+        let handler = VNImageRequestHandler(cgImage: try XCTUnwrap(bitmap.cgImage))
+        try handler.perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+    }
+
+    func testMissingRunRetainsNavigationWithoutOfferingAutomaticCuts() throws {
+        let editor = editor(track())
+        let segment = try XCTUnwrap(editor.selectedEffectSegment)
+        let panel = try labels(BlurFollowControls(coordinator: editor, segment: segment))
+        XCTAssertTrue(panel.contains("Not found"), panel)
+        XCTAssertFalse(panel.localizedCaseInsensitiveContains("Only Where Found"), panel)
+        XCTAssertTrue(panel.localizedCaseInsensitiveContains("drag the ends of this blur"), panel)
+        XCTAssertTrue(panel.contains("0:06.0"), panel)
+    }
+
+    func testWarningExplainsWhatTheStripCannotCover() throws {
+        let warning = try XCTUnwrap(BlurExportWarning(editor(track()).project))
+        let text = try labels(BlurWarningPopover(warning: warning, review: {}, proceed: {}))
+        XCTAssertTrue(text.contains("Export Anyway"), text)
+        XCTAssertTrue(text.localizedCaseInsensitiveContains("moved out of the strip is not covered"), text)
     }
 
     func testOnlyUnreviewedUnknownIntervalsWarn() throws {
@@ -116,15 +308,13 @@ final class BlurFollowEditorTests: XCTestCase {
     func testReanalysisOfExtendedPartUsesSavedSourceFrame() async throws {
         let previous = try JSONDecoder().decode(BlurFollowTrack.self, from: JSONEncoder().encode(track()))
         let editor = editor(previous)
-        editor.keepFoundBlur()
-        let second = try XCTUnwrap(editor.project.effectSegments.last)
-        editor.selectedEffectSegmentID = second.id
-        editor.resizeEffectSegment(id: second.id, newEnd: 23)
+        let id = try XCTUnwrap(editor.selectedEffectSegmentID)
+        editor.resizeEffectSegment(id: id, newEnd: 23)
         editor.seek(to: 22)
         let expected = editor.project
         editor.blurFollow.analyze = { _, target, interval, reference, _ in
             XCTAssertEqual(target, previous.target)
-            XCTAssertEqual(interval, 6...23)
+            XCTAssertEqual(interval, 0...23)
             XCTAssertEqual(reference, 6)
             throw BlurFollowAnalyzer.Failure.unreadableVideo
         }
@@ -201,36 +391,7 @@ final class BlurFollowEditorTests: XCTestCase {
         editor.blurFollow.reset()
     }
 
-    func testKeepFoundIncludesBothBoundaryFrames() throws {
-        for ticks in [[0, 1, 2, 3, 4, 5, 6, 7], [0, 1, 4, 5, 9, 15, 16, 18]] {
-            for sightings in [[2, 3, 4, 5], [1, 3, 4, 5, 6]] {
-                let frames = ticks.enumerated().map { index, tick in
-                    let seen = sightings.contains(index)
-                    return BlurFollowTrack.Frame(time: Double(tick), span: seen ? 37..<54 : 0..<100,
-                                                 state: seen ? .visible : .unknown)
-                }
-                let track = BlurFollowTrack(axis: .vertical, target: target, interval: 0...20,
-                                            length: 100, breadth: 200, frames: frames)
-                let saved = try JSONDecoder().decode(BlurFollowTrack.self, from: JSONEncoder().encode(track))
-                let editor = editor(saved)
-                let original = editor.project
-                editor.keepFoundBlur()
-                let kept = ticks.indices.filter { i in
-                    editor.project.effectSegments.contains { $0.contains(Double(ticks[i])) }
-                }
-                XCTAssertEqual(kept, sightings)
-                for i in sightings where !sightings.contains(i - 1) || !sightings.contains(i + 1) {
-                    let time = Double(ticks[i])
-                    XCTAssertEqual(saved.state(at: time), .lost)
-                    XCTAssertEqual(saved.rect(at: time, sampleTime: time), saved.strip)
-                }
-                editor.undo()
-                XCTAssertEqual(editor.project, original)
-            }
-        }
-    }
-
-    func testPageChangeAfterShorteningInExport() async throws {
+    func testFullLengthBlurSurvivesPageChangesAtFixedAndVariableFrameRates() async throws {
         for ticks in [[0, 1, 2, 3, 4, 5, 6, 7], [0, 1, 4, 5, 9, 15, 16, 18]] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -246,14 +407,7 @@ final class BlurFollowEditorTests: XCTestCase {
             let track = try await BlurFollowAnalyzer.analyze(source: url, target: box, interval: 0...duration,
                                                              referenceTime: Double(ticks[3]) / 30)
             project.effectSegments = [.init(startTime: 0, endTime: duration, payload: .blur(.init(follow: track)))]
-            let editor = EditorCoordinator(project: project, outputFormat: .mp4)
-            defer { editor.prepareForClose() }
-            editor.selectedEffectSegmentID = project.effectSegments[0].id
-            editor.keepFoundBlur()
-            let segment = try XCTUnwrap(editor.selectedEffectSegment)
-            XCTAssertEqual(segment.startTime, Double(ticks[2]) / 30, accuracy: 0.0001)
-            XCTAssertEqual(segment.endTime, Double(ticks[6]) / 30, accuracy: 0.0001)
-            let output = try await RecordingProjectExporter(project: editor.project).export(
+            let output = try await RecordingProjectExporter(project: project).export(
                 format: .mp4, quality: .maximum, codec: .h264, destination: root.appendingPathComponent("pages.mp4"),
                 progress: { _ in }, status: { _ in })
             try await checkPages(url, ticks: ticks, blurred: false)
