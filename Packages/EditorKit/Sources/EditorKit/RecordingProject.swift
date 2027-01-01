@@ -211,6 +211,13 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         return min(max(18 * displayScale, videoSize.height * 0.038), 48)
     }
 
+    /// Annotation strokes are stored in screen points, independent of export resolution.
+    public var annotationPixelsPerPoint: CGFloat {
+        guard recordingAreaSize.width > 0, videoSize.width > 0 else { return 1 }
+        let ratio = videoSize.width / recordingAreaSize.width
+        return ratio.isFinite && ratio > 0 ? ratio : 1
+    }
+
     public var hasVisibleCameraOverlay: Bool {
         cameraVideoURL != nil && cameraOverlay.enabled
     }

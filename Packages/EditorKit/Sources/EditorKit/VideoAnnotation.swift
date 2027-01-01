@@ -16,6 +16,7 @@ public struct VideoAnnotation: Codable, Equatable, Identifiable, Sendable {
     public var endTime: Double
     public var shape: Shape
     public var color: AnnotationColor
+    /// Width in points on the recorded display.
     public var lineWidth: CGFloat
     public var rounded: Bool
 
@@ -74,8 +75,12 @@ final class VideoAnnotationRenderer: Sendable {
 
     private let cache = OSAllocatedUnfairLock(uncheckedState: State())
     private let size: CGSize
+    private let pixelsPerPoint: CGFloat
 
-    init(size: CGSize) { self.size = size }
+    init(size: CGSize, pixelsPerPoint: CGFloat = 1) {
+        self.size = size
+        self.pixelsPerPoint = pixelsPerPoint
+    }
 
     var cachedCount: Int { cache.withLockUnchecked { $0.layers.count } }
 
@@ -109,17 +114,19 @@ final class VideoAnnotationRenderer: Sendable {
     }
 
     private func makeImage(_ mark: VideoAnnotation) -> CIImage? {
+        let width = mark.lineWidth * pixelsPerPoint
+        guard width.isFinite, width > 0, width <= max(size.width, size.height) else { return nil }
         switch mark.shape {
         case .box(let rect):
             // The generator strokes inward. Expand by half a stroke to center
             // the line on the handles, in the same 2× coordinate space as arrows.
             let bounds = rect.cgRect(in: size)
-            let radius = mark.rounded ? min(mark.lineWidth * 2, min(bounds.width, bounds.height) / 2) : 0
+            let radius = mark.rounded ? min(width * 2, min(bounds.width, bounds.height) / 2) : 0
             let stroke = CIFilter.roundedRectangleStrokeGenerator()
             let doubled = bounds.applying(CGAffineTransform(scaleX: 2, y: 2))
-            stroke.extent = doubled.insetBy(dx: -mark.lineWidth, dy: -mark.lineWidth)
-            stroke.radius = mark.rounded ? Float(2 * radius + mark.lineWidth) : 0
-            stroke.width = Float(2 * mark.lineWidth)
+            stroke.extent = doubled.insetBy(dx: -width, dy: -width)
+            stroke.radius = mark.rounded ? Float(2 * radius + width) : 0
+            stroke.width = Float(2 * width)
             stroke.color = CIColor(cgColor: mark.color.cgColor)
             return stroke.outputImage?.transformed(by: .init(scaleX: 0.5, y: 0.5))
         case let .arrow(start, end):
@@ -128,9 +135,10 @@ final class VideoAnnotationRenderer: Sendable {
             let dy = (start.y - end.y) * size.height
             let length = hypot(dx, dy)
             let arrow = ArrowObject(start: .zero, end: CGPoint(x: length, y: 0),
-                                    style: StrokeStyle(color: .white, lineWidth: mark.lineWidth))
+                                    style: StrokeStyle(color: .white, lineWidth: width))
+            arrow.headLength *= pixelsPerPoint
             // Rasterize along the shaft at 2×. A long diagonal needs only a narrow strip.
-            let pad = ceil(mark.lineWidth / 2) + 1
+            let pad = ceil(width / 2) + 1
             let bounds = arrow.bounds.insetBy(dx: -pad, dy: -pad).integral
             let pixels = CGSize(width: bounds.width * 2, height: bounds.height * 2)
             // Only coverage varies along the strip. Keep one byte per pixel.

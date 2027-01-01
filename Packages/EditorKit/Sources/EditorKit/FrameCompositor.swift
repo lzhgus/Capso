@@ -46,9 +46,11 @@ public final class FrameCompositor: Sendable {
     ///   - backgroundStyle: Background canvas configuration.
     ///   - outputScale: Display scale factor (e.g. 2.0 for Retina).  All padding /
     ///     radius values are multiplied by this factor before rendering.
-    public init(sourceSize: CGSize, backgroundStyle: BackgroundStyle, outputScale: CGFloat) {
+    ///   - annotationPixelsPerPoint: Source pixels per point of the captured screen.
+    public init(sourceSize: CGSize, backgroundStyle: BackgroundStyle, outputScale: CGFloat,
+                annotationPixelsPerPoint: CGFloat = 1) {
         self.sourceSize = sourceSize
-        annotationRenderer = VideoAnnotationRenderer(size: sourceSize)
+        annotationRenderer = VideoAnnotationRenderer(size: sourceSize, pixelsPerPoint: annotationPixelsPerPoint)
         (outputSize, frameRect) = Self.canvasLayout(
             sourceSize: sourceSize,
             backgroundStyle: backgroundStyle,

@@ -108,6 +108,7 @@ struct EditorPreviewView: View {
                 zoomSegments: coordinator.project.zoomSegments,
                 effectSegments: coordinator.project.effectSegments,
                 annotations: coordinator.project.annotations,
+                annotationPixelsPerPoint: coordinator.project.annotationPixelsPerPoint,
                 speedLabels: coordinator.project.speedLabels,
                 videoSize: coordinator.project.videoSize,
                 cursorTimeline: coordinator.cursorTimeline,

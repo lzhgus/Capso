@@ -66,6 +66,7 @@ public enum CompositorExporter {
                 zoomInterpolator: zoomInterpolator,
                 blurEffects: blurEffects,
                 annotations: project.annotations,
+                annotationPixelsPerPoint: project.annotationPixelsPerPoint,
                 speedLabels: project.speedLabels,
                 cursorImage: cursorImage,
                 cursorSprites: cursorSprites ?? defaultSprites(
@@ -121,6 +122,7 @@ public enum CompositorExporter {
                 zoomInterpolator: zoomInterpolator,
                 blurEffects: blurEffects,
                 annotations: project.annotations,
+                annotationPixelsPerPoint: project.annotationPixelsPerPoint,
                 speedLabels: project.speedLabels,
                 cursorImage: cursorImage,
                 cursorSprites: cursorSprites ?? defaultSprites(
@@ -205,6 +207,7 @@ struct FrameEffects: Sendable {
         zoomInterpolator: ZoomInterpolator?,
         blurEffects: [RecordingEffectSegment],
         annotations: [VideoAnnotation] = [],
+        annotationPixelsPerPoint: CGFloat = 1,
         speedLabels: SpeedLabelTimeline = .init(),
         cursorImage: SendableCIImage,
         cursorSprites: CursorSpriteBank?,
@@ -221,7 +224,8 @@ struct FrameEffects: Sendable {
         self.compositor = FrameCompositor(
             sourceSize: sourceSize,
             backgroundStyle: backgroundStyle,
-            outputScale: 1.0
+            outputScale: 1.0,
+            annotationPixelsPerPoint: annotationPixelsPerPoint
         )
         self.cursorTimeline = cursorTimeline
         self.zoomInterpolator = zoomInterpolator

@@ -222,6 +222,36 @@ extension VideoAnnotationTests {
         #expect(renderer.cachedCount == 0)
     }
 
+    @Test func strokeWidthsInRecordingPoints() throws {
+        let area = CGSize(width: 1920, height: 1080)
+        let context = CIContext()
+        for scale: CGFloat in [1, 2] {
+            let size = area.applying(.init(scaleX: scale, y: scale))
+            var project = RecordingProject(sourceVideoURL: URL(fileURLWithPath: "/synthetic.mov"),
+                                           videoDuration: 2, videoSize: size, recordingAreaSize: area)
+            let compositor = FrameCompositor(sourceSize: size, backgroundStyle: .default, outputScale: 1,
+                                             annotationPixelsPerPoint: project.annotationPixelsPerPoint)
+            let frame = CIImage(color: .black).cropped(to: .init(origin: .zero, size: size))
+            let shapes: [VideoAnnotation.Shape] = [
+                .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)),
+                .arrow(start: .init(x: 0.25, y: 0.25), end: .init(x: 0.25, y: 0.75))
+            ]
+            for shape in shapes {
+                let mark = VideoAnnotation(startTime: 0, endTime: 2, shape: shape, color: .white, lineWidth: 4)
+                let output = compositor.compose(frame: frame, zoomTransform: .identity, cursorPosition: nil,
+                                                cursorImage: nil, annotations: [mark], time: 1)
+                var row = [UInt8](repeating: 0, count: 32 * 4)
+                let scan = CGRect(x: size.width / 4 - 16, y: size.height / 2, width: 32, height: 1)
+                context.render(output, toBitmap: &row, rowBytes: 128, bounds: scan,
+                               format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+                let pixels = (0..<32).filter { row[$0 * 4] > 127 }.count
+                #expect(CGFloat(pixels) == 4 * scale)
+            }
+            project.recordingAreaSize = .zero
+            #expect(project.annotationPixelsPerPoint == 1)
+        }
+    }
+
     @Test func squareCornersAndRotatedArrow() throws {
         let renderer = VideoAnnotationRenderer(size: CGSize(width: 320, height: 240))
         let context = CIContext()

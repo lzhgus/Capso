@@ -33,6 +33,7 @@ final class MetalPreviewRenderer: NSObject {
 
     private var compositor: FrameCompositor?
     private var compositorSize: CGSize = .zero
+    private var compositorPixelsPerPoint: CGFloat = 1
     private var compositorStyle: EditorKit.BackgroundStyle?
     private var zoomInterpolator: ZoomInterpolator?
     private var zoomSegments: [ZoomSegment] = []
@@ -99,14 +100,18 @@ final class MetalPreviewRenderer: NSObject {
     // MARK: - Public API
 
     /// Creates (or recreates) the `FrameCompositor` when source size or background changes.
-    func updateCompositor(sourceSize: CGSize, backgroundStyle: EditorKit.BackgroundStyle) {
-        guard compositorSize != sourceSize || compositorStyle != backgroundStyle else { return }
+    func updateCompositor(sourceSize: CGSize, backgroundStyle: EditorKit.BackgroundStyle,
+                          annotationPixelsPerPoint: CGFloat) {
+        guard compositorSize != sourceSize || compositorStyle != backgroundStyle
+            || compositorPixelsPerPoint != annotationPixelsPerPoint else { return }
+        compositorPixelsPerPoint = annotationPixelsPerPoint
         compositorSize = sourceSize
         compositorStyle = backgroundStyle
         compositor = FrameCompositor(
             sourceSize: sourceSize,
             backgroundStyle: backgroundStyle,
-            outputScale: 1.0
+            outputScale: 1.0,
+            annotationPixelsPerPoint: annotationPixelsPerPoint
         )
         needsRecomposite = true
     }

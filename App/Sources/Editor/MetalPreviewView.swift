@@ -20,6 +20,7 @@ struct MetalPreviewView: NSViewRepresentable {
     let zoomSegments: [ZoomSegment]
     let effectSegments: [RecordingEffectSegment]
     var annotations: [VideoAnnotation] = []
+    var annotationPixelsPerPoint: CGFloat = 1
     var speedLabels = SpeedLabelTimeline()
     let videoSize: CGSize
     let cursorTimeline: SmoothedCursorTimeline?
@@ -116,7 +117,8 @@ struct MetalPreviewView: NSViewRepresentable {
 
         // Create the renderer; if Metal is unavailable, leave delegate nil (black view).
         if let renderer = MetalPreviewRenderer(player: player, videoOutput: videoOutput, camera: camera) {
-            renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle)
+            renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle,
+                                      annotationPixelsPerPoint: annotationPixelsPerPoint)
             renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
             renderer.updateEffects(effectSegments, annotations: annotations, speedLabels: speedLabels, cuts: cuts)
             renderer.updateCursorTimeline(cursorTimeline)
@@ -147,7 +149,8 @@ struct MetalPreviewView: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         guard let renderer = context.coordinator.renderer else { return }
-        renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle)
+        renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle,
+                                  annotationPixelsPerPoint: annotationPixelsPerPoint)
         renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
         renderer.updateEffects(effectSegments, annotations: annotations, speedLabels: speedLabels, cuts: cuts)
         renderer.updateCursorTimeline(cursorTimeline)
