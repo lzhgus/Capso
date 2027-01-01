@@ -3,6 +3,7 @@ import EditorKit
 
 struct EffectsTrackView: View {
     @Bindable var coordinator: EditorCoordinator
+    @Environment(\.colorScheme) private var colorScheme
     @State private var activeDrag: TimelineDragState?
 
     private let laneHeight: Double = 30
@@ -48,6 +49,15 @@ struct EffectsTrackView: View {
         .animation(.default, value: coordinator.timelineCuts.map(\.id))
     }
 
+    private func laneTitle(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(.system(size: 9, weight: .medium))
+            .foregroundStyle(.secondary)
+            .opacity(colorScheme == .light ? 0.8 : 0.72)
+            .padding(.leading, 6)
+            .allowsHitTesting(false)
+    }
+
     private func annotationLane(trackWidth: Double) -> some View {
         ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 4)
@@ -56,11 +66,7 @@ struct EffectsTrackView: View {
                 .onTapGesture(count: 2) { location in
                     coordinator.addAnnotation(at: xToTime(location.x, in: trackWidth))
                 }
-            Text("Mark")
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.quaternary)
-                .padding(.leading, 6)
-                .allowsHitTesting(false)
+            laneTitle("Mark")
             ForEach(coordinator.project.annotations) { mark in
                 annotationBlock(mark, trackWidth: trackWidth)
             }
@@ -73,9 +79,10 @@ struct EffectsTrackView: View {
         let selected = coordinator.selectedAnnotationID == mark.id
         let box = if case .box = mark.shape { true } else { false }
         let title: LocalizedStringKey = box ? "Box" : "Arrow"
+        let color = Color.green.mix(with: .black, by: colorScheme == .light ? 0.33 : 0.2)
         return ZStack {
             RoundedRectangle(cornerRadius: 5)
-                .fill(Color(red: 0.04, green: 0.42, blue: 0.25).opacity(selected ? 1 : 0.88))
+                .fill(color.opacity(selected ? 1 : 0.88))
                 .overlay(RoundedRectangle(cornerRadius: 5)
                     .strokeBorder(.white.opacity(selected ? 0.95 : 0.3), lineWidth: selected ? 1.5 : 0.5))
             HStack(spacing: 5) {
@@ -143,11 +150,7 @@ struct EffectsTrackView: View {
                     coordinator.addCut(at: xToTime(location.x, in: trackWidth))
                 }
 
-            Text("Cut")
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.quaternary)
-                .padding(.leading, 6)
-                .allowsHitTesting(false)
+            laneTitle("Cut")
 
             ForEach(coordinator.timelineCuts) { cut in
                 cutSegmentView(cut, trackWidth: trackWidth)
@@ -173,11 +176,7 @@ struct EffectsTrackView: View {
                     }
                 }
 
-            Text(title)
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.quaternary)
-                .padding(.leading, 6)
-                .allowsHitTesting(false)
+            laneTitle(title)
 
             ForEach(Array(effects(of: kind).enumerated()), id: \.element.id) { index, segment in
                 effectSegmentView(segment, trackWidth: trackWidth)
