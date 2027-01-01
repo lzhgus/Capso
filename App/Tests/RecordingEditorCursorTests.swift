@@ -88,3 +88,32 @@ final class RecordingEditorCursorTests: XCTestCase {
         XCTAssertNil(coordinator.cursorSpriteBank)
     }
 }
+
+extension RecordingEditorCursorTests {
+    func testOpeningAnExistingZoomDoesNotRedetectAndUndoRestoresBothKinds() throws {
+        let events: [CursorEvent] = [
+            .init(timestamp: 5, x: 0.7, y: 0.4, type: .leftClick),
+            .init(timestamp: 5.08, x: 0.7, y: 0.4, type: .mouseUp),
+            .init(timestamp: 7.88, x: 0.7, y: 0.4, type: .move),
+            .init(timestamp: 9.1, x: 0.95, y: 0.05, type: .rightClick)
+        ]
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try JSONEncoder().encode(CursorTelemetryData(recordingAreaWidth: 1920, recordingAreaHeight: 1080, events: events))
+            .write(to: url)
+        let size = CGSize(width: 1920, height: 1080)
+        let manual = ZoomSegment(startTime: 0, endTime: 2, zoomLevel: 1.75, focusMode: .followCursor)
+        let old = ZoomSegment(startTime: 4.68, endTime: 8.28, zoomLevel: 2.25,
+                              focusMode: .manual(x: 0.7, y: 0.4), source: .auto)
+        let project = RecordingProject(sourceVideoURL: URL(fileURLWithPath: "/fixture.mov"), cursorTelemetryURL: url,
+                                       videoDuration: 14, videoSize: size, recordingAreaSize: size, zoomSegments: [manual, old])
+        let reopened = try JSONDecoder().decode(RecordingProject.self, from: JSONEncoder().encode(project))
+        let editor = EditorCoordinator(project: reopened, outputFormat: .mp4)
+        defer { editor.prepareForClose() }
+        XCTAssertEqual(editor.project.zoomSegments, [manual, old])
+        XCTAssertEqual(editor.autoZoom(), 2)
+        XCTAssertEqual(editor.project.zoomSegments.filter { $0.source == .manual }, [manual])
+        editor.undo()
+        XCTAssertEqual(editor.project.zoomSegments, [manual, old])
+    }
+}

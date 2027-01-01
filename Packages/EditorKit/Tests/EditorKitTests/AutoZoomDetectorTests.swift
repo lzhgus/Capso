@@ -402,4 +402,172 @@ struct AutoZoomDetectorTests {
             #expect(abs(x - 0.2) < 1e-9 && abs(y - 0.8) < 1e-9)
         }
     }
+
+    // MARK: - Displaced clicks
+
+    @Test("Resting after a click must not displace the clicks on either side")
+    func isolatedClicksAroundDwell() throws {
+        let events = [
+            click(at: 5, x: 0.7, y: 0.4),
+            click(at: 5.08, x: 0.7, y: 0.4, type: .mouseUp),
+            click(at: 7.88, x: 0.7, y: 0.4, type: .move),
+            click(at: 9.1, x: 0.95, y: 0.05, type: .rightClick)
+        ]
+        let segments = AutoZoomDetector.detect(events: events, duration: 14, recordingWidth: 1920)
+        let zoom = ZoomInterpolator(segments: segments, frameSize: CGSize(width: 1920, height: 1080))
+        for event in [events[0], events[3]] {
+            let frame = zoom.transform(at: event.timestamp, cursorPosition: nil)
+            #expect(frame.scale == 2.25)
+            #expect(abs(event.x - frame.translateX) * frame.scale <= 0.5)
+            #expect(abs(event.y - frame.translateY) * frame.scale <= 0.5)
+        }
+        #expect(segments.count == 2)
+    }
+
+    @Test("A nearby click after typing stays in the same shot")
+    func submitAfterTyping() throws {
+        let events = [click(at: 2, x: 0.4, y: 0.6)] + keys(from: 2.5, count: 8, every: 0.25)
+            + [click(at: 6.2, x: 0.42, y: 0.65)]
+        let segments = AutoZoomDetector.detect(events: events, duration: 12)
+        let shot = try #require(segments.first)
+        #expect(segments.count == 1)
+        #expect(shot.startTime == 1)
+        #expect(shot.endTime >= 6.2 + ZoomInterpolator.rampDuration)
+        #expect(shot.focusMode == .manual(x: 0.4, y: 0.6))
+    }
+
+    @Test("Close targets just outside burst timing do not need a second ramp")
+    func neighbouringClicksInSpacingGap() throws {
+        let segments = AutoZoomDetector.detect(events: [click(at: 2), click(at: 5.7, x: 0.55)], duration: 12)
+        let shot = try #require(segments.first)
+        #expect(segments.count == 1)
+        #expect(shot.startTime == 1)
+        #expect(shot.endTime >= 5.7 + ZoomInterpolator.rampDuration)
+    }
+
+    @Test("A click near the crop edge needs breathing room, even inside the burst radius")
+    func extensionNeedsMargin() throws {
+        for x in [0.715, 0.74] {
+            let out = AutoZoomDetector.detect(events: [click(at: 2), click(at: 5.6, x: x)],
+                                              duration: 12, recordingWidth: 1920)
+            #expect(out.count == 1)
+            #expect(try #require(out.first).endTime == 4)
+        }
+    }
+
+    @Test("A longer hold cannot run into the next accepted shot")
+    func keepNextShot() {
+        let out = AutoZoomDetector.detect(events: [click(at: 2), click(at: 6.2, x: 0.93),
+                                                   click(at: 5.5, x: 0.55)], duration: 12)
+        #expect(out.map(\.startTime) == [1, 5.2])
+        #expect(out.map(\.endTime) == [4, 8.2])
+    }
+
+    @Test("Splitting a dwell leaves unrelated holds alone")
+    func keepUnrelatedDwells() {
+        let clicks = [click(at: 2), click(at: 6.5, x: 0.8), click(at: 11), click(at: 15.5, x: 0.8)]
+        let events = clicks + dwell(from: 3, to: 5.5) + dwell(from: 12, to: 14.5) + dwell(from: 19, to: 21)
+        let shots = AutoZoomDetector.detect(events: events, duration: 22)
+        #expect(shots.count == 5)
+        #expect(shots.last?.startTime == 18.5)
+        for click in clicks {
+            #expect(shots.contains { $0.startTime == click.timestamp - 1 })
+        }
+        let shorter = AutoZoomDetector.detect(events: events.filter { $0.timestamp < 18 }, duration: 18)
+        #expect(shorter.count == 4)
+    }
+
+    @Test("Extending a long run cannot exceed the duration limit")
+    func keepDurationLimit() throws {
+        let events = [click(at: 2, x: 0.4, y: 0.6)] + keys(from: 2.5, count: 224, every: 0.25)
+            + [click(at: 60.5, x: 0.42, y: 0.6)]
+        let shots = AutoZoomDetector.detect(events: events, duration: 70)
+        #expect(shots.count == 1)
+        #expect(try #require(shots.first).duration <= 60)
+    }
+
+    @Test("A dwell already framing a click is not an idle suggestion")
+    func preserveUsefulDwell() throws {
+        let events = dwell(from: 4, to: 6, x: 0.1, y: 0.1)
+            + [click(at: 4.5, x: 0.1, y: 0.1), click(at: 7.8, x: 0.9, y: 0.9)]
+            + keys(from: 8.5, count: 5, every: 0.3)
+        let out = AutoZoomDetector.detect(events: events, duration: 13, recordingWidth: 1920)
+        let seg = try #require(out.first)
+        #expect(seg.startTime == 3.5)
+        #expect(seg.endTime == 6.5)
+        #expect(out.count == 1)
+    }
+
+    @Test("Typing and dwell suggestions without clicks are never rate limited")
+    func noClickSpacingIsUnchanged() {
+        let events = dwell(from: 1, to: 3, x: 0.2) + keys(from: 6, count: 5, every: 0.2)
+            + dwell(from: 10, to: 12, x: 0.8)
+        let out = AutoZoomDetector.detect(events: events, duration: 13)
+        #expect(out.map(\.startTime) == [0.5, 5.7, 9.5])
+        #expect(out.map(\.endTime) == [3.5, 7.6, 12.5])
+        #expect(out.allSatisfy { $0.source == .auto && $0.zoomLevel == 1.5 })
+    }
+
+    @Test("A fully covered recording keeps every original dwell", arguments: [4, 20, 240])
+    func preservePackedTimeline(seconds: Int) throws {
+        // At 1.05 the first shot is still ramping but already shows the click.
+        var events = [click(at: seconds == 4 ? 1.05 : 2, x: 0.25)]
+        var expected: [ZoomSegment] = []
+        for i in 0..<(seconds / 4) {
+            let t = Double(i * 4 + 2)
+            let x = i.isMultiple(of: 2) ? 0.25 : 0.75
+            events += dwell(from: t - 1, to: t + 1, x: x)
+            expected.append(ZoomSegment(startTime: t - 1.5, endTime: t + 1.5,
+                                        focusMode: .manual(x: x, y: 0.5), source: .auto))
+        }
+        let result = AutoZoomDetector.detect(events: events, duration: Double(seconds))
+        try #require(result.count == expected.count)
+        for i in expected.indices { expected[i].id = result[i].id }
+        #expect(result == expected)
+    }
+
+    @Test("A zero-length typing candidate still reserves its place in the ranking")
+    func unrenderableCandidateKeepsSpacing() {
+        // At this magnitude the typing padding rounds away. The nearby
+        // weaker dwell is still representable and would fit at the very end.
+        let t = Double(1 << 54)
+        let moves = [click(at: t - 4, type: .move), click(at: t, type: .move)]
+        #expect(AutoZoomDetector.detect(events: moves, duration: 12).count == 1)
+        let events = moves + keys(from: t, count: 20, every: 0)
+        #expect(AutoZoomDetector.detect(events: events, duration: 12).isEmpty)
+    }
+
+    @Test("Recovering a distant click cannot lose a click already visible on a ramp")
+    func mixedRandomHolds() {
+        var seed: UInt64 = 723
+        func sample(_ count: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1
+            return Int(seed >> 32) % count
+        }
+
+        var events: [CursorEvent] = []
+        var protected: [CursorEvent] = []
+        for i in 0..<80 {
+            let t = Double(i * 12)
+            let x = sample(2) == 0 ? 0.25 : 0.75
+            let y = 0.25 + Double(sample(3)) / 4
+            // The 2.6 s hold wins the original ranking and covers the first
+            // click. Vary the second click across both sides of the spacing rule.
+            let first = click(at: t + 1.6 + Double(sample(5)) / 10, x: x, y: y)
+            let second = click(at: t + 5 + Double(sample(19)) / 10, x: 1 - x, y: y)
+            events += dwell(from: t + 1, to: t + 4, x: x, y: y, sampleRateHz: 10)
+            events += [first, second]
+            protected.append(first)
+        }
+        let segments = AutoZoomDetector.detect(events: events, duration: 960, recordingWidth: 1920)
+        let zoom = ZoomInterpolator(segments: segments, frameSize: .zero)
+        for click in protected {
+            let view = zoom.transform(at: click.timestamp, cursorPosition: nil)
+            #expect(view.scale > 1)
+            #expect(abs(click.x - view.translateX) * view.scale <= 0.5)
+            #expect(abs(click.y - view.translateY) * view.scale <= 0.5)
+        }
+        #expect(segments.allSatisfy { $0.duration > 0 && $0.duration <= 60 })
+        #expect(zip(segments, segments.dropFirst()).allSatisfy { $0.endTime <= $1.startTime })
+    }
 }
