@@ -39,12 +39,15 @@ struct SpeedLabelTests {
         let rect = CGRect(origin: .zero, size: size)
         let compositor = FrameCompositor(sourceSize: size, backgroundStyle: .default, outputScale: 1)
         let frame = CIImage(color: .white).cropped(to: rect)
-        let label = SpeedLabel(rate: 8, opacity: 1)
+        var project = try oldProject()
+        project.effectSegments = [.init(startTime: 1, endTime: 6, payload: .speed(.init(rate: 8)))]
+        project.cameraOverlay = .init(position: .topRight, shadowEnabled: false)
         let context = CIContext()
-        for camera in [true, false] {
+        for (camera, ready) in [(false, false), (true, false), (true, true)] {
+            project.cameraVideoURL = camera ? URL(fileURLWithPath: "/camera.mov") : nil
+            let label = try #require(project.speedLabels.active(at: 3))
             let image = compositor.compose(frame: frame, zoomTransform: .identity, cursorPosition: nil, cursorImage: nil,
-                speedLabel: label, cameraFrame: camera ? frame : nil,
-                cameraOverlay: .init(position: .topRight, shadowEnabled: false))
+                speedLabel: label, cameraFrame: ready ? frame : nil, cameraOverlay: project.cameraOverlay)
             var bytes = [UInt8](repeating: 0, count: 640 * 360 * 4)
             context.render(image, toBitmap: &bytes, rowBytes: 640 * 4, bounds: rect,
                            format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
@@ -54,6 +57,10 @@ struct SpeedLabelTests {
             #expect(camera ? last < 320 : first > 320)
             #expect(abs((camera ? first : 639 - last) - 13) <= 2)
         }
+        project.cameraOverlay.enabled = false
+        #expect(project.speedLabels.active(at: 3)?.onLeft == false)
+        project.cameraOverlay = .init(position: .bottomRight)
+        #expect(project.speedLabels.active(at: 3)?.onLeft == false)
     }
 
     @Test func oldDecoderIgnoresNewFields() throws {

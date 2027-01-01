@@ -4,17 +4,16 @@ import Foundation
 public struct SpeedLabel: Equatable, Sendable {
     let rate: Double
     let opacity: Double
+    let onLeft: Bool
 
-    func draw(over frame: CIImage, canvas: CGSize, radius: CGFloat, onLeft: Bool,
+    func draw(over frame: CIImage, canvas: CGSize,
               appearance: KeystrokeOverlayAppearance, renderer: KeystrokeOverlayRenderer) -> CIImage {
         let style = KeystrokeOverlayStyle(size: .small, appearance: appearance)
         let text = "▶︎▶︎ " + SpeedEffectPayload(rate: rate).formattedRate
         guard let badge = renderer.badge(text: text, style: style, canvasSize: canvas) else { return frame }
         let margin = KeystrokeOverlayRenderer.margins(canvasSize: canvas)
-        // A corner inset of r - r/√2 puts even a square badge inside the arc.
-        let safe = ceil(radius * (1 - 1 / sqrt(2.0)))
-        let dx = max(safe, (margin.width / 2).rounded())
-        let dy = max(safe, (margin.height / 2).rounded())
+        let dx = (margin.width / 2).rounded()
+        let dy = (margin.height / 2).rounded()
         let x = onLeft ? dx : canvas.width - dx - badge.size.width
         var image = badge.image.transformed(by: .init(translationX: x, y: canvas.height - dy - badge.size.height))
         if opacity < 1 {
@@ -40,6 +39,7 @@ public struct SpeedLabelTimeline: Sendable {
     }
     private var spans: [Span] = []
     private var map: TimelineSpeedMap?
+    private var onLeft = false
 
     public init() {}
 
@@ -48,6 +48,8 @@ public struct SpeedLabelTimeline: Sendable {
         guard segments.contains(where: { if case .speed(let s) = $0.payload { s.showLabel } else { false } }) else { return }
         let map = project.speedMap
         self.map = map
+        // Reserve the camera corner even while its first frame is still loading.
+        onLeft = project.hasVisibleCameraOverlay && project.cameraOverlay.position == .topRight
         spans = segments.map {
             Span(segment: $0, start: map.effectiveTime(forSourceTime: $0.startTime),
                  end: map.effectiveTime(forSourceTime: $0.endTime))
@@ -62,7 +64,7 @@ public struct SpeedLabelTimeline: Sendable {
               case .speed(let speed) = span.segment.payload, let map else { return nil }
         let now = map.effectiveTime(forSourceTime: time)
         let alpha = min(1, min(now - span.start, span.end - now) / 0.15)
-        return alpha > 0 ? SpeedLabel(rate: speed.clampedRate, opacity: alpha) : nil
+        return alpha > 0 ? SpeedLabel(rate: speed.clampedRate, opacity: alpha, onLeft: onLeft) : nil
     }
 }
 

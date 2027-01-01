@@ -1238,6 +1238,15 @@ struct EditorSettingsPanel: View {
 
     @ViewBuilder
     private func annotationControls(_ mark: VideoAnnotation) -> some View {
+        let title: LocalizedStringKey = if case .box = mark.shape { "Selected Box" } else { "Selected Arrow" }
+        Text(title)
+            .font(.system(size: 11))
+            .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+            .padding(.bottom, 2)
+
         HStack {
             Text("Color").font(.system(size: 13))
             Spacer()

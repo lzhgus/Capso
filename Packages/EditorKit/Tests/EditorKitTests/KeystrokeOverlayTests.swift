@@ -326,6 +326,16 @@ struct RecordingProjectKeystrokeTests {
 }
 
 extension KeystrokeOverlayRenderingTests {
+    @Test func shiftedLetterLooksLikeTypingOnlyInKeycapStyle() throws {
+        let renderer = KeystrokeOverlayRenderer()
+        func image(_ text: String, _ style: KeystrokeOverlayStyle) throws -> CIImage {
+            try #require(renderer.badge(text: text, style: style, canvasSize: size)).image
+        }
+        #expect(try image("⇧A", .newProject) === image("A", .newProject))
+        #expect(try image("⇧A", .default) !== image("A", .default))
+        #expect(KeystrokeOverlayRenderer.keycaps("⌃⇧A", names: false) == ["⌃", "⇧", "A"])
+    }
+
     @Test func keycapLayout() throws {
         let keys = KeystrokeOverlayRenderer.keycaps
         #expect(keys("⌃E", true) == ["⌃ control", "E"])

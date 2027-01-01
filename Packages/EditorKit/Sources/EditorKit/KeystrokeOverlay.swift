@@ -317,7 +317,10 @@ public final class KeystrokeOverlayRenderer: @unchecked Sendable {
 
     func badge(text: String, style: KeystrokeOverlayStyle, canvasSize: CGSize,
                grouped: Bool = false) -> Badge? {
-        let caps = style.presentation == .keycaps && !grouped ? Self.keycaps(text, names: style.showsKeyNames) : nil
+        let useCaps = style.presentation == .keycaps && !grouped
+        let text = useCaps && text.count == 2 && text.first == "⇧" && text.last?.isUppercase == true
+            ? String(text.dropFirst()) : text
+        let caps = useCaps ? Self.keycaps(text, names: style.showsKeyNames) : nil
         let key = Key(
             text: text, caps: caps, extraScale: style.extraScale,
             size: style.size, appearance: style.appearance,
