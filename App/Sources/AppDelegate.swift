@@ -34,6 +34,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let updateManager = UpdateManager(isOffline: NetworkPolicy.process.isOffline)
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Quit bypasses NSWindow.close(). Ask every affected editor before
+        // cancelling any analysis in case the user decides to keep editing.
+        let editors = sender.windows.compactMap { $0 as? RecordingEditorWindow }
+            .filter { $0.coordinator.blurFollow.progress != nil }
+        guard editors.allSatisfy({ $0.canCloseEditor() }) else { return .terminateCancel }
+        for editor in editors { editor.coordinator.blurFollow.reset() }
+
         let recordings = agentService?.recordings
         let history = historyCoordinator
         guard recordings?.isBusy == true || history?.savingHistoryEdits == true else { return .terminateNow }
@@ -97,6 +104,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         historyCoordinator!.onEditRecording = { [weak recordingCoordinator] source in
             recordingCoordinator?.openEditor(for: source)
+        }
+        historyCoordinator!.onReviewBlur = { [weak recordingCoordinator] source, warning in
+            recordingCoordinator?.reviewBlur(in: source, warning: warning)
         }
         recordingCoordinator!.desktopIconsCover = desktopIconsCover
         recordingCoordinator!.recoverInterruptedRecording()

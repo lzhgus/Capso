@@ -1300,7 +1300,8 @@ struct EditorSettingsPanel: View {
     @ViewBuilder
     private func selectedEffectControls(_ segment: RecordingEffectSegment) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Selected \(segment.kind.displayName)")
+            let title: LocalizedStringKey = segment.kind == .blur ? "Selected Blur" : "Selected \(segment.kind.displayName)"
+            Text(title)
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
         }
@@ -1332,6 +1333,8 @@ struct EditorSettingsPanel: View {
                 precision: 0,
                 step: 1
             )
+            cardDivider
+            BlurFollowControls(coordinator: coordinator, segment: segment)
         case .speed(let payload):
             settingPickerRow("Speed", selection: speedRateBinding(for: segment.id)) {
                 ForEach(speedRates(including: payload.rate), id: \.self) { rate in

@@ -55,6 +55,43 @@ private struct PlaybackTimeLabel: View {
 struct EditorPlaybackControls: View {
     @Bindable var coordinator: EditorCoordinator
 
+    private func showing(_ destination: BlurExportPrompt.Destination) -> Binding<Bool> {
+        Binding(
+            get: { coordinator.blurFollow.exportPrompt?.destination == destination },
+            set: { presented in
+                if !presented, coordinator.blurFollow.exportPrompt?.destination == destination {
+                    coordinator.blurFollow.exportPrompt = nil
+                }
+            }
+        )
+    }
+
+    @ViewBuilder private var exportPopover: some View {
+        let session = coordinator.blurFollow
+        if let prompt = session.exportPrompt, let warning = prompt.warning {
+            BlurWarningPopover(warning: warning, review: {
+                session.exportPrompt = nil
+                coordinator.reviewBlur(id: warning.segmentID, time: warning.time)
+            }) {
+                session.exportPrompt = nil
+                prompt.perform(coordinator)
+            }
+        } else if let progress = session.progress {
+            VStack(alignment: .leading, spacing: 9) {
+                Text("Still following the content…").fontWeight(.semibold)
+                Text("Export starts when this finishes.")
+                HStack {
+                    ProgressView(value: progress).progressViewStyle(.linear)
+                    Text(progress.formatted(.percent)).monospacedDigit()
+                }
+                Button("Cancel") { session.exportPrompt = nil }
+                    .keyboardShortcut(.cancelAction)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .padding(16).frame(width: 330)
+        }
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             // Play/Pause
@@ -135,22 +172,28 @@ struct EditorPlaybackControls: View {
                     .fixedSize()
                     .help("Estimated Size")
 
-                Button(action: { exportToFile() }) {
+                Button {
+                    coordinator.requestExport(.save, perform: Self.exportToFile)
+                } label: {
                     Label("Save", systemImage: "square.and.arrow.down")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .popover(isPresented: showing(.save), arrowEdge: .top) { exportPopover }
 
-                Button(action: { exportToClipboard() }) {
+                Button {
+                    coordinator.requestExport(.copy, perform: Self.exportToClipboard)
+                } label: {
                     Label("Copy", systemImage: "doc.on.doc")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .popover(isPresented: showing(.copy), arrowEdge: .top) { exportPopover }
             }
         }
     }
 
-    private func exportToFile() {
+    private static func exportToFile(_ coordinator: EditorCoordinator) {
         let outputFormat = coordinator.outputFormat
         let panel = NSSavePanel()
         panel.allowedContentTypes = [outputFormat.contentType]
@@ -177,7 +220,7 @@ struct EditorPlaybackControls: View {
         }
     }
 
-    private func exportToClipboard() {
+    private static func exportToClipboard(_ coordinator: EditorCoordinator) {
         let outputFormat = coordinator.outputFormat
         let tempDir = FileManager.default.temporaryDirectory
         let tempURL = tempDir
@@ -203,7 +246,7 @@ struct EditorPlaybackControls: View {
     }
 
     @MainActor
-    private func showExportError(_ error: Error) {
+    private static func showExportError(_ error: Error) {
         if error is CancellationError { return }
         if case ExportError.cancelled = error { return }
         let alert = NSAlert()

@@ -41,6 +41,7 @@ final class MetalPreviewRenderer: NSObject {
     private var cuts: [TrimRegion] = []
     private var speedLabels = SpeedLabelTimeline()
     private var annotations: [VideoAnnotation] = []
+    private var blurSelection: (UUID, BlurFollowSession)?
     private var blurEffects: [RecordingEffectSegment] = []
     private var cursorTimeline: SmoothedCursorTimeline?
     private var cursorCIImage: CIImage?
@@ -65,6 +66,7 @@ final class MetalPreviewRenderer: NSObject {
     /// Last raw (unprocessed) frame — kept so we can re-composite when settings change while paused.
     private weak var displayedItem: AVPlayerItem?
     private var lastRawFrame: CIImage?
+    private var displayedSourceTime: TimeInterval?
     /// Last composited frame — displayed when paused and settings haven't changed.
     private var lastCompositedFrame: CIImage?
     /// Set to true when compositor/zoom/cursor settings change, forcing a re-composite of lastRawFrame.
@@ -131,7 +133,9 @@ final class MetalPreviewRenderer: NSObject {
     }
 
     func updateEffects(_ effects: [RecordingEffectSegment], annotations: [VideoAnnotation],
-                       speedLabels: SpeedLabelTimeline, cuts: [TrimRegion]) {
+                       speedLabels: SpeedLabelTimeline, cuts: [TrimRegion],
+                       selection: (UUID, BlurFollowSession)? = nil) {
+        blurSelection = selection
         self.speedLabels = speedLabels
         self.annotations = annotations
         self.cuts = cuts.sorted { $0.startTime < $1.startTime }
@@ -226,8 +230,13 @@ final class MetalPreviewRenderer: NSObject {
         let sampleTime = edited?.timeline.sourceTime(forCompositionTime: clock.seconds) ?? clock.seconds
         let time = edited == nil ? TrimRegion.playbackTime(sampleTime, skipping: cuts) : sampleTime
         let frameTime = time == sampleTime ? clock : CMTime(seconds: time, preferredTimescale: 600)
+        var displayed = CMTime.invalid
         if videoOutput.hasNewPixelBuffer(forItemTime: frameTime),
-           let pixelBuffer = videoOutput.copyPixelBuffer(forItemTime: frameTime, itemTimeForDisplay: nil) {
+           let pixelBuffer = videoOutput.copyPixelBuffer(forItemTime: frameTime, itemTimeForDisplay: &displayed) {
+            // Keep the actual PTS with the cached pixels through holds and seeks.
+            displayedSourceTime = displayed.isNumeric
+                ? (edited?.timeline.sourceTime(forCompositionTime: displayed.seconds) ?? displayed.seconds)
+                : .nan
             lastRawFrame = CIImage(cvPixelBuffer: pixelBuffer)
             displayedItem = item
             needsRecomposite = true
@@ -278,6 +287,13 @@ final class MetalPreviewRenderer: NSObject {
             lastCompositedTime = time
             lastPointer = pointer
             lastMotionBlur = blurParams
+            if let (id, session) = blurSelection,
+               let effect = blurEffects.first(where: { $0.id == id }), let track = effect.blurTrack {
+                let active = effect.contains(time) || effect.contains(sampleTime) || displayedSourceTime.map(effect.contains) == true
+                let rect = active ? track.rect(at: time, sampleTime: sampleTime, displayTime: displayedSourceTime) : nil
+                if session.previewRect != rect { session.previewRect = rect }
+                if session.previewZoom != pointer.zoom { session.previewZoom = pointer.zoom }
+            }
             if let comp = compositor {
                 let cursor = cursor(at: time)
                 let ripple = (cursorSpriteBank?.targetHeight ?? cursorCIImage?.extent.height).flatMap {
@@ -296,6 +312,7 @@ final class MetalPreviewRenderer: NSObject {
                     speedLabel: speedLabels.active(at: time),
                     time: time,
                     sampleTime: sampleTime,
+                    displayTime: displayedSourceTime,
                     motionBlur: blurParams,
                     cameraFrame: lastCameraFrame,
                     cameraOverlay: cameraOverlay,

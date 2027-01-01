@@ -22,6 +22,8 @@ final class EditorCoordinator {
     private(set) var project: RecordingProject
     let outputFormat: EditorOutputFormat
 
+    let blurFollow = BlurFollowSession()
+
     // MARK: - Playback
 
     let player: PreviewPlayer
@@ -114,6 +116,7 @@ final class EditorCoordinator {
 
     /// Both the close button and successful exports pass through the window's close().
     func prepareForClose() {
+        blurFollow.reset()
         pause()
         idlePreparation?.cancel()
         sourcePropertiesTask?.cancel()
@@ -288,11 +291,13 @@ final class EditorCoordinator {
     }
 
     func undo() {
+        blurFollow.reset()
         guard !isExporting, let restored = history.undo(current: project) else { return }
         restore(restored)
     }
 
     func redo() {
+        blurFollow.reset()
         guard !isExporting, let restored = history.redo(current: project) else { return }
         restore(restored)
     }
@@ -312,6 +317,7 @@ final class EditorCoordinator {
     private func replaceProject(with next: RecordingProject) {
         guard next != project else { return }
         let previous = project
+        blurFollow.projectWillChange(from: previous, to: next)
         project = next
         if previous.captions != next.captions || previous.transcript != next.transcript ||
             previous.trimRegions != next.trimRegions || previous.effectSegments.speedSegments != next.effectSegments.speedSegments {
@@ -1118,7 +1124,10 @@ final class EditorCoordinator {
     }
 
     var selectedEffectSegmentID: UUID? {
-        didSet { if selectedEffectSegmentID != nil { selectedAnnotationID = nil } }
+        didSet {
+            if selectedEffectSegmentID != oldValue { blurFollow.reset() }
+            if selectedEffectSegmentID != nil { selectedAnnotationID = nil }
+        }
     }
 
     var selectedEffectSegment: RecordingEffectSegment? {
@@ -1149,7 +1158,7 @@ final class EditorCoordinator {
         let segment = RecordingEffectSegment(
             startTime: time,
             endTime: time + dur,
-            payload: .blur(BlurEffectPayload())
+            payload: .blur(BlurEffectPayload(boxTime: currentTime))
         )
         mutateProject { $0.effectSegments.append(segment) }
         selectedEffectSegmentID = segment.id
@@ -1312,11 +1321,11 @@ final class EditorCoordinator {
         updateProject { $0.effectSegments[index].payload = .blur(payload) }
     }
 
-    func setBlurRect(id: UUID, rect: NormalizedRect) {
+    func setBlurRect(id: UUID, rect: NormalizedRect, at time: Double? = nil) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
-              case .blur(var payload) = project.effectSegments[index].payload else { return }
-        payload.rect = rect.clamped(minSize: 0.04)
-        updateProject { $0.effectSegments[index].payload = .blur(payload) }
+              case .blur(let payload) = project.effectSegments[index].payload else { return }
+        let box = BlurEffectPayload(rect: rect.clamped(minSize: 0.04), radius: payload.radius, boxTime: time ?? currentTime)
+        updateProject { $0.effectSegments[index].payload = .blur(box) }
     }
 
     func updateSpeedRate(id: UUID, rate: Double) {

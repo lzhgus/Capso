@@ -59,7 +59,26 @@ final class RecordingEditorWindow: NSPanel {
         title = coordinator.projectBundleURL?.lastPathComponent ?? String(localized: "Recording Editor")
     }
 
+    var confirmUnfinishedFollow: () -> Bool = {
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Follow Content hasn't finished.")
+        alert.informativeText = String(localized: "If you close now, the blur stays fixed where you drew it.")
+        alert.addButton(withTitle: String(localized: "Keep Editing"))
+        alert.addButton(withTitle: String(localized: "Close Anyway"))
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    func canCloseEditor() -> Bool {
+        guard coordinator.blurFollow.progress != nil else { return true }
+        // A modal confirmation runs a nested event loop. Don't let an export
+        // start behind it if the decoder finishes while the user decides.
+        coordinator.blurFollow.exportPrompt = nil
+        makeKeyAndOrderFront(nil)
+        return confirmUnfinishedFollow()
+    }
+
     override func close() {
+        guard canCloseEditor() else { return }
         finishWordCorrection()
         coordinator.prepareForClose()
         super.close()
