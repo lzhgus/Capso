@@ -188,12 +188,39 @@ final class EditorSpeedSegmentTests: XCTestCase {
         let coordinator = makeCoordinator(duration: 3)
         coordinator.addSpeedSegment(at: 0)
         XCTAssertTrue(coordinator.project.hasSpeedChanges)
+        XCTAssertTrue(coordinator.hasCompositingEffects)
+        coordinator.updateSpeedLabel(id: try XCTUnwrap(coordinator.selectedEffectSegmentID), show: false)
         XCTAssertFalse(coordinator.hasCompositingEffects)
         let exported = try await coordinator.exportVideo(
             format: .mp4, quality: .maximum, destination: dir.appendingPathComponent("out.mp4")
         )
         let duration = try await AVURLAsset(url: exported).load(.duration).seconds
         XCTAssertEqual(duration, 1.5, accuracy: 0.1)
+    }
+
+    func testExportShowsLabelOnlyInsideSpeedSegment() async throws {
+        try await writeMovie(to: video)
+        let coordinator = makeCoordinator(duration: 3)
+        defer { coordinator.closeEditor() }
+        coordinator.addSpeedSegment(at: 0.5)
+        let id = try XCTUnwrap(coordinator.selectedEffectSegmentID)
+        coordinator.resizeEffectSegment(id: id, newEnd: 2.5)
+        coordinator.updateSpeedLabel(id: id, show: false)
+        XCTAssertFalse(coordinator.hasCompositingEffects)
+        coordinator.undo()
+        XCTAssertTrue(coordinator.hasCompositingEffects)
+        let exported = try await coordinator.exportVideo(
+            format: .mp4, quality: .maximum, destination: dir.appendingPathComponent("labeled.mp4")
+        )
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: exported))
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        for (tick, visible) in [(1, false), (4, true), (7, false)] {
+            let frame = try await generator.image(at: CMTime(value: Int64(tick), timescale: 4)).image
+            let data = try XCTUnwrap(NSBitmapImageRep(cgImage: frame).colorAt(x: 306, y: 20))
+            let rgb = try XCTUnwrap(data.usingColorSpace(.deviceRGB))
+            XCTAssertEqual(rgb.redComponent < 0.35, visible, "tick \(tick): \(rgb)")
+        }
     }
 
     func testPlaybackChangesSpeedAndMutes() async throws {

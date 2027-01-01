@@ -108,6 +108,7 @@ struct EditorPreviewView: View {
                 zoomSegments: coordinator.project.zoomSegments,
                 effectSegments: coordinator.project.effectSegments,
                 annotations: coordinator.project.annotations,
+                speedLabels: coordinator.project.speedLabels,
                 videoSize: coordinator.project.videoSize,
                 cursorTimeline: coordinator.cursorTimeline,
                 cursorCIImage: coordinator.cursorCIImage,
@@ -150,7 +151,7 @@ struct EditorPreviewView: View {
         )
         let scaledShadowRadius = bg.shadowRadius * displayScale
         let drawsWholeCanvas = coordinator.project.hasVisibleCameraOverlay || coordinator.hasVisibleKeystrokeOverlay
-            || coordinator.hasVisibleCaptions
+            || coordinator.hasVisibleCaptions || !coordinator.project.speedLabels.isEmpty
         let showsShadow = bg.shadowEnabled && !drawsWholeCanvas
 
         return ZStack {

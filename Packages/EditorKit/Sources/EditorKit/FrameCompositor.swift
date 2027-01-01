@@ -36,6 +36,7 @@ public final class FrameCompositor: Sendable {
 
     /// Where the video frame sits on the canvas, with a bottom-left origin.
     private let frameRect: CGRect
+    private let cornerRadius: CGFloat
 
     // MARK: - Init
 
@@ -52,11 +53,13 @@ public final class FrameCompositor: Sendable {
             outputScale: outputScale
         )
         guard backgroundStyle.enabled else {
+            cornerRadius = 0
             decoration = nil
             return
         }
         let rect = CGRect(origin: .zero, size: outputSize)
         let radius = CGFloat(backgroundStyle.clampedCornerRadius(for: frameRect.size)) * outputScale
+        cornerRadius = radius
         let mask = radius > 0 ? Self.makeRoundedRectMask(rect: frameRect, radius: radius) : nil
         let shadow = backgroundStyle.shadowEnabled && backgroundStyle.shadowOpacity > 0
             ? Self.buildShadow(mask: mask, frameRect: frameRect, style: backgroundStyle, scale: outputScale)
@@ -110,6 +113,7 @@ public final class FrameCompositor: Sendable {
         clickRipple: CIImage? = nil,
         blurEffects: [RecordingEffectSegment] = [],
         annotations: [VideoAnnotation] = [],
+        speedLabel: SpeedLabel? = nil,
         time: TimeInterval = 0,
         sampleTime: TimeInterval? = nil,
         motionBlur: MotionBlurParameters = .none,
@@ -157,6 +161,12 @@ public final class FrameCompositor: Sendable {
             result = applyCameraOverlay(
                 cameraFrame, style: cameraOverlay, zoomScale: CGFloat(zoomTransform.scale), over: result
             )
+        }
+
+        if let speedLabel {
+            result = speedLabel.draw(over: result, canvas: outputSize, radius: cornerRadius,
+                                     onLeft: cameraFrame != nil && cameraOverlay.enabled && cameraOverlay.position == .topRight,
+                                     appearance: keystrokeStyle.appearance, renderer: keystrokeRenderer)
         }
 
         // 7. Caption

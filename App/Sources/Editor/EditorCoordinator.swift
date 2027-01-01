@@ -1320,9 +1320,15 @@ final class EditorCoordinator {
 
     func updateSpeedRate(id: UUID, rate: Double) {
         updateSpeed(id: id) {
+            let wasFast = $0.clampedRate >= 2
             $0.rate = rate
             $0.rate = $0.clampedRate
+            if wasFast != ($0.rate >= 2) { $0.showLabel = $0.rate >= 2 }
         }
+    }
+
+    func updateSpeedLabel(id: UUID, show: Bool) {
+        updateSpeed(id: id) { $0.showLabel = show }
     }
 
     func updateSpeedMuteAudio(id: UUID, muteAudio: Bool) {

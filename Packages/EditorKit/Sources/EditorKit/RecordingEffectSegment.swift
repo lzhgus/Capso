@@ -183,14 +183,17 @@ public struct BlurEffectPayload: Codable, Sendable, Equatable {
 }
 
 public struct SpeedEffectPayload: Codable, Sendable, Equatable {
-    public static let ratePresets: [Double] = [0.5, 1.25, 1.5, 2.0, 4.0]
+    public static let ratePresets: [Double] = [0.5, 1.25, 1.5, 2.0, 4.0, 8.0]
     public static let rateRange: ClosedRange<Double> = 0.25...8.0
 
     /// 2 plays twice as fast.
     public var rate: Double
     public var muteAudio: Bool
 
-    public init(rate: Double = 2.0, muteAudio: Bool = false) {
+    public var showLabel: Bool
+
+    public init(rate: Double = 2.0, muteAudio: Bool = false, showLabel: Bool? = nil) {
+        self.showLabel = showLabel ?? (rate >= 2)
         self.rate = rate
         self.muteAudio = muteAudio
     }
@@ -199,6 +202,16 @@ public struct SpeedEffectPayload: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         rate = try c.decode(Double.self, forKey: .rate)
         muteAudio = try c.decodeIfPresent(Bool.self, forKey: .muteAudio) ?? false
+        showLabel = (try? c.decode(Bool.self, forKey: .showLabel)) ?? false
+    }
+
+    private enum CodingKeys: CodingKey { case rate, muteAudio, showLabel }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(rate, forKey: .rate)
+        try c.encode(muteAudio, forKey: .muteAudio)
+        if showLabel { try c.encode(true, forKey: .showLabel) }
     }
 
     public var clampedRate: Double {

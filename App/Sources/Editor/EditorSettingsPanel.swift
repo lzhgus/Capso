@@ -1330,6 +1330,13 @@ struct EditorSettingsPanel: View {
                 }
             }
 
+            if payload.clampedRate > 1 {
+                settingToggleRow("Show Label", isOn: Binding(
+                    get: { speedPayload(for: segment.id).showLabel },
+                    set: { coordinator.updateSpeedLabel(id: segment.id, show: $0) }
+                ))
+            }
+
             if coordinator.outputFormat == .mp4 && coordinator.hasAudio {
                 settingToggleRow("Mute Audio", isOn: speedMuteBinding(for: segment.id))
             }

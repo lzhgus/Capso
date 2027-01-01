@@ -263,7 +263,7 @@ public final class KeystrokeOverlayRenderer: @unchecked Sendable {
         )
     }
 
-    private static func margins(canvasSize: CGSize) -> CGSize {
+    static func margins(canvasSize: CGSize) -> CGSize {
         CGSize(width: max(16, canvasSize.width * 0.04), height: max(16, canvasSize.height * 0.055))
     }
 

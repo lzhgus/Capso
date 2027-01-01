@@ -36,6 +36,7 @@ final class MetalPreviewRenderer: NSObject {
     private var zoomSegments: [ZoomSegment] = []
     private var zoomFrameSize: CGSize = .zero
     private var cuts: [TrimRegion] = []
+    private var speedLabels = SpeedLabelTimeline()
     private var annotations: [VideoAnnotation] = []
     private var blurEffects: [RecordingEffectSegment] = []
     private var cursorTimeline: SmoothedCursorTimeline?
@@ -119,7 +120,9 @@ final class MetalPreviewRenderer: NSObject {
         needsRecomposite = true
     }
 
-    func updateEffects(_ effects: [RecordingEffectSegment], annotations: [VideoAnnotation], cuts: [TrimRegion]) {
+    func updateEffects(_ effects: [RecordingEffectSegment], annotations: [VideoAnnotation],
+                       speedLabels: SpeedLabelTimeline, cuts: [TrimRegion]) {
+        self.speedLabels = speedLabels
         self.annotations = annotations
         self.cuts = cuts.sorted { $0.startTime < $1.startTime }
         blurEffects = effects.filter { $0.kind == .blur }
@@ -256,6 +259,7 @@ final class MetalPreviewRenderer: NSObject {
 
         let frameImage: CIImage
         if let raw = lastRawFrame, needsRecomposite || lastPointer != pointer || lastMotionBlur != blurParams
+            || speedLabels.active(at: lastCompositedTime) != speedLabels.active(at: time)
             || annotations.contains(where: { $0.opacity(at: lastCompositedTime) != $0.opacity(at: time) })
             || blurEffects.blurChanges(from: lastCompositedTime, to: time)
             || ((time != sampleTime || lastSampleTime != lastCompositedTime)
@@ -279,6 +283,7 @@ final class MetalPreviewRenderer: NSObject {
                     clickRipple: ripple,
                     blurEffects: blurEffects,
                     annotations: annotations,
+                    speedLabel: speedLabels.active(at: time),
                     time: time,
                     sampleTime: sampleTime,
                     motionBlur: blurParams,
