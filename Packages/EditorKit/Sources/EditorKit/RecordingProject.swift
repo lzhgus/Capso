@@ -123,6 +123,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     public var keystrokeOverlay: KeystrokeOverlayStyle = .default
     /// Timed against the source video, like everything else.
     public var transcript: Transcript?
+    public var annotations: [VideoAnnotation] = []
     public var captions: [CaptionCue] = []
     /// How captions, if there are any, are drawn over the recording.
     public var captionStyle: CaptionStyle = .default
@@ -233,7 +234,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         case id, sourceVideoURL, cursorTelemetryURL, cameraVideoURL, showsCursor, cursorScale, videoDuration
         case videoSizeWidth, videoSizeHeight
         case recordingAreaWidth, recordingAreaHeight
-        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, motionBlur, cameraOverlay, audioTracks, normalizeAudio, keystrokeOverlay, transcript, captions, captionStyle, createdAt
+        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, motionBlur, cameraOverlay, audioTracks, normalizeAudio, keystrokeOverlay, transcript, annotations, captions, captionStyle, createdAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -268,6 +269,14 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         keystrokeOverlay = try c.decodeIfPresent(KeystrokeOverlayStyle.self, forKey: .keystrokeOverlay) ?? .default
         // Optional recognition data must never prevent recovery of the actual edits.
         transcript = try? c.decode(Transcript.self, forKey: .transcript)
+        if var list = try? c.nestedUnkeyedContainer(forKey: .annotations) {
+            var seen = Set<UUID>()
+            while !list.isAtEnd, let element = try? list.superDecoder() {
+                if let mark = try? VideoAnnotation(from: element), mark.isValid, seen.insert(mark.id).inserted {
+                    annotations.append(mark)
+                }
+            }
+        }
         captions = try c.decodeIfPresent([CaptionCue].self, forKey: .captions) ?? []
         captionStyle = try c.decodeIfPresent(CaptionStyle.self, forKey: .captionStyle) ?? .default
         createdAt = try c.decode(Date.self, forKey: .createdAt)
@@ -298,6 +307,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         try c.encode(normalizeAudio, forKey: .normalizeAudio)
         try c.encode(keystrokeOverlay, forKey: .keystrokeOverlay)
         try c.encodeIfPresent(transcript, forKey: .transcript)
+        if !annotations.isEmpty { try c.encode(annotations, forKey: .annotations) }
         try c.encode(captions, forKey: .captions)
         try c.encode(captionStyle, forKey: .captionStyle)
         try c.encode(createdAt, forKey: .createdAt)

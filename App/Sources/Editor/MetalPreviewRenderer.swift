@@ -36,6 +36,7 @@ final class MetalPreviewRenderer: NSObject {
     private var zoomSegments: [ZoomSegment] = []
     private var zoomFrameSize: CGSize = .zero
     private var cuts: [TrimRegion] = []
+    private var annotations: [VideoAnnotation] = []
     private var blurEffects: [RecordingEffectSegment] = []
     private var cursorTimeline: SmoothedCursorTimeline?
     private var cursorCIImage: CIImage?
@@ -118,7 +119,8 @@ final class MetalPreviewRenderer: NSObject {
         needsRecomposite = true
     }
 
-    func updateEffects(_ effects: [RecordingEffectSegment], cuts: [TrimRegion]) {
+    func updateEffects(_ effects: [RecordingEffectSegment], annotations: [VideoAnnotation], cuts: [TrimRegion]) {
+        self.annotations = annotations
         self.cuts = cuts.sorted { $0.startTime < $1.startTime }
         blurEffects = effects.filter { $0.kind == .blur }
         needsRecomposite = true
@@ -254,6 +256,7 @@ final class MetalPreviewRenderer: NSObject {
 
         let frameImage: CIImage
         if let raw = lastRawFrame, needsRecomposite || lastPointer != pointer || lastMotionBlur != blurParams
+            || annotations.contains(where: { $0.opacity(at: lastCompositedTime) != $0.opacity(at: time) })
             || blurEffects.blurChanges(from: lastCompositedTime, to: time)
             || ((time != sampleTime || lastSampleTime != lastCompositedTime)
                 && blurEffects.blurChanges(from: lastSampleTime, to: sampleTime)) {
@@ -275,6 +278,7 @@ final class MetalPreviewRenderer: NSObject {
                     cursorHotspot: cursor?.hotspot,
                     clickRipple: ripple,
                     blurEffects: blurEffects,
+                    annotations: annotations,
                     time: time,
                     sampleTime: sampleTime,
                     motionBlur: blurParams,

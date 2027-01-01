@@ -70,7 +70,7 @@ public final class FrameCompositor: Sendable {
     /// Composites one video frame and returns the resulting `CIImage`.
     ///
     /// The pipeline is:
-    /// 1. Blur the regions hidden by `blurEffects`, in source coordinates.
+    /// 1. Blur the regions hidden by `blurEffects`, then draw annotations in source coordinates.
     /// 2. Apply zoom transform (scale + translate) and crop back to source viewport.
     /// 3. Composite the cursor image at the given normalized position (if provided).
     /// 4. Apply motion blur inside the viewport.
@@ -109,6 +109,7 @@ public final class FrameCompositor: Sendable {
         cursorHotspot: CGPoint? = nil,
         clickRipple: CIImage? = nil,
         blurEffects: [RecordingEffectSegment] = [],
+        annotations: [VideoAnnotation] = [],
         time: TimeInterval = 0,
         sampleTime: TimeInterval? = nil,
         motionBlur: MotionBlurParameters = .none,
@@ -123,6 +124,10 @@ public final class FrameCompositor: Sendable {
     ) -> CIImage {
         // 1. Blur effects — before the zoom, so they stay on the content they hide.
         var result = applyBlurEffects(blurEffects, at: time, sampleTime: sampleTime ?? time, to: frame)
+
+        if !annotations.isEmpty {
+            result = VideoAnnotationRenderer.shared.draw(annotations, at: time, size: sourceSize, over: result)
+        }
 
         // 2. Zoom
         result = applyZoom(to: result, transform: zoomTransform)

@@ -19,6 +19,7 @@ struct MetalPreviewView: NSViewRepresentable {
     let backgroundStyle: EditorKit.BackgroundStyle
     let zoomSegments: [ZoomSegment]
     let effectSegments: [RecordingEffectSegment]
+    var annotations: [VideoAnnotation] = []
     let videoSize: CGSize
     let cursorTimeline: SmoothedCursorTimeline?
     /// Drawn for every shape when there is no `cursorSpriteBank`.
@@ -116,7 +117,7 @@ struct MetalPreviewView: NSViewRepresentable {
         if let renderer = MetalPreviewRenderer(player: player, videoOutput: videoOutput, camera: camera) {
             renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle)
             renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
-            renderer.updateEffects(effectSegments, cuts: cuts)
+            renderer.updateEffects(effectSegments, annotations: annotations, cuts: cuts)
             renderer.updateCursorTimeline(cursorTimeline)
             renderer.updateCursor(image: cursorCIImage, sprites: cursorSpriteBank, provider: cursorOverlayProvider)
             renderer.updateMotionBlur(motionBlur, sourceFPS: sourceFPS)
@@ -147,7 +148,7 @@ struct MetalPreviewView: NSViewRepresentable {
         guard let renderer = context.coordinator.renderer else { return }
         renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle)
         renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
-        renderer.updateEffects(effectSegments, cuts: cuts)
+        renderer.updateEffects(effectSegments, annotations: annotations, cuts: cuts)
         renderer.updateCursorTimeline(cursorTimeline)
         renderer.updateCursor(image: cursorCIImage, sprites: cursorSpriteBank, provider: cursorOverlayProvider)
         renderer.updateMotionBlur(motionBlur, sourceFPS: sourceFPS)

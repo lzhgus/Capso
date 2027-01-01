@@ -107,6 +107,7 @@ struct EditorPreviewView: View {
                 backgroundStyle: backgroundStyle,
                 zoomSegments: coordinator.project.zoomSegments,
                 effectSegments: coordinator.project.effectSegments,
+                annotations: coordinator.project.annotations,
                 videoSize: coordinator.project.videoSize,
                 cursorTimeline: coordinator.cursorTimeline,
                 cursorCIImage: coordinator.cursorCIImage,

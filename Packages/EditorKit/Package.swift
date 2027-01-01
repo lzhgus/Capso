@@ -4,9 +4,9 @@ let package = Package(
     name: "EditorKit",
     platforms: [.macOS(.v15)],
     products: [.library(name: "EditorKit", targets: ["EditorKit"])],
-    dependencies: [.package(path: "../EffectsKit")],
+    dependencies: [.package(path: "../EffectsKit"), .package(path: "../AnnotationKit")],
     targets: [
-        .target(name: "EditorKit", dependencies: ["EffectsKit"]),
+        .target(name: "EditorKit", dependencies: ["EffectsKit", "AnnotationKit"]),
         .testTarget(name: "EditorKitTests", dependencies: ["EditorKit"]),
     ]
 )

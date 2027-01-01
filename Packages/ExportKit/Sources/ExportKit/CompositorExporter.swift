@@ -65,6 +65,7 @@ public enum CompositorExporter {
                 cursorTimeline: cursorTimeline,
                 zoomInterpolator: zoomInterpolator,
                 blurEffects: blurEffects,
+                annotations: project.annotations,
                 cursorImage: cursorImage,
                 cursorSprites: cursorSprites ?? defaultSprites(
                     for: project, cursorImage: cursorImage, provider: cursorOverlayProvider
@@ -118,6 +119,7 @@ public enum CompositorExporter {
                 cursorTimeline: cursorTimeline,
                 zoomInterpolator: zoomInterpolator,
                 blurEffects: blurEffects,
+                annotations: project.annotations,
                 cursorImage: cursorImage,
                 cursorSprites: cursorSprites ?? defaultSprites(
                     for: project, cursorImage: cursorImage, provider: cursorOverlayProvider
@@ -178,6 +180,7 @@ struct FrameEffects: Sendable {
     let compositor: FrameCompositor
     let cursorTimeline: SmoothedCursorTimeline?
     let zoomInterpolator: ZoomInterpolator?
+    let annotations: [VideoAnnotation]
     let blurEffects: [RecordingEffectSegment]
     let cursorImage: SendableCIImage
     let cursorSprites: CursorSpriteBank?
@@ -198,6 +201,7 @@ struct FrameEffects: Sendable {
         cursorTimeline: SmoothedCursorTimeline?,
         zoomInterpolator: ZoomInterpolator?,
         blurEffects: [RecordingEffectSegment],
+        annotations: [VideoAnnotation] = [],
         cursorImage: SendableCIImage,
         cursorSprites: CursorSpriteBank?,
         cursorOverlayProvider: CursorOverlayProvider?,
@@ -217,6 +221,7 @@ struct FrameEffects: Sendable {
         )
         self.cursorTimeline = cursorTimeline
         self.zoomInterpolator = zoomInterpolator
+        self.annotations = annotations
         self.blurEffects = blurEffects
         self.cursorImage = cursorImage
         self.cursorSprites = cursorSprites
@@ -275,7 +280,7 @@ struct FrameEffects: Sendable {
             let first = Int(ceil(piece.compositionStart * animated.fps - 1e-8))
             animated.joins[first] = piece.compositionStart
         }
-        if keystrokeTimeline != nil || captionTimeline != nil { return animated }
+        if !annotations.isEmpty || keystrokeTimeline != nil || captionTimeline != nil { return animated }
         let needsIndependentFrames = !blurEffects.isEmpty || camera != nil
         guard cursorTimeline != nil || zoomInterpolator != nil || needsIndependentFrames else {
             return timeline.hasSpeedChanges ? Timing(fps: video.steadyFPS, fixed: true) : source
@@ -443,7 +448,7 @@ struct FrameEffects: Sendable {
         return cursorOverlayProvider.styledCursor(image, at: time).map { ($0, nil) }
     }
 
-    private func render(
+    func render(
         _ frame: CIImage,
         at time: TimeInterval,
         sampleTime: TimeInterval?,
@@ -475,6 +480,7 @@ struct FrameEffects: Sendable {
             cursorHotspot: cursor?.hotspot,
             clickRipple: ripple,
             blurEffects: masks,
+            annotations: annotations,
             time: time,
             sampleTime: sampleTime,
             motionBlur: blurParams,
