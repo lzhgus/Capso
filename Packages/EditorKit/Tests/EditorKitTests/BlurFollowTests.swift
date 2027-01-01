@@ -294,4 +294,56 @@ struct BlurFollowTests {
         }
         #expect(try await worker.value == original)
     }
+
+    @Test("An obscured number must not jump to a similar row")
+    func occludedNumber() {
+        // Low-contrast digits pass the independent peak and mean error checks.
+        // Only the left stroke remains visible when another row scrolls into view.
+        let width = 64, height = 24, top = 48
+        func number(_ last: [String]) -> [UInt8] {
+            var pixels = [UInt8](repeating: 235, count: width * height)
+            let one = ["00100", "01100", "00100", "00100", "00100", "00100", "01110"]
+            for (offset, digits) in [(14, one), (34, last)] {
+                for (y, row) in digits.enumerated() {
+                    for (x, bit) in row.enumerated() where bit == "1" {
+                        for dy in 0..<2 {
+                            for dx in 0..<2 {
+                                pixels[(5 + y * 2 + dy) * width + offset + x * 2 + dx] = 193
+                            }
+                        }
+                    }
+                }
+            }
+            return pixels
+        }
+        // The partially covered 12 and the intact 17 are 40 pixels apart.
+        let target = number(["01110", "10001", "00001", "00010", "00100", "01000", "11111"])
+        let nearby = number(["11111", "00001", "00010", "00100", "00100", "00100", "00100"])
+        var matcher = BlurFollowMatcher(reference: target, width: width)
+        var frames: [Track.Frame] = []
+        for i in 0..<7 {
+            var strip = [UInt8](repeating: 235, count: width * 160)
+            let obscured = (1...5).contains(i)
+            let y = top - 2 * i
+            for row in 0..<height {
+                for x in 0..<width {
+                    let index = row * width + x
+                    if !obscured || x < 19 { strip[(y + row) * width + x] = target[index] }
+                    if obscured { strip[(y + row + 40) * width + x] = nearby[index] }
+                }
+            }
+            frames.append(matcher.process(strip, time: Double(i)))
+        }
+        let track = Track(axis: .vertical, target: .init(x: 0, y: 0.3, width: 1, height: 0.15),
+                          interval: 0...7, length: 160, breadth: width, frames: frames)
+        for i in frames.indices {
+            let y = top - 2 * i
+            let mask = track.rect(at: Double(i), sampleTime: Double(i))
+                .cgRect(in: CGSize(width: width, height: 160)).integral
+            let exposed = CGRect(x: 0, y: 160 - y - height, width: (1...5).contains(i) ? 19 : width, height: height)
+            #expect(mask.contains(exposed), "Frame \(i), mask \(mask), visible \(exposed)")
+        }
+        #expect(frames.first?.state == .visible)
+        #expect(frames.last?.state == .visible)
+    }
 }
