@@ -546,3 +546,60 @@ struct CaptionVisibilityTests {
         }
     }
 }
+
+extension CaptionVisibilityTests {
+    private func muted(_ start: Double, _ end: Double) -> RecordingEffectSegment {
+        .init(startTime: start, endTime: end, payload: .speed(.init(rate: 2, muteAudio: true)))
+    }
+
+    @Test func importedAcrossMute() {
+        var p = project(Array(repeating: "speech", count: 14), text: "", cut: 0..<0)
+        p.effectSegments = [muted(1, 12)]
+        p.captions = SubtitleFileCodec.parse("1\n00:00:00,000 --> 00:00:13,800\nShow the entire dashboard")
+        #expect(p.visibleCaptions == p.captions)
+        #expect(p.captionVisibility.changes.isEmpty)
+        #expect(p.visibleTranscript?.words.count == 3)
+        for format in [SubtitleFormat.srt, .vtt] {
+            let remapped = SubtitleFileCodec.remapForExport(p.visibleCaptions, speedMap: p.speedMap)
+            let file = SubtitleFileCodec.serialize(remapped, format: format)
+            expect(SubtitleFileCodec.parse(file), [(0, 8.3, "Show the entire dashboard")])
+        }
+    }
+
+    @Test func rewrittenAndLegacyInsideMute() {
+        var p = project(["one", "two", "three"], text: "Chapter IV", cut: 0..<0)
+        p.effectSegments = [muted(0, 3)]
+        #expect(p.visibleCaptions == p.captions)
+        #expect(p.captionVisibility.changes.isEmpty)
+        #expect(p.visibleTranscript?.words.isEmpty == true)
+        p.transcript = nil
+        p.captions[0].text = "one two three"
+        #expect(p.visibleCaptions == p.captions)
+        #expect(p.captionVisibility.changes.isEmpty)
+    }
+
+    @Test func correctedSpeechAndLaterUnmute() {
+        var p = project(["one", "two", "three"], text: "one too three", cut: 0..<0)
+        p.effectSegments = [muted(0, 3)]
+        #expect(p.visibleCaptions.isEmpty)
+        #expect(p.captionVisibility.changes.values.first?.needsReview == false)
+        p.effectSegments.append(.init(startTime: 1, endTime: 2, payload: .speed(.init(rate: 2, muteAudio: false))))
+        #expect(p.visibleCaptions.map(\.text) == ["too"])
+        #expect(p.visibleTranscript?.words.map(\.text) == ["two"])
+    }
+
+    @Test func onlyCutsAffectUnalignedText() {
+        var p = project(["one", "two", "three", "four"], text: "甲乙丙丁", cut: 0..<1)
+        for hasTranscript in [true, false] {
+            if !hasTranscript { p.transcript = nil }
+            p.effectSegments = [muted(1, 4)]
+            #expect(p.visibleCaptions.map(\.text) == ["乙丙丁"])
+            #expect(p.captionVisibility.changes.values.first?.removedCharacters == IndexSet(integer: 0))
+            #expect(p.captionVisibility.changes.values.first?.needsReview == true)
+            p.trimRegions.append(.init(startTime: 1, endTime: 4))
+            #expect(p.visibleCaptions.isEmpty)
+            #expect(p.captionVisibility.changes.values.first?.needsReview == false)
+            p.trimRegions.removeLast()
+        }
+    }
+}

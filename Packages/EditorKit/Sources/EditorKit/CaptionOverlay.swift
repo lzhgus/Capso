@@ -257,20 +257,23 @@ public struct CaptionVisibility: Sendable {
     public let timeline: CaptionTimeline
     public private(set) var changes: [UUID: Change] = [:]
 
-    init(cues: [CaptionCue], transcript: Transcript? = nil, hidden: [TrimRegion] = []) {
-        guard !hidden.isEmpty else {
+    /// Both inputs are merged source ranges. Only aligned captions follow muted speech.
+    init(cues: [CaptionCue], transcript: Transcript? = nil, cuts: [TrimRegion] = [], hiddenSpeech: [TrimRegion] = []) {
+        guard !hiddenSpeech.isEmpty else {
             timeline = CaptionTimeline(cues: cues)
             return
         }
-        let deleted = transcript?.deletedWords(in: hidden) ?? []
+        let deleted = transcript?.deletedWords(in: hiddenSpeech) ?? []
         var visible: [CaptionCue] = []
         for var cue in cues where cue.isShowable {
-            guard let first = hidden.firstIndex(where: { $0.endTime > cue.startTime }),
-                  hidden[first].startTime < cue.endTime else {
+            guard let hidden = hiddenSpeech.first(where: { $0.endTime > cue.startTime }),
+                  hidden.startTime < cue.endTime else {
                 visible.append(cue)
                 continue
             }
-            if hidden[first].startTime <= cue.startTime && hidden[first].endTime >= cue.endTime {
+            let firstCut = cuts.firstIndex { $0.endTime > cue.startTime && $0.startTime < cue.endTime }
+            let fullyHidden = hidden.startTime <= cue.startTime && hidden.endTime >= cue.endTime
+            if let firstCut, cuts[firstCut].startTime <= cue.startTime, cuts[firstCut].endTime >= cue.endTime {
                 changes[cue.id] = Change(removedCharacters: IndexSet(integersIn: 0..<cue.text.count), needsReview: false)
                 continue
             }
@@ -278,9 +281,13 @@ public struct CaptionVisibility: Sendable {
             let aligned = transcript.flatMap { Self.align(characters, cue: cue, transcript: $0) }
             let removed: IndexSet
             if let aligned {
-                removed = IndexSet(aligned.indices.filter { deleted[aligned[$0]] })
+                removed = fullyHidden ? IndexSet(integersIn: characters.indices)
+                                      : IndexSet(aligned.indices.filter { deleted[aligned[$0]] })
+            } else if let firstCut {
+                removed = Self.proportionalRemoval(characters, cue: cue, hidden: cuts[firstCut...])
             } else {
-                removed = Self.proportionalRemoval(characters, cue: cue, hidden: hidden[first...])
+                visible.append(cue)
+                continue
             }
             if !removed.isEmpty || aligned == nil {
                 changes[cue.id] = Change(removedCharacters: removed, needsReview: aligned == nil)

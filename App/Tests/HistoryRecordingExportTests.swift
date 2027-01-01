@@ -420,6 +420,36 @@ final class HistoryRecordingExportTests: XCTestCase {
         return result
     }
 
+    func testIndependentCaptionSurvivesMutedSpeedAcrossOutputs() async throws {
+        var f = try await fixture()
+        f.project.effectSegments = [.init(startTime: 0, endTime: 2, payload: .speed(.init(rate: 2, muteAudio: true)))]
+        f.project.captions = [CaptionCue(startTime: 0, endTime: 2, text: "Chapter one")]
+        f.project.captionStyle = CaptionStyle(size: .large, appearance: .light)
+        try f.save()
+        let editor = EditorCoordinator(project: f.project, outputFormat: .mp4)
+        XCTAssertEqual(editor.captionTimeline.activeCue(at: 1)?.text, "Chapter one")
+        for format in [SubtitleFormat.srt, .vtt] {
+            let file = f.file("subtitle." + format.rawValue)
+            try editor.exportSubtitles(to: file, format: format)
+            let text = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertEqual(SubtitleFileCodec.parse(text).map(\.text), ["Chapter one"])
+        }
+        let reference = try await editor.exportVideo(
+            format: .mp4, quality: .maximum, destination: f.file("editor.mp4")
+        )
+        let saved = f.file("history.mp4")
+        try await f.history.saveRecording(f.entry, to: saved)
+        // Only the light caption panel has green outside the fixture's white centre stripe.
+        for file in [reference, saved] {
+            for bytes in try await frames(file) {
+                let bright = stride(from: 1, to: bytes.count, by: 4).filter {
+                    abs(($0 / 4) % 160 - 80) > 6 && bytes[$0] > 150
+                }
+                XCTAssertGreaterThan(bright.count, 30)
+            }
+        }
+    }
+
     func testAllOutputsMatchEditorAtFiveFramesAndUseFreshClipboardFiles() async throws {
         var f = try await fixture()
         f.project.effectSegments = [
