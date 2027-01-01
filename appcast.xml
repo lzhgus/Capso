@@ -28,19 +28,29 @@
     .footer { color: #a1a1a6; }
   }
 &lt;/style&gt;
-&lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
+&lt;h2&gt;What&amp;#x27;s New&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;feat: edit recordings by their transcript by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/579"&gt;#579&lt;/a&gt;
+&lt;li&gt;&lt;strong&gt;Edit a recording by its text.&lt;/strong&gt; Open the new Transcript tab, select the words you don&amp;#x27;t want, and press Delete. Picture, sound and captions are cut together. Cuts land on real pauses, and you can restore them at any time. Speech recognition runs on your Mac. Requires macOS 26.
 &lt;/li&gt;
-&lt;li&gt;test: wait for a canceled upload to settle before retrying by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/580"&gt;#580&lt;/a&gt;
+&lt;li&gt;&lt;strong&gt;Highlight boxes and arrows.&lt;/strong&gt; Point viewers to the right place in a recording. Add them from Add Effect, or double-click the new Mark lane for a box. They follow your zooms.
 &lt;/li&gt;
-&lt;li&gt;feat: highlight boxes, arrows, keycaps and speed labels for recordings by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/581"&gt;#581&lt;/a&gt;
+&lt;li&gt;&lt;strong&gt;Keycap shortcuts.&lt;/strong&gt; New recordings show shortcuts as large, separate keys with their names. The classic style is still available.
 &lt;/li&gt;
-&lt;li&gt;fix: keep imported and rewritten captions in muted speed segments by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/582"&gt;#582&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;chore: release 1.8.0 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/583"&gt;#583&lt;/a&gt;
+&lt;li&gt;&lt;strong&gt;Speed labels.&lt;/strong&gt; Parts at 2× or faster can show a small label, such as ▶▶ 8×. New fast parts show it by default, and you can turn it off.
 &lt;/li&gt;&lt;/ul&gt;
-&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.7.3...v1.8.0"&gt;https://github.com/lzhgus/Capso/compare/v1.7.3...v1.8.0&lt;/a&gt;&lt;/p&gt;
+&lt;h2&gt;Improvements&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;Suggested zooms now match the size of your recording, so text is easier to read. Existing zooms don&amp;#x27;t change.
+&lt;/li&gt;
+&lt;li&gt;Timeline lane names are easier to read.
+&lt;/li&gt;&lt;/ul&gt;
+&lt;h2&gt;Captions&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;Words you cut no longer appear in captions.
+&lt;/li&gt;
+&lt;li&gt;In a muted speed segment, captions that match the original speech are hidden. Captions you imported or rewrote stay visible.
+&lt;/li&gt;&lt;/ul&gt;
+&lt;p&gt;Your existing projects keep their look.&lt;/p&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://macward.lzhgus.com/"&gt;MacWard&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
       <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.8.0/Capso-1.8.0.dmg" type="application/octet-stream" sparkle:edSignature="EJegxgfAsNp6jzUKbEAoTxU5Q6edu2hnPZPLObFYox8UqesqQXr6bigZsVbYSZAzuaCDGOkl2NqTHhVgszcGCg==" length="16291105" />
     </item>
