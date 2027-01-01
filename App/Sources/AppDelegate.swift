@@ -2,6 +2,7 @@
 import AppKit
 import SharedKit
 import ShareKit
+import class RecordingKit.RecordingQuit
 import KeyboardShortcuts
 import Sparkle
 
@@ -33,7 +34,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Sparkle update coordinator used by preferences and manual update checks.
     let updateManager = UpdateManager(isOffline: NetworkPolicy.process.isOffline)
 
+    private let recordingQuit = RecordingQuit()
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if recordingQuit.waiting { return .terminateLater }
+        let system = RecordingQuit.isSystemQuit(NSAppleEventManager.shared().currentAppleEvent)
+        let user = recordingCoordinator
+        let active = user?.recorder.state.isActive == true
+        // An interactive quit must not silently stop an active user recording.
+        if active, user?.stoppingRecording != true, !system { return .terminateCancel }
+        let agents = agentService?.recordings
         // Quit bypasses NSWindow.close(). Ask every affected editor before
         // cancelling any analysis in case the user decides to keep editing.
         let editors = sender.windows.compactMap { $0 as? RecordingEditorWindow }
@@ -41,17 +51,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard editors.allSatisfy({ $0.canCloseEditor() }) else { return .terminateCancel }
         for editor in editors { editor.coordinator.blurFollow.reset() }
 
-        let recordings = agentService?.recordings
         let history = historyCoordinator
-        guard recordings?.isBusy == true || history?.savingHistoryEdits == true else { return .terminateNow }
-        let pending = history?.finishHistoryEdits()
-        Task {
-            let saved = await pending?.value ?? true
-            if saved, let recordings, recordings.isBusy {
-                await recordings.stopAndWait(.quit, timeout: .seconds(10))
+        let stopping = active || user?.finishingRecording == true
+        guard stopping || agents?.isBusy == true || history?.savingHistoryEdits == true else { return .terminateNow }
+
+        let edits = history?.finishHistoryEdits()
+        user?.prepareForQuit()
+        let limit: Duration = system ? .seconds(5) : .seconds(10)
+        let end = ContinuousClock.now.advanced(by: limit)
+        recordingQuit.wait(limit: system || stopping ? limit : nil, save: {
+            guard await edits?.value ?? true else { return false }
+            if let agents, agents.isBusy {
+                let remaining = system ? max(.zero, ContinuousClock.now.duration(to: end)) : limit
+                await agents.stopAndWait(.quit, timeout: remaining)
             }
+            await user?.finishForQuit()
+            return true
+        }, reply: { saved in
+            if !saved { user?.cancelQuit() }
             sender.reply(toApplicationShouldTerminate: saved)
-        }
+        })
         return .terminateLater
     }
 

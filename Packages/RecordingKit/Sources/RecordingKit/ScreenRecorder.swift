@@ -107,7 +107,7 @@ public final class ScreenRecorder {
     }
 
     static func removeStaleRecordings(in directory: URL, before cutoff: Date, defaults: UserDefaults? = nil) {
-        let protected = Set((defaults.map { InterruptedRecording.pendingAgentRecordings(defaults: $0) } ?? [])
+        let protected = Set((defaults.map { InterruptedRecording.pendingRecordings(defaults: $0) } ?? [])
             .flatMap { [$0.videoURL, $0.cursorTelemetryURL, $0.cameraVideoURL].compactMap { $0?.standardizedFileURL.path } })
         let files = (try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.contentModificationDateKey]
@@ -182,6 +182,14 @@ public final class ScreenRecorder {
                     } catch { cont.resume(throwing: error) }
                 }
             }
+            InterruptedRecording.mark(
+                fileURL,
+                cursorTelemetryURL: config.cursorTelemetryURL,
+                cameraVideoURL: config.cameraVideoURL,
+                showsCursor: config.drawsCursorOverlay,
+                recordingAreaSize: streamSetup.sourceSize,
+                agentSource: config.agentSource, format: config.format
+            )
             try await stream?.startCapture()
             recordingStartTime = await withCheckedContinuation { continuation in
                 recordingQueue!.async {
@@ -190,14 +198,6 @@ public final class ScreenRecorder {
                     continuation.resume(returning: now.seconds)
                 }
             }
-            InterruptedRecording.mark(
-                fileURL,
-                cursorTelemetryURL: config.cursorTelemetryURL,
-                cameraVideoURL: config.cameraVideoURL,
-                showsCursor: config.drawsCursorOverlay,
-                recordingAreaSize: streamSetup.sourceSize,
-                agentSource: config.agentSource
-            )
             audioMonitor.start(
                 expectMicrophone: config.captureMicrophone,
                 expectSystemAudio: config.captureSystemAudio,
@@ -230,6 +230,10 @@ public final class ScreenRecorder {
     }
 
     public func stopRecording() async throws -> RecordingResult {
+        try await stopRecording(discarding: nil)
+    }
+
+    public func stopRecording(discarding reason: RecordingSave.Exit?) async throws -> RecordingResult {
         capsoLog("stopRecording state=\(state.rawValue)")
         guard state == .recording || state == .paused else { throw RecordingError.notRecording }
 
@@ -253,6 +257,11 @@ public final class ScreenRecorder {
                 }
             }, finishWriter: writer.finishAgentWriting)
         }
+        // Do not revive a recording the user explicitly discarded, even if sealing stalls.
+        InterruptedRecording.awaitHistoryInsert()
+        if let reason, reason == .delete || reason == .restart, let url = outputFileURL {
+            RecordingSave(video: url).finish(reason)
+        }
         if let s = stream, !streamInterrupted {
             do {
                 try await s.stopCapture()
@@ -272,7 +281,7 @@ public final class ScreenRecorder {
         }
 
         let result = RecordingResult(
-            fileURL: Self.moveToTemporaryDirectory(url),
+            fileURL: url,
             duration: elapsedTime,
             config: cfg,
             size: recordingSourceSize ?? .zero
@@ -281,13 +290,6 @@ public final class ScreenRecorder {
         capsoLog("Done: \(url.lastPathComponent) \(elapsedTime)s")
         cleanup(); state = .idle
         return result
-    }
-
-    /// A finished recording needs no crash protection, so it goes where the system cleans up after us.
-    public static func moveToTemporaryDirectory(_ url: URL) -> URL {
-        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(url.lastPathComponent)
-        // `rename` fails rather than copying gigabytes when the directories are on different volumes.
-        return rename(url.path, destination.path) == 0 ? destination : url
     }
 
     // MARK: - SCStream
