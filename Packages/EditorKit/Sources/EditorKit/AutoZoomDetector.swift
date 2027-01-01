@@ -69,8 +69,6 @@ public enum AutoZoomDetector {
     /// A click this soon before typing starts is taken as the click that focused the field.
     static let focusingClickWindow: TimeInterval = 2.0
     static let typingPostRoll: TimeInterval = 0.8
-    /// Bound additional shots without discarding an existing action.
-    static let maxShotsPerMinute = 12.22
 
     // MARK: - Candidate model (internal)
 
@@ -109,9 +107,19 @@ public enum AutoZoomDetector {
         let (typing, remainingClicks) = attachFocusingClicks(typing: typingCandidates, clicks: clickCandidates)
         let all = remainingClicks + dwellCandidates + typing
 
-        let shots = filterBySpacing(candidates: all, videoDuration: duration,
-                                    level: zoomLevel(recordingWidth: recordingWidth))
-        return mergeOverlapping(segments: shots.sorted { $0.startTime < $1.startTime })
+        let (accepted, rejected) = filterBySpacing(candidates: all, videoDuration: duration,
+                                                    level: zoomLevel(recordingWidth: recordingWidth))
+        let original = merged(accepted)
+        guard !rejected.isEmpty else { return original }
+
+        // Ranking alone can't tell whether a click landed inside another shot,
+        // including during a ramp. Compare actual views after the final merge.
+        let clicks = sortedEvents.filter { $0.type == .leftClick || $0.type == .rightClick }
+        let visible = visibleClicks(clicks, in: original)
+        guard visible.count < clicks.count else { return original }
+        let recovered = merged(recoverClicks(rejected, among: accepted))
+        guard visibleClicks(visible, in: recovered).count == visible.count else { return original }
+        return recovered
     }
 
     // MARK: - Step A: candidates
@@ -349,9 +357,28 @@ public enum AutoZoomDetector {
         }
     }
 
+    // Merged shots are disjoint and separated by more than the ramp adjacency
+    // tolerance. A forward sweep needs at most one interpolator per visited shot.
+    private static func visibleClicks(_ clicks: [CursorEvent], in segments: [ZoomSegment]) -> [CursorEvent] {
+        var index = 0
+        var zoom: ZoomInterpolator?
+        return clicks.filter { click in
+            while index < segments.count && segments[index].endTime <= click.timestamp {
+                index += 1
+                zoom = nil
+            }
+            guard index < segments.count, segments[index].startTime <= click.timestamp else { return false }
+            let view = zoom ?? ZoomInterpolator(segments: [segments[index]], frameSize: .zero)
+            zoom = view
+            let frame = view.transform(at: click.timestamp, cursorPosition: nil)
+            return frame.scale > 1 && abs(click.x - frame.translateX) * frame.scale <= 0.5 &&
+                abs(click.y - frame.translateY) * frame.scale <= 0.5
+        }
+    }
+
     private static func filterBySpacing(
         candidates: [Candidate], videoDuration: TimeInterval, level: Double
-    ) -> [ZoomSegment] {
+    ) -> (accepted: [Shot], rejected: [Shot]) {
         let sorted = candidates.sorted { lhs, rhs in
             if lhs.strength != rhs.strength { return lhs.strength > rhs.strength }
             return lhs.centerTime < rhs.centerTime
@@ -360,22 +387,23 @@ public enum AutoZoomDetector {
         var accepted: [Shot] = []
         var rejected: [Shot] = []
         for candidate in sorted {
-            guard let segment = makeSegment(from: candidate, videoDuration: videoDuration, level: level) else { continue }
+            // An unrenderable candidate still participates as a point in the
+            // original spacing pass, but never contributes a video segment.
+            let segment = makeSegment(from: candidate, videoDuration: videoDuration, level: level)
+                ?? ZoomSegment(startTime: candidate.centerTime, endTime: candidate.centerTime)
             let shot = Shot(candidate: candidate, segment: segment)
             if accepted.contains(where: { shot.conflicts(with: $0) }) {
-                if !candidate.clicks.isEmpty { rejected.append(shot) }
+                if segment.duration > 0 && !candidate.clicks.isEmpty { rejected.append(shot) }
             } else {
                 accepted.append(shot)
             }
         }
-        guard candidates.contains(where: { !$0.clicks.isEmpty }) else { return accepted.map(\.segment) }
-
-        return recoverClicks(rejected, among: accepted, duration: videoDuration)
+        return (accepted.filter { $0.segment.duration > 0 }, rejected)
     }
 
     // Keep the original ranking. A click can conflict with two dwells, so
     // check all original blockers before spending a slot on a second shot.
-    private static func recoverClicks(_ rejected: [Shot], among accepted: [Shot], duration: Double) -> [ZoomSegment] {
+    private static func recoverClicks(_ rejected: [Shot], among accepted: [Shot]) -> [Shot] {
         var actions: [Shot] = []
         var dwells: [Shot] = []
         let clicks = rejected.flatMap { $0.candidate.clicks }
@@ -415,21 +443,20 @@ public enum AutoZoomDetector {
             }
         }
 
-        // Only splits consume new slots. Keep existing actions even if they
-        // alone exceed the per-minute budget, then fill with ranked dwells.
-        let budget = duration * maxShotsPerMinute / 60
-        for (shot, dwell) in splits where Double(actions.count + 1) <= budget {
+        // A replacement may have grown since the split was proposed. Recheck
+        // the actual click gap and allow at most one split per original dwell.
+        for (shot, dwell) in splits {
             guard let i = replacements[dwell], shot.clicksAreSpaced(from: actions[i]),
                   !actions.contains(where: { shot.conflicts(with: $0) }) else { continue }
             actions.append(shot)
             replacements[dwell] = nil
         }
-        for dwell in dwells where Double(actions.count + 1) <= budget {
+        for dwell in dwells {
             if !actions.contains(where: { dwell.conflicts(with: $0) }) {
                 actions.append(dwell)
             }
         }
-        return actions.map(\.segment)
+        return actions
     }
 
     private static func overlaps(_ a: ZoomSegment, _ b: ZoomSegment) -> Bool {
@@ -491,7 +518,8 @@ public enum AutoZoomDetector {
     /// Merge segments whose gap is within `mergeGap` into a single segment whose
     /// focus is a duration-weighted average. Runs pair-wise in time order, so
     /// a chain A+B+C merges as (A+B) then +C — not a three-way centroid.
-    private static func mergeOverlapping(segments: [ZoomSegment]) -> [ZoomSegment] {
+    private static func merged(_ shots: [Shot]) -> [ZoomSegment] {
+        let segments = shots.map(\.segment).sorted { $0.startTime < $1.startTime }
         guard !segments.isEmpty else { return [] }
         var merged: [ZoomSegment] = [segments[0]]
 
