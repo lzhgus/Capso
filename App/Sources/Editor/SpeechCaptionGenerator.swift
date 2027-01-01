@@ -442,7 +442,7 @@ enum SpeechCaptionGenerator {
             let first = breaks[i], after = breaks[best[i].next]
             let end = words[first..<after].reduce(words[first].start) { max($0, $1.start + $1.duration) }
             let line = parts[first..<after].joined().trimmingCharacters(in: .whitespaces)
-            cues.append(CaptionCue(startTime: words[first].start, endTime: end, text: line))
+            cues.append(CaptionCue(startTime: words[first].start, endTime: end, text: line, recognizedText: line))
             i = best[i].next
         }
     }

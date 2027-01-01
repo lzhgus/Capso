@@ -265,3 +265,35 @@ struct CaptionExportTests {
         try await expect(url, [(0.5, "Hi there"), (2.0, "Hi there")])
     }
 }
+
+extension CaptionExportTests {
+    @Test("Independent captions remain burned into a muted speed segment")
+    func independentCaptions() async throws {
+        let source = try await makeSource()
+        defer { try? FileManager.default.removeItem(at: source) }
+        var project = RecordingProject(
+            sourceVideoURL: source, videoDuration: 3, videoSize: Self.size, recordingAreaSize: Self.size,
+            captions: [cue(0, 3, "Chapter one")], captionStyle: Self.style
+        )
+        project.effectSegments = [.init(startTime: 0, endTime: 3, payload: .speed(.init(rate: 2, muteAudio: true)))]
+        let url = try await export(source, as: .mp4, captions: project.visibleCaptions, speeds: project.effectSegments).url
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await expect(url, [(0.5, "Chapter one"), (1, "Chapter one")])
+    }
+}
+
+extension CaptionExportTests {
+    @Test func generatedCaptionsWithoutTranscript() async throws {
+        let source = try await makeSource()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let speech = CaptionCue(startTime: 0, endTime: 2, text: "Hello", recognizedText: "Hello")
+        var project = RecordingProject(
+            sourceVideoURL: source, videoDuration: 3, videoSize: Self.size, recordingAreaSize: Self.size,
+            captions: [speech, cue(2, 3, "Chapter one")], captionStyle: Self.style
+        )
+        project.effectSegments = [.init(startTime: 0, endTime: 3, payload: .speed(.init(rate: 2, muteAudio: true)))]
+        let url = try await export(source, as: .mp4, captions: project.visibleCaptions, speeds: project.effectSegments).url
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await expect(url, [(0.5, nil), (1.25, "Chapter one")])
+    }
+}

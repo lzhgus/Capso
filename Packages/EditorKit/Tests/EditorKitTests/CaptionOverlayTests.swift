@@ -546,3 +546,130 @@ struct CaptionVisibilityTests {
         }
     }
 }
+
+extension CaptionVisibilityTests {
+    private func muted(_ start: Double, _ end: Double) -> RecordingEffectSegment {
+        .init(startTime: start, endTime: end, payload: .speed(.init(rate: 2, muteAudio: true)))
+    }
+
+    @Test func importedAcrossMute() {
+        var p = project(Array(repeating: "speech", count: 14), text: "", cut: 0..<0)
+        p.effectSegments = [muted(1, 12)]
+        p.captions = SubtitleFileCodec.parse("1\n00:00:00,000 --> 00:00:13,800\nShow the entire dashboard")
+        #expect(p.visibleCaptions == p.captions)
+        #expect(p.captionVisibility.changes.isEmpty)
+        #expect(p.visibleTranscript?.words.count == 3)
+        for format in [SubtitleFormat.srt, .vtt] {
+            let remapped = SubtitleFileCodec.remapForExport(p.visibleCaptions, speedMap: p.speedMap)
+            let file = SubtitleFileCodec.serialize(remapped, format: format)
+            expect(SubtitleFileCodec.parse(file), [(0, 8.3, "Show the entire dashboard")])
+        }
+    }
+
+    @Test func rewrittenAndLegacyInsideMute() {
+        var p = project(["one", "two", "three"], text: "Chapter IV", cut: 0..<0)
+        p.effectSegments = [muted(0, 3)]
+        #expect(p.visibleCaptions == p.captions)
+        #expect(p.captionVisibility.changes.isEmpty)
+        #expect(p.visibleTranscript?.words.isEmpty == true)
+        p.transcript = nil
+        p.captions[0].text = "one two three"
+        #expect(p.visibleCaptions == p.captions)
+        #expect(p.captionVisibility.changes.isEmpty)
+    }
+
+    @Test func correctedSpeechAndLaterUnmute() {
+        var p = project(["one", "two", "three"], text: "one too three", cut: 0..<0)
+        p.effectSegments = [muted(0, 3)]
+        #expect(p.visibleCaptions.isEmpty)
+        #expect(p.captionVisibility.changes.values.first?.needsReview == false)
+        p.effectSegments.append(.init(startTime: 1, endTime: 2, payload: .speed(.init(rate: 2, muteAudio: false))))
+        #expect(p.visibleCaptions.map(\.text) == ["too"])
+        #expect(p.visibleTranscript?.words.map(\.text) == ["two"])
+    }
+
+    @Test func onlyCutsAffectUnalignedText() {
+        var p = project(["one", "two", "three", "four"], text: "甲乙丙丁", cut: 0..<1)
+        for hasTranscript in [true, false] {
+            if !hasTranscript { p.transcript = nil }
+            p.effectSegments = [muted(1, 4)]
+            #expect(p.visibleCaptions.map(\.text) == ["乙丙丁"])
+            #expect(p.captionVisibility.changes.values.first?.removedCharacters == IndexSet(integer: 0))
+            #expect(p.captionVisibility.changes.values.first?.needsReview == true)
+            p.trimRegions.append(.init(startTime: 1, endTime: 4))
+            #expect(p.visibleCaptions.isEmpty)
+            #expect(p.captionVisibility.changes.values.first?.needsReview == false)
+            p.trimRegions.removeLast()
+        }
+    }
+}
+
+extension CaptionVisibilityTests {
+    private func generated(_ original: String = "one two three four") -> RecordingProject {
+        var p = project(["one", "two", "three", "four"], text: original, cut: 0..<0)
+        p.transcript = nil
+        p.effectSegments = [muted(0, 4)]
+        p.captions = [.init(startTime: 0, endTime: 4, text: original, recognizedText: original)]
+        return p
+    }
+
+    @Test func generatedWithoutTranscriptAndAfterReopening() throws {
+        var p = generated("甲乙丙丁")
+        for text in ["甲乙丙丁", "甲乙丙戊", "甲乙戊己"] {
+            p.captions[0].text = text
+            #expect(p.visibleCaptions.isEmpty)
+            #expect(p.captionVisibility.changes.values.first?.needsReview == false)
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try p.save(to: url)
+        p = try RecordingProject.load(from: url)
+        #expect(p.visibleCaptions.isEmpty)
+        p.captions[0].text = "甲戊己庚"
+        #expect(p.visibleCaptions == p.captions)
+        #expect(p.captionVisibility.changes.isEmpty)
+        p.trimRegions = [.init(startTime: 0, endTime: 1)]
+        #expect(p.visibleCaptions.map(\.text) == ["戊己庚"])
+        #expect(p.captionVisibility.changes.values.first?.needsReview == true)
+    }
+
+    @Test func recognitionIsOptionalAndStableAcrossEditsAndCopies() throws {
+        struct LegacyCue: Codable {
+            let id: UUID
+            let startTime: Double
+            let endTime: Double
+            let text: String
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let manual = cue(0, 4, "Title")
+        let old = LegacyCue(id: manual.id, startTime: 0, endTime: 4, text: "Title")
+        #expect(try encoder.encode(manual) == encoder.encode(old))
+        var p = generated()
+        p.transcript = project(["one", "two", "three", "four"], text: "", cut: 0..<0).transcript
+        let corrected = try p.applyingTranscriptEdits([.setText(1, "too")]).project
+        var copy = corrected.captions[0]
+        copy.id = UUID()
+        #expect(copy.recognizedText == "one two three four")
+        #expect(copy.text == "one too three four")
+        let legacy = try JSONDecoder().decode(LegacyCue.self, from: encoder.encode(copy))
+        #expect(legacy.id == copy.id && legacy.text == copy.text)
+        #expect(legacy.startTime == 0 && legacy.endTime == 4)
+    }
+
+    @Test func generatedFallbackUsesProportionsUnlessWordsAlign() {
+        var p = generated()
+        p.effectSegments = [muted(1, 3)]
+        #expect(p.visibleCaptions.map(\.text) == ["one four"])
+        #expect(p.captionVisibility.changes.values.first?.needsReview == true)
+        p.trimRegions = [.init(startTime: 0, endTime: 1)]
+        p.transcript = Transcript(locale: "en", trackIDs: [0], texts: ["unrelated"], times: [0, 4])
+        #expect(p.visibleCaptions.map(\.text) == ["four"])
+        #expect(p.captionVisibility.changes.values.first?.needsReview == true)
+        p.trimRegions = []
+        p.transcript = Transcript(locale: "en", trackIDs: [0], texts: ["one", "two", "three", "four"],
+                                  times: [0, 0.5, 0.5, 1, 1, 3, 3, 4])
+        #expect(p.visibleCaptions.map(\.text) == ["one two four"])
+        #expect(p.captionVisibility.changes.values.first?.needsReview == false)
+    }
+}

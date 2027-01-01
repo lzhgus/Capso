@@ -14,12 +14,16 @@ public struct CaptionCue: Codable, Sendable, Equatable, Identifiable {
     public var startTime: TimeInterval
     public var endTime: TimeInterval
     public var text: String
+    /// Immutable evidence of speech when no transcript words can be aligned.
+    public let recognizedText: String?
 
-    public init(id: UUID = UUID(), startTime: TimeInterval, endTime: TimeInterval, text: String) {
+    public init(id: UUID = UUID(), startTime: TimeInterval, endTime: TimeInterval, text: String,
+                recognizedText: String? = nil) {
         self.id = id
         self.startTime = startTime
         self.endTime = endTime
         self.text = text
+        self.recognizedText = recognizedText
     }
 
     public var duration: TimeInterval { max(0, endTime - startTime) }
@@ -257,30 +261,45 @@ public struct CaptionVisibility: Sendable {
     public let timeline: CaptionTimeline
     public private(set) var changes: [UUID: Change] = [:]
 
-    init(cues: [CaptionCue], transcript: Transcript? = nil, hidden: [TrimRegion] = []) {
-        guard !hidden.isEmpty else {
+    /// Both inputs are merged source ranges. Cuts apply to all captions.
+    /// Mutes require aligned words or a close match to the recognized cue.
+    init(cues: [CaptionCue], transcript: Transcript? = nil, cuts: [TrimRegion] = [], hiddenSpeech: [TrimRegion] = []) {
+        guard !hiddenSpeech.isEmpty else {
             timeline = CaptionTimeline(cues: cues)
             return
         }
-        let deleted = transcript?.deletedWords(in: hidden) ?? []
+        let deleted = transcript?.deletedWords(in: hiddenSpeech) ?? []
         var visible: [CaptionCue] = []
         for var cue in cues where cue.isShowable {
-            guard let first = hidden.firstIndex(where: { $0.endTime > cue.startTime }),
-                  hidden[first].startTime < cue.endTime else {
+            guard let firstHidden = hiddenSpeech.firstIndex(where: { $0.endTime > cue.startTime }),
+                  hiddenSpeech[firstHidden].startTime < cue.endTime else {
                 visible.append(cue)
                 continue
             }
-            if hidden[first].startTime <= cue.startTime && hidden[first].endTime >= cue.endTime {
+            let firstCut = cuts.firstIndex { $0.endTime > cue.startTime && $0.startTime < cue.endTime }
+            let hidden = hiddenSpeech[firstHidden]
+            let fullyHidden = hidden.startTime <= cue.startTime && hidden.endTime >= cue.endTime
+            if let firstCut, cuts[firstCut].startTime <= cue.startTime, cuts[firstCut].endTime >= cue.endTime {
                 changes[cue.id] = Change(removedCharacters: IndexSet(integersIn: 0..<cue.text.count), needsReview: false)
                 continue
             }
             let characters = Array(cue.text)
             let aligned = transcript.flatMap { Self.align(characters, cue: cue, transcript: $0) }
             let removed: IndexSet
+            let followsSpeech = aligned != nil || Self.matchesRecognition(cue, characters)
+            if fullyHidden && followsSpeech {
+                changes[cue.id] = Change(removedCharacters: IndexSet(integersIn: characters.indices), needsReview: false)
+                continue
+            }
             if let aligned {
                 removed = IndexSet(aligned.indices.filter { deleted[aligned[$0]] })
+            } else if followsSpeech {
+                removed = Self.proportionalRemoval(characters, cue: cue, hidden: hiddenSpeech[firstHidden...])
+            } else if let firstCut {
+                removed = Self.proportionalRemoval(characters, cue: cue, hidden: cuts[firstCut...])
             } else {
-                removed = Self.proportionalRemoval(characters, cue: cue, hidden: hidden[first...])
+                visible.append(cue)
+                continue
             }
             if !removed.isEmpty || aligned == nil {
                 changes[cue.id] = Change(removedCharacters: removed, needsReview: aligned == nil)
@@ -310,26 +329,10 @@ public struct CaptionVisibility: Sendable {
         }
         guard !original.isEmpty else { return nil }
         if original == edited { return owners }
-        return alignedOwners(original: original, owners: owners, edited: edited)
-    }
-
-    /// Minimum edit distance. Substitutions keep their word, insertions follow
-    /// the character on their left. Bound the matrix for arbitrary imported text.
-    private static func alignedOwners(original: [Character], owners: [Int], edited: [Character]) -> [Int]? {
-        let rows = original.count + 1, cols = edited.count + 1
-        guard rows <= 65_536 / cols else { return nil }
-        var costs = Array(repeating: 0, count: rows * cols)
-        for j in edited.indices { costs[j + 1] = j + 1 }
-        for i in original.indices {
-            costs[(i + 1) * cols] = i + 1
-            for j in edited.indices {
-                let k = (i + 1) * cols + j + 1
-                let substitution = original[i] == edited[j] || original[i].lowercased() == edited[j].lowercased() ? 0 : 1
-                costs[k] = min(costs[k - 1] + 1, costs[k - cols] + 1, costs[k - cols - 1] + substitution)
-            }
-        }
+        guard let costs = alignmentCosts(original: original, edited: edited) else { return nil }
+        // Substitutions keep their word, insertions follow the character on their left.
+        let cols = edited.count + 1
         var i = original.count, j = edited.count
-        guard costs[i * cols + j] * 2 <= max(i, j) else { return nil }
         var result = Array(repeating: owners[0], count: j)
         while j > 0 && i > 0 {
             let k = i * cols + j
@@ -342,6 +345,29 @@ public struct CaptionVisibility: Sendable {
             }
         }
         return result
+    }
+
+    private static func matchesRecognition(_ cue: CaptionCue, _ edited: [Character]) -> Bool {
+        guard let original = cue.recognizedText, !original.isEmpty else { return false }
+        return original == cue.text || alignmentCosts(original: Array(original), edited: edited) != nil
+    }
+
+    /// Bound the matrix for arbitrary imported text. Both sources of speech
+    /// use the same case-insensitive distance and accept up to half changed.
+    private static func alignmentCosts(original: [Character], edited: [Character]) -> [Int]? {
+        let rows = original.count + 1, cols = edited.count + 1
+        guard rows <= 65_536 / cols else { return nil }
+        var costs = Array(repeating: 0, count: rows * cols)
+        for j in edited.indices { costs[j + 1] = j + 1 }
+        for i in original.indices {
+            costs[(i + 1) * cols] = i + 1
+            for j in edited.indices {
+                let k = (i + 1) * cols + j + 1
+                let substitution = original[i] == edited[j] || original[i].lowercased() == edited[j].lowercased() ? 0 : 1
+                costs[k] = min(costs[k - 1] + 1, costs[k - cols] + 1, costs[k - cols - 1] + substitution)
+            }
+        }
+        return costs[rows * cols - 1] * 2 <= max(original.count, edited.count) ? costs : nil
     }
 
     /// With no usable word alignment, give each whole word (CJK character)
