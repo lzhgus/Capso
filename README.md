@@ -103,9 +103,11 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 - **Video (MP4 / HEVC)** and **GIF** recording with system audio + microphone capture, countdown overlay, pause/restart controls, and reusable `.capso` project bundles
 - **Metal GPU Motion Blur & Vector Cursors** — 4-level Metal motion blur (Off / Subtle / Medium / Strong), 9 crisp resolution-independent vector cursors, scalable cursor size (`0.5×–2.5×`), and cursor smoothing
 - **Independent Webcam Track** — recorded to its own `camera.mov` stream so you can change shape (circle, rounded rect, square), corner, size, and **Shrink on Zoom** *after* recording — plus live fullscreen presentation mode
-- **4-Lane Non-Destructive Timeline** — Cut, Zoom (with smart suggestions), Privacy Blur (locked accurately through zoom), and pitch-preserved **Speed Segments (`0.25×–8×`)** with optional audio mute
+- **Edit by Transcript** — select words and press Delete to cut picture, sound, and captions together; speech recognition runs on your Mac (macOS 26 or later)
+- **Highlight Boxes & Arrows** — point viewers to the right place, with marks that follow your zooms; show shortcuts as keycaps and fast parts with a speed label
+- **5-Lane Non-Destructive Timeline** — Mark, Cut, Zoom (with smart suggestions), Privacy Blur (locked accurately through zoom), and pitch-preserved **Speed Segments (`0.25×–8×`)** with optional audio mute
 - **Audio Studio** — centered audio waveform, one-click **Cut Silences**, and **Normalize Audio** (`-18 dBFS` with soft anti-clipping limiter)
-- **Lossless Keystrokes & Video Captions** — toggle recorded keystrokes (`Shortcuts Only`, position, size, style) post-recording; auto-generate captions on-device with Apple Speech or import/export SRT & VTT with burned-in styles (`Pill`, `Outline`, `Light`) that automatically dodge keystroke badges
+- **Lossless Keystrokes & Video Captions** — toggle recorded keystrokes (`Shortcuts Only`, position, size, style) post-recording; auto-generate captions on-device with Apple Speech or import SRT & VTT and export SRT with burned-in styles (`Pill`, `Outline`, `Light`) that automatically dodge keystroke badges
 - **Multi-Aspect Canvas & Backgrounds** — `Auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16` with 6 curated gradients, Liquid Glass, soft shadows, and single-pass export
 
 ### Cloud Sharing (Optional)
@@ -158,7 +160,7 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 
 <p align="center">
   <img src=".github/assets/recording-editor.jpg" alt="Built-In Non-Destructive Recording Editor" width="720"><br>
-  <em>Bonus: built-in screen recording & non-destructive 4-lane video editor (Cut, Zoom, Blur, Speed, Audio, Captions)</em>
+  <em>Bonus: built-in screen recording & non-destructive 5-lane video editor (Transcript, Marks, Cut, Zoom, Blur, Speed, Audio, Captions)</em>
 </p>
 
 ## Comparison
@@ -171,7 +173,7 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 | On-Device PII Auto-Redact & QR OCR | Manual | OCR + QR | No | **Yes (On-device Vision)** |
 | Pin to Screen & Beautify | Yes | Pin only | Beautify only | **Yes** |
 | Built-in Screen Recording | Video + GIF | No | Video + GIF | **Video + GIF** |
-| Non-Destructive Video Editor | Basic trim | No | Yes | **Full (Motion Blur, Zoom, Speed, Captions)** |
+| Non-Destructive Video Editor | Basic trim | No | Yes | **Full (Transcript, Marks, Motion Blur, Zoom, Speed, Captions)** |
 | Independent Webcam Track | Overlay only | No | Yes | **Yes (Shrink on Zoom)** |
 | Native Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6 + Metal)** |
 | Open Source | No | No | Partial | **Yes (MIT)** |
