@@ -54,6 +54,14 @@ private struct PlaybackTimeLabel: View {
 
 struct EditorPlaybackControls: View {
     @Bindable var coordinator: EditorCoordinator
+    @State private var saveWarning: BlurExportWarning?
+    @State private var copyWarning: BlurExportWarning?
+
+    private func review(_ warning: BlurExportWarning) {
+        saveWarning = nil
+        copyWarning = nil
+        coordinator.reviewBlur(id: warning.segmentID, time: warning.time)
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -135,17 +143,35 @@ struct EditorPlaybackControls: View {
                     .fixedSize()
                     .help("Estimated Size")
 
-                Button(action: { exportToFile() }) {
+                Button {
+                    saveWarning = BlurExportWarning(coordinator.project)
+                    if saveWarning == nil { exportToFile() }
+                } label: {
                     Label("Save", systemImage: "square.and.arrow.down")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .popover(item: $saveWarning, arrowEdge: .top) { warning in
+                    BlurWarningPopover(warning: warning, review: { review(warning) }) {
+                        saveWarning = nil
+                        exportToFile()
+                    }
+                }
 
-                Button(action: { exportToClipboard() }) {
+                Button {
+                    copyWarning = BlurExportWarning(coordinator.project)
+                    if copyWarning == nil { exportToClipboard() }
+                } label: {
                     Label("Copy", systemImage: "doc.on.doc")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .popover(item: $copyWarning, arrowEdge: .top) { warning in
+                    BlurWarningPopover(warning: warning, review: { review(warning) }) {
+                        copyWarning = nil
+                        exportToClipboard()
+                    }
+                }
             }
         }
     }

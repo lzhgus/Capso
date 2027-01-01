@@ -124,7 +124,10 @@ struct EditorPreviewView: View {
                 keystrokeOverlay: coordinator.project.keystrokeOverlay,
                 captionTimeline: coordinator.captionTimeline,
                 captionStyle: coordinator.project.captionStyle,
-                cornerRadius: cornerRadius
+                cornerRadius: cornerRadius,
+                selection: coordinator.selectedEffectSegment.flatMap {
+                    $0.blurTrack == nil ? nil : ($0.id, coordinator.blurFollow)
+                }
             )
 
             VideoAnnotationOverlay(coordinator: coordinator)

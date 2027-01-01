@@ -81,6 +81,13 @@ final class HistoryCoordinator {
     @ObservationIgnored var onRecordingRevoked: ((UUID?, Bool) -> Void)?
     /// Opens a recording from history in the video editor.
     var onEditRecording: ((HistoryRecordingSource) -> Void)?
+    var onReviewBlur: ((HistoryRecordingSource, BlurExportWarning) -> Void)?
+
+    func reviewBlur(_ entry: HistoryEntry, warning: BlurExportWarning) {
+        guard let url = fullImageURL(for: entry) else { return }
+        onRecordingRevoked?(entry.id, false)
+        onReviewBlur?(HistoryRecordingSource(entry: entry, videoURL: url), warning)
+    }
 
     private var historyWindow: HistoryWindow?
     @ObservationIgnored private var editors: [UUID: AnnotationEditorWindow] = [:]

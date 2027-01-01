@@ -22,6 +22,8 @@ final class EditorCoordinator {
     private(set) var project: RecordingProject
     let outputFormat: EditorOutputFormat
 
+    let blurFollow = BlurFollowSession()
+
     // MARK: - Playback
 
     let player: PreviewPlayer
@@ -114,6 +116,7 @@ final class EditorCoordinator {
 
     /// Both the close button and successful exports pass through the window's close().
     func prepareForClose() {
+        blurFollow.reset()
         pause()
         idlePreparation?.cancel()
         sourcePropertiesTask?.cancel()
@@ -131,7 +134,7 @@ final class EditorCoordinator {
     @ObservationIgnored private var auditionEnd: TimeInterval?
     @ObservationIgnored private(set) var pendingPlay: UUID?
     @ObservationIgnored private var playbackCuts: [TrimRegion] = []
-    private static let seekScale: CMTimeScale = 60_000
+    static let seekScale: CMTimeScale = 60_000
     private let sourceItem: AVPlayerItem
     var playerItem: AVPlayerItem { player.currentItem ?? sourceItem }
     @ObservationIgnored private var preparedSource: CompositionTimeline.SourceTracks?
@@ -288,11 +291,13 @@ final class EditorCoordinator {
     }
 
     func undo() {
+        blurFollow.reset()
         guard !isExporting, let restored = history.undo(current: project) else { return }
         restore(restored)
     }
 
     func redo() {
+        blurFollow.reset()
         guard !isExporting, let restored = history.redo(current: project) else { return }
         restore(restored)
     }
@@ -312,6 +317,7 @@ final class EditorCoordinator {
     private func replaceProject(with next: RecordingProject) {
         guard next != project else { return }
         let previous = project
+        blurFollow.projectWillChange(from: previous, to: next)
         project = next
         if previous.captions != next.captions || previous.transcript != next.transcript ||
             previous.trimRegions != next.trimRegions || previous.effectSegments.speedSegments != next.effectSegments.speedSegments {
@@ -559,6 +565,7 @@ final class EditorCoordinator {
     }
 
     func play() {
+        blurFollow.review = nil
         // A cancelled drag can miss onEnded. Commit its cuts before choosing the start time.
         if transactionSource == .gesture { endEditTransaction() }
         let start = effectiveStartTime
@@ -826,6 +833,7 @@ final class EditorCoordinator {
     }
 
     func seek(to time: TimeInterval) {
+        blurFollow.review = nil
         cancelAudition()
         seekPlayer(to: time)
     }
@@ -1118,7 +1126,10 @@ final class EditorCoordinator {
     }
 
     var selectedEffectSegmentID: UUID? {
-        didSet { if selectedEffectSegmentID != nil { selectedAnnotationID = nil } }
+        didSet {
+            if selectedEffectSegmentID != oldValue { blurFollow.reset() }
+            if selectedEffectSegmentID != nil { selectedAnnotationID = nil }
+        }
     }
 
     var selectedEffectSegment: RecordingEffectSegment? {

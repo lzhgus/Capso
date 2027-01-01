@@ -98,6 +98,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         historyCoordinator!.onEditRecording = { [weak recordingCoordinator] source in
             recordingCoordinator?.openEditor(for: source)
         }
+        historyCoordinator!.onReviewBlur = { [weak recordingCoordinator] source, warning in
+            recordingCoordinator?.reviewBlur(in: source, warning: warning)
+        }
         recordingCoordinator!.desktopIconsCover = desktopIconsCover
         recordingCoordinator!.recoverInterruptedRecording()
         preferencesWindow = PreferencesWindow(

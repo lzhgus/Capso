@@ -43,6 +43,7 @@ struct MetalPreviewView: NSViewRepresentable {
     /// can leave one or two edges un-clipped — the layer-level fix uses
     /// `cornerCurve = .continuous` to keep the squircle shape.
     var cornerRadius: CGFloat = 0
+    var selection: (UUID, BlurFollowSession)?
 
     // MARK: - Coordinator
 
@@ -120,7 +121,7 @@ struct MetalPreviewView: NSViewRepresentable {
             renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle,
                                       annotationPixelsPerPoint: annotationPixelsPerPoint)
             renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
-            renderer.updateEffects(effectSegments, annotations: annotations, speedLabels: speedLabels, cuts: cuts)
+            renderer.updateEffects(effectSegments, annotations: annotations, speedLabels: speedLabels, cuts: cuts, selection: selection)
             renderer.updateCursorTimeline(cursorTimeline)
             renderer.updateCursor(image: cursorCIImage, sprites: cursorSpriteBank, provider: cursorOverlayProvider)
             renderer.updateMotionBlur(motionBlur, sourceFPS: sourceFPS)
@@ -152,7 +153,7 @@ struct MetalPreviewView: NSViewRepresentable {
         renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle,
                                   annotationPixelsPerPoint: annotationPixelsPerPoint)
         renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
-        renderer.updateEffects(effectSegments, annotations: annotations, speedLabels: speedLabels, cuts: cuts)
+        renderer.updateEffects(effectSegments, annotations: annotations, speedLabels: speedLabels, cuts: cuts, selection: selection)
         renderer.updateCursorTimeline(cursorTimeline)
         renderer.updateCursor(image: cursorCIImage, sprites: cursorSpriteBank, provider: cursorOverlayProvider)
         renderer.updateMotionBlur(motionBlur, sourceFPS: sourceFPS)

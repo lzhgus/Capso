@@ -41,6 +41,7 @@ final class MetalPreviewRenderer: NSObject {
     private var cuts: [TrimRegion] = []
     private var speedLabels = SpeedLabelTimeline()
     private var annotations: [VideoAnnotation] = []
+    private var blurSelection: (UUID, BlurFollowSession)?
     private var blurEffects: [RecordingEffectSegment] = []
     private var cursorTimeline: SmoothedCursorTimeline?
     private var cursorCIImage: CIImage?
@@ -132,7 +133,9 @@ final class MetalPreviewRenderer: NSObject {
     }
 
     func updateEffects(_ effects: [RecordingEffectSegment], annotations: [VideoAnnotation],
-                       speedLabels: SpeedLabelTimeline, cuts: [TrimRegion]) {
+                       speedLabels: SpeedLabelTimeline, cuts: [TrimRegion],
+                       selection: (UUID, BlurFollowSession)? = nil) {
+        blurSelection = selection
         self.speedLabels = speedLabels
         self.annotations = annotations
         self.cuts = cuts.sorted { $0.startTime < $1.startTime }
@@ -284,6 +287,13 @@ final class MetalPreviewRenderer: NSObject {
             lastCompositedTime = time
             lastPointer = pointer
             lastMotionBlur = blurParams
+            if let (id, session) = blurSelection,
+               let effect = blurEffects.first(where: { $0.id == id }), let track = effect.blurTrack {
+                let active = effect.contains(time) || effect.contains(sampleTime) || displayedSourceTime.map(effect.contains) == true
+                let rect = active ? track.rect(at: time, sampleTime: sampleTime, displayTime: displayedSourceTime) : nil
+                if session.previewRect != rect { session.previewRect = rect }
+                if session.previewZoom != pointer.zoom { session.previewZoom = pointer.zoom }
+            }
             if let comp = compositor {
                 let cursor = cursor(at: time)
                 let ripple = (cursorSpriteBank?.targetHeight ?? cursorCIImage?.extent.height).flatMap {

@@ -54,6 +54,7 @@ struct RecordingEditorView: View {
             }
             .frame(width: 280)
         }
+        .onChange(of: coordinator.blurFollow.revealEffects) { showsTranscript = false }
     }
 
     private var exportOverlay: some View {

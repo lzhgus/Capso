@@ -198,6 +198,13 @@ struct EffectsTrackView: View {
         return ZStack {
             RoundedRectangle(cornerRadius: 5)
                 .fill(color.opacity(isSelected ? 0.82 : 0.58))
+                .overlay {
+                    if segment.blurTrack != nil {
+                        BlurRunBar(segment: segment)
+                            .padding(.horizontal, 3)
+                            .opacity(isSelected ? 1 : 0.8)
+                    }
+                }
                 .overlay(
                     RoundedRectangle(cornerRadius: 5)
                         .strokeBorder(
@@ -218,6 +225,11 @@ struct EffectsTrackView: View {
                 }
             }
             .foregroundStyle(.white)
+            .background {
+                if segment.blurTrack != nil {
+                    RoundedRectangle(cornerRadius: 3).fill(.black.opacity(0.4)).padding(.horizontal, -3)
+                }
+            }
             .allowsHitTesting(false)
 
             HStack {

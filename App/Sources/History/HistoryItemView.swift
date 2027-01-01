@@ -20,6 +20,13 @@ struct HistoryItemView: View {
     // Cloud upload state for this item
     private var upload: UploadActivity? { coordinator.uploadActivity(for: entry) }
     @GestureState private var pressedUpload: HistoryEntry?
+    private struct PendingDelivery: Identifiable {
+        let warning: BlurExportWarning
+        let deliver: () -> Void
+        var id: UUID { warning.id }
+    }
+
+    @State private var pendingDelivery: PendingDelivery?
     @State private var showReplaceConfirm = false
     @State private var deletePrevious = true
     @State private var hoveringProgress = false
@@ -219,6 +226,15 @@ struct HistoryItemView: View {
         .onChange(of: entry.imageWidth) { _, _ in loadThumbnail() }
         .onChange(of: entry.imageHeight) { _, _ in loadThumbnail() }
         .contextMenu { contextMenu }
+        .popover(item: $pendingDelivery) { pending in
+            BlurWarningPopover(warning: pending.warning, review: {
+                pendingDelivery = nil
+                coordinator.reviewBlur(entry, warning: pending.warning)
+            }) {
+                pendingDelivery = nil
+                pending.deliver()
+            }
+        }
         .sheet(isPresented: $showReplaceConfirm) {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Upload the current version and replace the link?")
@@ -260,11 +276,11 @@ struct HistoryItemView: View {
                 dragActionButton(thumbnail: thumbnailImage)
             }
 
-            actionButton("doc.on.doc") { coordinator.copyToClipboard(entry) }
+            actionButton("doc.on.doc") { checkBlur(.copy) { coordinator.copyToClipboard(entry) } }
                 .disabled(busy)
                 .help(String(localized: "Copy to Clipboard"))
 
-            actionButton("square.and.arrow.down") { coordinator.saveToFile(entry) }
+            actionButton("square.and.arrow.down") { checkBlur(.save) { coordinator.saveToFile(entry) } }
                 .disabled(busy)
                 .help(String(localized: "Save to..."))
 
@@ -394,11 +410,22 @@ struct HistoryItemView: View {
         }
     }
 
+    private func checkBlur(_ action: RecordingDeliveryError.Action, deliver: @escaping () -> Void) {
+        if entry.isRecording, let project = try? coordinator.recordingSnapshot(entry, action: action).project,
+           let warning = BlurExportWarning(project) {
+            pendingDelivery = PendingDelivery(warning: warning, deliver: deliver)
+        } else {
+            deliver()
+        }
+    }
+
     private func performUpload(from pressed: HistoryEntry? = nil, deleteOld: Bool = false) {
         guard !uploadBusy else { return }
-        coordinator.startUpload(pressed ?? entry, deleteOld: deleteOld) { error in
-            let message = (error as? ShareError).map(shareErrorMessage) ?? error.localizedDescription
-            coordinator.recordingExports.notify(entry.id, message)
+        checkBlur(.upload) {
+            coordinator.startUpload(pressed ?? entry, deleteOld: deleteOld) { error in
+                let message = (error as? ShareError).map(shareErrorMessage) ?? error.localizedDescription
+                coordinator.recordingExports.notify(entry.id, message)
+            }
         }
     }
 
@@ -481,8 +508,8 @@ struct HistoryItemView: View {
 
     @ViewBuilder
     var contextMenu: some View {
-        Button("Copy to Clipboard") { coordinator.copyToClipboard(entry) }.disabled(busy)
-        Button("Save to...") { coordinator.saveToFile(entry) }.disabled(busy)
+        Button("Copy to Clipboard") { checkBlur(.copy) { coordinator.copyToClipboard(entry) } }.disabled(busy)
+        Button("Save to...") { checkBlur(.save) { coordinator.saveToFile(entry) } }.disabled(busy)
         Button("Edit") { coordinator.editEntry(entry) }
 
         if onRemoveFromCollection == nil, isScreenshot, !coordinator.collections.isEmpty {

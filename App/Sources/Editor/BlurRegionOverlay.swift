@@ -3,7 +3,10 @@ import EditorKit
 
 struct BlurRegionOverlay: View {
     @Bindable var coordinator: EditorCoordinator
+    @GestureState private var dragging = false
     @State private var activeGestureRect: NormalizedRect?
+    @State private var proposedRect: NormalizedRect?
+    @State private var confirmMove = false
 
     private let handleSize: Double = 12
     private let minSide: Double = 0.04
@@ -11,9 +14,19 @@ struct BlurRegionOverlay: View {
     var body: some View {
         GeometryReader { proxy in
             if let segment = coordinator.selectedEffectSegment,
-               case .blur(let payload) = segment.payload {
-                let rect = payload.rect.clamped(minSize: minSide)
-                let zoom = coordinator.currentZoomTransform
+               case .blur(let payload) = segment.payload,
+               let current = payload.follow == nil ? payload.rect : coordinator.blurFollow.previewRect {
+                let rect = proposedRect ?? current
+                let zoom = payload.follow == nil ? coordinator.currentZoomTransform : coordinator.blurFollow.previewZoom
+                if let duplicate = coordinator.blurFollow.duplicate,
+                   abs(duplicate.time - coordinator.currentTime) < 0.001 {
+                    let other = viewFrame(of: duplicate.rect.transformed(by: zoom), in: proxy.size)
+                    RoundedRectangle(cornerRadius: 3)
+                        .stroke(.orange, style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
+                        .frame(width: other.width, height: other.height)
+                        .position(x: other.midX, y: other.midY)
+                        .allowsHitTesting(false)
+                }
                 let frame = viewFrame(of: rect.transformed(by: zoom), in: proxy.size)
 
                 ZStack {
@@ -43,6 +56,41 @@ struct BlurRegionOverlay: View {
         .clipped()
         .contentShape(Rectangle())
         .allowsHitTesting(coordinator.selectedEffectSegment?.kind == .blur)
+        .onChange(of: dragging) {
+            // System interruptions don't necessarily call onEnded.
+            if !dragging, activeGestureRect != nil {
+                activeGestureRect = nil
+                if proposedRect == nil { coordinator.endEditTransaction() }
+                proposedRect = nil
+            }
+        }
+        .onChange(of: coordinator.selectedEffectSegment) {
+            if confirmMove { confirmMove = false; proposedRect = nil }
+        }
+        .alert("Moving this box turns off Follow Content.", isPresented: $confirmMove) {
+            Button("Cancel", role: .cancel) { proposedRect = nil }
+            Button("Move and Stop Following") {
+                if let rect = proposedRect, let segment = coordinator.selectedEffectSegment, segment.blurTrack != nil {
+                    coordinator.setBlurRect(id: segment.id, rect: rect)
+                }
+                proposedRect = nil
+            }
+        }
+    }
+
+    private func drag(_ rect: NormalizedRect, id: UUID) {
+        if coordinator.selectedEffectSegment?.blurTrack != nil {
+            proposedRect = rect.clamped(minSize: minSide)
+        } else {
+            coordinator.beginEditTransaction()
+            coordinator.setBlurRect(id: id, rect: rect)
+        }
+    }
+
+    private func finishDrag() {
+        activeGestureRect = nil
+        if proposedRect != nil { confirmMove = true }
+        else { coordinator.endEditTransaction() }
     }
 
     private func viewFrame(of rect: NormalizedRect, in size: CGSize) -> CGRect {
@@ -61,20 +109,17 @@ struct BlurRegionOverlay: View {
         size: CGSize
     ) -> some Gesture {
         DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .updating($dragging) { _, active, _ in active = true }
             .onChanged { value in
                 guard size.width > 0, size.height > 0 else { return }
                 let startRect = activeGestureRect ?? rect
                 activeGestureRect = startRect
-                coordinator.beginEditTransaction()
                 var next = startRect.transformed(by: zoom)
                 next.x += value.translation.width / size.width
                 next.y += value.translation.height / size.height
-                coordinator.setBlurRect(id: segmentID, rect: next.untransformed(by: zoom))
+                drag(next.untransformed(by: zoom), id: segmentID)
             }
-            .onEnded { _ in
-                activeGestureRect = nil
-                coordinator.endEditTransaction()
-            }
+            .onEnded { _ in finishDrag() }
     }
 
     private enum ResizeCorner {
@@ -99,11 +144,11 @@ struct BlurRegionOverlay: View {
             .position(position(for: corner, in: frame.size))
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .updating($dragging) { _, active, _ in active = true }
                     .onChanged { value in
                         guard size.width > 0, size.height > 0 else { return }
                         let startRect = activeGestureRect ?? rect
                         activeGestureRect = startRect
-                        coordinator.beginEditTransaction()
                         let next = resizedRect(
                             startRect.transformed(by: zoom),
                             corner: corner,
@@ -112,12 +157,9 @@ struct BlurRegionOverlay: View {
                                 height: value.translation.height / size.height
                             )
                         )
-                        coordinator.setBlurRect(id: segmentID, rect: next.untransformed(by: zoom))
+                        drag(next.untransformed(by: zoom), id: segmentID)
                     }
-                    .onEnded { _ in
-                        activeGestureRect = nil
-                        coordinator.endEditTransaction()
-                    }
+                    .onEnded { _ in finishDrag() }
             )
     }
 

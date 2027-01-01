@@ -1837,6 +1837,13 @@ final class RecordingCoordinator {
         return saved
     }
 
+    func reviewBlur(in source: HistoryRecordingSource, warning: BlurExportWarning) {
+        openEditor(for: source)
+        editors(savingTo: source.projectManifestURL).first?.coordinator.reviewBlur(
+            id: warning.segmentID, time: warning.time
+        )
+    }
+
     /// Reopens a recording saved in history in the editor, with its earlier edits.
     func openEditor(for source: HistoryRecordingSource) {
         let manifestURL = source.projectManifestURL
