@@ -433,6 +433,39 @@ final class EditorCaptionTests: XCTestCase {
         } catch SpeechCaptionError.downloadFailed {}
     }
 
+    func testGeneratedCaptionsFollowMuteWithoutTranscribing() async throws {
+        let editor = makeCoordinator()
+        let speed = RecordingEffectSegment(startTime: 0, endTime: 3, payload: .speed(.init(rate: 2, muteAudio: true)))
+        editor.mutateProject { $0.effectSegments = [speed] }
+        let original = SpeechCaptionGenerator.buildCues(from: [("Hello", 0, 1), ("there", 1, 1)])
+        editor.captionGenerator = { _, _, _, _, _ in original }
+        await editor.generateCaptions()
+        XCTAssertNil(editor.project.transcript)
+        XCTAssertEqual(editor.project.captions.first?.recognizedText, "Hello there")
+        XCTAssertTrue(editor.captionTimeline.isEmpty)
+        editor.updateSpeedMuteAudio(id: speed.id, muteAudio: false)
+        XCTAssertEqual(editor.captionTimeline.cues.map(\.text), ["Hello there"])
+        editor.updateSpeedMuteAudio(id: speed.id, muteAudio: true)
+        let id = try XCTUnwrap(editor.project.captions.first?.id)
+        editor.updateCaptionText(id: id, text: "Hello their")
+        XCTAssertTrue(editor.captionTimeline.isEmpty)
+        editor.updateCaptionText(id: id, text: "New instructions")
+        XCTAssertEqual(editor.project.captions.first?.recognizedText, "Hello there")
+        XCTAssertEqual(editor.captionTimeline.cues.map(\.text), ["New instructions"])
+        XCTAssertTrue(editor.captionVisibility.changes.isEmpty)
+        let next = SpeechCaptionGenerator.buildCues(from: [("Second", 0, 1)])
+        editor.captionGenerator = { _, _, _, _, _ in next }
+        await editor.generateCaptions()
+        XCTAssertEqual(editor.project.captions, next)
+        XCTAssertEqual(editor.project.captions.first?.recognizedText, "Second")
+        XCTAssertTrue(editor.captionTimeline.isEmpty)
+        let imported = dir.appendingPathComponent("captions.srt")
+        try Self.srt.write(to: imported, atomically: true, encoding: .utf8)
+        _ = try editor.importSubtitles(from: imported)
+        XCTAssertTrue(editor.project.captions.allSatisfy { $0.recognizedText == nil })
+        XCTAssertEqual(editor.captionTimeline.activeCue(at: 1.5)?.text, "Hello")
+    }
+
     func testGeneratingIsOneUndoStep() async {
         let coordinator = makeCoordinator()
         coordinator.setCaptionsEnabled(false)

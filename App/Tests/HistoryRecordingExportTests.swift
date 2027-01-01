@@ -420,6 +420,78 @@ final class HistoryRecordingExportTests: XCTestCase {
         return result
     }
 
+    func testGeneratedCaptionsWithoutTranscriptAcrossOutputs() async throws {
+        var f = try await fixture()
+        f.project.effectSegments = [.init(startTime: 0, endTime: 1, payload: .speed(.init(rate: 2, muteAudio: true, showLabel: false)))]
+        f.project.captions = SpeechCaptionGenerator.buildCues(from: [("Secret.", 0, 1), ("Visible.", 1, 1)])
+        f.project.captionStyle = CaptionStyle(size: .large, appearance: .light)
+        try f.save()
+        let editor = EditorCoordinator(project: f.project, outputFormat: .mp4)
+        XCTAssertNil(editor.project.transcript)
+        XCTAssertNil(editor.captionTimeline.activeCue(at: 0.5))
+        XCTAssertEqual(editor.captionTimeline.activeCue(at: 1.5)?.text, "Visible.")
+        for format in [SubtitleFormat.srt, .vtt] {
+            let file = f.file("subtitle." + format.rawValue)
+            try editor.exportSubtitles(to: file, format: format)
+            let text = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertEqual(SubtitleFileCodec.parse(text).map(\.text), ["Visible."])
+        }
+        let reference = try await editor.exportVideo(
+            format: .mp4, quality: .maximum, destination: f.file("editor.mp4")
+        )
+        let saved = f.file("history.mp4")
+        try await f.history.saveRecording(f.entry, to: saved)
+        for file in [reference, saved] {
+            let panels = try await frames(file).map { bytes in
+                stride(from: 1, to: bytes.count, by: 4).filter {
+                    abs(($0 / 4) % 160 - 80) > 6 && bytes[$0] > 150
+                }.count > 30
+            }
+            // After the first second is sped up, the caption starts at 0.5 of 1.5 s.
+            XCTAssertEqual(panels, [false, false, true, true, true])
+        }
+    }
+
+    func testRewrittenCaptionDoesNotPublishOriginalRecognition() async throws {
+        var f = try await fixture()
+        let original = "Private recognition sample"
+        f.project.captions = SpeechCaptionGenerator.buildCues(from: [(original, 0, 2)])
+        f.project.captions[0].text = "Title"
+        f.project.captionStyle = CaptionStyle(size: .large, appearance: .light)
+        f.project.effectSegments = [.init(startTime: 0, endTime: 2, payload: .speed(.init(rate: 2, muteAudio: true, showLabel: false)))]
+        let editor = EditorCoordinator(project: f.project, outputFormat: .mp4)
+        XCTAssertEqual(editor.project.captions.first?.recognizedText, original)
+        for format in [SubtitleFormat.srt, .vtt] {
+            let url = f.file("subtitle." + format.rawValue)
+            try editor.exportSubtitles(to: url, format: format)
+            let text = try String(contentsOf: url, encoding: .utf8)
+            XCTAssertFalse(text.contains(original))
+            XCTAssertEqual(SubtitleFileCodec.parse(text).map(\.text), ["Title"])
+        }
+        let worker = CompositionWorker(project: f.project, visibleCaptions: editor.captionTimeline.cues,
+                                       telemetry: nil, quality: "maximum", codec: "h264",
+                                       destination: f.output, background: false)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(worker), as: UTF8.self).contains(original))
+        _ = try await f.upload()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        try await f.history.copyRecording(f.entry, pasteboard: board, directory: f.file("clipboard"))
+        let saved = f.file("history.mp4")
+        try await f.history.saveRecording(f.entry, to: saved)
+        // A short title has a narrow white panel outside the centre stripe.
+        // The original sentence would also light up columns farther out.
+        for url in [saved, f.output, try fileOnBoard(board)] {
+            XCTAssertNil(try Data(contentsOf: url).range(of: Data(original.utf8)))
+            for bytes in try await frames(url) {
+                let columns = stride(from: 1, to: bytes.count, by: 4)
+                    .filter { bytes[$0] > 150 }.map { abs(($0 / 4) % 160 - 80) }
+                let halfWidth = try XCTUnwrap(columns.max())
+                XCTAssertGreaterThan(halfWidth, 6)
+                XCTAssertLessThan(halfWidth, 32)
+            }
+        }
+    }
+
     func testIndependentCaptionSurvivesMutedSpeedAcrossOutputs() async throws {
         var f = try await fixture()
         f.project.effectSegments = [.init(startTime: 0, endTime: 2, payload: .speed(.init(rate: 2, muteAudio: true)))]

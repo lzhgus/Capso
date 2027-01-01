@@ -21,7 +21,10 @@ struct CompositionWorker: Codable, Sendable {
          quality: String, codec: String, destination: URL, background: Bool) {
         var snapshot = project
         snapshot.transcript = nil
-        snapshot.captions = project.captionStyle.enabled ? visibleCaptions : []
+        // Original recognition text can contain speech removed from the export.
+        snapshot.captions = project.captionStyle.enabled ? visibleCaptions.map {
+            CaptionCue(id: $0.id, startTime: $0.startTime, endTime: $0.endTime, text: $0.text)
+        } : []
         self.project = snapshot
         self.telemetry = telemetry
         self.quality = quality

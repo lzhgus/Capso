@@ -603,3 +603,73 @@ extension CaptionVisibilityTests {
         }
     }
 }
+
+extension CaptionVisibilityTests {
+    private func generated(_ original: String = "one two three four") -> RecordingProject {
+        var p = project(["one", "two", "three", "four"], text: original, cut: 0..<0)
+        p.transcript = nil
+        p.effectSegments = [muted(0, 4)]
+        p.captions = [.init(startTime: 0, endTime: 4, text: original, recognizedText: original)]
+        return p
+    }
+
+    @Test func generatedWithoutTranscriptAndAfterReopening() throws {
+        var p = generated("甲乙丙丁")
+        for text in ["甲乙丙丁", "甲乙丙戊", "甲乙戊己"] {
+            p.captions[0].text = text
+            #expect(p.visibleCaptions.isEmpty)
+            #expect(p.captionVisibility.changes.values.first?.needsReview == false)
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try p.save(to: url)
+        p = try RecordingProject.load(from: url)
+        #expect(p.visibleCaptions.isEmpty)
+        p.captions[0].text = "甲戊己庚"
+        #expect(p.visibleCaptions == p.captions)
+        #expect(p.captionVisibility.changes.isEmpty)
+        p.trimRegions = [.init(startTime: 0, endTime: 1)]
+        #expect(p.visibleCaptions.map(\.text) == ["戊己庚"])
+        #expect(p.captionVisibility.changes.values.first?.needsReview == true)
+    }
+
+    @Test func recognitionIsOptionalAndStableAcrossEditsAndCopies() throws {
+        struct LegacyCue: Codable {
+            let id: UUID
+            let startTime: Double
+            let endTime: Double
+            let text: String
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let manual = cue(0, 4, "Title")
+        let old = LegacyCue(id: manual.id, startTime: 0, endTime: 4, text: "Title")
+        #expect(try encoder.encode(manual) == encoder.encode(old))
+        var p = generated()
+        p.transcript = project(["one", "two", "three", "four"], text: "", cut: 0..<0).transcript
+        let corrected = try p.applyingTranscriptEdits([.setText(1, "too")]).project
+        var copy = corrected.captions[0]
+        copy.id = UUID()
+        #expect(copy.recognizedText == "one two three four")
+        #expect(copy.text == "one too three four")
+        let legacy = try JSONDecoder().decode(LegacyCue.self, from: encoder.encode(copy))
+        #expect(legacy.id == copy.id && legacy.text == copy.text)
+        #expect(legacy.startTime == 0 && legacy.endTime == 4)
+    }
+
+    @Test func generatedFallbackUsesProportionsUnlessWordsAlign() {
+        var p = generated()
+        p.effectSegments = [muted(1, 3)]
+        #expect(p.visibleCaptions.map(\.text) == ["one four"])
+        #expect(p.captionVisibility.changes.values.first?.needsReview == true)
+        p.trimRegions = [.init(startTime: 0, endTime: 1)]
+        p.transcript = Transcript(locale: "en", trackIDs: [0], texts: ["unrelated"], times: [0, 4])
+        #expect(p.visibleCaptions.map(\.text) == ["four"])
+        #expect(p.captionVisibility.changes.values.first?.needsReview == true)
+        p.trimRegions = []
+        p.transcript = Transcript(locale: "en", trackIDs: [0], texts: ["one", "two", "three", "four"],
+                                  times: [0, 0.5, 0.5, 1, 1, 3, 3, 4])
+        #expect(p.visibleCaptions.map(\.text) == ["one two four"])
+        #expect(p.captionVisibility.changes.values.first?.needsReview == false)
+    }
+}

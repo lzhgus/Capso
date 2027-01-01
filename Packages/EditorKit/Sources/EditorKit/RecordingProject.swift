@@ -387,7 +387,8 @@ extension RecordingProject {
     public var captionVisibility: CaptionVisibility {
         guard !captions.isEmpty else { return CaptionVisibility(cues: []) }
         let cuts = TrimRegion.merging(trimRegions, with: [], duration: videoDuration)
+        let hasSpeech = transcript != nil || captions.contains { $0.recognizedText != nil }
         return CaptionVisibility(cues: captions, transcript: transcript, cuts: cuts,
-                                 hiddenSpeech: transcript == nil ? cuts : hiddenSpeech(in: speedMap))
+                                 hiddenSpeech: hasSpeech ? hiddenSpeech(in: speedMap) : cuts)
     }
 }
