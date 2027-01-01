@@ -305,6 +305,7 @@ final class EditorCoordinator {
 
         if selectedCutRegion == nil { selectedCutRegionID = nil }
         if selectedEffectSegment == nil { selectedEffectSegmentID = nil }
+        if selectedAnnotation == nil { selectedAnnotationID = nil }
         if skipTrimRegions(from: currentTime) != currentTime { seek(to: currentTime) }
     }
 
@@ -975,7 +976,9 @@ final class EditorCoordinator {
         }
     }
 
-    var selectedCutRegionID: UUID?
+    var selectedCutRegionID: UUID? {
+        didSet { if selectedCutRegionID != nil { selectedAnnotationID = nil } }
+    }
 
     var selectedCutRegion: TrimRegion? {
         guard let id = selectedCutRegionID else { return nil }
@@ -1070,7 +1073,53 @@ final class EditorCoordinator {
 
     // MARK: - Timeline Effects
 
-    var selectedEffectSegmentID: UUID?
+    var selectedAnnotationID: UUID? {
+        didSet {
+            if selectedAnnotationID != nil {
+                selectedCutRegionID = nil
+                selectedEffectSegmentID = nil
+            }
+        }
+    }
+
+    var selectedAnnotation: VideoAnnotation? {
+        project.annotations.first { $0.id == selectedAnnotationID }
+    }
+
+    func addAnnotation(at time: Double, arrow: Bool = false) {
+        let start = max(0, time)
+        let end = min(duration, start + 3)
+        guard end > start else { return }
+        let click = cursorTelemetry?.events.lazy.filter {
+            ($0.type == .leftClick || $0.type == .rightClick) && abs($0.timestamp - start) <= 1.5
+        }.min { abs($0.timestamp - start) < abs($1.timestamp - start) }
+        let x = min(1, max(0, click?.x ?? 0.5))
+        let y = min(1, max(0, click?.y ?? 0.5))
+        let shape: VideoAnnotation.Shape
+        if arrow {
+            shape = .arrow(start: CGPoint(x: x + (x < 0.2 ? 0.14 : -0.14), y: y + (y > 0.8 ? -0.12 : 0.12)),
+                           end: CGPoint(x: x, y: y))
+        } else {
+            shape = .box(NormalizedRect(x: x - 0.09, y: y - 0.05, width: 0.18, height: 0.1).clamped())
+        }
+        let mark = VideoAnnotation(startTime: start, endTime: end, shape: shape)
+        mutateProject { $0.annotations.append(mark) }
+        selectedAnnotationID = mark.id
+    }
+
+    func updateAnnotation(_ id: UUID, _ edit: (inout VideoAnnotation) -> Void) {
+        guard let index = project.annotations.firstIndex(where: { $0.id == id }) else { return }
+        updateProject { edit(&$0.annotations[index]) }
+    }
+
+    func removeAnnotation(_ id: UUID) {
+        mutateProject { $0.annotations.removeAll { $0.id == id } }
+        if selectedAnnotationID == id { selectedAnnotationID = nil }
+    }
+
+    var selectedEffectSegmentID: UUID? {
+        didSet { if selectedEffectSegmentID != nil { selectedAnnotationID = nil } }
+    }
 
     var selectedEffectSegment: RecordingEffectSegment? {
         guard let id = selectedEffectSegmentID else { return nil }
@@ -1188,6 +1237,8 @@ final class EditorCoordinator {
     func removeSelectedSegment() -> Bool {
         if let cut = selectedCutRegion {
             removeTrimRegion(id: cut.id)
+        } else if let mark = selectedAnnotation {
+            removeAnnotation(mark.id)
         } else if let segment = selectedEffectSegment {
             removeEffectSegment(id: segment.id)
         } else {

@@ -125,6 +125,8 @@ struct EditorPreviewView: View {
                 cornerRadius: cornerRadius
             )
 
+            VideoAnnotationOverlay(coordinator: coordinator)
+                .padding(blurRegionInsets)
             BlurRegionOverlay(coordinator: coordinator)
                 .padding(blurRegionInsets)
         }

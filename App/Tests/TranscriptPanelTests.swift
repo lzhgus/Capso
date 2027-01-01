@@ -301,8 +301,8 @@ final class TranscriptPanelTests: XCTestCase {
         let field = try XCTUnwrap(window.firstResponder as? NSTextView)
         XCTAssertTrue(field.isEditable)
         field.insertText("updated", replacementRange: field.selectedRange())
-        // In the default 960 × 640 window the cut lane spans x = 16...663.
-        let laneY: CGFloat = 158
+        // In the default 960 × 676 window the cut lane spans x = 16...663.
+        let laneY: CGFloat = 194
         try click(NSPoint(x: 469, y: laneY), in: window) // center of the 3–4 s cut
         XCTAssertEqual(editor.selectedCutRegionID, cut.id)
         try key(51, characters: "\u{7F}", in: window)

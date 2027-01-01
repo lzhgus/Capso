@@ -11,7 +11,7 @@ final class RecordingEditorWindow: NSPanel {
     init(coordinator: EditorCoordinator) {
         self.coordinator = coordinator
 
-        let contentRect = NSRect(x: 0, y: 0, width: 960, height: 640)
+        let contentRect = NSRect(x: 0, y: 0, width: 960, height: 676)
         super.init(
             contentRect: contentRect,
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
@@ -20,7 +20,7 @@ final class RecordingEditorWindow: NSPanel {
         )
 
         identifier = DockPresenceController.windowIdentifier
-        minSize = NSSize(width: 930, height: 540)
+        minSize = NSSize(width: 930, height: 576)
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         titlebarAppearsTransparent = false
