@@ -13,6 +13,9 @@ public struct BlurFollowTrack: Codable, Equatable, Sendable {
 
     public let axis: Axis
     public let target: NormalizedRect
+    /// The user's original box is meaningful on this source frame, even
+    /// after extending a segment or splitting it into several parts.
+    public let referenceTime: Double?
     public let start: Double
     public let end: Double
     let length: Int
@@ -20,9 +23,10 @@ public struct BlurFollowTrack: Codable, Equatable, Sendable {
     private let changes: [Frame]
 
     init(axis: Axis, target: NormalizedRect, interval: ClosedRange<Double>,
-         length: Int, breadth: Int, frames: [Frame]) {
+         length: Int, breadth: Int, frames: [Frame], referenceTime: Double? = nil) {
         self.axis = axis
         self.target = target
+        self.referenceTime = referenceTime
         start = interval.lowerBound
         end = interval.upperBound
         self.length = length
@@ -54,7 +58,36 @@ public struct BlurFollowTrack: Codable, Equatable, Sendable {
 
     public func state(at time: Double) -> State { change(at: time)?.state ?? .unknown }
 
-    func rect(at time: Double, sampleTime: Double, displayTime: Double? = nil) -> NormalizedRect {
+    /// Coalesce changes of position within each status. Extensions beyond
+    /// the analyzed interval have no measurements and use the entire strip.
+    public struct Run: Equatable, Sendable {
+        public let state: State
+        public let range: Range<Double>
+        public var duration: Double { range.upperBound - range.lowerBound }
+    }
+
+    public func runs(in interval: Range<Double>) -> [Run] {
+        var result: [Run] = []
+        var cursor = interval.lowerBound
+        var state = cursor < end ? self.state(at: cursor) : .unknown
+        func transition(at time: Double, to next: State) {
+            guard time > cursor, time < interval.upperBound, next != state else { return }
+            result.append(Run(state: state, range: cursor..<time))
+            state = next
+            cursor = time
+        }
+        for change in changes where change.time > interval.lowerBound && change.time < end {
+            if change.time >= interval.upperBound { break }
+            transition(at: change.time, to: change.state)
+        }
+        transition(at: end, to: .unknown)
+        if cursor < interval.upperBound {
+            result.append(Run(state: state, range: cursor..<interval.upperBound))
+        }
+        return result
+    }
+
+    public func rect(at time: Double, sampleTime: Double, displayTime: Double? = nil) -> NormalizedRect {
         var span = change(at: time)?.span ?? 0..<length
         if sampleTime != time { span = span.covering(change(at: sampleTime)?.span ?? 0..<length) }
         if let displayTime { span = span.covering(change(at: displayTime)?.span ?? 0..<length) }
@@ -83,12 +116,13 @@ public struct BlurFollowTrack: Codable, Equatable, Sendable {
 
     // Fixed-width records keep even pretty-printed projects small. Each record is
     // an exact source PTS (IEEE 754), two UInt16 endpoints (little endian) and state.
-    private enum CodingKeys: CodingKey { case axis, target, start, end, length, breadth, records }
+    private enum CodingKeys: CodingKey { case axis, target, start, end, length, breadth, records, referenceTime }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(axis, forKey: .axis)
         try c.encode(target, forKey: .target)
+        try c.encodeIfPresent(referenceTime, forKey: .referenceTime)
         try c.encode(start, forKey: .start)
         try c.encode(end, forKey: .end)
         try c.encode(length, forKey: .length)
@@ -107,6 +141,7 @@ public struct BlurFollowTrack: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         axis = try c.decode(Axis.self, forKey: .axis)
         target = try c.decode(NormalizedRect.self, forKey: .target)
+        referenceTime = try c.decodeIfPresent(Double.self, forKey: .referenceTime)
         start = try c.decode(Double.self, forKey: .start)
         end = try c.decode(Double.self, forKey: .end)
         length = try c.decode(Int.self, forKey: .length)
@@ -116,6 +151,7 @@ public struct BlurFollowTrack: Codable, Equatable, Sendable {
         guard start >= 0, start <= end, (1...65535).contains(length), breadth > 0,
               target.width > 0, target.height > 0, target == target.clamped(minSize: 0),
               !data.isEmpty, data.count % 13 == 0 else { throw invalid }
+        if let referenceTime, !(start...end).contains(referenceTime) { throw invalid }
         var runs: [Frame] = []
         let minimum = (axis == .vertical ? target.height : target.width) * Double(length)
         try data.withUnsafeBytes { [start, end, length] bytes in

@@ -14,6 +14,23 @@ struct BlurFollowTests {
         NormalizedRect(x: home.minX / 512, y: home.minY / 512, width: home.width / 512, height: home.height / 512)
     }
 
+    @Test func statusRunsClipToEditsAndMarkUnanalyzedExtensions() throws {
+        let frames = (2...6).map { i in
+            Track.Frame(time: Double(i), span: (150 + i)..<(190 + i), state: .visible)
+        }
+        let track = Track(axis: .vertical, target: target, interval: 2...6, length: 512,
+                          breadth: 512, frames: frames, referenceTime: 3.25)
+        let saved = try JSONDecoder().decode(Track.self, from: JSONEncoder().encode(track))
+        #expect(saved.referenceTime == 3.25)
+        let runs = saved.runs(in: 0..<8)
+        #expect(runs.map(\.state) == [.unknown, .visible, .unknown])
+        #expect(runs.map(\.range) == [0..<2, 2..<6, 6..<8])
+        #expect(saved.runs(in: 2.3..<3.4).map(\.range) == [2.3..<3.4])
+        #expect(saved.runs(in: 6..<9).map(\.state) == [.unknown])
+        #expect(saved.runs(in: 2..<2).isEmpty)
+        #expect(saved.rect(at: 3, sampleTime: 4, displayTime: 7) == saved.strip)
+    }
+
     private enum Scene {
         case clear, hover, occluded, similar, similarHorizontal, page, pointer(Int)
         case blank, fields(String), twin(rows: Int, selected: Bool)
@@ -280,6 +297,7 @@ struct BlurFollowTests {
         let held = try await BlurFollowAnalyzer.analyze(source: url, target: target,
                                                        interval: 0...0.7, referenceTime: 0.302)
         #expect(held == track)
+        #expect(held.referenceTime == 8.0 / 30)
         for (i, tick) in times.enumerated() {
             let t = Double(tick) / 30
             let box = home.offsetBy(dx: 0, dy: CGFloat(i - 3) * 30)
@@ -700,6 +718,7 @@ extension BlurFollowTests {
         }
         defer { try? FileManager.default.removeItem(at: url) }
         let track = try await BlurFollowAnalyzer.analyze(source: url, target: target, interval: 0...0.3, referenceTime: 0.2)
+        #expect(track.referenceTime == 0.2)
         #expect(track.state(at: 0) == .unknown)
         for i in 3...6 {
             let t = Double(i) / 30

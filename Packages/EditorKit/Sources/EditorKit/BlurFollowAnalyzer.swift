@@ -77,7 +77,7 @@ public enum BlurFollowAnalyzer {
             return false
         }
         var lastTime = -Double.infinity
-        var referenceVerified = false
+        var verifiedReference: Double?
         try read(asset, track, from: sample(at: start), through: end) { buffer, pts in
             let time = max(start, pts)
             guard time > lastTime else { throw Failure.unreadableVideo }
@@ -87,19 +87,20 @@ public enum BlurFollowAnalyzer {
             // Verify the actual sample held under the user's box, before
             // neighbouring frames or uncertainty can expand it.
             if time <= referenceTime {
-                referenceVerified = vertical.atTarget && horizontal.atTarget
+                verifiedReference = vertical.atTarget && horizontal.atTarget ? time : nil
             }
             progress((time - start) / duration)
             return true
         }
         try Task.checkCancellation()
         guard lastTime.isFinite else { throw Failure.unreadableVideo }
-        guard referenceVerified else { throw Failure.noTrackableContent }
+        guard let verifiedReference else { throw Failure.noTrackableContent }
         guard !vertical.moved || !horizontal.moved else { throw Failure.mixedDirections }
         let best = horizontal.visible > vertical.visible ? horizontal : vertical
         let result = BlurFollowTrack(axis: best.strip.vertical ? .vertical : .horizontal,
                                      target: target, interval: interval, length: best.strip.length,
-                                     breadth: best.strip.breadth, frames: best.frames)
+                                     breadth: best.strip.breadth, frames: best.frames,
+                                     referenceTime: verifiedReference)
         progress(1)
         try Task.checkCancellation()
         return result
