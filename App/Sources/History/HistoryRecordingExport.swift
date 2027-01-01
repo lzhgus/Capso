@@ -46,6 +46,7 @@ enum RecordingDeliveryError: LocalizedError {
         }
     }
 
+    case analyzingBlur
     case unreadable(Action), cannotSave(Action), missing, exportFailed(String)
     case cannotSaveLink, copyFailed, formatChanged, originalStopped(String)
 
@@ -55,6 +56,7 @@ enum RecordingDeliveryError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .analyzingBlur: String(localized: "Blur analysis is still in progress. Try again later.")
         case .unreadable(let action): "\(action.stopped) \(Self.recovery)"
         case .cannotSave(let action):
             "\(String(localized: "Couldn’t save your latest edits.")) \(action.stopped)"
@@ -173,6 +175,7 @@ final class HistoryRecordingExports {
     ) async throws -> Void = { snapshot, url, progress in
         try await snapshot.render(to: url, progress: progress)
     }
+    var isAnalyzingBlur: (URL) -> Bool = { _ in false }
     var flushEdits: (URL) -> Bool = { _ in true }
     private(set) var phases: [UUID: Phase] = [:]
     var notices: [UUID: Notice] = [:]
@@ -343,6 +346,17 @@ extension HistoryCoordinator {
         return recordingExports.version(at: url) != (entry.cloudVersion ?? "raw")
     }
 
+    func blurAnalysisInProgress(for id: UUID) -> Bool {
+        guard let manifest = storedManifestURL(for: id) else { return false }
+        return recordingExports.isAnalyzingBlur(manifest)
+    }
+
+    // Analysis may start while a render or an automatic copy is in flight.
+    // Check before reading the project and again before delivery.
+    func checkBlurAnalysis(_ id: UUID) throws {
+        if blurAnalysisInProgress(for: id) { throw RecordingDeliveryError.analyzingBlur }
+    }
+
     func recordingSnapshot(
         _ entry: HistoryEntry, action: RecordingDeliveryError.Action
     ) throws -> HistoryRecordingExport {
@@ -350,6 +364,7 @@ extension HistoryCoordinator {
                 (action == .upload && replaceableRecordingTransfer(entry) != nil) else { throw CancellationError() }
         guard entry.isRecording, let manifest = storedManifestURL(for: entry.id),
               let video = fullImageURL(for: entry) else { throw RecordingDeliveryError.missing }
+        try checkBlurAnalysis(entry.id)
         guard recordingExports.flush(manifest) else { throw RecordingDeliveryError.cannotSave(action) }
         return try HistoryRecordingExport(
             source: HistoryRecordingSource(entry: entry, videoURL: video), settings: settings, action: action
@@ -364,6 +379,7 @@ extension HistoryCoordinator {
         let staging = try UploadStaging()
         defer { withExtendedLifetime(staging) {} }
         let file = try await recordingExports.render(snapshot, id: entry.id, in: staging.directory)
+        try checkBlurAnalysis(entry.id)
         try recordingExports.startUpload(entry.id)
         var warnings: [String] = []
         let link = try await sharing.upload(file: file, contentType: snapshot.contentType, progress: progress) { url in
@@ -401,6 +417,7 @@ extension HistoryCoordinator {
         let file = try await recordingExports.render(snapshot, id: entry.id)
         defer { try? FileManager.default.removeItem(at: file) }
         try recordingExports.checkCancellation(entry.id)
+        try checkBlurAnalysis(entry.id)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let clipboardFile = directory.appendingPathComponent(file.lastPathComponent)
         try FileManager.default.moveItem(at: file, to: clipboardFile)
@@ -434,6 +451,7 @@ extension HistoryCoordinator {
             try FileManager.default.copyItem(at: file, to: staged)
         }.value
         try recordingExports.checkCancellation(entry.id)
+        try checkBlurAnalysis(entry.id)
         if fm.fileExists(atPath: destination.path) {
             _ = try fm.replaceItemAt(destination, withItemAt: staged)
         } else {

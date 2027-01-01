@@ -15,6 +15,7 @@ public enum AgentUploadFailure: String, Error, Sendable {
     case offline = "Uploads are disabled in Offline Mode. Ask the user to check settings."
     case unconfirmed = "The previous upload could not be verified in time. Ask the user to check Cloud Files. Do not upload another copy."
     case unavailable = "Upload unavailable. Ask the user to check Cloud Files before retrying."
+    case analyzingBlur = "Blur analysis is still in progress. Try again later."
     case restricted = "Use an unedited screenshot or a reviewed recording created by this connection."
     case review = "Turn on Hide Credentials and finish recording. Only a checked, ready video can be uploaded."
     case changed = "The file or permission changed. Ask the user to review the capture."

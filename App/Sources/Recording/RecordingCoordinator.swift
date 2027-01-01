@@ -1828,6 +1828,10 @@ final class RecordingCoordinator {
         )
     }
 
+    func isAnalyzingBlur(at url: URL) -> Bool {
+        editors(savingTo: url).contains { $0.coordinator.blurFollow.progress != nil }
+    }
+
     func flushHistoryEdits(at url: URL) -> Bool {
         var saved = true
         for window in editors(savingTo: url) {

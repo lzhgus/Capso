@@ -144,7 +144,7 @@ final class RecordingVideo {
     }
 
     var running: Bool { rendering != nil }
-    var needsExport: Bool { !revoked && !failed && !blocked && delivered == nil && stage == nil }
+    var needsExport: Bool { !revoked && !failed && !blocked && delivered == nil && stage == nil && saved.canExport() }
 
     func startExport(changed: @escaping @MainActor () -> Void) {
         guard needsExport, let files, let export = saved.export,

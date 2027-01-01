@@ -27,14 +27,18 @@ public struct SavedRecording: Sendable {
     let duration: Double
     let available: @MainActor @Sendable () -> Bool
     public typealias Export = @Sendable (URL, @escaping @Sendable (Double) -> Void) async throws -> Void
+    // A temporary block must not revoke the recording or expose a cached export.
+    let canExport: @MainActor @Sendable () -> Bool
     let export: Export?
     let frame: @Sendable (Double) async -> CGImage?
 
     public init(id: UUID, duration: Double, available: @escaping @MainActor @Sendable () -> Bool = { true },
+                canExport: @escaping @MainActor @Sendable () -> Bool = { true },
                 export: Export? = nil, frame: @escaping @Sendable (Double) async -> CGImage?) {
         self.id = id
         self.duration = duration
         self.available = available
+        self.canExport = canExport
         self.export = export
         self.frame = frame
     }
@@ -332,8 +336,9 @@ public final class RecordingTools {
 
     func reviewedMovie(entry: UUID, session: UUID) throws -> ReviewedMovie {
         guard let run = recent.values.first(where: { $0.session == session && $0.saved?.id == entry }),
-              !run.revoked, let expires = run.expires, now() < expires, run.saved?.available() == true
+              !run.revoked, let expires = run.expires, now() < expires, let saved = run.saved, saved.available()
         else { throw AgentUploadFailure.restricted }
+        guard saved.canExport() else { throw AgentUploadFailure.analyzingBlur }
         guard let video = run.video else { throw AgentUploadFailure.review }
         return try video.reviewedMovie(expires: expires)
     }
@@ -397,6 +402,7 @@ public final class RecordingTools {
         if run.reason == .discarded { return try CaptureTools.content(["reason": "discarded"]) }
         guard let saved = run.saved, let reason = run.reason else { throw RecordingFailure.save }
         let policy = try await captures.policy()
+        guard saved.canExport() else { throw RecordingFailure.saving }
         let video = run.video ?? RecordingVideo(saved, files: exports)
         run.video = video
         let review = video.review(policy: policy, marks: run.marks, captures: captures,
@@ -413,6 +419,7 @@ public final class RecordingTools {
         guard try await approved() else { throw AgentFailure.denied }
         guard try await captures.policy() == policy, !review.interrupted else { throw RecordingFailure.policy }
         guard connected(), !run.revoked, now() < expires, saved.available() else { throw RecordingFailure.expired }
+        guard saved.canExport() else { throw RecordingFailure.saving }
         let metadata: JSON = [
             "recording_id": .string(run.id.uuidString), "history_id": .string(saved.id.uuidString),
             "duration": .number(saved.duration), "video_pixels": dimensions(run.pixels),

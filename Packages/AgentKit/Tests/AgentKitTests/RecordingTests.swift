@@ -44,6 +44,7 @@ private final class Recorder {
         progress(1)
         try Data([42]).write(to: url)
     }
+    var canExport = true
     var delaySave = false
     var holdStop = false
     var endReason = RecordingEnd.agent
@@ -95,7 +96,8 @@ private final class Recorder {
                 if reason == .discarded || reason == .historyOff { return nil }
                 if self.saveFails { throw RecordingFailure.save }
                 let export = self.render
-                return SavedRecording(id: self.entry, duration: self.duration, export: { url, progress in
+                return SavedRecording(id: self.entry, duration: self.duration,
+                                      canExport: { self.canExport }, export: { url, progress in
                     self.calls.withLock { $0 += 1 }
                     try await export(url, progress)
                 }) { time in
@@ -595,6 +597,22 @@ private func refused(_ result: JSON, _ failure: RecordingFailure) throws {
         #expect(try FileManager.default.contentsOfDirectory(atPath: r.exports.path).isEmpty)
     }
 
+    @Test func temporaryExportBlockAllowsRetryButNeverReturnsACachedPathWhileBlocked() async throws {
+        let r = Recorder()
+        defer { r.cleanup() }
+        r.canExport = false
+        let client = try await r.client()
+        _ = try await client.tool()
+        try refused(await client.finish(), .saving)
+        #expect(r.calls.withLock { $0 } == 0)
+        #expect(r.frames.withLock { $0.isEmpty })
+        r.canExport = true
+        #expect(try body(await client.finish())["video"]?["status"] == "ready")
+        r.canExport = false
+        try refused(await client.finish(), .saving)
+        #expect(r.calls.withLock { $0 } == 1)
+    }
+
     @Test func failedExportDoesNotPublishPartialOrSourceFiles() async throws {
         let r = Recorder()
         defer { r.cleanup() }
@@ -807,6 +825,13 @@ private func refused(_ result: JSON, _ failure: RecordingFailure) throws {
         if scenario == "unfinished" { r.foreground = true }
         let finished = try body(await client.finish())
         let path = finished["video"]?["path"]?.string
+        if scenario == "ready" {
+            r.canExport = false
+            let blocked = try await client.pollUpload(r.entry, until: "failed")
+            #expect(blocked["message"]?.string == "Blur analysis is still in progress. Try again later.")
+            #expect(spy.prompts.isEmpty && spy.sent.isEmpty)
+            r.canExport = true
+        }
         if scenario == "hiddenOff" { r.hide.withLock { $0 = false } }
         if scenario == "modified" { try Data([1,2]).write(to: URL(fileURLWithPath: try #require(path))) }
         if scenario == "expired" { r.advance(600) }
