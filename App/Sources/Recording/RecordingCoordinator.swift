@@ -52,6 +52,44 @@ final class RecordingCoordinator {
     var stoppingRecording: Bool { stopTask != nil }
     var finishingRecording: Bool { stoppingRecording || !historyWrites.isEmpty }
 
+    @ObservationIgnored private(set) var quitAlert: NSAlert?
+    @ObservationIgnored private var stopRequestedDuringAlert = false
+
+    /// AppKit can deliver another quit or stop inside the alert's nested event loop.
+    func confirmQuitIfNeeded(system: Bool) -> Bool {
+        guard quitAlert == nil else { return false }
+        guard !system, recorder.state.isActive, !stoppingRecording else { return true }
+
+        let wasRecording = recorder.state == .recording
+        let alert = NSAlert()
+        quitAlert = alert
+        defer {
+            quitAlert = nil
+            stopRequestedDuringAlert = false
+        }
+        if wasRecording { recorder.pause() }
+
+        alert.alertStyle = .warning
+        alert.messageText = String(localized: "Stop recording and quit Capso?")
+        if settings.historyEnabled {
+            alert.informativeText = String(localized: "The recording is paused. It will be saved to History.")
+        } else {
+            let folder = settings.exportLocation.lastPathComponent
+            alert.informativeText = String(localized: "The recording is paused. It will be saved to “\(folder)” the next time you open Capso.")
+        }
+        alert.addButton(withTitle: String(localized: "Stop and Save"))
+        let cancel = wasRecording ? String(localized: "Continue Recording") : String(localized: "Keep Paused")
+        alert.addButton(withTitle: cancel).keyEquivalent = "\u{1b}"
+        alert.window.sharingType = .none
+        alert.window.animationBehavior = .none
+        NSApp.activate(ignoringOtherApps: true)
+        let response = stopRequestedDuringAlert ? .alertFirstButtonReturn : alert.runModal()
+        alert.window.orderOut(nil)
+        if response == .alertFirstButtonReturn || stopRequestedDuringAlert { return true }
+        if wasRecording { recorder.resume() }
+        return false
+    }
+
     func prepareForQuit() {
         quitting = true
         countdownWindow?.cancel()
@@ -213,6 +251,7 @@ final class RecordingCoordinator {
 
     /// Start the recording flow: show overlay for area selection.
     func startRecordingFlow() {
+        guard quitAlert == nil else { return }
         if yieldToUser({ [weak self] in self?.startRecordingFlow() }) { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self, self.canStartNewRecording else { return }
@@ -231,6 +270,7 @@ final class RecordingCoordinator {
     /// The recording toolbar still appears before capture begins so the user
     /// can confirm camera, microphone, system audio, format, and countdown.
     func startFullScreenRecordingFlow() {
+        guard quitAlert == nil else { return }
         if yieldToUser({ [weak self] in self?.startFullScreenRecordingFlow() }) { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self, self.canStartNewRecording else { return }
@@ -876,6 +916,13 @@ final class RecordingCoordinator {
 
     /// `afterStop` runs only once the recording was stopped and saved.
     func stopRecording(afterStop: (@MainActor () -> Void)? = nil) {
+        if let quitAlert {
+            // Let the outer quit request start the single stop task with previews disabled.
+            guard !stopRequestedDuringAlert else { return }
+            stopRequestedDuringAlert = true
+            if NSApp.modalWindow === quitAlert.window { NSApp.stopModal(withCode: .alertFirstButtonReturn) }
+            return
+        }
         guard stopTask == nil, recorder.state.isActive else { return }
         stopTask = Task {
             defer { stopTask = nil }

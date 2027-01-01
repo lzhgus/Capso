@@ -41,8 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let system = RecordingQuit.isSystemQuit(NSAppleEventManager.shared().currentAppleEvent)
         let user = recordingCoordinator
         let active = user?.recorder.state.isActive == true
-        // An interactive quit must not silently stop an active user recording.
-        if active, user?.stoppingRecording != true, !system { return .terminateCancel }
+        if user?.confirmQuitIfNeeded(system: system) == false { return .terminateCancel }
         let agents = agentService?.recordings
         // Quit bypasses NSWindow.close(). Ask every affected editor before
         // cancelling any analysis in case the user decides to keep editing.
