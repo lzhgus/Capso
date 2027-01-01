@@ -148,7 +148,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         cameraOverlay: CameraOverlayStyle = .default,
         audioTracks: [AudioTrackMix] = [],
         normalizeAudio: Bool = false,
-        keystrokeOverlay: KeystrokeOverlayStyle = .default,
+        keystrokeOverlay: KeystrokeOverlayStyle = .newProject,
         transcript: Transcript? = nil,
         captions: [CaptionCue] = [],
         captionStyle: CaptionStyle = .default,

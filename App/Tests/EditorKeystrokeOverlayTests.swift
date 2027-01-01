@@ -60,7 +60,7 @@ final class EditorKeystrokeOverlayTests: XCTestCase {
         let edits: [(EditorCoordinator) -> Void] = [
             { $0.setKeystrokeShortcutsOnly(true) },
             { $0.setKeystrokePosition(.topCenter) },
-            { $0.setKeystrokeSize(.large) },
+            { $0.setKeystrokeSize(.medium) },
             { $0.setKeystrokeAppearance(.accent) },
             { $0.setKeystrokeOverlayEnabled(false) },
         ]
@@ -70,7 +70,7 @@ final class EditorKeystrokeOverlayTests: XCTestCase {
             states.append(coordinator.project.keystrokeOverlay)
         }
         XCTAssertEqual(states.last, KeystrokeOverlayStyle(
-            enabled: false, shortcutsOnly: true, position: .topCenter, size: .large, appearance: .accent
+            enabled: false, shortcutsOnly: true, position: .topCenter, size: .medium, appearance: .accent, presentation: .keycaps
         ))
 
         for state in states.dropLast().reversed() {
@@ -116,7 +116,7 @@ final class EditorKeystrokeOverlayTests: XCTestCase {
             outputFormat: .mp4, persistenceTarget: .projectBundle(bundle)
         )
         XCTAssertEqual(reopened.project.keystrokeOverlay, KeystrokeOverlayStyle(
-            position: .bottomRight, size: .small, appearance: .light
+            position: .bottomRight, size: .small, appearance: .light, presentation: .keycaps
         ))
         XCTAssertEqual(reopened.keystrokeTimeline.events, [shortcut, typing])
     }

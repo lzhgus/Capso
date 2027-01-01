@@ -324,3 +324,49 @@ struct RecordingProjectKeystrokeTests {
         #expect(partial == KeystrokeOverlayStyle(size: .large))
     }
 }
+
+extension KeystrokeOverlayRenderingTests {
+    @Test func keycapLayout() throws {
+        let keys = KeystrokeOverlayRenderer.keycaps
+        #expect(keys("⌃E", true) == ["⌃ control", "E"])
+        #expect(keys("⌥⇧S", false) == ["⌥", "⇧", "S"])
+        #expect(keys("⌘⇧4", true) == ["⌘ command", "⇧ shift", "4"])
+        #expect(keys("F5", true) == ["F5"])
+        #expect(keys("⇧⇤", true) == ["⇧ shift", "⇤"])
+        #expect(keys("typing", true) == nil)
+        let renderer = KeystrokeOverlayRenderer()
+        var style = KeystrokeOverlayStyle.newProject
+        style.extraScale = 1.3
+        for canvas in [size, CGSize(width: 170, height: 330)] {
+            let badge = try #require(renderer.badge(text: "⌃⌥⇧⌘PageDown", style: style, canvasSize: canvas))
+            let caption = CaptionPlacement(position: .bottom, frame: CGRect(x: 0, y: 15, width: 120, height: 30))
+            let origin = KeystrokeOverlayRenderer.badgeOrigin(badgeSize: badge.size, canvasSize: canvas,
+                                                             position: style.position, avoiding: caption)
+            #expect(origin.y > caption.frame.maxY)
+            #expect(CGRect(origin: .zero, size: canvas).contains(CGRect(origin: origin, size: badge.size)))
+        }
+        let timeline = KeystrokeTimeline(events: [key(0, "⌘S", command: true)])
+        let pressed = try #require(timeline.activeDisplay(at: 0.06, shortcutsOnly: false))
+        let released = try #require(timeline.activeDisplay(at: 0.12, shortcutsOnly: false))
+        #expect(pressed.press == 6)
+        #expect(released.press == 0)
+        let down = ActiveKeystrokeDisplay(text: released.text, opacity: 1, scale: 1, isCommand: true, press: 6)
+        #expect(render(down, style: style).bitmap != render(released, style: style).bitmap)
+    }
+
+    @Test func legacyAppearanceAndUnknownPresentation() throws {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let old = try decoder.decode(RecordingProject.self, from: VideoAnnotationTests.original)
+        #expect(render(shown, style: old.keystrokeOverlay).bitmap == render(shown, style: .default).bitmap)
+        let fresh = RecordingProject(sourceVideoURL: old.sourceVideoURL, videoDuration: 10,
+                                     videoSize: size, recordingAreaSize: size)
+        #expect(fresh.keystrokeOverlay.presentation == .keycaps)
+        #expect(fresh.keystrokeOverlay.size == .large)
+        let data = try JSONEncoder().encode(fresh)
+        #expect(try JSONDecoder().decode(RecordingProject.self, from: data) == fresh)
+        let unknown = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "keycaps", with: "future")
+        let decoded = try JSONDecoder().decode(RecordingProject.self, from: Data(unknown.utf8))
+        #expect(decoded.keystrokeOverlay.presentation == .classic)
+    }
+}

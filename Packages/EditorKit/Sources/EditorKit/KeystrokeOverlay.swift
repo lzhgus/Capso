@@ -39,6 +39,10 @@ public enum KeystrokeOverlayAppearance: String, Codable, CaseIterable, Sendable 
 
 /// How recorded keystrokes are drawn over the recording.
 public struct KeystrokeOverlayStyle: Codable, Sendable, Equatable {
+    public enum Presentation: String, Codable, Sendable { case classic, keycaps }
+    public var presentation: Presentation
+    public var showsKeyNames: Bool
+    public var extraScale: Double
     public var enabled: Bool
     /// Leaves out keys pressed without ⌘ or ⌃.
     public var shortcutsOnly: Bool
@@ -51,8 +55,12 @@ public struct KeystrokeOverlayStyle: Codable, Sendable, Equatable {
         shortcutsOnly: Bool = false,
         position: KeystrokeOverlayPosition = .bottomCenter,
         size: KeystrokeOverlaySize = .medium,
-        appearance: KeystrokeOverlayAppearance = .dark
+        appearance: KeystrokeOverlayAppearance = .dark,
+        presentation: Presentation = .classic, showsKeyNames: Bool = true, extraScale: Double = 1
     ) {
+        self.presentation = presentation
+        self.showsKeyNames = showsKeyNames
+        self.extraScale = extraScale
         self.enabled = enabled
         self.shortcutsOnly = shortcutsOnly
         self.position = position
@@ -61,10 +69,30 @@ public struct KeystrokeOverlayStyle: Codable, Sendable, Equatable {
     }
 
     public static let `default` = KeystrokeOverlayStyle()
+    public static let newProject = KeystrokeOverlayStyle(size: .large, presentation: .keycaps)
+
+    private enum CodingKeys: CodingKey {
+        case enabled, shortcutsOnly, position, size, appearance, presentation, showsKeyNames, extraScale
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(shortcutsOnly, forKey: .shortcutsOnly)
+        try c.encode(position, forKey: .position)
+        try c.encode(size, forKey: .size)
+        try c.encode(appearance, forKey: .appearance)
+        if presentation != .classic { try c.encode(presentation, forKey: .presentation) }
+        if !showsKeyNames { try c.encode(false, forKey: .showsKeyNames) }
+        if extraScale != 1 { try c.encode(extraScale, forKey: .extraScale) }
+    }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let fallback = Self.default
+        presentation = (try? c.decode(Presentation.self, forKey: .presentation)) ?? .classic
+        showsKeyNames = (try? c.decode(Bool.self, forKey: .showsKeyNames)) ?? true
+        extraScale = min(1.3, max(1, (try? c.decode(Double.self, forKey: .extraScale)) ?? 1))
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? fallback.enabled
         shortcutsOnly = try c.decodeIfPresent(Bool.self, forKey: .shortcutsOnly) ?? fallback.shortcutsOnly
         position = try c.decodeIfPresent(KeystrokeOverlayPosition.self, forKey: .position) ?? fallback.position
@@ -81,8 +109,12 @@ public struct ActiveKeystrokeDisplay: Sendable, Equatable {
     public let opacity: Double
     public let scale: Double
     public let isCommand: Bool
+    let press: Int
+    let grouped: Bool
 
-    public init(text: String, opacity: Double, scale: Double, isCommand: Bool) {
+    public init(text: String, opacity: Double, scale: Double, isCommand: Bool, press: Int = 0, grouped: Bool = false) {
+        self.press = press
+        self.grouped = grouped
         self.text = text
         self.opacity = opacity
         self.scale = scale
@@ -150,11 +182,15 @@ public struct KeystrokeTimeline: Sendable, Equatable {
         // Eases out, going slightly past the end before settling.
         let p = entry - 1
         let eased = 1 + 2.70158 * p * p * p + 1.70158 * p * p
+        let visible = group.filter { $0.timestamp <= time }
+        let phase = min(1, (time - group[0].timestamp) / 0.12)
         return ActiveKeystrokeDisplay(
-            text: Self.text(for: group.filter { $0.timestamp <= time }),
+            text: Self.text(for: visible),
             opacity: min(entry, exit * exit * (3 - 2 * exit)),
             scale: 0.94 + 0.06 * eased,
-            isCommand: last.isCommand
+            isCommand: last.isCommand,
+            press: Int((sin(.pi * phase) * 6).rounded()),
+            grouped: visible.count > 1
         )
     }
 
@@ -191,6 +227,9 @@ public final class KeystrokeOverlayRenderer: @unchecked Sendable {
 
     private struct Key: Hashable {
         let text: String
+        let caps: [String]?
+        let press: Int
+        let extraScale: Double
         let size: KeystrokeOverlaySize
         let appearance: KeystrokeOverlayAppearance
         let canvasWidth: Int
@@ -248,7 +287,8 @@ public final class KeystrokeOverlayRenderer: @unchecked Sendable {
         avoiding caption: CaptionPlacement? = nil
     ) -> CIImage {
         guard display.opacity > 0,
-              let badge = badge(text: display.text, style: style, canvasSize: canvasSize) else { return background }
+              let badge = badge(text: display.text, style: style, canvasSize: canvasSize,
+                                press: display.press, grouped: display.grouped) else { return background }
         let origin = Self.badgeOrigin(
             badgeSize: badge.size, canvasSize: canvasSize, position: style.position, avoiding: caption
         )
@@ -267,13 +307,16 @@ public final class KeystrokeOverlayRenderer: @unchecked Sendable {
         return image.composited(over: background).cropped(to: CGRect(origin: .zero, size: canvasSize))
     }
 
-    func badge(text: String, style: KeystrokeOverlayStyle, canvasSize: CGSize) -> Badge? {
+    func badge(text: String, style: KeystrokeOverlayStyle, canvasSize: CGSize,
+               press: Int = 0, grouped: Bool = false) -> Badge? {
+        let caps = style.presentation == .keycaps && !grouped ? Self.keycaps(text, names: style.showsKeyNames) : nil
         let key = Key(
-            text: text, size: style.size, appearance: style.appearance,
+            text: text, caps: caps, press: caps == nil ? 0 : press, extraScale: style.extraScale,
+            size: style.size, appearance: style.appearance,
             canvasWidth: Int(canvasSize.width.rounded()), canvasHeight: Int(canvasSize.height.rounded())
         )
         if let cached = cache.withLockUnchecked({ $0[key] }) { return cached }
-        guard let badge = Self.makeBadge(text: text, style: style, canvasSize: canvasSize) else { return nil }
+        guard let badge = Self.makeBadge(text: text, style: style, canvasSize: canvasSize, caps: caps, press: press) else { return nil }
         cache.withLockUnchecked { cache in
             // Simple cap: clears when full; evict oldest if redrawing ever shows up in a profile.
             if cache.count >= Self.cacheLimit { cache.removeAll() }
@@ -282,15 +325,78 @@ public final class KeystrokeOverlayRenderer: @unchecked Sendable {
         return badge
     }
 
+    static func keycaps(_ label: String, names: Bool) -> [String]? {
+        let modifiers: [Character: String] = ["⌃": "control", "⌥": "option", "⇧": "shift", "⌘": "command"]
+        let prefix = label.prefix { modifiers[$0] != nil }
+        let key = String(label.dropFirst(prefix.count))
+        let functionKey = key.first == "F" && Int(key.dropFirst()).map { (1...24).contains($0) } == true
+        guard !key.isEmpty, !prefix.isEmpty || functionKey || "⇥⇤↩⎋⌫⌦↑↓←→".contains(key) else { return nil }
+        return prefix.map { names ? "\($0) \(modifiers[$0]!)" : String($0) } + [key]
+    }
+
+    private static func keycapBadge(_ keys: [String], colors: Colors, font: CGFloat,
+                                    available: CGSize, press: Int) -> Badge? {
+        let gap = font * 1.1
+        let padding = font * 0.38
+        let height = font * 1.7
+        let lines = keys.enumerated().map { index, text in
+            makeLine(text, fontSize: index == keys.count - 1 ? font : font * 0.78,
+                     color: index == keys.count - 1 ? CGColor(gray: 1, alpha: 1) : colors.text)
+        }
+        let widths = lines.map { max(font * 1.9, measure($0).width + font * 0.92) }
+        let width = widths.reduce(0, +) + CGFloat(keys.count - 1) * gap + 2 * padding
+        let totalHeight = height + 2 * padding
+        let scale = min(1, available.width / width, available.height / totalHeight)
+        let size = CGSize(width: ceil(width * scale), height: ceil(totalHeight * scale))
+        let inset = ceil(font * scale * 0.6)
+        guard let ctx = CGContext(data: nil, width: Int(size.width + 2 * inset), height: Int(size.height + 2 * inset),
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.translateBy(x: inset, y: inset)
+        drawPanel(in: ctx, size: size, radius: size.height * 0.23, fill: colors.fill, border: colors.border,
+                  borderWidth: 1, shadowBlur: font * scale * 0.4, shadowDrop: font * scale * 0.12, shadowInset: inset)
+        ctx.scaleBy(x: scale, y: scale)
+        func draw(_ line: CTLine, at x: CGFloat, _ y: CGFloat) {
+            let m = measure(line)
+            ctx.textPosition = CGPoint(x: x - m.width / 2, y: y - (m.ascent - m.descent) / 2)
+            CTLineDraw(line, ctx)
+        }
+        let plus = makeLine("+", fontSize: font * 0.78, color: colors.text)
+        var x = padding
+        for i in lines.indices {
+            let last = i == lines.count - 1
+            let y = padding - (last ? CGFloat(press) * font * 0.025 : 0)
+            let rect = CGRect(x: x, y: y, width: widths[i], height: height)
+            let radius = font * 0.34
+            let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            ctx.setFillColor(last ? CGColor(srgbRed: 0.96, green: 0.49, blue: 0.01, alpha: 1)
+                                  : colors.text.copy(alpha: 0.14)!)
+            ctx.setStrokeColor(colors.border)
+            ctx.setLineWidth(font * 0.04)
+            ctx.addPath(path)
+            ctx.drawPath(using: .fillStroke)
+            draw(lines[i], at: rect.midX, rect.midY)
+            if !last { draw(plus, at: rect.maxX + gap / 2, totalHeight / 2) }
+            x += widths[i] + gap
+        }
+        guard let image = ctx.makeImage() else { return nil }
+        return Badge(image: CIImage(cgImage: image).transformed(by: .init(translationX: -inset, y: -inset)), size: size)
+    }
+
     // MARK: - Drawing
 
-    private static func makeBadge(text: String, style: KeystrokeOverlayStyle, canvasSize: CGSize) -> Badge? {
+    private static func makeBadge(text: String, style: KeystrokeOverlayStyle, canvasSize: CGSize,
+                                  caps: [String]?, press: Int) -> Badge? {
         let margin = margins(canvasSize: canvasSize)
         let available = CGSize(width: canvasSize.width - 2 * margin.width, height: canvasSize.height - 2 * margin.height)
         guard available.width > 0, available.height > 0 else { return nil }
 
         let colors = Colors(style.appearance)
         var fontSize = min(96, max(14, min(canvasSize.width, canvasSize.height) * style.size.fontFraction))
+        if let caps {
+            return keycapBadge(caps, colors: colors, font: fontSize * style.extraScale,
+                               available: available, press: press)
+        }
         var line = makeLine(text, fontSize: fontSize, color: colors.text)
         var size = badgeSize(for: line, fontSize: fontSize)
         // Everything grows with the font, so one step is enough to make a long text fit.

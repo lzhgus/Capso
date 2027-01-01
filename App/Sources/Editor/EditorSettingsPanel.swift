@@ -374,6 +374,11 @@ struct EditorSettingsPanel: View {
 
     // MARK: - Keystroke Section
 
+    private enum KeySize: Hashable {
+        case regular(KeystrokeOverlaySize)
+        case extraLarge
+    }
+
     private var keystrokeSection: some View {
         let overlay = coordinator.project.keystrokeOverlay
         return VStack(alignment: .leading, spacing: 8) {
@@ -386,6 +391,24 @@ struct EditorSettingsPanel: View {
                 ))
 
                 if overlay.enabled {
+                    cardDivider
+                    settingPickerRow("Key Style", selection: Binding(
+                        get: { overlay.presentation },
+                        set: { style in
+                            coordinator.mutateProject {
+                                $0.keystrokeOverlay.presentation = style
+                                $0.keystrokeOverlay.size = style == .keycaps ? .large : .medium
+                                $0.keystrokeOverlay.extraScale = 1
+                            }
+                        }
+                    ), width: 146) {
+                        Text("Classic").tag(KeystrokeOverlayStyle.Presentation.classic)
+                        Text("Keycaps").tag(KeystrokeOverlayStyle.Presentation.keycaps)
+                    }
+                    if overlay.presentation == .keycaps {
+                        cardDivider
+                        settingToggleRow("Show Key Names", isOn: discreteBinding(\.keystrokeOverlay.showsKeyNames))
+                    }
                     cardDivider
 
                     keystrokeToggleRow(
@@ -412,12 +435,24 @@ struct EditorSettingsPanel: View {
                     cardDivider
 
                     settingPickerRow("Size", selection: Binding(
-                        get: { coordinator.project.keystrokeOverlay.size },
-                        set: { coordinator.setKeystrokeSize($0) }
+                        get: { overlay.extraScale > 1 ? KeySize.extraLarge : .regular(overlay.size) },
+                        set: { size in
+                            coordinator.mutateProject {
+                                switch size {
+                                case .regular(let value):
+                                    $0.keystrokeOverlay.size = value
+                                    $0.keystrokeOverlay.extraScale = 1
+                                case .extraLarge:
+                                    $0.keystrokeOverlay.size = .large
+                                    $0.keystrokeOverlay.extraScale = 1.3
+                                }
+                            }
+                        }
                     ), width: 146) {
-                        Text("Small").tag(KeystrokeOverlaySize.small)
-                        Text("Medium").tag(KeystrokeOverlaySize.medium)
-                        Text("Large").tag(KeystrokeOverlaySize.large)
+                        Text("Small").tag(KeySize.regular(.small))
+                        Text("Medium").tag(KeySize.regular(.medium))
+                        Text("Large").tag(KeySize.regular(.large))
+                        if overlay.presentation == .keycaps { Text("Extra Large").tag(KeySize.extraLarge) }
                     }
 
                     cardDivider
