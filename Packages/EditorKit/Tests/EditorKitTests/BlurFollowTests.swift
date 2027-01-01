@@ -95,9 +95,8 @@ struct BlurFollowTests {
     @Test("Known list positions, including one-frame sampling skew", arguments: [5, 30, 120], [false, true])
     func list(speed: Int, horizontal: Bool) throws {
         let axis: Track.Axis = horizontal ? .horizontal : .vertical
-        let strip = try BlurFollowAnalyzer.Strip(size: size, target: target, axis: axis)
-        let template = try strip.pixels(draw(home, .clear), referenceOnly: true)
-        var matcher = BlurFollowMatcher(reference: template, width: strip.columns.count)
+        var pass = try BlurFollowAnalyzer.Pass(size: size, target: target, axis: axis)
+        try pass.prepare(draw(home, .clear))
         let origin = Int(horizontal ? home.minX : home.minY)
         let length = Int(horizontal ? home.width : home.height)
         let steps = Array(stride(from: origin, through: -length - speed, by: -speed).reversed())
@@ -118,8 +117,10 @@ struct BlurFollowTests {
             let (p, scene) = entry
             let box = horizontal ? CGRect(x: p, y: 192, width: 192, height: 32)
                                  : CGRect(x: 128, y: p, width: 192, height: 32)
-            let pixels = try strip.pixels(draw(box, scene))
-            let frame = matcher.process(pixels, time: Double(i))
+            let buffer = try draw(box, scene)
+            try pass.process(buffer, time: Double(i))
+            // Preserve the forward prediction before later samples can backfill it.
+            let frame = try #require(pass.frames.last)
             frames.append(frame)
             truth.append(CGRect(x: box.minX, y: 512 - box.maxY, width: box.width, height: box.height).intersection(screen))
             switch scene {
@@ -131,6 +132,8 @@ struct BlurFollowTests {
         }
         let track = Track(axis: axis, target: target, interval: 0...Double(sequence.count),
                           length: 512, breadth: 512, frames: frames)
+        let backfilled = Track(axis: axis, target: target, interval: 0...Double(sequence.count),
+                               length: 512, breadth: 512, frames: pass.frames)
         let stored = try JSONDecoder().decode(Track.self, from: JSONEncoder().encode(track))
         #expect(stored == track)
         let legacy = try legacyRect(track)
@@ -153,6 +156,8 @@ struct BlurFollowTests {
             let expected = truth[before].union(truth[i]).union(truth[after])
             if !expected.isNull {
                 #expect(rect.contains(expected), "At frame \(i), including adjacent pixels")
+                let recovered = backfilled.rect(at: time, sampleTime: time).cgRect(in: size).integral
+                #expect(recovered.contains(expected), "After backfill at frame \(i)")
                 try autoreleasepool {
                     let image = compositor.compose(frame: stripes, zoomTransform: .identity, cursorPosition: nil,
                                                    cursorImage: nil, blurEffects: [effect], time: time)
@@ -545,6 +550,152 @@ struct BlurFollowTests {
         defer { try? FileManager.default.removeItem(at: url) }
         await #expect(throws: BlurFollowAnalyzer.Failure.mixedDirections) {
             try await BlurFollowAnalyzer.analyze(source: url, target: target, interval: 0...0.1, referenceTime: 0)
+        }
+    }
+}
+
+extension BlurFollowTests {
+    @Test("A pinned row must stay covered while the list below it scrolls",
+          arguments: [10, 12, 16, 20, 24, 30, 36, 40, 48], [-1, 1])
+    func pinned(speed: Int, direction: Int) throws {
+        let strip = try BlurFollowAnalyzer.Strip(size: size, target: target, axis: .vertical)
+        let width = strip.columns.count
+        let reference = try strip.pixels(draw(home, .clear), referenceOnly: true)
+        let labels = try (6...66).map { try textRows("Entry \($0 * 7919 % 10007)", width: width, height: 24) }
+        for gap in [4, 20] {
+            for scene in [Scene.hover, .pointer(50), .occluded] {
+                var matcher = BlurFollowMatcher(reference: reference, width: width)
+                let covered = try strip.pixels(draw(home, scene), referenceOnly: true)
+                var frames: [Track.Frame] = []
+                for i in 0..<12 {
+                    var pixels = [UInt8](repeating: 245, count: width * 512)
+                    pixels.replaceSubrange(192 * width..<224 * width, with: i == 0 ? reference : covered)
+                    for (index, label) in labels.enumerated() {
+                        let y = 232 + (index - 24) * 24 + direction * speed * i
+                        guard y >= 224 + gap, y < 512 else { continue }
+                        let n = min(512 - y, 24) * width
+                        pixels.replaceSubrange(y * width..<(y * width + n), with: label.prefix(n))
+                    }
+                    frames.append(matcher.process(pixels, time: Double(i)))
+                }
+                let track = Track(axis: .vertical, target: target, interval: 0...12, length: 512, breadth: 512, frames: frames)
+                let raw = frames.filter { !$0.span.contains(192..<224) }.count
+                let leaks = frames.filter {
+                    !track.rect(at: $0.time, sampleTime: $0.time).cgRect(in: size).contains(
+                        CGRect(x: 128, y: 288, width: 192, height: 32))
+                }.count
+                #expect(!matcher.ambiguous && raw == 0 && leaks == 0, "gap \(gap) \(scene) raw=\(raw) leaks=\(leaks)")
+            }
+        }
+    }
+
+    private func textRows(_ value: String, font: String = "Menlo", points: Int = 16,
+                          width: Int = 216, height: Int = 32) throws -> [UInt8] {
+        var pixels = [UInt8](repeating: 245, count: width * height)
+        try pixels.withUnsafeMutableBytes { bytes in
+            let context = try #require(CGContext(data: bytes.baseAddress, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            let text = NSAttributedString(string: value, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName(font as CFString, CGFloat(points), nil),
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1)
+            ])
+            context.textPosition = CGPoint(x: 3, y: (height - points) / 2 + 3)
+            CTLineDraw(CTLineCreateWithAttributedString(text), context)
+        }
+        return pixels
+    }
+
+    private static let groups: [[String]] = [
+        (16...23).map { "2026-11-\($0)" },
+        (121...128).map { "INV-000\($0)" },
+        [10, 11, 12, 20, 21, 100, 101, 254].map { "192.168.1.\($0)" },
+        ["168,300", "132,760", "85,180", "168,800", "132,700", "95,180", "160,300", "386,240"].map { "¥" + $0 },
+        ["09:00", "09:30", "10:00", "10:30", "11:00", "13:30", "14:00", "18:30"],
+        [4242, 4243, 1881, 4248, 5, 9424, 4142, 7242].map { String(format: "•••• %04d", $0) },
+        ["138-0013-8000", "138-0013-8001", "139-0213-8470", "186-5521-0934",
+         "138-0013-9000", "150-7788-1234", "138-0023-8000", "177-3090-5566"],
+        ["yao.zhou", "xia.lin", "lan.yu", "tian.t", "chen.c", "su.chen", "lin.lu", "ye.zhen"].map { $0 + "@example.com" },
+        ["张林", "张琳", "林晓", "李明", "王明", "李晓", "陈青", "陈清"]
+    ]
+
+    @Test("Similar rows are usable even while scrolling under a partial cover",
+          arguments: 0..<9, ["Menlo", "Helvetica"])
+    func similarRows(group: Int, font: String) throws {
+        if group == 8 && font == "Menlo" { return }
+        let width = 216
+        let rows = try Self.groups[group].map {
+            try textRows($0, font: group == 8 ? "PingFangSC-Regular" : font, points: font == "Menlo" ? 16 : 15)
+        }
+        var rejected = [Int]()
+        for target in rows.indices {
+            var matcher = BlurFollowMatcher(reference: rows[target], width: width)
+            for i in 0..<6 {
+                var pixels = [UInt8](repeating: 245, count: width * 512)
+                let top = 72 - i * 6
+                let y = top + target * 48
+                for j in rows.indices {
+                    let start = (top + j * 48) * width
+                    pixels.replaceSubrange(start..<(start + rows[j].count), with: rows[j])
+                }
+                let obscured = (2...3).contains(i)
+                if obscured {
+                    for r in y..<(y + 32) {
+                        let start = r * width
+                        pixels.replaceSubrange(start..<(start + 48), with: repeatElement(110, count: 48))
+                    }
+                }
+                let frame = matcher.process(pixels, time: Double(i))
+                if matcher.ambiguous { rejected.append(target); break }
+                #expect(frame.span.contains(y..<(y + 32)))
+                #expect(matcher.matchedRow == (obscured ? nil : y))
+            }
+        }
+        #expect(rejected.isEmpty, "Group \(group) \(font) rejected \(rejected.count)/8")
+    }
+
+    @Test func largeHeading() throws {
+        let reference = try textRows("Q4 Plan", font: "Helvetica-Bold", points: 88, width: 436, height: 106)
+        var matcher = BlurFollowMatcher(reference: reference, width: 436)
+        for y in [120, 144] {
+            var pixels = [UInt8](repeating: 245, count: 436 * 512)
+            pixels.replaceSubrange(y * 436..<(y + 106) * 436, with: reference)
+            let frame = matcher.process(pixels, time: Double(y))
+            #expect(!matcher.ambiguous && frame.state == .visible && matcher.matchedRow == y)
+        }
+    }
+
+    @Test("A pointer moves over a highlighted row without scrolling", arguments: [false, true])
+    func stationarySelection(inverted: Bool) throws {
+        let strip = try BlurFollowAnalyzer.Strip(size: size, target: target, axis: .vertical)
+        let width = strip.columns.count
+        let reference = try strip.pixels(draw(home, .clear), referenceOnly: true)
+        var matcher = BlurFollowMatcher(reference: reference, width: width)
+        _ = matcher.process(try strip.pixels(draw(home, .clear)), time: 0)
+        for i in 1...10 {
+            var pixels = try strip.pixels(draw(home, .pointer(i * 12)))
+            for j in 192 * width..<224 * width {
+                pixels[j] = inverted ? 255 - pixels[j] : UInt8(Int(pixels[j]) * 7 / 10)
+            }
+            let frame = matcher.process(pixels, time: Double(i))
+            #expect(frame.span.contains(192..<224) && frame.span.count < 200)
+        }
+    }
+
+    @Test("Recover partially covered incoming rows, stopping at a page change")
+    func incoming() async throws {
+        let url = try await movie(times: Array(0..<10)) { i in
+            let box = home.offsetBy(dx: 0, dy: CGFloat(6 - i) * 6)
+            return try draw(box, i < 2 ? .page : i < 6 ? .occluded : .clear)
+        }
+        defer { try? FileManager.default.removeItem(at: url) }
+        let track = try await BlurFollowAnalyzer.analyze(source: url, target: target, interval: 0...0.3, referenceTime: 0.2)
+        #expect(track.state(at: 0) == .unknown)
+        for i in 3...6 {
+            let t = Double(i) / 30
+            let rect = track.rect(at: t, sampleTime: t).cgRect(in: size)
+            #expect(rect.contains(CGRect(x: 128, y: 288 - (6 - i) * 6, width: 192, height: 32)))
+            #expect(rect.height <= 200)
         }
     }
 }

@@ -85,10 +85,13 @@ public enum BlurFollowAnalyzer {
         return result
     }
 
-    private struct Pass {
+    struct Pass {
         let strip: Strip
         var matcher: BlurFollowMatcher?
         var frames: [BlurFollowTrack.Frame] = []
+        // Keep only a short, byte-bounded window of unrecognized strips.
+        // Never retain decoder buffers or grow with the length of the video.
+        private var pending: [[UInt8]] = []
         var visible = 0
         var moved = false
 
@@ -104,10 +107,27 @@ public enum BlurFollowAnalyzer {
         }
 
         mutating func process(_ buffer: CVPixelBuffer, time: Double) throws {
-            guard let frame = try matcher?.process(strip.pixels(buffer), time: time) else { throw Failure.unreadableVideo }
+            let pixels = try strip.pixels(buffer)
+            guard let frame = matcher?.process(pixels, time: time) else { throw Failure.unreadableVideo }
             try Task.checkCancellation()
             // Either axis can reveal a duplicate, even if the other one wins.
             if matcher?.ambiguous == true { throw Failure.nonUniqueContent }
+            if frame.state == .unknown {
+                let capacity = min(12, 6_000_000 / pixels.count)
+                if capacity > 0 {
+                    if pending.count == capacity { pending.removeFirst() }
+                    pending.append(pixels)
+                }
+            } else if frame.state == .visible, !pending.isEmpty, var reverse = matcher {
+                for (offset, prior) in pending.reversed().enumerated() {
+                    try Task.checkCancellation()
+                    let i = frames.count - 1 - offset
+                    let estimate = reverse.extend(to: prior, time: frames[i].time)
+                    guard estimate.state == .lost else { break }
+                    frames[i] = estimate
+                }
+                pending.removeAll(keepingCapacity: true)
+            }
             frames.append(frame)
             if let row = matcher?.matchedRow {
                 visible += 1
