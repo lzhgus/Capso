@@ -167,6 +167,8 @@ extension RecordingCoordinator {
         return SavedRecording(id: id, duration: duration, available: {
             history.recordsAnnotations && FileManager.default.fileExists(atPath: url.path)
                 && (try? history.containsRecording(id)) == true
+        }, canExport: {
+            !history.blurAnalysisInProgress(for: id)
         }, export: { destination, progress in
             let folder = url.deletingLastPathComponent()
             let manifest = try CapsoProjectBundle.loadManifest(

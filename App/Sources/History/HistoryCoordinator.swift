@@ -924,12 +924,14 @@ final class HistoryCoordinator {
             throw ShareError.notConfigured
         }
 
+        try checkBlurAnalysis(entryID)
         let prepared = try await prepareUpload(sourceURL: url, mode: mode)
         defer { withExtendedLifetime(prepared) {} }
 
         // Prepare both files in parallel, but let the automatic file copy
         // finish before the transfer can put its link on the clipboard.
         await waitForCopy()
+        try checkBlurAnalysis(entryID)
         return try await coord.upload(file: prepared.url, contentType: prepared.contentType, progress: progress) { url in
             self.setCloudURL(id: entryID, url: url.absoluteString, version: "raw")
         }

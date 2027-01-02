@@ -411,6 +411,10 @@ struct HistoryItemView: View {
     }
 
     private func checkBlur(_ action: RecordingDeliveryError.Action, deliver: @escaping () -> Void) {
+        if entry.isRecording && coordinator.blurAnalysisInProgress(for: entry.id) {
+            coordinator.recordingExports.notify(entry.id, RecordingDeliveryError.analyzingBlur.localizedDescription)
+            return
+        }
         if entry.isRecording, let project = try? coordinator.recordingSnapshot(entry, action: action).project,
            let warning = BlurExportWarning(project) {
             pendingDelivery = PendingDelivery(warning: warning, deliver: deliver)

@@ -52,6 +52,7 @@ extension CloudAccess {
         let version = video ? history.storedManifestURL(for: entry).map { history.recordingExports.version(at: $0) } : nil
         let task = Task {
             guard owner == account.accountID, selected else { throw AgentUploadFailure.changed }
+            if video && history.blurAnalysisInProgress(for: entry) { throw AgentUploadFailure.analyzingBlur }
             return try await account.upload(file: file, contentType: video ? "video/mp4" : "image/png",
                                      history: UploadHistory(id: entry, version: version), trackCompletion: true,
                                      temporarySource: true,

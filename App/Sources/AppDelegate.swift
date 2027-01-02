@@ -99,6 +99,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         captureCoordinator!.shareCoordinator = shareCoordinator
         historyCoordinator!.shareCoordinator = shareCoordinator
         recordingCoordinator!.historyCoordinator = historyCoordinator
+        historyCoordinator!.recordingExports.isAnalyzingBlur = { [weak recordingCoordinator] url in
+            recordingCoordinator?.isAnalyzingBlur(at: url) == true
+        }
         historyCoordinator!.recordingExports.flushEdits = { [weak recordingCoordinator] url in
             recordingCoordinator?.flushHistoryEdits(at: url) ?? true
         }

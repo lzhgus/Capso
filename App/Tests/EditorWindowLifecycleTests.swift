@@ -130,6 +130,20 @@ final class EditorWindowLifecycleTests: XCTestCase {
         XCTAssertEqual(saved.project.trimRegions.first?.endTime, 2)
     }
 
+    func testOnlyMatchingEditorBlocksHistoryDuringAnalysis() throws {
+        let a = try recording("A")
+        let b = try recording("B")
+        owner.openEditor(for: a)
+        let editor = try XCTUnwrap(editors.first?.1)
+        owner.openEditor(for: b)
+        editor.blurFollow.progress = 0
+        defer { editor.blurFollow.reset() }
+        XCTAssertTrue(owner.isAnalyzingBlur(at: a.projectManifestURL))
+        XCTAssertFalse(owner.isAnalyzingBlur(at: b.projectManifestURL))
+        editor.blurFollow.reset()
+        XCTAssertFalse(owner.isAnalyzingBlur(at: a.projectManifestURL))
+    }
+
     func testHistoryFlushReportsBackgroundSaveFailure() throws {
         let source = try recording("A")
         owner.openEditor(for: source)

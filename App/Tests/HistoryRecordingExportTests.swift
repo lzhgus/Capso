@@ -621,6 +621,64 @@ final class HistoryRecordingExportTests: XCTestCase {
         }
     }
 
+    func testAnalysisBlocksOnlyItsOwnHistoryEntryUntilReset() async throws {
+        let f = try await fixture()
+        try f.save()
+        let session = BlurFollowSession()
+        let manifest = f.manifest
+        f.history.recordingExports.isAnalyzingBlur = { $0 == manifest && session.progress != nil }
+        session.progress = 0
+        for action in [RecordingDeliveryError.Action.save, .copy, .upload] {
+            XCTAssertThrowsError(try f.history.recordingSnapshot(f.entry, action: action)) { error in
+                XCTAssertEqual(error.localizedDescription, String(localized: "Blur analysis is still in progress. Try again later."))
+            }
+        }
+        XCTAssertNil(f.history.dragFileURL(for: f.entry))
+        session.reset()
+        XCTAssertNoThrow(try f.history.recordingSnapshot(f.entry, action: .save))
+        session.failure = .noTrackableContent
+        XCTAssertNoThrow(try f.history.recordingSnapshot(f.entry, action: .upload))
+        let other = manifest.deletingLastPathComponent().appendingPathComponent("other.json")
+        f.history.recordingExports.isAnalyzingBlur = { $0 == other }
+        XCTAssertNoThrow(try f.history.recordingSnapshot(f.entry, action: .copy))
+    }
+
+    func testAnalysisStartingDuringRenderOrAutomaticCopyPreventsDelivery() async throws {
+        let f = try await fixture()
+        try f.save()
+        let session = BlurFollowSession()
+        f.history.recordingExports.isAnalyzingBlur = { _ in session.progress != nil }
+        f.history.recordingExports.renderFile = { _, url, _ in
+            try Data([1]).write(to: url)
+            session.progress = 0.5
+        }
+        enum Delivery: CaseIterable { case copy, save, upload, automatic }
+        let saved = f.file("saved.mp4")
+        for action in Delivery.allCases {
+            session.reset()
+            let changes = f.board.changeCount
+            do {
+                switch action {
+                case .copy: try await f.history.copyRecording(f.entry, pasteboard: f.board, directory: f.file("clipboard"))
+                case .save: try await f.history.saveRecording(f.entry, to: saved)
+                case .upload: _ = try await f.history.uploadEntry(f.entry)
+                case .automatic:
+                    _ = try await f.history.uploadRecording(url: f.project.sourceVideoURL, mode: .recording,
+                                                            entryID: f.entry.id, waitForCopy: { session.progress = 0 })
+                }
+                XCTFail("Unexpected delivery")
+            } catch {
+                XCTAssertEqual(error.localizedDescription, String(localized: "Blur analysis is still in progress. Try again later."))
+            }
+            XCTAssertEqual(f.board.changeCount, changes)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: saved.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: f.output.path))
+            XCTAssertNil(f.history.recordingExports.phases[f.entry.id])
+        }
+        let uploads = await f.stub.uploads
+        XCTAssertEqual(uploads, 0)
+    }
+
     func testPendingEditorChangesAreFlushedAndInvalidateTheLink() async throws {
         let f = try await fixture()
         let editor = EditorCoordinator(project: f.project, outputFormat: .mp4, persistenceTarget: .historyManifest(f.manifest))
