@@ -2,6 +2,7 @@ import Foundation
 
 extension InPlaceLayout {
     struct Area {
+        let redrawMarker: String
         let original: CGRect
         let expanded: CGRect
         let vertical: CGRect
@@ -14,6 +15,7 @@ extension InPlaceLayout {
         let padding: CGFloat
 
         init(_ region: Region, style: Style, obstacles: [CGRect], pixels: InPlacePixels, scale: CGFloat) {
+            redrawMarker = region.redrawMarker
             let masks = region.masks
             let height = region.height
             control = style.button

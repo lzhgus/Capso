@@ -583,4 +583,61 @@ struct InPlaceLayoutTests {
         #expect(plan.placements.count == 5)
         #expect(plan.placements.filter(\.semibold).map(\.block.id) == [0])
     }
+
+    @Test(arguments: ["bullet", "edge"])
+    func overlappingSecondLineDoesNotHideBulletGap(name: String) throws {
+        let rows = try blocks("list-" + name)
+        let url = try #require(Bundle.module.url(forResource: name, withExtension: "png"))
+        let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let original = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        try #require(rows.count == 1)
+        let frames = rows[0].lineFrames
+        try #require(frames.count == 2 && frames[0].intersects(frames[1]))
+        let item = TranslatedBlock(source: rows[0], translation: "Bring water for the weekend walk. Meet at the park at nine.")
+        let plan = try InPlaceLayout.make(image: original, blocks: [item], scale: 1)
+        let placed = try #require(plan.placements.first)
+        let output = try InPlaceRenderer.render(original, layout: plan)
+        // The overlap contains ink from the next line, which must be erased.
+        let first = frames[0].integral
+        let marker = CGRect(x: first.minX, y: first.minY, width: frames[0].height * 0.45,
+                            height: frames[1].integral.minY - first.minY)
+        #expect(try bytes(original, in: marker) == bytes(output, in: marker))
+        #expect(placed.masks[0].minX > marker.maxX)
+        #expect(placed.masks[0].minX < frames[0].minX + frames[0].height)
+        #expect(placed.lines.count > 1)
+        #expect(placed.lines.allSatisfy { abs($0.ink.minX - placed.masks[0].minX) <= 1 })
+    }
+
+    @Test(arguments: ["period", "comma", "dash"])
+    func tightListMarkerSurvivesWithoutSpace(name: String) throws {
+        let row = try #require(blocks("list-" + name).first)
+        let prefix = row.listPrefix
+        try #require(!prefix.isEmpty)
+        #expect(row.body.hasPrefix("周末"))
+        let text = InPlaceLayout.Typesetting.attributed(row.text, 21, false)
+        let line = CTLineCreateWithAttributedString(text)
+        let original = try image(516, 160) { c in
+            c.scaleBy(x: 1, y: -1)
+            c.setFillColor(.black)
+            c.textPosition = CGPoint(x: 24, y: -55)
+            CTLineDraw(line, c)
+        }
+        let plan = try InPlaceLayout.make(image: original, blocks: [.init(source: row, translation: "Weekend")], scale: 1)
+        let placed = try #require(plan.placements.first)
+        let start = 24 + CTLineGetOffsetForStringIndex(line, prefix.utf16.count, nil)
+        #expect(abs(placed.masks[0].minX - start) <= 3)
+        let marker = row.frame.integral.divided(atDistance: floor(start) - row.frame.integral.minX, from: .minXEdge).slice
+        let output = try InPlaceRenderer.render(original, layout: plan)
+        #expect(try bytes(original, in: marker) == bytes(output, in: marker))
+    }
+
+    @Test func redrawsInseparableMarkerWithoutSendingItToTranslation() throws {
+        let row = try #require(blocks("list-bullet").first)
+        #expect(row.body.hasPrefix("周末"))
+        let original = try image(516, 215)
+        let plan = try InPlaceLayout.make(image: original, blocks: [.init(source: row, translation: "Weekend")], scale: 1)
+        let placed = try #require(plan.placements.first)
+        #expect(placed.lines.first?.text.hasPrefix("•") == true)
+        #expect(placed.lines.first?.text.hasSuffix("Weekend") == true)
+    }
 }

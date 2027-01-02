@@ -182,6 +182,7 @@ public struct InPlaceLayout: Sendable {
         let index: Int
         let block: TranslatedBlock
         let text: String
+        let redrawMarker: String
         let backgrounds: [Pixel]
         let textures: [Bool]
         let foregrounds: [Pixel]
@@ -223,10 +224,16 @@ public struct InPlaceLayout: Sendable {
             let (bg, textured) = colors[0]
             let prefix = source.listPrefix
             var lines = frames
+            var marker = ""
             if !textured || !prefix.isEmpty {
-                lines[0] = pixels.textFrame(frames[0], color: bg, prefix: prefix)
-                guard !lines[0].isEmpty else { return nil }
+                let body = pixels.textFrame(frames[0], color: bg, prefix: prefix, nextLine: frames.dropFirst().first)
+                if body.isEmpty {
+                    marker = prefix.trimmingCharacters(in: .whitespaces)
+                } else {
+                    lines[0] = body
+                }
             }
+            redrawMarker = marker
             foregrounds = lines.indices.map { pixels.foreground([lines[$0]], on: colors[$0].color) }
             masks = lines
             original = lines.reduce(CGRect.null) { $0.union($1) }
@@ -234,7 +241,8 @@ public struct InPlaceLayout: Sendable {
             let gaps = zip(frames, frames.dropFirst()).map { $1.midY - $0.midY }.sorted()
             pitch = gaps.isEmpty ? nil : gaps[(gaps.count - 1) / 2]
             let icon = prefix.isEmpty && lines[0].minX - frames[0].minX > height * 0.75
-            let content = icon ? source.text.dropFirst().trimmingCharacters(in: .whitespaces) : source.body
+            let content = icon ? source.text.dropFirst().trimmingCharacters(in: .whitespaces)
+                : (marker.isEmpty ? source.body : source.text)
             let widths = zip(lines, source.lineFrames).map { $0.intersection($1) }
             let estimate = Typesetting.estimate(content, masks: widths, height: height)
             // A padded first box can include the next line's ascenders.

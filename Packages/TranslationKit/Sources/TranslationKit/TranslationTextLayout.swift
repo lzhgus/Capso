@@ -681,7 +681,13 @@ public struct TranslationBlock: Sendable, Identifiable {
     var listPrefix: String {
         let trimmed = text.drop(while: \.isWhitespace)
         let symbol = trimmed.first.map { "▲▼△▽▶◀◆◇■□●○⬢·▸✓✔✕★☆↑↓→←".contains($0) } ?? false
-        guard let marker = symbol ? trimmed.prefix(1) : TranslationTextLayout.listMarker(in: trimmed) else {
+        // OCR can remove the space after a dash or read an enumeration
+        // comma as an ASCII comma. Keep this local to image translation.
+        let dash = trimmed.first == "-" && trimmed.dropFirst().first?.isLetter == true
+        let digits = trimmed.prefix(while: \.isNumber)
+        let comma = !digits.isEmpty && trimmed[digits.endIndex...].hasPrefix(", ")
+        let prefix = symbol || dash ? trimmed.prefix(1) : (comma ? trimmed.prefix(digits.count + 1) : nil)
+        guard let marker = prefix ?? TranslationTextLayout.listMarker(in: trimmed) else {
             return ""
         }
         let rest = trimmed[marker.endIndex...]

@@ -187,39 +187,63 @@ struct InPlacePixels {
 
     /// Locate the gap after a list marker from the projection of its ink.
     /// OCR sometimes includes an icon as a bullet, or just as an extra letter.
-    func textFrame(_ r: CGRect, color bg: Pixel, prefix: String) -> CGRect {
+    func textFrame(_ r: CGRect, color bg: Pixel, prefix: String, nextLine: CGRect? = nil) -> CGRect {
         let marker = prefix.trimmingCharacters(in: .whitespaces)
         let numbered = marker.first?.isNumber == true
         let h = r.height
         let end = min(r.maxX, r.minX + h * (2.2 + CGFloat(marker.count) * 0.6))
         var firstInk: Int?
         var lastInk: Int?
-        var best: (x: Int, score: CGFloat)?
-        let expected = numbered ? 0.56 * CGFloat(marker.count - 1) + 0.6 : 0.7
+        // OCR padding can include ink from the next line, filling an
+        // otherwise clean gap in the projection. Only trim the scan, not
+        // the erasure mask.
+        var bottom = r.maxY
+        if !marker.isEmpty, let nextLine, nextLine.midY > r.midY {
+            bottom = min(bottom, ((r.midY + nextLine.midY) / 2).rounded())
+        }
+        let ys = Int(r.minY)..<Int(bottom)
+        var components = 0
+        var start: Int?
+        var componentTop = bottom, componentBottom = r.minY
         for x in Int(r.minX)..<Int(end) {
-            let ys = Int(r.minY)..<Int(r.maxY)
-            guard ys.contains(where: { pixel(x, $0).distance(bg) > 25 }) else { continue }
+            guard let top = ys.first(where: { pixel(x, $0).distance(bg) > 25 }) else { continue }
             if let lastInk {
                 let gap = CGFloat(x - lastInk - 1) / h
-                let offset = (CGFloat(x) - r.minX) / h
-                if !marker.isEmpty, gap > 0.08, offset > expected * 0.54, offset < expected + 1.25 {
-                    let score = gap - abs(offset - expected) * 0.23
-                    if best == nil || score > best!.score { best = (x, score) }
+                if !marker.isEmpty, gap > 0 {
+                    // The gap between a digit and its period can be wider
+                    // than the single clear pixel before the first glyph.
+                    components += 1
+                    if components == marker.count {
+                        // A numeral followed by a tall component probably
+                        // swallowed the dot. Do not preserve the first word.
+                        if numbered && marker.last != ")" && componentBottom - componentTop > h * 0.45 {
+                            return .null
+                        }
+                        start = x
+                        break
+                    }
+                    componentTop = bottom
+                    componentBottom = r.minY
                 } else if marker.isEmpty, gap > 0.16, CGFloat(lastInk) - r.minX < 1.35 * h,
                           gap > 0.48 || filledSymbol(r.divided(atDistance: CGFloat(lastInk + 1) - r.minX,
                                                                from: .minXEdge).slice, on: bg) {
-                    best = (x, gap)
+                    start = x
                     break
                 }
+            }
+            if numbered {
+                componentTop = min(componentTop, CGFloat(top))
+                let low = ys.last(where: { pixel(x, $0).distance(bg) > 25 }) ?? top
+                componentBottom = max(componentBottom, CGFloat(low))
             }
             if firstInk == nil { firstInk = x }
             lastInk = x
         }
         var left = r.minX
-        if let best {
-            left = CGFloat(best.x) - 1
+        if let start {
+            left = CGFloat(start) - 1
         } else if !marker.isEmpty {
-            // An inseparable prefix cannot be erased safely.
+            // The caller will typeset the marker with the translation.
             return .null
         } else if let firstInk, CGFloat(firstInk) - r.minX > h * 0.2 {
             left = CGFloat(firstInk) - 1

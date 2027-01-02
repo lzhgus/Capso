@@ -45,7 +45,18 @@ extension InPlaceLayout {
             func attempt(_ size: CGFloat, _ available: CGRect, ellipsis: Bool = false) -> Self? {
                 // Path bounds exclude rasterization fringes. Reserve them on
                 // all sides during layout instead of clipping the drawn line.
-                let region = available.insetBy(dx: 1 + area.padding, dy: 1)
+                var region = available.insetBy(dx: 1 + area.padding, dy: 1)
+                // Reserve a hanging indent when the original prefix cannot
+                // be separated. Break only the translated body, so a marker
+                // never ends up on a line of its own.
+                let marker = area.redrawMarker.isEmpty ? "" : area.redrawMarker + " "
+                var indent: CGFloat = 0
+                if !marker.isEmpty {
+                    let line = CTLineCreateWithAttributedString(attributed(marker, size, bold))
+                    indent = ceil(CTLineGetTypographicBounds(line, nil, nil, nil))
+                    region.origin.x += indent
+                    region.size.width -= indent
+                }
                 guard region.width > 0, region.height > 0 else { return nil }
                 let string = attributed(value, size, bold)
                 let typesetter = CTTypesetterCreateWithAttributedString(string)
@@ -80,6 +91,11 @@ extension InPlaceLayout {
                         ink = bounds(part)
                         guard ink.height <= region.height, ink.width <= region.width else { return nil }
                     }
+                    if glyphs.isEmpty && !marker.isEmpty {
+                        part = marker + part
+                        ink = bounds(part)
+                        guard ink.width <= region.width + indent, ink.height <= region.height else { return nil }
+                    }
                     if !ink.isNull { glyphs.append((part, ink)) }
                     if truncated { break }
                     start += count
@@ -100,7 +116,7 @@ extension InPlaceLayout {
                     let (line, ink) = pair
                     let x: CGFloat
                     switch area.alignment {
-                    case .left: x = region.minX - ink.minX
+                    case .left: x = region.minX - ink.minX - (i == 0 ? indent : 0)
                     case .center: x = region.midX - ink.midX
                     case .right: x = region.maxX - ink.maxX
                     }
