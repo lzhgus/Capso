@@ -110,27 +110,86 @@ struct InPlacePixels {
         return Pixel(bin.r / bin.count, bin.g / bin.count, bin.b / bin.count).readable(on: background)
     }
 
-    /// OCR may include a leading icon as a bullet or an extra letter. Keep
-    /// the separated square of ink intact, even if the box starts inside it.
-    func excludingIcon(_ r: CGRect, _ bg: Pixel) -> CGRect {
-        guard r.width > 2 * r.height else { return r }
+    /// Actual ink is less sensitive than Vision's padding to ascenders,
+    /// descenders and short labels. Area divided by the number of horizontal
+    /// and vertical strokes approximates pen width across different words.
+    func strokes(_ r: CGRect, on bg: Pixel) -> (height: CGFloat, width: CGFloat)? {
+        var first = Int.max, last = 0, count = 0, runs = 0
+        var above = Array(repeating: false, count: Int(r.width))
+        for y in Int(r.minY)..<Int(r.maxY) {
+            var left = false
+            for x in above.indices {
+                let ink = pixel(x + Int(r.minX), y).distance(bg) > 80
+                if ink {
+                    first = min(first, y)
+                    last = y
+                    count += 1
+                    if !left { runs += 1 }
+                    if !above[x] { runs += 1 }
+                }
+                left = ink
+                above[x] = ink
+            }
+        }
+        guard runs > 0 else { return nil }
+        return (CGFloat(last - first + 1), CGFloat(2 * count) / CGFloat(runs))
+    }
+
+    /// Locate the gap after a list marker from the projection of its ink.
+    /// OCR sometimes includes an icon as a bullet, or just as an extra letter.
+    func textFrame(_ r: CGRect, color bg: Pixel, prefix: String) -> CGRect {
+        let marker = prefix.trimmingCharacters(in: .whitespaces)
+        let numbered = marker.first?.isNumber == true
+        let h = r.height
+        let end = min(r.maxX, r.minX + h * (2.2 + CGFloat(marker.count) * 0.6))
         var firstInk: Int?
         var lastInk: Int?
-        for x in Int(r.minX)..<Int(min(r.maxX, r.minX + 2.2 * r.height)) {
+        var best: (x: Int, score: CGFloat)?
+        let expected = numbered ? 0.56 * CGFloat(marker.count - 1) + 0.6 : 0.7
+        for x in Int(r.minX)..<Int(end) {
             let ys = Int(r.minY)..<Int(r.maxY)
-            guard ys.contains(where: { pixel(x, $0).distance(bg) > 28 }) else { continue }
-            if firstInk == nil { firstInk = x }
-            if let lastInk, CGFloat(lastInk) - r.minX < 1.35 * r.height,
-               CGFloat(x - lastInk - 1) > 0.48 * r.height {
-                return CGRect(x: CGFloat(x) - 1, y: r.minY, width: r.maxX - CGFloat(x) + 1, height: r.height)
+            guard ys.contains(where: { pixel(x, $0).distance(bg) > 25 }) else { continue }
+            if let lastInk {
+                let gap = CGFloat(x - lastInk - 1) / h
+                let offset = (CGFloat(x) - r.minX) / h
+                if !marker.isEmpty, gap > 0.08, offset > expected * 0.54, offset < expected + 1.25 {
+                    let score = gap - abs(offset - expected) * 0.23
+                    if best == nil || score > best!.score { best = (x, score) }
+                } else if marker.isEmpty, gap > 0.48, CGFloat(lastInk) - r.minX < 1.35 * h {
+                    best = (x, gap)
+                    break
+                }
             }
+            if firstInk == nil { firstInk = x }
             lastInk = x
         }
-        if let firstInk, CGFloat(firstInk) - r.minX > r.height * 0.2 {
-            let left = CGFloat(firstInk) - 1
-            return CGRect(x: left, y: r.minY, width: r.maxX - left, height: r.height)
+        var left = r.minX
+        if let best {
+            left = CGFloat(best.x) - 1
+        } else if !marker.isEmpty {
+            // An inseparable prefix cannot be erased safely.
+            return .null
+        } else if let firstInk, CGFloat(firstInk) - r.minX > h * 0.2 {
+            left = CGFloat(firstInk) - 1
         }
-        return r
+        return CGRect(x: left, y: r.minY, width: r.maxX - left, height: h)
+    }
+
+    /// Whitespace alone is weak evidence of a button. Look for a finite,
+    /// continuous edge above and below as well as on both sides.
+    func enclosed(_ rect: CGRect, color: Pixel, left: CGFloat, right: CGFloat) -> Bool {
+        guard left < rect.minX, right < bounds.maxX - rect.maxX else { return false }
+        let xs = [rect.minX, rect.midX, rect.maxX - 1].map { Int($0) }
+        for above in [true, false] {
+            let start = Int(above ? rect.minY - 1 : rect.maxY)
+            let delta = above ? -1 : 1
+            let edge = (0...Int(1.6 * rect.height)).first { d in
+                let y = start + delta * d
+                return y >= 0 && y < context.height && xs.allSatisfy { pixel($0, y).distance(color) > 12 }
+            }
+            guard let edge, edge > 0 else { return false }
+        }
+        return true
     }
 
     // OCR occasionally cuts through the top of an ascender or the bottom
@@ -155,18 +214,60 @@ struct InPlacePixels {
 
     /// First non-matching pixel stops expansion, including thin rules or icons
     /// which have no OCR box. The limit also accounts for other translations.
-    func margin(_ rect: CGRect, edge: CGRectEdge, limit: CGFloat, color: Pixel) -> CGFloat {
+    func margin(_ rect: CGRect, edge: CGRectEdge, limit: CGFloat, color: Pixel,
+                textured: Bool = false) -> CGFloat {
         let vertical = edge == .maxYEdge
         let start = Int(vertical ? rect.maxY : edge == .minXEdge ? rect.minX - 1 : rect.maxX)
         let step = edge == .minXEdge ? -1 : 1
         let range = vertical ? Int(rect.minX)..<Int(rect.maxX) : Int(rect.minY)..<Int(rect.maxY)
         for offset in 0..<max(0, Int(limit)) {
             let axis = start + step * offset
+            var run = 0
             for cross in range {
                 let p = vertical ? pixel(cross, axis) : pixel(axis, cross)
-                if p.distance(color) > 8 { return CGFloat(offset) }
+                if !textured {
+                    if p.distance(color) > 8 { return CGFloat(offset) }
+                    continue
+                }
+                // A gradient is traversable. Stop at a coherent edge rather
+                // than a single high-frequency pixel in photographic detail.
+                let previous = vertical ? pixel(cross, axis - step) : pixel(axis - step, cross)
+                run = p.distance(previous) > 48 ? run + 1 : 0
+                if run >= 3 { return CGFloat(offset) }
             }
         }
         return max(0, floor(limit))
+    }
+}
+
+extension InPlacePixels {
+    /// Require repeated columns and corroborating heavier strokes across
+    /// the row. One dark, short or unusually dense word is not a heading.
+    func boldHeaders(_ boxes: [CGRect]) -> Set<Int> {
+        guard boxes.count >= 6, let first = boxes.filter({ !$0.isEmpty }).min(by: { $0.midY < $1.midY }) else {
+            return []
+        }
+        let row = boxes.indices.filter { abs(boxes[$0].midY - first.midY) < first.height * 0.5 }
+        guard row.count >= 2 else { return [] }
+        func weight(_ box: CGRect) -> CGFloat? {
+            let (bg, uneven) = background([box])
+            return uneven ? nil : strokes(box, on: bg)?.width
+        }
+        var ratios: [CGFloat] = []
+        for index in row {
+            let header = boxes[index]
+            let cells = boxes.filter {
+                $0.minY > header.maxY && abs($0.minX - header.minX) < header.height * 0.4
+                    && abs($0.height - header.height) < header.height * 0.4
+            }.prefix(4)
+            let weights = cells.compactMap(weight).sorted()
+            if let top = weight(header), weights.count >= 2 {
+                ratios.append(top / weights[weights.count / 2])
+            }
+        }
+        let corroborated = ratios.count >= 3 && ratios.allSatisfy { $0 > 1.1 }
+        let threshold = corroborated ? 1.15 : 1.25
+        guard ratios.count >= 2, ratios.count(where: { $0 >= threshold }) * 2 > row.count else { return [] }
+        return Set(row)
     }
 }

@@ -34,12 +34,12 @@ struct TranslationBatchTests {
 
     @Test func retryOnlyAffectedIDs() async throws {
         let fake = FakeBatchSession { items in
-            if items.count == 1 { return [.init(id: items[0].id, text: "fixed")] }
+            if items.count == 2 { return items.reversed().map { .init(id: $0.id, text: "fixed") } }
             return [.init(id: 1, text: "one"), .init(id: 2, text: "two"), .init(id: 1, text: "other")]
         }
         let result = try await TranslationBatch.translate(blocks(["打包", "解压", "离开"]), target: "en", using: fake)
         #expect(result.map(\.translation) == ["fixed", "fixed", "two"])
-        #expect(await fake.calls.map { $0.map(\.id) } == [[0, 1, 2], [0], [1]])
+        #expect(await fake.calls.map { $0.map(\.id) } == [[0, 1, 2], [0, 1]])
     }
 
     @Test(arguments: [[], [9], [0, 0], [0]])
@@ -141,5 +141,77 @@ struct TranslationBatchTests {
         #expect(throws: ProviderTranslationError.badResponse) {
             try ProviderBatchSession.numberedItems(#"[{"id":1,"text":"A"}] [{"id":1,"text":"B"}]"#)
         }
+    }
+
+    @Test func shortcutsUnitsAndListMarkers() async throws {
+        let session = FakeBatchSession { $0 }
+        let input = blocks(["⌘N", "⇧⌘P", "Ctrl+C", "Ctrl+Shift+S", "A", "5 GB", "100 ms", "$8/mo", "2.5 GHz", "€1O.5O",
+                            "• Water the field", "2. Water the field", "3、Pick the fruit", "5 apples"])
+        let output = try await TranslationBatch.translate(input, target: "zh-Hans", using: session)
+        #expect(await session.calls.map { $0.map(\.text) } == [["Water the field", "Pick the fruit", "5 apples"]])
+        #expect(output.map(\.text) == input.map(\.text))
+    }
+
+    @Test func oneRepairForAllInvalidItems() async throws {
+        let input = blocks((0..<53).map { "花园\($0)" })
+        let fake = FakeBatchSession { items in
+            if items.count == 53 {
+                return [items[0], items[1], items[1], .init(id: 2, text: " ")]
+            }
+            return items.reversed()
+        }
+        let output = try await TranslationBatch.translate(input, target: "en", using: fake)
+        #expect(output.map(\.text) == input.map(\.text))
+        #expect(await fake.calls.map(\.count) == [53, 52])
+    }
+
+    @Test func limitsChatRequestsAndCancelsSiblings() async throws {
+        let short = (0..<84).map { TranslationItem(id: $0, text: "Item \($0)") }
+        let long = (84..<87).map { TranslationItem(id: $0, text: String(repeating: "文", count: 2100)) }
+        let http = ChatHTTP()
+        let session = ProviderBatchSession(provider: .custom, config: config, send: http.send)
+        let result = try await session.translate(short + long, target: "en")
+        #expect(result.map(\.id).sorted() == Array(0..<87))
+        #expect(await http.maximum == 2)
+        #expect(await http.counts.sorted() == [1, 1, 5, 40, 40])
+
+        let failing = ChatHTTP(fail: true)
+        let failingSession = ProviderBatchSession(provider: .custom, config: config, send: failing.send)
+        await #expect(throws: ProviderTranslationError.badResponse) {
+            try await failingSession.translate(short, target: "en")
+        }
+        #expect(await failing.cancelled == 1)
+        #expect(await failing.counts.count == 2)
+    }
+}
+
+private actor ChatHTTP {
+    let fail: Bool
+    var counts: [Int] = []
+    var maximum = 0
+    var active = 0
+    var cancelled = 0
+
+    init(fail: Bool = false) { self.fail = fail }
+
+    func send(_ request: URLRequest) async throws -> Data {
+        let body = try #require(JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any])
+        let messages = try #require(body["messages"] as? [[String: String]])
+        let json = try #require(messages.last?["content"])
+        let items = try JSONDecoder().decode([TranslationItem].self, from: Data(json.utf8))
+        counts.append(items.count)
+        active += 1
+        defer { active -= 1 }
+        maximum = max(maximum, active)
+        #expect(items.count <= 40)
+        #expect(items.reduce(0) { $0 + $1.text.count } <= 4000)
+        if fail && counts.count == 2 { throw ProviderTranslationError.badResponse }
+        do {
+            try await Task.sleep(for: fail ? .seconds(1) : .milliseconds(25))
+        } catch {
+            cancelled += 1
+            throw error
+        }
+        return try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": json]]]])
     }
 }

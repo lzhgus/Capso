@@ -13,11 +13,12 @@ public enum InPlaceRenderer {
             CGRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height)
         }
         for item in layout.placements where item.rounded {
-            for rect in item.masks { restoreBackground(rect, in: context, fallback: item.background) }
+            for rect in item.masks { restoreBackground(rect, in: context, item: item) }
         }
         for item in layout.placements {
             context.setFillColor(item.background.color(alpha: item.rounded ? 0.72 : 1))
-            for rect in item.masks {
+            let areas = item.rounded ? item.lines.map(\.ink) : item.masks
+            for rect in areas {
                 if item.rounded {
                     let radius = min(rect.width, rect.height) * 0.14
                     context.addPath(CGPath(roundedRect: flipped(rect), cornerWidth: radius, cornerHeight: radius, transform: nil))
@@ -29,7 +30,6 @@ public enum InPlaceRenderer {
         }
         for item in layout.placements {
             context.saveGState()
-            context.clip(to: flipped(item.frame))
             context.setFillColor(item.foreground.color())
             for line in item.lines {
                 context.textPosition = CGPoint(x: line.baseline.x, y: height - line.baseline.y)
@@ -42,34 +42,80 @@ public enum InPlaceRenderer {
         return result
     }
 
-    // Remove the source glyphs before drawing a translucent backing. Interpolate
-    // the local colors above and below each column so the original text cannot
-    // show through. The renderer owns this RGBA buffer.
-    private static func restoreBackground(_ rect: CGRect, in context: CGContext, fallback: Pixel) {
+    // Replace only high-contrast glyphs and their antialiasing fringes.
+    // Fill inwards one contour at a time. Averaging neighbours on the
+    // previous contour avoids dragging streaks through the photograph.
+    private static func restoreBackground(_ rect: CGRect, in context: CGContext, item: InPlaceLayout.Placement) {
         guard let data = context.data else { return }
         let bytes = data.assumingMemoryBound(to: UInt8.self)
         let stride = context.bytesPerRow
-        let top = Int(rect.minY), bottom = Int(rect.maxY)
-        let height = bottom - top + 1
-        let channels = [fallback.red, fallback.green, fallback.blue]
-        // Local averaging prevents high-frequency texture on the sampling
-        // rows from being stretched into vertical streaks.
-        let radius = max(1, height / 5)
-        func sample(_ y: Int, _ x: Int, _ channel: Int) -> Int {
-            guard y >= 0, y < context.height else { return channels[channel] }
-            let range = max(0, x - radius)...min(context.width - 1, x + radius)
-            var sum = 0
-            for column in range { sum += Int(bytes[y * stride + column * 4 + channel]) }
-            return sum / range.count
+        let w = Int(rect.width), h = Int(rect.height)
+        let origin = Int(rect.minY) * stride + Int(rect.minX) * 4
+        var mask = [Bool](repeating: false, count: w * h)
+        let bg = item.background
+        let fg = item.foreground
+        let threshold = max(24, fg.distance(bg) / 2)
+        let radius = max(1, h / 24)
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = origin + y * stride + 4 * x
+                let pixel = Pixel(Int(bytes[i]), Int(bytes[i + 1]), Int(bytes[i + 2]))
+                if pixel.distance(fg) < threshold {
+                    for v in max(0, y - radius)...min(y + radius, h - 1) {
+                        for u in max(0, x - radius)...min(x + radius, w - 1) {
+                            mask[v * w + u] = true
+                        }
+                    }
+                }
+            }
         }
-        for x in Int(rect.minX)..<Int(rect.maxX) {
-            for channel in 0..<3 {
-                let offset = x * 4 + channel
-                let a = sample(top - 1, x, channel)
-                let b = sample(bottom, x, channel)
-                for y in top..<bottom {
-                    let i = y * stride + offset
-                    bytes[i] = UInt8(a + (b - a) * (y - top + 1) / height)
+        let offsets = [-w - 1, -w, -w + 1, -1, 1, w - 1, w, w + 1]
+        let removed = mask.indices.filter { mask[$0] }
+        var pending = removed
+        while !pending.isEmpty {
+            var next: [Int] = []
+            for index in pending {
+                let x = index % w, y = index / w
+                var red = 0, green = 0, blue = 0, count = 0
+                for offset in offsets {
+                    let neighbor = index + offset
+                    guard mask.indices.contains(neighbor), !mask[neighbor],
+                          abs(neighbor % w - x) <= 1 else { continue }
+                    let i = origin + (neighbor / w) * stride + 4 * (neighbor % w)
+                    red += Int(bytes[i])
+                    green += Int(bytes[i + 1])
+                    blue += Int(bytes[i + 2])
+                    count += 1
+                }
+                if count == 0 {
+                    next.append(index)
+                } else {
+                    let i = origin + y * stride + 4 * x
+                    bytes[i] = UInt8(red / count)
+                    bytes[i + 1] = UInt8(green / count)
+                    bytes[i + 2] = UInt8(blue / count)
+                }
+            }
+            if next.count == pending.count {
+                context.setFillColor(bg.color())
+                context.fill(CGRect(x: rect.minX, y: CGFloat(context.height) - rect.maxY, width: rect.width, height: rect.height))
+                return
+            }
+            for index in pending { mask[index] = false }
+            for index in next { mask[index] = true }
+            pending = next
+        }
+
+        // Relax seams where two contours met. Untouched pixels remain
+        // fixed boundary samples, including the texture inside counters.
+        let interior = removed.filter { $0 >= w && $0 < w * (h - 1) && $0 % w > 0 && $0 % w < w - 1 }
+        for _ in 0..<4 {
+            for index in interior {
+                let start = origin + index / w * stride + index % w * 4
+                for i in start..<(start + 3) {
+                    let horizontal = Int(bytes[i - 4]) + Int(bytes[i + 4])
+                    let vertical = Int(bytes[i - stride]) + Int(bytes[i + stride])
+                    bytes[i] = UInt8((horizontal + vertical + 2) / 4)
                 }
             }
         }

@@ -378,6 +378,17 @@ public enum TranslationTextLayout {
         }
     }
 
+    fileprivate static func listMarker(in text: Substring) -> Substring? {
+        if ["•", "- ", "* ", "– ", "— ", "▪", "◦"].contains(where: text.hasPrefix) {
+            return text.prefix(1)
+        }
+        let digits = text.prefix(while: \.isNumber)
+        guard !digits.isEmpty, let next = text.dropFirst(digits.count).first, ".)、".contains(next) else {
+            return nil
+        }
+        return text.prefix(digits.count + 1)
+    }
+
     private struct Line {
         let source: Int
         let text: String
@@ -397,9 +408,7 @@ public enum TranslationTextLayout {
             text = value
             frame = line.frame
             let trimmed = value.drop(while: \.isWhitespace)
-            let number = trimmed.prefix(while: \.isNumber)
-            list = ["•", "- ", "* ", "– ", "— ", "▪", "◦"].contains(where: trimmed.hasPrefix)
-                || (!number.isEmpty && trimmed.dropFirst(number.count).first.map { ".)、".contains($0) } == true)
+            list = listMarker(in: trimmed) != nil
             evidence = CodeEvidence(trimmed)
         }
     }
@@ -433,6 +442,19 @@ public struct TranslationBlock: Sendable, Identifiable {
     public let lineFrames: [CGRect]
     public let frame: CGRect
     public let isCode: Bool
+
+    // Keep the recognized prefix for copying, but translate only the body.
+    var listPrefix: String {
+        let trimmed = text.drop(while: \.isWhitespace)
+        guard let marker = TranslationTextLayout.listMarker(in: trimmed) else { return "" }
+        let rest = trimmed[marker.endIndex...]
+        if marker.last == ".", rest.first?.isNumber == true { return "" }
+        return String(text[..<rest.drop(while: \.isWhitespace).startIndex])
+    }
+
+    var body: String {
+        String(text.dropFirst(listPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 extension TranslationTextLayout {
@@ -465,7 +487,8 @@ extension TranslationTextLayout {
                 let separator = output.substring(with: NSRange(location: end, length: range.location - end))
                 if isolated || separate || separator.contains("\n") || separator.contains("\t")
                     || frame.midY - last.midY < min(frame.height, last.height) * 0.5
-                    || frame.minY - last.maxY > max(frame.height, last.height) * 0.72 {
+                    || (frame.minY - last.maxY > max(frame.height, last.height) * 0.72
+                        && min(frame.width, last.width) < max(frame.height, last.height) * 9) {
                     finish()
                 }
             }

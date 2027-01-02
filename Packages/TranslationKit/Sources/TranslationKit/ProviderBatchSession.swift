@@ -21,16 +21,51 @@ struct ProviderBatchSession: TranslationBatchSession {
         case .apple:
             throw ProviderTranslationError.badEndpoint
         case .chatCompletions:
-            let json = try JSONEncoder().encode(items)
-            let request = try ProviderTranslationService.makeChatCompletionRequest(
-                text: String(decoding: json, as: UTF8.self), target: target, provider: provider,
-                config: config, stream: false, batch: true
-            )
-            let response = try ProviderTranslationService.parseResponse(await send(request), provider: provider)
-            return try Self.numberedItems(response.text)
+            return try await translateChat(items, target: target)
         case .deepL, .googleCloud:
             return try await translateOrdered(items, target: target)
         }
+    }
+
+    private func translateChat(_ items: [TranslationItem], target: String) async throws -> [TranslationItem] {
+        // Keep a long paragraph intact, even if it needs its own request.
+        var batches: [[TranslationItem]] = []
+        var length = 0
+        for item in items {
+            let count = item.text.count
+            if batches.isEmpty || batches.last?.count == 40 || length + count > 4_000 {
+                batches.append([])
+                length = 0
+            }
+            batches[batches.count - 1].append(item)
+            length += count
+        }
+        return try await withThrowingTaskGroup(of: [TranslationItem].self) { group in
+            var result: [TranslationItem] = []
+            for (index, batch) in batches.enumerated() {
+                // A thrown child error leaves the group and cancels its sibling.
+                if index >= 2, let response = try await group.next() { result += response }
+                try Task.checkCancellation()
+                group.addTask { try await chatRequest(batch, target: target) }
+            }
+            for try await response in group { result += response }
+            return result
+        }
+    }
+
+    private func chatRequest(_ items: [TranslationItem], target: String) async throws -> [TranslationItem] {
+        try Task.checkCancellation()
+        let json = try JSONEncoder().encode(items)
+        let request = try ProviderTranslationService.makeChatCompletionRequest(
+            text: String(decoding: json, as: UTF8.self), target: target, provider: provider,
+            config: config, stream: false, batch: true
+        )
+        let response = try ProviderTranslationService.parseResponse(await send(request), provider: provider)
+        let replies = try Self.numberedItems(response.text)
+        // Validate against this request before merging out-of-order batches.
+        let expected = Set(items.map(\.id))
+        guard replies.allSatisfy({ expected.contains($0.id) }) else { throw ProviderTranslationError.badResponse }
+        return replies
     }
 
     private func translateOrdered(_ items: [TranslationItem], target: String) async throws -> [TranslationItem] {

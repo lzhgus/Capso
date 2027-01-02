@@ -3,7 +3,9 @@ import Foundation
 
 extension InPlaceLayout {
     struct Typesetting {
+        let area: Area
         let size: CGFloat
+        let drawable: Bool
         let frame: CGRect
         let lines: [Line]
         let truncated: Bool
@@ -23,6 +25,12 @@ extension InPlaceLayout {
             ])
         }
 
+        static func inkFraction(_ text: String) -> CGFloat {
+            let line = CTLineCreateWithAttributedString(attributed(text, 32, false))
+            let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+            return min(1, max(0.65, ink.height / 32))
+        }
+
         // OCR line boxes include varying amounts of padding. Correct the height
         // estimate with the source glyph advances, especially for short labels.
         static func estimate(_ text: String, masks: [CGRect], height: CGFloat) -> CGFloat {
@@ -34,11 +42,16 @@ extension InPlaceLayout {
 
         static func fit(_ text: String, area: Area, size: CGFloat, minimum: CGFloat, bold: Bool) -> Self {
             let value = text.split(whereSeparator: \.isNewline).joined(separator: " ")
-            func attempt(_ size: CGFloat, _ region: CGRect, ellipsis: Bool = false) -> Self {
+            func attempt(_ size: CGFloat, _ available: CGRect, ellipsis: Bool = false) -> Self? {
+                // Path bounds exclude rasterization fringes. Reserve them on
+                // all sides during layout instead of clipping the drawn line.
+                let region = available.insetBy(dx: 1 + area.padding, dy: 1)
+                guard region.width > 0, region.height > 0 else { return nil }
                 let string = attributed(value, size, bold)
                 let typesetter = CTTypesetterCreateWithAttributedString(string)
-                let pitch = ceil(size * 1.22)
-                let capacity = max(1, Int(1 + max(0, region.height - size) / pitch))
+                let source = value as NSString
+                let compact = ceil(size * 1.06)
+                let capacity = min(area.maxLines, max(1, Int(1 + max(0, region.height - size) / compact)))
                 var glyphs: [(String, CGRect)] = []
                 var start = 0
                 var truncated = false
@@ -46,31 +59,37 @@ extension InPlaceLayout {
                     let line = CTLineCreateWithAttributedString(attributed(part, size, bold))
                     return CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
                 }
-                let source = value as NSString
                 while start < string.length && glyphs.count < capacity {
                     let count = CTTypesetterSuggestLineBreak(typesetter, start, region.width)
                     var part = source.substring(with: NSRange(location: start, length: count))
                         .trimmingCharacters(in: .whitespaces)
                     var ink = bounds(part)
-                    let overflow = count <= 0 || ink.width > region.width || ink.height > region.height
-                    if overflow || (glyphs.count + 1 == capacity && start + count < string.length) {
+                    if count <= 0 || ink.width > region.width || ink.height > region.height
+                        || (glyphs.count + 1 == capacity && start + count < string.length) {
+                        guard ellipsis else { return nil }
                         truncated = true
-                        guard ellipsis else { break }
-                        let available = max(0, region.width - size)
-                        let prefix = CTTypesetterSuggestClusterBreak(typesetter, start, available)
+                        let prefix = CTTypesetterSuggestClusterBreak(typesetter, start, max(0, region.width - size))
                         part = source.substring(with: NSRange(location: start, length: prefix))
                             .trimmingCharacters(in: .whitespaces)
                         while !part.isEmpty && bounds(part + "…").width > region.width { part.removeLast() }
+                        guard !part.isEmpty || !glyphs.isEmpty else { return nil }
                         part += "…"
                         ink = bounds(part)
-                        if ink.height > region.height { part = "…"; ink = bounds(part) }
+                        guard ink.height <= region.height, ink.width <= region.width else { return nil }
                     }
                     if !ink.isNull { glyphs.append((part, ink)) }
                     if truncated { break }
                     start += count
                 }
-                let extent = pitch * CGFloat(max(0, glyphs.count - 1))
-                let center = region.minY + min(area.firstHeight, region.height - extent) / 2
+                guard let top = glyphs.map({ $0.1.maxY }).max(),
+                      let bottom = glyphs.map({ $0.1.minY }).min() else { return nil }
+                let span = CGFloat(glyphs.count - 1)
+                let preferred = area.pitch ?? ceil(size * 1.22)
+                let room = region.height - (top - bottom)
+                let pitch = span == 0 ? 0 : min(room / span, max(top - bottom + 1, preferred))
+                guard room >= 0, span == 0 || pitch >= top - bottom + 1 else { return nil }
+                let first = available.minY + area.firstHeight / 2 + (top + bottom) / 2
+                let baseline = max(region.minY + top, min(first, region.maxY + bottom - span * pitch))
                 var frame = area.original
                 var lines: [Line] = []
                 for (i, pair) in glyphs.enumerated() {
@@ -81,23 +100,31 @@ extension InPlaceLayout {
                     case .center: x = region.midX - ink.midX
                     case .right: x = region.maxX - ink.maxX
                     }
-                    let baseline = center + pitch * CGFloat(i) + ink.midY
-                    let y = min(region.maxY + ink.minY, max(region.minY + ink.maxY, baseline))
+                    let y = baseline + pitch * CGFloat(i)
                     let rect = CGRect(x: x + ink.minX, y: y - ink.maxY, width: ink.width, height: ink.height)
-                    frame = frame.union(rect.integral.intersection(region))
-                    lines.append(Line(text: line, baseline: CGPoint(x: x, y: y)))
+                    let footprint = rect.insetBy(dx: -1 - area.padding, dy: -1 - area.padding)
+                        .integral.intersection(available)
+                    frame = frame.union(footprint)
+                    lines.append(Line(text: line, baseline: CGPoint(x: x, y: y), ink: footprint))
                 }
-                return Self(size: size, frame: frame, lines: lines, truncated: truncated)
+                return Self(area: area, size: size, drawable: true, frame: frame, lines: lines, truncated: truncated)
             }
-            let original = attempt(size, area.original)
-            if !original.truncated { return original }
+            if let fit = attempt(size, area.original) {
+                if let pitch = area.pitch, fit.lines.count > 1,
+                   fit.lines[1].baseline.y - fit.lines[0].baseline.y < pitch {
+                    var taller = area.original
+                    taller.size.height = area.expanded.height
+                    if let spaced = attempt(size, taller) { return spaced }
+                }
+                return fit
+            }
             var candidate = size
             while candidate > minimum {
-                let fit = attempt(candidate, area.expanded)
-                if !fit.truncated { return fit }
+                if let fit = attempt(candidate, area.expanded) { return fit }
                 candidate -= max(0.5, size * 0.04)
             }
             return attempt(minimum, area.expanded, ellipsis: true)
+                ?? Self(area: area, size: minimum, drawable: false, frame: area.original, lines: [], truncated: false)
         }
     }
 }
