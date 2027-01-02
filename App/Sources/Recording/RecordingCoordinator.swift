@@ -2118,7 +2118,8 @@ final class RecordingCoordinator {
     func startAutomaticUploadIfNeeded(
         url: URL,
         format: RecordingKit.RecordingFormat,
-        entryID: UUID
+        entryID: UUID,
+        notifications: CaptureNotificationDelivery = .init()
     ) {
         guard let historyCoordinator, let coordinator = historyCoordinator.shareCoordinator,
               coordinator.automaticallyUploads(settings) else {
@@ -2161,9 +2162,7 @@ final class RecordingCoordinator {
                 )
                 return link
             } catch {
-                if let message = CaptureCoordinator.uploadFailureMessage(error) {
-                    CaptureCoordinator.postNotification(title: String(localized: "Cloud share failed"), body: message)
-                }
+                notifications.uploadFailed(error, activity: activity)
                 throw error
             }
         }
