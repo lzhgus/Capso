@@ -17,6 +17,7 @@ public enum TranslationTextLayout {
     public struct Result: Sendable {
         public let text: String
         public let keptOriginalLines: Bool
+        let isCode: Bool
         /// UTF-16 ranges in reading order, excluding separators and inferred indentation.
         public let spans: [(source: Int, range: NSRange)]
     }
@@ -41,7 +42,8 @@ public enum TranslationTextLayout {
         } else {
             columns = readingColumns(rowOrder, height: height)
         }
-        let menu = columns.count == 1 && !lines.contains(where: \.list) && looksLikeMenu(lines)
+        let menu = !code && columns.count == 1 && rows.count > 1
+            && !lines.contains(where: \.list) && looksLikeMenu(lines)
         let preserve = keepLineBreaks || height == 0 || code || tabular || menu || lines.allSatisfy(\.list)
         var output = Output()
         output.spans.reserveCapacity(lines.count)
@@ -49,6 +51,7 @@ public enum TranslationTextLayout {
             let layout = ColumnLayout(column, height: height, code: code)
             var inList = false
             for (index, line) in column.enumerated() {
+                var indent = layout.indent(line)
                 if index == 0 {
                     if !output.spans.isEmpty { output.append(keepLineBreaks ? "\n" : "\n\n") }
                 } else {
@@ -56,14 +59,18 @@ public enum TranslationTextLayout {
                     let sameRow = abs(previous.frame.midY - line.frame.midY) <= height * 0.5
                     if height == 0 || (keepLineBreaks && !code && !menu && !tabular) {
                         output.append("\n")
-                    } else if sameRow && tabular {
+                    } else if sameRow && (tabular || menu) {
                         output.append("\t")
+                    } else if sameRow && code {
+                        // Vision can split a single statement into multiple boxes.
+                        indent = 0
+                        if line.frame.minX > previous.frame.maxX { output.append(" ") }
                     } else if line.list && inList {
                         output.append("\n")
                     } else if layout.paragraphBreak(previous, line) {
                         inList = false
                         output.append("\n\n")
-                    } else if preserve || line.list || previous.code || line.code
+                    } else if preserve || line.list || previous.evidence == .syntax || line.evidence == .syntax
                                 || layout.hasRoomForNextWord(previous, line) {
                         output.append("\n")
                     } else {
@@ -71,10 +78,10 @@ public enum TranslationTextLayout {
                     }
                 }
                 if line.list { inList = true }
-                output.append(line, indent: layout.indent(line))
+                output.append(line, indent: indent)
             }
         }
-        return Result(text: output.text, keptOriginalLines: preserve, spans: output.spans)
+        return Result(text: output.text, keptOriginalLines: preserve, isCode: code, spans: output.spans)
     }
 
     private struct Output {
@@ -143,10 +150,10 @@ public enum TranslationTextLayout {
 
         func indent(_ line: Line) -> Int {
             guard advance > 0, line.text.first?.isWhitespace != true else { return 0 }
-            let spaces = Int(min(120, ((line.frame.minX - left) / advance).rounded()))
+            let spaces = min(120, (line.frame.minX - left) / advance)
             // A short token's box can be one character off the established grid.
-            let snapped = Int((CGFloat(spaces) / CGFloat(indentStep)).rounded()) * indentStep
-            return abs(snapped - spaces) <= 1 ? snapped : spaces
+            let snapped = Int((spaces / CGFloat(indentStep)).rounded()) * indentStep
+            return abs(CGFloat(snapped) - spaces) <= 1.5 ? snapped : Int(spaces.rounded())
         }
 
         func paragraphBreak(_ previous: Line, _ current: Line) -> Bool {
@@ -175,11 +182,69 @@ public enum TranslationTextLayout {
     }
 
     private static func isCode(_ lines: [Line], height: CGFloat) -> Bool {
-        if let first = lines.first, ["$ ", "% ", ">>> "].contains(where: first.text.hasPrefix) { return true }
-        if lines.filter(\.code).count * 2 > lines.count { return true }
-        guard lines.count >= 3, height > 0, let left = lines.map(\.frame.minX).min(),
-              lines.contains(where: { $0.frame.minX - left >= height }) else { return false }
-        return lines.filter { $0.symbols >= 2 }.count * 2 > lines.count
+        guard let first = lines.first else { return false }
+        if first.text.hasPrefix("#!/") || first.text.hasPrefix(">>> ")
+            || first.text.firstMatch(of: #/^[%$]\s+[a-zA-Z_./]/#) != nil { return true }
+
+        let statements = lines.count { $0.evidence == .syntax }
+        guard statements > 0, statements > lines.count(where: \.list) else { return false }
+        // A statement counts twice, a damaged fragment once. Give the block
+        // at most two extra votes for distinct indentation levels.
+        let fragments = lines.count { $0.evidence == .fragment }
+        let left = lines.map(\.frame.minX).min() ?? 0
+        let indent = lines.map { $0.frame.minX - left }.filter { $0 >= height }
+        var score = 2 * statements + fragments
+        if height > 0, let shallow = indent.min(), let deep = indent.max() {
+            score += deep - shallow >= height ? 2 : 1
+        }
+        // Short selections need corroboration for a single ambiguous line.
+        return lines.count < 4 ? score > lines.count : score >= lines.count
+    }
+
+    private enum CodeEvidence {
+        case none, fragment, syntax
+
+        // Compile once: a single screenshot can contain hundreds of statements.
+        private static let assignment = try! NSRegularExpression(
+            pattern: #"^(?:(?:let|var|const)\s+)?[a-zA-Z_$][\w.$]*\s*[-+*/]?=(?!=)"#
+        )
+        private static let field = try! NSRegularExpression(
+            pattern: #"^(?:(?:let|var|const)\s+\w+|["'“][^:]+["'”])\s*:"#
+        )
+        private static let pythonBlock = try! NSRegularExpression(
+            pattern: #"^(?:for\s+\w+\s+in\s+.+|(?:if|while)\s+(?:not\s+)?[\w.]+(?:\s*[<>=!].+)?|else)\s*:$"#
+        )
+        // Accept OCR spaces around member access. A lone word followed by
+        // a spaced parenthetical explanation is ambiguous, e.g. "Total (USD)".
+        private static let call = try! NSRegularExpression(
+            pattern: #"^[a-zA-Z_]\w*(?:\s*\(\s*\)|(?:(?:\s*\.\s*\w+)+\s*)?\(.*\))$"#
+        )
+
+        init(_ text: Substring) {
+            if text.hasSuffix("{") || text.hasPrefix("//")
+                || text.hasPrefix("func ") || text.hasPrefix("def ") || text.hasPrefix("function ")
+                || text.hasPrefix("import ") || text.hasSuffix("; then") || text.hasSuffix("; do")
+                || (text.hasSuffix(">") && (text.hasPrefix("<") || text.hasPrefix("‹"))) {
+                self = .syntax
+                return
+            }
+
+            func matches(_ pattern: NSRegularExpression) -> Bool {
+                pattern.firstMatch(in: String(text), range: NSRange(location: 0, length: text.utf16.count)) != nil
+            }
+            let symbols = text.utf8.count { "();<=>[]{}|:$\"".utf8.contains($0) }
+            // An English clause can end with a semicolon too.
+            if (text.hasSuffix(";") && (symbols >= 2 || !text.contains(" ")))
+                || (text.utf8.contains(UInt8(ascii: "=")) && matches(Self.assignment))
+                || (text.utf8.contains(UInt8(ascii: ":")) && (matches(Self.field) || matches(Self.pythonBlock)))
+                || (text.hasSuffix(")") && matches(Self.call)) {
+                self = .syntax
+                return
+            }
+
+            let control: [Substring] = ["}", "]", "else", "end", "fi", "done", "return", "pass", "break", "continue"]
+            self = symbols >= 2 || control.contains(text) ? .fragment : .none
+        }
     }
 
     private static func medianAdvance(_ lines: [Line]) -> CGFloat {
@@ -302,8 +367,7 @@ public enum TranslationTextLayout {
         let frame: CGRect
         let softBreak: Bool
         let list: Bool
-        let code: Bool
-        let symbols: Int
+        let evidence: CodeEvidence
 
         init?(source: Int, line: TranslationTextLine) {
             var value = line.text
@@ -319,12 +383,7 @@ public enum TranslationTextLayout {
             let number = trimmed.prefix(while: \.isNumber)
             list = ["•", "- ", "* ", "– ", "— ", "▪", "◦"].contains(where: trimmed.hasPrefix)
                 || (!number.isEmpty && trimmed.dropFirst(number.count).first.map { ".)、".contains($0) } == true)
-            symbols = value.utf8.reduce(0) { $0 + ("();<=>[]{}|".utf8.contains($1) ? 1 : 0) }
-            code = value.hasPrefix("\t") || value.hasPrefix("    ")
-                || ["let ", "var ", "func ", "class ", "struct ", "enum ", "guard ", "return ",
-                    "print(", "{", "}", "//", "$ ", "% ", ">>> ", "#!/"].contains(where: trimmed.hasPrefix)
-                || trimmed.hasSuffix(";") || trimmed.hasSuffix("{") || (symbols > 0 && trimmed.contains(" = "))
-                || (trimmed.hasSuffix(")") && trimmed.contains("(") && !trimmed.contains(" "))
+            evidence = CodeEvidence(trimmed)
         }
     }
 
