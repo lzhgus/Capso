@@ -105,6 +105,24 @@ struct ImageTranslationTests {
         #expect(image.result == nil)
     }
 
+    @Test(arguments: [false, true])
+    func changingDirectionOrProviderCancelsPendingPresentation(changeProvider: Bool) async throws {
+        let image = try selection()
+        let selected = try card(image)
+        selected.showOnImage()
+        let request = try #require(image.request)
+        await image.run(request) { Fake() }
+        try #require(image.isPresented)
+        // The model finished, but the window has not consumed the presentation yet.
+        if changeProvider {
+            selected.pickProvider(.deepSeek)
+        } else {
+            selected.pickTarget("ja")
+        }
+        #expect(!image.isPresented)
+        selected.cancel()
+    }
+
     @Test func failureAndNoPlacementsPreserveCard() async throws {
         let image = try selection()
         let selected = try card(image)

@@ -107,6 +107,7 @@ public final class ImageTranslation {
     }
 
     public func cancel() {
+        isPresented = false
         request = nil
         task?.cancel()
         task = nil
@@ -115,7 +116,6 @@ public final class ImageTranslation {
 
     public func close() {
         cancel()
-        isPresented = false
         original = nil
         result = nil
     }

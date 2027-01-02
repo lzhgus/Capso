@@ -51,6 +51,8 @@ final class TranslationImageWindow {
     private let controls: TranslationImageControls
     private let onClose: () -> Void
     private var monitors: [Any] = []
+    private var recovery = ToolbarRecovery()
+    private var recoveryTask: Task<Void, Never>?
 
     init(image: ImageTranslation, result: ImageTranslation.Result, anchor: CGRect, screen: NSScreen,
          controls: TranslationImageControls, onCard: @escaping () -> Void, onClose: @escaping () -> Void) {
@@ -89,16 +91,19 @@ final class TranslationImageWindow {
 
     func show() {
         AppDelegate.shared?.ocrCoordinator?.hideTranslationToolbar = { [weak self] in
-            guard let self, toolbar.isVisible else { return false }
-            toolbar.orderOut(nil)
-            return true
+            guard let self else { return false }
+            let visible = toolbar.isVisible
+            if visible { toolbar.orderOut(nil) }
+            scheduleToolbarRecovery()
+            return visible
         }
         panel.makeKeyAndOrderFront(nil)
-        restoreToolbar()
+        if mayShowToolbar { restoreToolbar() } else { scheduleToolbarRecovery() }
         installMonitors()
     }
 
     func close() {
+        stopToolbarRecovery()
         controls.showsOriginal = false
         AppDelegate.shared?.ocrCoordinator?.hideTranslationToolbar = nil
         monitors.forEach(NSEvent.removeMonitor)
@@ -119,11 +124,62 @@ final class TranslationImageWindow {
             || AppDelegate.shared?.recordingCoordinator?.blocksAgentCapture == true
     }
 
-    private func restoreToolbar() {
-        guard panel.isVisible, !toolbar.isVisible, TranslationImageControls.mayShowToolbar(
+    private var mayShowToolbar: Bool {
+        TranslationImageControls.mayShowToolbar(
             recording: AppDelegate.shared?.recordingCoordinator?.isRecording == true, capturing: capturing
-        ) else { return }
+        )
+    }
+
+    // A selection can end before its asynchronous capture has sampled the screen.
+    // Wait for uninterrupted idle time, even if another capture hid an already
+    // hidden toolbar. Hover still restores it immediately when permitted.
+    private func scheduleToolbarRecovery() {
+        recovery.hide(at: .now, idle: mayShowToolbar)
+        guard recoveryTask == nil else { return }
+        recoveryTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                if recovery.shouldRestore(at: .now, idle: mayShowToolbar) {
+                    restoreToolbar()
+                }
+            }
+        }
+    }
+
+    private func stopToolbarRecovery() {
+        recoveryTask?.cancel()
+        recoveryTask = nil
+    }
+
+    private func restoreToolbar() {
+        guard panel.isVisible, !toolbar.isVisible, mayShowToolbar else { return }
+        stopToolbarRecovery()
         toolbar.orderFrontRegardless()
+    }
+
+    struct ToolbarRecovery {
+        private var idleSince: ContinuousClock.Instant?
+
+        mutating func hide(at now: ContinuousClock.Instant, idle: Bool) {
+            idleSince = idle ? now : nil
+        }
+
+        mutating func shouldRestore(at now: ContinuousClock.Instant, idle: Bool) -> Bool {
+            guard idle, let idleSince else {
+                hide(at: now, idle: idle)
+                return false
+            }
+            return now - idleSince >= .seconds(1)
+        }
+    }
+
+    static func dismissForEscape(controls: TranslationImageControls, close: () -> Void) {
+        if controls.detailID != nil {
+            controls.dismissDetail()
+        } else {
+            close()
+        }
     }
 
     static func handlesEscape(keyCode: UInt16, keyWindow: NSWindow?, panel: NSWindow,
@@ -139,7 +195,9 @@ final class TranslationImageWindow {
             if event.type == .keyDown {
                 if Self.handlesEscape(keyCode: event.keyCode, keyWindow: NSApp.keyWindow,
                                       panel: panel, toolbar: toolbar, detail: controls.detailWindow) {
-                    onClose()
+                    if !event.isARepeat {
+                        Self.dismissForEscape(controls: controls, close: onClose)
+                    }
                     return nil
                 }
             } else if let window = event.window, window !== panel, window !== toolbar,

@@ -90,6 +90,44 @@ final class TranslationImageTests: XCTestCase {
         ))
     }
 
+    func testToolbarWaitsForAFullIdleSecondAfterCapture() {
+        let start = ContinuousClock.now
+        var recovery = TranslationImageWindow.ToolbarRecovery()
+        func check(_ ms: Int, capturing: Bool = false, recording: Bool = false) -> Bool {
+            let idle = TranslationImageControls.mayShowToolbar(recording: recording, capturing: capturing)
+            return recovery.shouldRestore(at: start.advanced(by: .milliseconds(ms)), idle: idle)
+        }
+        XCTAssertFalse(check(0))
+        XCTAssertFalse(check(750))
+        XCTAssertFalse(check(1000, capturing: true))
+        XCTAssertFalse(check(1250))
+        XCTAssertFalse(check(2000, recording: true))
+        XCTAssertFalse(check(5000, recording: true))
+        XCTAssertFalse(check(5250))
+        XCTAssertFalse(check(6249))
+        XCTAssertTrue(check(6250))
+    }
+
+    func testHidingToolbarAgainRestartsIdleInterval() {
+        let start = ContinuousClock.now
+        var recovery = TranslationImageWindow.ToolbarRecovery()
+        recovery.hide(at: start, idle: true)
+        recovery.hide(at: start.advanced(by: .milliseconds(750)), idle: true)
+        XCTAssertFalse(recovery.shouldRestore(at: start.advanced(by: .seconds(1)), idle: true))
+        XCTAssertTrue(recovery.shouldRestore(at: start.advanced(by: .milliseconds(1750)), idle: true))
+    }
+
+    func testEscapeDismissesOnlyDetailBeforeClosingImage() {
+        let controls = TranslationImageControls()
+        controls.showDetail(id: 7, truncated: true)
+        var closes = 0
+        TranslationImageWindow.dismissForEscape(controls: controls) { closes += 1 }
+        XCTAssertNil(controls.detailID)
+        XCTAssertEqual(closes, 0)
+        TranslationImageWindow.dismissForEscape(controls: controls) { closes += 1 }
+        XCTAssertEqual(closes, 1)
+    }
+
     func testPinIsSharedAcrossBothPresentations() {
         let window = TranslationResultWindow(settings: AppSettings(), anchor: nil, anchorScreen: nil)
         defer { window.close() }
