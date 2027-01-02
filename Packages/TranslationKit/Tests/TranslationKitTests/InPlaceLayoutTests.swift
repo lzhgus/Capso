@@ -631,6 +631,36 @@ struct InPlaceLayoutTests {
         #expect(try bytes(original, in: marker) == bytes(output, in: marker))
     }
 
+    @Test func mergedNumberingNeverPreservesTheFirstBodyGlyph() throws {
+        // Real 1x OCR and pixels at 11–12 pt. In row seven the two digits touch.
+        let rows = try blocks("list-numbering")
+        let url = try #require(Bundle.module.url(forResource: "numbering", withExtension: "png"))
+        let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let original = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let markers = ["1)", "2)", "10.", "12)", "1.", "1）", "10.", "1)", "1."]
+        try #require(rows.count == markers.count)
+        for (i, row) in rows.enumerated() {
+            let marker = markers[i]
+            #expect(row.listPrefix.trimmingCharacters(in: .whitespaces) == marker)
+            let item = TranslatedBlock(source: row, translation: "译文")
+            let plan = try InPlaceLayout.make(image: original, blocks: [item], scale: 1)
+            let placed = try #require(plan.placements.first)
+            let mask = placed.masks[0]
+            if [4, 7, 8].contains(i) {
+                // Clear gaps still preserve the original marker, pixel for pixel.
+                let left = row.frame.integral.minX
+                let prefix = row.frame.integral.divided(atDistance: mask.minX - left, from: .minXEdge).slice
+                try #require(prefix.width > 0)
+                let output = try InPlaceRenderer.render(original, layout: plan)
+                #expect(try bytes(original, in: prefix) == bytes(output, in: prefix))
+                #expect(placed.lines.first?.text == "译文")
+            } else {
+                #expect(mask.minX == row.frame.integral.minX)
+                #expect(placed.lines.first?.text == marker + " 译文")
+            }
+        }
+    }
+
     @Test func redrawsInseparableMarkerWithoutSendingItToTranslation() throws {
         let row = try #require(blocks("list-bullet").first)
         #expect(row.body.hasPrefix("周末"))

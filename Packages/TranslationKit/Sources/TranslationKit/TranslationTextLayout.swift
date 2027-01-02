@@ -685,8 +685,9 @@ public struct TranslationBlock: Sendable, Identifiable {
         // comma as an ASCII comma. Keep this local to image translation.
         let dash = trimmed.first == "-" && trimmed.dropFirst().first?.isLetter == true
         let digits = trimmed.prefix(while: \.isNumber)
-        let comma = !digits.isEmpty && trimmed[digits.endIndex...].hasPrefix(", ")
-        let prefix = symbol || dash ? trimmed.prefix(1) : (comma ? trimmed.prefix(digits.count + 1) : nil)
+        let suffix = trimmed[digits.endIndex...]
+        let numbered = !digits.isEmpty && (suffix.hasPrefix(", ") || suffix.hasPrefix("）"))
+        let prefix = symbol || dash ? trimmed.prefix(1) : (numbered ? trimmed.prefix(digits.count + 1) : nil)
         guard let marker = prefix ?? TranslationTextLayout.listMarker(in: trimmed) else {
             return ""
         }

@@ -17,7 +17,8 @@ let package = Package(
             resources: [
                 .copy("RecordedLayouts.json"), .copy("CodeDetection.json"), .copy("InPlaceOCR.json"),
                 .copy("PaneLayouts.json"), .copy("PaneReview.json"), .copy("NarrowLayouts.json"),
-                .copy("shop.png"), .copy("chat.png"), .copy("bullet.png"), .copy("edge.png")
+                .copy("shop.png"), .copy("chat.png"), .copy("bullet.png"), .copy("edge.png"),
+                .copy("numbering.png")
             ]
         ),
     ]

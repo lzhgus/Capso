@@ -204,6 +204,8 @@ struct InPlacePixels {
         let ys = Int(r.minY)..<Int(bottom)
         var components = 0
         var start: Int?
+        var componentLeft = 0
+        var digitHeight: CGFloat = 0
         var componentTop = bottom, componentBottom = r.minY
         for x in Int(r.minX)..<Int(end) {
             guard let top = ys.first(where: { pixel(x, $0).distance(bg) > 25 }) else { continue }
@@ -213,12 +215,23 @@ struct InPlacePixels {
                     // The gap between a digit and its period can be wider
                     // than the single clear pixel before the first glyph.
                     components += 1
-                    if components == marker.count {
-                        // A numeral followed by a tall component probably
-                        // swallowed the dot. Do not preserve the first word.
-                        if numbered && marker.last != ")" && componentBottom - componentTop > h * 0.45 {
-                            return .null
+                    if numbered {
+                        let height = componentBottom - componentTop + 1
+                        if components < marker.count {
+                            // Joined digits can make us count the dot as a digit.
+                            digitHeight = max(digitHeight, height)
+                            guard height > digitHeight / 2 else { return .null }
+                        } else {
+                            // A merged run can shift the count into the body.
+                            // Compare with digit ink, since OCR padding varies.
+                            let width = CGFloat(lastInk - componentLeft + 1)
+                            let paren = marker.last == ")" || marker.last == "）"
+                            guard width <= ceil(digitHeight / 2),
+                                  paren ? height >= digitHeight : height <= ceil(digitHeight / 2)
+                            else { return .null }
                         }
+                    }
+                    if components == marker.count {
                         start = x
                         break
                     }
@@ -232,6 +245,7 @@ struct InPlacePixels {
                 }
             }
             if numbered {
+                if componentTop == bottom { componentLeft = x }
                 componentTop = min(componentTop, CGFloat(top))
                 let low = ys.last(where: { pixel(x, $0).distance(bg) > 25 }) ?? top
                 componentBottom = max(componentBottom, CGFloat(low))
