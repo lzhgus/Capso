@@ -27,12 +27,19 @@ public enum TranslationTextLayout {
     }
 
     public static func tidy(_ sourceLines: [TranslationTextLine], keepLineBreaks: Bool = false) -> Result {
+        analyze(sourceLines, keepLineBreaks: keepLineBreaks, overlay: false)
+    }
+
+    private static func analyze(
+        _ sourceLines: [TranslationTextLine], keepLineBreaks: Bool, overlay: Bool
+    ) -> Result {
         let lines = sourceLines.enumerated().compactMap { Line(source: $0, line: $1) }
         let heights = lines.map(\.frame.height).filter { $0 > 0 }.sorted()
         let height = heights.isEmpty ? 0 : heights[heights.count / 2]
         let code = isCode(lines, height: height)
         let rows = height > 0 ? physicalRows(lines, height: height) : []
         let tabular = !code && isTabular(rows, height: height)
+            && !(overlay && hasWrappedColumns(rows))
         let rowOrder = rows.flatMap { $0 }
         let columns: [[Line]]
         if height == 0 {
@@ -321,6 +328,16 @@ public enum TranslationTextLayout {
             && full.allSatisfy { $0[1].frame.width < height * 10 }
     }
 
+    // Short CJK columns can fit the cell-width threshold. Two independent
+    // sentence endings below long rows are stronger evidence of prose.
+    private static func hasWrappedColumns(_ rows: [[Line]]) -> Bool {
+        guard rows.count >= 3, rows.allSatisfy({ $0.count == 2 }) else { return false }
+        return (0..<2).allSatisfy { index in
+            rows.contains { $0[index].text.count >= 10 }
+                && rows.contains { $0[index].text.last.map { "。？！".contains($0) } == true }
+        }
+    }
+
     private static func readingColumns(_ lines: [Line], height: CGFloat) -> [[Line]] {
         guard lines.count >= 4, let left = lines.map(\.frame.minX).min(),
               lines.contains(where: { $0.frame.minX - left > height * 3 }) else { return [lines] }
@@ -406,5 +423,59 @@ public enum TranslationTextLayout {
             let maximum = lines.map(\.frame.maxY).max() ?? 0
             return minimum...maximum
         }
+    }
+}
+
+/// One independently replaceable region, in top-left image pixels.
+public struct TranslationBlock: Sendable, Identifiable {
+    public let id: Int
+    public let text: String
+    public let lineFrames: [CGRect]
+    public let frame: CGRect
+    public let isCode: Bool
+}
+
+extension TranslationTextLayout {
+    /// Read back the exact UTF-16 spans produced by tidy, including its
+    /// dehyphenation. Only the overlay needs to separate adjacent controls
+    /// and isolated non-translatable labels even when prose would join them.
+    public static func blocks(_ lines: [TranslationTextLine]) -> [TranslationBlock] {
+        let result = analyze(lines, keepLineBreaks: false, overlay: true)
+        let output = result.text as NSString
+        var blocks: [TranslationBlock] = []
+        var frames: [CGRect] = []
+        var start = 0
+        var end = 0
+        var isolated = false
+        var code = false
+        func finish() {
+            guard !frames.isEmpty else { return }
+            blocks.append(TranslationBlock(
+                id: blocks.count, text: output.substring(with: NSRange(location: start, length: end - start)),
+                lineFrames: frames, frame: frames.reduce(.null) { $0.union($1) }, isCode: code
+            ))
+            frames.removeAll()
+        }
+        for (source, range) in result.spans {
+            let frame = lines[source].frame
+            let text = output.substring(with: range).trimmingCharacters(in: .whitespaces)
+            let syntax = result.isCode || CodeEvidence(text[...]) == .syntax
+            let separate = syntax || TranslationBatch.isLiteral(text)
+            if let last = frames.last {
+                let separator = output.substring(with: NSRange(location: end, length: range.location - end))
+                if isolated || separate || separator.contains("\n") || separator.contains("\t")
+                    || frame.midY - last.midY < min(frame.height, last.height) * 0.5
+                    || frame.minY - last.maxY > max(frame.height, last.height) * 0.72 {
+                    finish()
+                }
+            }
+            if frames.isEmpty { start = range.location }
+            frames.append(frame)
+            end = range.upperBound
+            code = syntax
+            isolated = separate
+        }
+        finish()
+        return blocks
     }
 }

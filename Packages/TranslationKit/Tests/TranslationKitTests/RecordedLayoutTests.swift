@@ -38,6 +38,27 @@ struct RecordedLayoutTests {
         }
     }
 
+    @Test func blockGeometryAndReadingOrder() throws {
+        let url = try #require(Bundle.module.url(forResource: "RecordedLayouts", withExtension: "json"))
+        for sample in try JSONDecoder().decode([Sample].self, from: Data(contentsOf: url)) {
+            let lines = sample.lines.map(\.region)
+            let blocks = TranslationTextLayout.blocks(lines)
+            let tidy = TranslationTextLayout.tidy(lines)
+            #expect(blocks.flatMap(\.lineFrames) == tidy.spans.map { lines[$0.source].frame })
+            #expect(blocks.map(\.id) == Array(blocks.indices))
+            for block in blocks {
+                #expect(block.frame == block.lineFrames.reduce(CGRect.null) { $0.union($1) })
+            }
+            if tidy.isCode {
+                #expect(blocks.allSatisfy { $0.isCode })
+            } else if ["menu", "menu-zh", "table", "columns", "columns-zh", "list", "heading"]
+                .contains(sample.name.split(separator: "@").first) {
+                #expect(blocks.map(\.text) == sample.expected.split { $0 == "\n" || $0 == "\t" }.map(String.init),
+                        "\(sample.name)")
+            }
+        }
+    }
+
     // Vision captures at different pixel offsets. Indents are relative to
     // the leftmost recognized line (Vision can drop both outer braces).
     private struct DetectionSample: Decodable {
