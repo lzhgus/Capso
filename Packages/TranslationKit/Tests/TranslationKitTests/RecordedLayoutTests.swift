@@ -40,10 +40,11 @@ struct RecordedLayoutTests {
 
     // Each pair is the same rendered UI at 1x and 2x. The expected order
     // follows the visible panels, cards and table rows, including OCR typos.
-    @Test func paneLayouts() throws {
-        let url = try #require(Bundle.module.url(forResource: "PaneLayouts", withExtension: "json"))
+    @Test(arguments: ["PaneLayouts", "PaneReview"])
+    func paneLayouts(resource: String) throws {
+        let url = try #require(Bundle.module.url(forResource: resource, withExtension: "json"))
         let samples = try JSONDecoder().decode([Sample].self, from: Data(contentsOf: url))
-        #expect(samples.count == 14)
+        #expect(samples.count == (resource == "PaneLayouts" ? 14 : 16))
         for sample in samples {
             let lines = sample.lines.map(\.region)
             let result = TranslationTextLayout.tidy(lines)

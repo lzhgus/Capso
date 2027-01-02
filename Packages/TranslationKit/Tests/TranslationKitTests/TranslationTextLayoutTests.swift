@@ -263,6 +263,14 @@ struct TranslationTextLayoutTests {
         }
     }
 
+    @Test func aHangingIndentCanContinueWithinTheSameColumn() {
+        let lines = [
+            region("A paragraph with a hanging indent", x: 20, y: 0, width: 320),
+            region("continues here.", x: 68, y: 26, width: 145)
+        ]
+        #expect(TranslationTextLayout.compose(lines) == "A paragraph with a hanging indent continues here.")
+    }
+
     @Test func staggeredColumnsDoNotRequireAlignedBaselines() {
         let input = [
             region("First column wraps", x: 0, y: 0, width: 185),

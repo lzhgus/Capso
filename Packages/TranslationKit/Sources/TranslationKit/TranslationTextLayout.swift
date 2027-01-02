@@ -68,7 +68,8 @@ public enum TranslationTextLayout {
                     } else if preserve || block.structured || line.list
                                 || previous.evidence == .syntax || line.evidence == .syntax
                                 || !layout.canJoin(previous, line)
-                                || layout.hasRoomForNextWord(previous, line) {
+                                || layout.hasRoomForNextWord(previous, line)
+                                || (blocks.count > 1 && index == 1 && isHeading(column)) {
                         output.append("\n")
                     } else {
                         output.join(previous, line)
@@ -124,29 +125,44 @@ public enum TranslationTextLayout {
         let indentStep: Int
         let hasBraces: Bool
         let pane: Bool
+        let columnRight: CGFloat?
 
         init(_ block: ReadingBlock, height: CGFloat, code: Bool, multiPane: Bool) {
             let lines = block.lines
             self.height = height
+            columnRight = block.columnRight
             left = lines.map(\.frame.minX).min() ?? 0
             right = lines.map(\.frame.maxX).max() ?? 0
-            let gaps = zip(lines, lines.dropFirst()).map { $1.frame.midY - $0.frame.midY }
-                .filter { $0 > height * 0.5 }.sorted()
             let measure = right - left
-            let prose = multiPane && lines.count(where: {
-                $0.frame.width >= measure * 0.85 && $0.text.count >= 8
-            }) * 2 > lines.count
-            pane = multiPane && (block.structured || !prose)
-            // In panels, paragraph breaks can outnumber wraps. Use the lower
-            // quartile once there are at least two samples per quartile.
-            // Short cards need more tolerance for heading and link margins.
-            if gaps.count < 3 || !pane || block.structured {
+            var gaps: [CGFloat] = []
+            var bodyGaps: [CGFloat] = []
+            var fullLines = 0
+            for (i, line) in lines.enumerated() {
+                let full = multiPane && !block.structured && line.frame.width >= measure * 0.85 && line.text.count >= 8
+                if full { fullLines += 1 }
+                guard i + 1 < lines.count else { break }
+                let gap = lines[i + 1].frame.midY - line.frame.midY
+                if gap <= height * 0.5 { continue }
+                gaps.append(gap)
+                if full { bodyGaps.append(gap) }
+            }
+            gaps.sort()
+            pane = multiPane && fullLines * 2 <= lines.count
+            // Prefer pitch after full body lines. A heading and its margins
+            // would otherwise skew the spacing estimate for a short article.
+            if bodyGaps.count >= 4 {
+                bodyGaps.sort()
+                pitch = bodyGaps[(bodyGaps.count - 1) / 2]
+                breakRatio = 1.4
+            } else if gaps.count < 3 || !pane || block.structured {
                 pitch = gaps.count >= 2 ? gaps[(gaps.count - 1) / 2] : nil
                 breakRatio = gaps.count == 2 || code || (pane && block.structured) ? 1.75 : 1.4
             } else if gaps.count < 8 {
+                // Short cards need more tolerance for heading and link margins.
                 pitch = gaps[gaps.count / 2]
                 breakRatio = 1.5
             } else {
+                // In long panels, section breaks can outnumber wraps.
                 pitch = gaps[gaps.count / 4]
                 breakRatio = 1.4
             }
@@ -194,19 +210,41 @@ public enum TranslationTextLayout {
             let overlap = min(a.maxX, b.maxX) - max(a.minX, b.minX)
             guard overlap > 0, overlap >= min(a.width, b.width) * 0.5,
                   b.midY - a.midY > height * 0.5 else { return false }
-            guard abs(a.minX - b.minX) <= height * 1.5 else { return false }
+            // First-line and hanging indents move the leading edge. Centered
+            // text can move it even further while keeping a common axis.
+            let centered = abs(a.midX - b.midX) <= height * 0.5 && (!pane || b.midY - a.midY <= height * 1.5)
+            guard abs(a.minX - b.minX) <= height * 3 || centered else { return false }
             return !pane || max(a.height, b.height) < min(a.height, b.height) * 1.7
         }
 
         func hasRoomForNextWord(_ previous: Line, _ current: Line) -> Bool {
             let remaining = right - previous.frame.maxX
-            guard !previous.softBreak, !previous.text.hasSuffix("-"),
-                  remaining > max(height * 1.5, (right - left) * (pane ? 0.2 : 0.15)),
-                  let first = current.text.first else { return false }
+            guard !previous.softBreak, !previous.text.hasSuffix("-"), let first = current.text.first else { return false }
+            let shortLabel = columnRight != nil && first.isUppercase && current.frame.width < (right - left) * 0.5
+            guard shortLabel || remaining > max(height * 1.5, (right - left) * (pane ? 0.2 : 0.15)) else { return false }
             let count = isCJK(first) ? 1 : current.text.prefix(while: { !$0.isWhitespace }).count
             let wordWidth = current.frame.width * CGFloat(count) / CGFloat(current.text.count)
+            // Short labels often occupy their own row in a card. Use the
+            // grid edge with a small allowance for padded OCR bounds.
+            if shortLabel, let columnRight, columnRight - previous.frame.maxX >= wordWidth - height * 0.25 {
+                return true
+            }
             return remaining > wordWidth + height
         }
+    }
+
+    // A heading can nearly fill a card. Look for a change of type size
+    // and a larger gap before the first line of an independently wrapped body.
+    private static func isHeading(_ lines: [Line]) -> Bool {
+        guard lines.count >= 3 else { return false }
+        let title = lines[0], body = lines[1], next = lines[2]
+        guard body.text.first?.isUppercase == true, title.text.last?.isLetter == true,
+              next.frame.midY > body.frame.maxY,
+              title.frame.height > body.frame.height,
+              body.frame.midY - title.frame.midY > (next.frame.midY - body.frame.midY) * 1.2 else { return false }
+        let titleAdvance = title.frame.width / CGFloat(title.text.count)
+        let bodyAdvance = body.frame.width / CGFloat(body.text.count)
+        return titleAdvance > bodyAdvance * 1.15
     }
 
     private static func isCode(_ lines: [Line], height: CGFloat) -> Bool {
@@ -364,16 +402,20 @@ public enum TranslationTextLayout {
     private struct ReadingBlock {
         let lines: [Line]
         let structured: Bool
+        let columnRight: CGFloat?
 
-        init(_ lines: [Line], structured: Bool = false) {
+        init(_ lines: [Line], structured: Bool = false, columnRight: CGFloat? = nil) {
             self.lines = lines
             self.structured = structured
+            self.columnRight = columnRight
         }
     }
 
     // Project the boxes onto each axis. Recompute rows after a vertical cut:
     // neighbouring panes often have unrelated baselines and line spacing.
-    private static func readingBlocks(_ rows: [[Line]], height: CGFloat, depth: Int = 0) -> [ReadingBlock] {
+    private static func readingBlocks(
+        _ rows: [[Line]], height: CGFloat, depth: Int = 0, columnRight: CGFloat? = nil
+    ) -> [ReadingBlock] {
         let lines = rows.flatMap { $0 }
         if isTabular(rows, height: height) {
             return [ReadingBlock(lines, structured: true)]
@@ -383,25 +425,56 @@ public enum TranslationTextLayout {
         if depth < 12, lines.count >= 4, rows.count > 1,
            multiple || lines.contains(where: { abs($0.frame.minX - lines[0].frame.minX) > height * 3 }) {
             let columns = verticalSlices(lines, height: height)
+            if columns.isEmpty, let table = embeddedTable(rows, height: height) {
+                let before = Array(rows[..<table.lowerBound])
+                let after = Array(rows[table.upperBound...])
+                return [before, Array(rows[table]), after].filter { !$0.isEmpty }.flatMap {
+                    readingBlocks($0, height: height, depth: depth + 1)
+                }
+            }
             let bands = horizontalSlices(rows, height: height)
             // A wide heading can bridge a gutter. A common horizontal gap
             // across several panes also starts a new row of cards.
             let grid = bands.count { band in band.contains { $0.count > 1 } } > 1
             if !bands.isEmpty && (columns.isEmpty || grid) {
-                return bands.flatMap { readingBlocks($0, height: height, depth: depth + 1) }
+                return bands.flatMap { readingBlocks($0, height: height, depth: depth + 1, columnRight: columnRight) }
             }
             if !columns.isEmpty {
-                return columns.flatMap {
-                    readingBlocks(physicalRows($0, height: height), height: height, depth: depth + 1)
+                // Equally spaced columns reveal how far a short card could
+                // have extended. Leave a gutter before the next column.
+                let starts = columns.map { $0[0].frame.minX }
+                let strides = zip(starts, starts.dropFirst()).map { $1 - $0 }
+                let regular = strides.count >= 2 && strides.allSatisfy { abs($0 - strides[0]) <= height }
+                return columns.enumerated().flatMap { index, column in
+                    let edge = index < strides.count ? starts[index + 1] : starts[index] + strides[index - 1]
+                    return readingBlocks(physicalRows(column, height: height), height: height, depth: depth + 1,
+                                         columnRight: regular ? edge - height : nil)
                 }
             }
         }
         let compact = rows.count >= 3 && lines.allSatisfy {
-            $0.frame.width < height * 10 && $0.text.count <= 20
+            $0.frame.width < height * 12 && $0.text.count <= 20
         }
         let menu = rows.count > 1 && !lines.contains(where: \.list)
             && (depth == 0 ? looksLikeMenu(lines) : compact)
-        return [ReadingBlock(lines, structured: menu)]
+        return [ReadingBlock(lines, structured: menu, columnRight: columnRight)]
+    }
+
+    // A full-width note can close every gutter below a table. Isolate the
+    // aligned run before deciding how to read the addresses or prose around it.
+    private static func embeddedTable(_ rows: [[Line]], height: CGFloat) -> Range<Int>? {
+        var start = 0
+        while start < rows.count {
+            let count = rows[start].count
+            var end = start + 1
+            while end < rows.count, rows[end].count == count { end += 1 }
+            if count >= 3, end - start >= 3, end - start < rows.count,
+               isTabular(Array(rows[start..<end]), height: height) {
+                return start..<end
+            }
+            start = end
+        }
+        return nil
     }
 
     private static func verticalSlices(_ lines: [Line], height: CGFloat) -> [[Line]] {
@@ -411,7 +484,11 @@ public enum TranslationTextLayout {
         var start = 0
         for i in 1..<ordered.count {
             let box = ordered[i].frame
-            if box.minX - right >= height {
+            // Vision slightly pads some boxes. Permit a small overlap only
+            // when a second line supports the same new column edge.
+            let gap = box.minX - right
+            let aligned = i + 1 < ordered.count && ordered[i + 1].frame.minX - box.minX <= height * 1.5
+            if gap >= height * 0.5 || (aligned && gap >= -height * 0.25) {
                 slices.append(Array(ordered[start..<i]))
                 start = i
             }
@@ -425,7 +502,12 @@ public enum TranslationTextLayout {
             if cells.count == 1 {
                 return labels.contains { abs($0.frame.midY - cells[0].frame.midY) <= height * 0.5 }
             }
-            return isTabular(physicalRows(labels + cells, height: height), height: height)
+            let rows = physicalRows(labels + cells, height: height)
+            if isTabular(rows, height: height) { return true }
+            // Standalone help text below a form can be much wider than
+            // the labels. Verify that every value still has a paired label.
+            let pairs = rows.filter { $0.count == 2 }
+            return pairs.count == cells.count && isTabular(pairs, height: height)
         }
 
         var columns: [[Line]] = []
