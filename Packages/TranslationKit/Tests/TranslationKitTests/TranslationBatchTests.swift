@@ -152,6 +152,15 @@ struct TranslationBatchTests {
         #expect(output.map(\.text) == input.map(\.text))
     }
 
+    @Test func identifiersAndTimesAreLiteralButLocalUnitsTranslate() async throws {
+        let session = FakeBatchSession { $0 }
+        let input = blocks(["7:26 PM", "09:07", "10:03:07 am", "2030-04-18", "2030年4月18日", "5/2/30",
+                            "B-8053", "AB7452", "9 度", "3 个", "5分钟", "12公里", "14 GB", "▲ New growth"])
+        let result = try await TranslationBatch.translate(input, target: "en", using: session)
+        #expect(await session.calls.flatMap { $0.map(\.text) } == ["9 度", "3 个", "5分钟", "12公里"])
+        #expect(result.map(\.text) == input.map(\.text))
+    }
+
     @Test func oneRepairForAllInvalidItems() async throws {
         let input = blocks((0..<53).map { "花园\($0)" })
         let fake = FakeBatchSession { items in

@@ -279,4 +279,153 @@ struct InPlaceLayoutTests {
         let plan = try InPlaceLayout.make(image: original, blocks: items, scale: 1)
         #expect(plan.placements.filter(\.semibold).map(\.block.id) == (bold ? [0, 1, 2] : []))
     }
+
+    private func bytes(_ image: CGImage, in rect: CGRect) throws -> Data {
+        let canvas = try InPlacePixels.canvas(#require(image.cropping(to: rect.integral)))
+        return Data(bytes: try #require(canvas.data), count: canvas.bytesPerRow * canvas.height)
+    }
+
+    @Test func skippedAndUnplaceableLinesArePixelIdentical() throws {
+        let rows = try blocks("table-en-zh-1x")
+        let a = rows[0], b = rows[5]
+        let disconnected = TranslationBlock(id: rows.count, text: a.text + " " + b.text,
+            lineFrames: a.lineFrames + b.lineFrames, frame: a.frame.union(b.frame), isCode: false)
+        let all = [disconnected, rows[1], rows[2], rows[3], rows[4]]
+        let items = all.map { TranslatedBlock(source: $0, translation: $0.id == rows[3].id ? nil : "新") }
+        let original = try image(548, 232) { c in
+            for row in rows {
+                c.setFillColor(Pixel(70 + row.id, 120, 145).color())
+                c.fill(row.frame.insetBy(dx: 2, dy: 2))
+            }
+        }
+        let plan = try InPlaceLayout.make(image: original, blocks: items, scale: 1)
+        let result = try InPlaceRenderer.render(original, layout: plan)
+        #expect(plan.unplaced.map(\.id) == [disconnected.id])
+        #expect(plan.placements.count == 3)
+        for frame in disconnected.lineFrames + rows[3].lineFrames {
+            #expect(try bytes(original, in: frame) == bytes(result, in: frame))
+        }
+        #expect(try bytes(original, in: rows[1].frame) != bytes(result, in: rows[1].frame))
+    }
+
+    @Test func backgroundsAreSampledAndErasedPerLine() throws {
+        let row = try #require(blocks("gaps").first)
+        let lower = row.lineFrames[1].integral
+        func draw(_ text: Bool) throws -> CGImage {
+            try image(520, 230) { c in
+                c.setFillColor(Pixel(28, 76, 105).color())
+                c.fill(lower.insetBy(dx: -4, dy: -4))
+                if text {
+                    c.setFillColor(.black)
+                    c.fill(row.lineFrames[0].insetBy(dx: 4, dy: 4))
+                    c.setFillColor(.white)
+                    c.fill(lower.insetBy(dx: 4, dy: 4))
+                }
+            }
+        }
+        let original = try draw(true)
+        let item = TranslatedBlock(source: row, translation: "New")
+        let plan = try InPlaceLayout.make(image: original, blocks: [item], scale: 1)
+        let result = try InPlaceRenderer.render(original, layout: plan)
+        #expect(plan.placements.first?.lines.count == 1)
+        #expect(try bytes(draw(false), in: lower) == bytes(result, in: lower))
+    }
+
+    @Test func preservesLightInkAndAdjustsWeakColorsWithoutLosingHue() throws {
+        let gray = Pixel(136, 136, 136)
+        #expect(gray.readable(on: Pixel(255, 255, 255)).red == 136)
+        let faint = Pixel(220, 180, 160).readable(on: Pixel(255, 255, 255))
+        #expect(faint.red > faint.green && faint.green > faint.blue && faint.blue > 0)
+        let blue = Pixel(10, 108, 255)
+        let rows = try blocks("headers")
+        let original = try image(520, 230) { c in
+            c.setFillColor(blue.color())
+            c.fill(CGRect(x: 0, y: 0, width: 520, height: 230))
+            c.setFillColor(.white)
+            c.scaleBy(x: 1, y: -1)
+            for row in rows {
+                c.textPosition = CGPoint(x: 40, y: -40 - row.id * 38)
+                let line = InPlaceLayout.Typesetting.attributed(row.text, 14, false)
+                CTLineDraw(CTLineCreateWithAttributedString(line), c)
+            }
+        }
+        let plan = try InPlaceLayout.make(image: original, blocks: rows.map {
+            TranslatedBlock(source: $0, translation: "花园")
+        }, scale: 1)
+        #expect(plan.placements.count == rows.count)
+        #expect(plan.placements.allSatisfy { $0.foreground.red > 240 && $0.foreground.green > 240 })
+    }
+
+    @Test func adjacentLabelsShareSizeAndBaseline() throws {
+        let rows = try blocks("navigation")
+        let input = rows.map { TranslatedBlock(source: $0, translation: "花园") }
+        let original = try image(520, 230) { c in
+            c.setFillColor(.black)
+            c.scaleBy(x: 1, y: -1)
+            for row in rows {
+                c.textPosition = CGPoint(x: 36 + 90 * row.id, y: -40)
+                let attr = InPlaceLayout.Typesetting.attributed(row.text, 15, false)
+                CTLineDraw(CTLineCreateWithAttributedString(attr), c)
+            }
+        }
+        let plan = try InPlaceLayout.make(image: original, blocks: input, scale: 1)
+        #expect(plan.placements.count == 4)
+        #expect(Set(plan.placements.map(\.fontSize)).count == 1)
+        #expect(Set(plan.placements.compactMap { $0.lines.first?.baseline.y }).count == 1)
+    }
+
+    @Test func preserveLeadingGraphics() throws {
+        let rows = try blocks("pointers")
+        let labels = ["▲ Early bloom", "▼ Less water", "◆ Needs shade"]
+        let original = try image(520, 230) { c in
+            c.setFillColor(.black)
+            c.scaleBy(x: 1, y: -1)
+            for (index, label) in labels.enumerated() {
+                c.textPosition = CGPoint(x: 40, y: -40 - 35 * index)
+                let line = InPlaceLayout.Typesetting.attributed(label, 18, false)
+                CTLineDraw(CTLineCreateWithAttributedString(line), c)
+            }
+        }
+        let items = rows.map { TranslatedBlock(source: $0, translation: "花园") }
+        let plan = try InPlaceLayout.make(image: original, blocks: items, scale: 1)
+        let result = try InPlaceRenderer.render(original, layout: plan)
+        #expect(plan.placements.count == labels.count)
+        for row in rows {
+            let marker = String(labels[row.id].prefix(1))
+            let line = CTLineCreateWithAttributedString(InPlaceLayout.Typesetting.attributed(marker, 18, false))
+            let end = 40 + CTLineGetBoundsWithOptions(line, .useGlyphPathBounds).maxX
+            let area = row.frame.divided(atDistance: end - row.frame.minX, from: .minXEdge).slice
+            #expect(try bytes(original, in: area) == bytes(result, in: area))
+        }
+    }
+
+    @Test func chipTextUsesEnclosingSurfaceCenter() throws {
+        let rows = try blocks("headers")
+        let chips = rows.map { $0.frame.integral.insetBy(dx: -12, dy: -4).offsetBy(dx: 2, dy: 0) }
+        let original = try image(520, 230) { c in
+            c.setFillColor(Pixel(22, 87, 73).color())
+            c.fill(chips)
+        }
+        let items = rows.map { TranslatedBlock(source: $0, translation: "新") }
+        let plan = try InPlaceLayout.make(image: original, blocks: items, scale: 1)
+        #expect(plan.placements.count == chips.count)
+        for placement in plan.placements {
+            let chip = chips[placement.block.id]
+            #expect(placement.alignment == .center)
+            let ink = try #require(placement.lines.first?.ink)
+            #expect(chip.contains(ink))
+            #expect(abs(ink.midX - chip.midX) <= 1)
+        }
+    }
+
+    @Test func paragraphGrowsDownBeforeUsingTheGutter() throws {
+        let paragraph = try #require(blocks("gaps").first)
+        let item = TranslatedBlock(source: paragraph, translation: String(repeating: "Plant a garden. ", count: 6))
+        let plan = try InPlaceLayout.make(image: image(720, 300), blocks: [item], scale: 1)
+        let placement = try #require(plan.placements.first)
+        #expect(placement.lines.count >= 3)
+        #expect(placement.frame.maxX <= paragraph.frame.integral.maxX)
+        #expect(placement.frame.maxY > paragraph.frame.maxY)
+        #expect(!placement.isTruncated)
+    }
 }

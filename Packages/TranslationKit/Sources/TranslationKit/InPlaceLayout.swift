@@ -17,8 +17,10 @@ public struct InPlaceLayout: Sendable {
         public let semibold: Bool
         public let masks: [CGRect]
         public let rounded: Bool
-        let background: Pixel
-        let foreground: Pixel
+        let backgrounds: [Pixel]
+        let textures: [Bool]
+        let foregrounds: [Pixel]
+        var foreground: Pixel { foregrounds[0] }
         let lines: [Line]
     }
 
@@ -28,6 +30,7 @@ public struct InPlaceLayout: Sendable {
         let ink: CGRect
     }
 
+    let protected: [CGRect]
     public let bounds: CGRect
     public let placements: [Placement]
     /// Requested translations that could not be placed safely. These pixels
@@ -40,32 +43,75 @@ public struct InPlaceLayout: Sendable {
         }
         let pixels = try InPlacePixels(image)
         defer { withExtendedLifetime(pixels) {} }
-        let boxes = separate(blocks.map { $0.source.frame.integral.intersection(pixels.bounds) })
+        let raw = blocks.map { block in
+            block.source.lineFrames.map { $0.integral.intersection(pixels.bounds) }.filter { !$0.isEmpty }
+        }
+        // A disconnected group is not a drawable rectangle. Do not let its
+        // bounding box cut through unrelated text between the source lines.
+        let sourceBoxes = raw.map { lines in
+            guard zip(lines, lines.dropFirst()).allSatisfy({ $0.maxX > $1.minX && $1.maxX > $0.minX }) else {
+                return CGRect.null
+            }
+            return lines.reduce(CGRect.null) { $0.union($1) }
+        }
+        let fixed = blocks.indices.filter { sourceBoxes[$0].isEmpty || blocks[$0].translation == nil }
+            .flatMap { raw[$0] }
+        let boxes = separate(sourceBoxes).map { original in
+            // Never split a protected line. Trim only shared OCR padding
+            // from an adjacent drawable box, keeping every protected pixel.
+            var rect = original
+            for other in fixed where rect.intersects(other) {
+                let overlap = other.intersection(rect)
+                if overlap.height < rect.height * 0.35 && !overlap.isEmpty {
+                    rect = rect.divided(atDistance: overlap.height, from: other.midY < rect.midY ? .minYEdge : .maxYEdge).remainder
+                }
+            }
+            return rect
+        }
         let regions = blocks.indices.compactMap {
-            Region(index: $0, block: blocks[$0], box: boxes[$0], pixels: pixels)
+            Region(index: $0, block: blocks[$0], box: boxes[$0], pixels: pixels, scale: scale)
         }
         let styles = Region.styles(regions, scale: scale, headers: pixels.boldHeaders(boxes))
-        var occupied = boxes
+        var occupied = blocks.indices.map { boxes[$0].isEmpty || blocks[$0].translation == nil ? raw[$0] : [boxes[$0]] }
         var drafts: [Draft] = []
         var sizes: [Int: CGFloat] = [:]
         for (index, style) in styles.enumerated() {
             let region = regions[index]
-            let obstacles = occupied.enumerated().compactMap { $0.offset == region.index ? nil : $0.element }
+            let obstacles = occupied.indices.filter { $0 != region.index }.flatMap { occupied[$0] }
             let area = Area(region, style: style, obstacles: obstacles, pixels: pixels, scale: scale)
             let fit = Typesetting.fit(region.text, area: area, size: style.size,
                                       minimum: max(9 * scale, style.size * 0.7), bold: style.bold)
             guard fit.drawable, !obstacles.contains(where: { $0.intersects(fit.frame) }) else { continue }
-            let masks = region.masks.map {
-                pixels.cover($0, color: region.background, uneven: region.uneven, scale: scale, obstacles: obstacles)
+            let masks = region.masks.indices.map {
+                pixels.cover(region.masks[$0], color: region.backgrounds[$0], uneven: region.textures[$0],
+                             scale: scale, obstacles: obstacles)
             }
-            occupied[region.index] = masks.reduce(occupied[region.index].union(fit.frame)) { $0.union($1) }
+            guard !masks.contains(where: { mask in obstacles.contains { $0.intersects(mask) } }) else { continue }
+            occupied[region.index] = [masks.reduce(boxes[region.index].union(fit.frame)) { $0.union($1) }]
             sizes[style.group] = min(sizes[style.group] ?? fit.size, fit.size)
             drafts.append(Draft(region: region, style: style, masks: masks, fit: fit))
         }
-        let placements = drafts.map { $0.place(groupSize: sizes[$0.style.group]!, pixels: pixels) }
-        let placed = Set(drafts.map(\.region.index))
-        let unplaced = blocks.indices.filter { blocks[$0].translation != nil && !placed.contains($0) }.map { blocks[$0] }
-        return Self(bounds: pixels.bounds, placements: placements, unplaced: unplaced)
+        // A failed fit makes its original, untrimmed line boxes immutable.
+        // Reject any dependent ink before restoring shared OCR padding.
+        let planned = Set(drafts.map(\.region.index))
+        var protected = blocks.indices.filter { !planned.contains($0) }.flatMap { raw[$0] }
+        var placements = drafts.map { $0.place(groupSize: sizes[$0.style.group]!) }
+        while !protected.isEmpty {
+            let previous = placements.count
+            placements.removeAll { item in
+                guard item.lines.contains(where: { line in protected.contains { $0.intersects(line.ink) } }) else {
+                    return false
+                }
+                protected += item.block.source.lineFrames.map { $0.integral.intersection(pixels.bounds) }
+                return true
+            }
+            if placements.count == previous { break }
+        }
+        let placed = Set(placements.map(\.block.id))
+        let unplaced = blocks.filter { $0.translation != nil && !placed.contains($0.id) }
+        let masks = placements.flatMap(\.masks)
+        let shared = protected.filter { box in masks.contains { $0.intersects(box) } }
+        return Self(protected: shared, bounds: pixels.bounds, placements: placements, unplaced: unplaced)
     }
 
     private struct Draft {
@@ -74,7 +120,7 @@ public struct InPlaceLayout: Sendable {
         let masks: [CGRect]
         let fit: Typesetting
 
-        func place(groupSize: CGFloat, pixels: InPlacePixels) -> Placement {
+        func place(groupSize: CGFloat) -> Placement {
             var result = fit
             if groupSize < fit.size {
                 // Keep the same reserved rectangle. Shrinking one label may
@@ -86,8 +132,8 @@ public struct InPlaceLayout: Sendable {
             return Placement(
                 block: region.block, frame: result.frame, originalFontSize: style.size, fontSize: result.size,
                 isTruncated: result.truncated, alignment: result.area.alignment, semibold: style.bold,
-                masks: masks, rounded: region.uneven, background: region.background,
-                foreground: pixels.foreground(region.masks, on: region.background), lines: result.lines
+                masks: masks, rounded: region.uneven, backgrounds: region.backgrounds,
+                textures: region.textures, foregrounds: region.foregrounds, lines: result.lines
             )
         }
     }
@@ -125,27 +171,33 @@ public struct InPlaceLayout: Sendable {
     struct Style {
         let group: Int
         let size: CGFloat
-        let bold: Bool
+        var bold: Bool
         let left: CGFloat
         let button: Bool
+        var baseline: CGFloat? = nil
     }
 
     struct Region {
         let index: Int
         let block: TranslatedBlock
         let text: String
-        let background: Pixel
-        let uneven: Bool
+        let backgrounds: [Pixel]
+        let textures: [Bool]
+        let foregrounds: [Pixel]
+        var background: Pixel { backgrounds[0] }
+        var uneven: Bool { textures.contains(true) }
         let masks: [CGRect]
         let height: CGFloat
         let visualSize: CGFloat
         let size: CGFloat
         let button: Bool
+        let badge: CGRect?
+        let stroke: CGFloat?
         let original: CGRect
         let pitch: CGFloat?
         var left: CGFloat { masks[0].minX }
 
-        init?(index: Int, block: TranslatedBlock, box: CGRect, pixels: InPlacePixels) {
+        init?(index: Int, block: TranslatedBlock, box: CGRect, pixels: InPlacePixels, scale: CGFloat) {
             guard let translation = block.translation, !box.isEmpty else { return nil }
             self.index = index
             self.block = block
@@ -153,25 +205,39 @@ public struct InPlaceLayout: Sendable {
             let source = block.source
             let frames = source.lineFrames.map { $0.integral.intersection(box) }
             guard !frames.isEmpty, frames.allSatisfy({ !$0.isEmpty }) else { return nil }
-            let (bg, textured) = pixels.background(frames)
-            background = bg
-            uneven = textured
+            var colors = frames.map { frame in
+                let tone = pixels.background([frame])
+                guard tone.uneven, frame.height < 12 * scale else { return tone }
+                let wider = frame.insetBy(dx: -ceil(3 * scale), dy: -ceil(3 * scale)).intersection(pixels.bounds)
+                let outer = pixels.background([wider])
+                return outer.color.distance(tone.color) < 8 ? outer : tone
+            }
+            // A tight chip can touch the sampling ring and mimic texture.
+            let chip = frames.count == 1 && source.listPrefix.isEmpty
+                ? pixels.badge(frames[0], color: colors[0].color) : nil
+            if chip != nil { colors[0].uneven = false }
+            backgrounds = colors.map(\.color)
+            textures = colors.map(\.uneven)
+            let (bg, textured) = colors[0]
             let prefix = source.listPrefix
             var lines = frames
             if !textured || !prefix.isEmpty {
                 lines[0] = pixels.textFrame(frames[0], color: bg, prefix: prefix)
                 guard !lines[0].isEmpty else { return nil }
             }
+            foregrounds = lines.indices.map { pixels.foreground([lines[$0]], on: colors[$0].color) }
             masks = lines
             original = lines.reduce(CGRect.null) { $0.union($1) }
-            height = source.lineFrames.map(\.height).sorted()[frames.count / 2]
+            height = max(9 * scale, source.lineFrames.map(\.height).sorted()[frames.count / 2])
             let gaps = zip(frames, frames.dropFirst()).map { $1.midY - $0.midY }.sorted()
             pitch = gaps.isEmpty ? nil : gaps[(gaps.count - 1) / 2]
             let icon = prefix.isEmpty && lines[0].minX - frames[0].minX > height * 0.75
             let content = icon ? source.text.dropFirst().trimmingCharacters(in: .whitespaces) : source.body
             let widths = zip(lines, source.lineFrames).map { $0.intersection($1) }
             let estimate = Typesetting.estimate(content, masks: widths, height: height)
-            if let ink = pixels.strokes(lines[0], on: bg), ink.height > height * 0.4,
+            let metrics = pixels.strokes(lines[0], on: bg, foreground: foregrounds[0])
+            stroke = textured ? nil : metrics?.width
+            if let ink = metrics, ink.height > height * 0.4,
                !textured || ink.height < lines[0].height * 0.95 {
                 let fraction = Typesetting.inkFraction(content)
                 visualSize = ink.height / fraction
@@ -183,9 +249,12 @@ public struct InPlaceLayout: Sendable {
             if !textured, frames.count == 1, prefix.isEmpty {
                 let l = pixels.margin(original, edge: .minXEdge, limit: original.minX, color: bg)
                 let r = pixels.margin(original, edge: .maxXEdge, limit: pixels.bounds.width - original.maxX, color: bg)
-                button = min(l, r) > height * 0.25 && abs(l - r) <= max(height * 0.16, min(l, r) * 0.18)
-                    && pixels.enclosed(original, color: bg, left: l, right: r)
+                badge = chip
+                button = badge != nil || (min(l, r) > height * 0.25 && max(l, r) < height * 6
+                    && abs(l - r) <= max(height * 0.23, min(l, r) * 0.18)
+                    && pixels.enclosed(original, color: bg, left: l, right: r))
             } else {
+                badge = nil
                 button = false
             }
         }
@@ -204,18 +273,32 @@ public struct InPlaceLayout: Sendable {
                     let similar = max(r.visualSize, other.visualSize) <= 1.32 * min(r.visualSize, other.visualSize)
                     let uniform = max(r.height, other.height) <= 1.36 * min(r.height, other.height)
                         && max(r.size, other.size) <= 1.25 * min(r.size, other.size)
+                    let sameSurface = other.background.distance(r.background) < 12
+                    let distinctInk = other.foregrounds[0].distance(r.foregrounds[0]) > 40
+                    if !r.uneven && !other.uneven {
+                        if sameSurface && distinctInk { return false }
+                        if !sameSurface && other.background.distance(r.background) > 100
+                            && abs(r.size - other.size) > scale { return false }
+                    }
                     return styles[j] == nil && abs(other.left - r.left) <= max(4 * scale, r.height * 0.23)
                         && (similar || uniform)
                         && other.block.source.listPrefix.isEmpty == r.block.source.listPrefix.isEmpty
                 }
                 let median = (group.count - 1) / 2
-                let size = group.map { regions[$0].size }.sorted()[median]
+                let size = group.map { regions[$0].size }.sorted()[group.count / 2]
                 let left = group.map { regions[$0].left }.sorted()[median]
-                let button = group.allSatisfy { regions[$0].button }
+                let button = group.allSatisfy { regions[$0].button } && !regions.contains { other in
+                    !other.button && abs(other.left - r.left) < 4 * scale
+                        && abs(other.height - r.height) < r.height * 0.3
+                }
+                let repeatedBadge = group.count(where: { regions[$0].badge != nil }) >= 2
                 let heading = group.map { regions[$0].visualSize }.sorted()[median] > body * 1.3 && size > body * 1.14
                 for j in group {
-                    styles[j] = Style(group: i, size: max(9 * scale, size), bold: button || heading || headers.contains(regions[j].index),
-                                      left: left, button: button)
+                    let centered = button || (repeatedBadge && regions[j].badge != nil)
+                    let compact = (regions[j].badge?.height ?? .infinity) < regions[j].height * 1.85
+                    styles[j] = Style(group: i, size: max(9 * scale, size),
+                                      bold: (button && !compact) || heading || headers.contains(regions[j].index),
+                                      left: left, button: centered)
                 }
             }
             // A single indented line between two tightly spaced siblings
@@ -234,7 +317,64 @@ public struct InPlaceLayout: Sendable {
                 styles[i] = Style(group: style.group, size: style.size, bold: style.bold,
                                   left: styles[i]!.left, button: false)
             }
-            return regions.indices.map { styles[$0]! }
+            var result = regions.indices.map { styles[$0]! }
+            for i in regions.indices where !result[i].bold {
+                let r = regions[i]
+                guard let stroke = r.stroke, r.block.source.body.count > 2 else { continue }
+                let peers = regions.compactMap { other -> CGFloat? in
+                    guard other.index != r.index, other.block.source.body.count > 2,
+                          abs(other.size - r.size) <= r.size * 0.22 else { return nil }
+                    return other.stroke
+                }.sorted()
+                guard peers.count >= 4 else { continue }
+                let regular = peers[(peers.count - 1) / 3]
+                // Require clear separation from normal pen widths at this
+                // scale. Very short and low-contrast samples are unreliable.
+                if stroke > regular * 1.18 && stroke - regular > 0.32 * scale {
+                    result[i].bold = true
+                }
+            }
+            alignRows(regions, styles: &result, scale: scale)
+            return result
+        }
+
+        private static func alignRows(_ regions: [Region], styles: inout [Style], scale: CGFloat) {
+            var visited = Set<Int>()
+            for i in regions.indices where !visited.contains(i) {
+                let first = regions[i]
+                guard first.masks.count == 1, !first.button, first.block.source.listPrefix.isEmpty else { continue }
+                let row = regions.indices.filter { j in
+                    let other = regions[j]
+                    return other.masks.count == 1 && !other.button && !visited.contains(j)
+                        && other.block.source.listPrefix.isEmpty
+                        && abs(other.original.midY - first.original.midY) < first.height * 0.38
+                        && abs(other.size - first.size) <= max(2 * scale, first.size * 0.22)
+                        && other.background.distance(first.background) <= 10
+                }.sorted { regions[$0].left < regions[$1].left }
+                guard row.count >= 3 else { continue }
+                var group = [i]
+                for j in row where regions[j].left > first.left {
+                    let gap = regions[j].left - regions[group.last!].original.maxX
+                    guard gap >= 0, gap < 3 * first.height else { break }
+                    group.append(j)
+                }
+                if group.count < 3 {
+                    // Repeated card headings can be far apart but have a
+                    // common column pitch and matching text colour.
+                    let gaps = zip(row, row.dropFirst()).map { regions[$1].left - regions[$0].left }
+                    guard gaps.max()! - gaps.min()! < first.height,
+                          row.allSatisfy({ regions[$0].foregrounds[0].distance(first.foregrounds[0]) <= 15 }) else { continue }
+                    group = row
+                }
+                let mid = group.map { regions[$0].original.midY }.sorted()[group.count / 2]
+                let size = group.map { regions[$0].size }.sorted()[group.count / 2]
+                let bold = group.count(where: { styles[$0].bold }) * 2 > group.count
+                for j in group {
+                    visited.insert(j)
+                    styles[j] = Style(group: i, size: max(9 * scale, size), bold: bold,
+                                      left: regions[j].left, button: false, baseline: floor(mid + size * 0.32))
+                }
+            }
         }
     }
 }

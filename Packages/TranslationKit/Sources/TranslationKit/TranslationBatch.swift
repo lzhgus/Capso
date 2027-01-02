@@ -27,10 +27,13 @@ public struct TranslatedBlock: Sendable, Identifiable {
 public enum TranslationBatch {
     static func isLiteral(_ text: String) -> Bool {
         !text.contains(where: \.isLetter)
+            || text.wholeMatch(of: #/(?i)\d{1,2}:\d{2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?/#) != nil
+            || text.wholeMatch(of: #/\d{2,4}年\d{1,2}月(?:\d{1,2}日)?|\d{1,2}月\d{1,2}日/#) != nil
+            || text.wholeMatch(of: #/[A-Za-z]{1,8}[-_]\d+(?:[-_]\d+)*|[A-Z]{1,6}\d{3,}/#) != nil
             || text.wholeMatch(of: #/(?i)(?:[⌘⇧⌥⌃⇪⎋↩⇥⌫⏎]\s*)+\S+|[a-z]|F(?:[1-9]|1\d|2[0-4])/#) != nil
             || text.wholeMatch(of: #/(?i)(?:(?:ctrl|control|alt|opt|option|cmd|command|shift|fn)\s*[+-]\s*)+\S+/#) != nil
             || text.wholeMatch(of: #/\p{Sc}\s*[\dOoIl]+(?:[.,][\dOoIl]+)*/#) != nil
-            || text.wholeMatch(of: #/(?i)\p{Sc}?\s*[+-]?\d+(?:[.,]\d+)*\s*(?:[kmgtpe]?i?b(?:ps|\/s)?|[μµmn]?s|min|hr?|[kmg]?hz|px|pt|dpi|[kmc]?m|kg|g|ml|l|°[cf]|秒|分钟|小时|天|毫秒|元|度|公里|米|克|千克|公斤|\/(?:mo|month|yr|year|day|月|年))/#) != nil
+            || text.wholeMatch(of: #/(?i)\p{Sc}?\s*[+-]?\d+(?:[.,]\d+)*\s*(?:[kmgtpe]?i?b(?:ps|\/s)?|[μµmn]?s|min|hr?|[kmg]?hz|px|pt|dpi|[kmc]?m|kg|g|ml|l|°[cf]|\/(?:mo|month|yr|year|day))/#) != nil
             || text.wholeMatch(of: #/(?i)(?:[a-z][\w+.-]*://|www\.|mailto:|[\w.+-]+@)\S+/#) != nil
             || text.wholeMatch(of: #/(?i)(?:[\w-]+\.)+[a-z]{2,}(?:[/:?#]\S*)?/#) != nil
             || text.wholeMatch(of: #/(?:[A-Za-z]:[\\\/]|[~.]?\.?\/|\\\\|\S+[\\\/]).*/#) != nil

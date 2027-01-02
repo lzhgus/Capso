@@ -51,7 +51,10 @@ extension InPlaceLayout {
                 let typesetter = CTTypesetterCreateWithAttributedString(string)
                 let source = value as NSString
                 let compact = ceil(size * 1.06)
-                let capacity = min(area.maxLines, max(1, Int(1 + max(0, region.height - size) / compact)))
+                // Keep short controls on one line while a smaller size can
+                // still fit. Only use a second line before truncating.
+                let limit = area.control && !ellipsis ? 1 : area.maxLines
+                let capacity = min(limit, max(1, Int(1 + max(0, region.height - size) / compact)))
                 var glyphs: [(String, CGRect)] = []
                 var start = 0
                 var truncated = false
@@ -88,7 +91,8 @@ extension InPlaceLayout {
                 let room = region.height - (top - bottom)
                 let pitch = span == 0 ? 0 : min(room / span, max(top - bottom + 1, preferred))
                 guard room >= 0, span == 0 || pitch >= top - bottom + 1 else { return nil }
-                let first = available.minY + area.firstHeight / 2 + (top + bottom) / 2
+                let center = area.firstCenter - (area.control ? span * pitch / 2 : 0)
+                let first = area.baseline ?? (center + (top + bottom) / 2)
                 let baseline = max(region.minY + top, min(first, region.maxY + bottom - span * pitch))
                 var frame = area.original
                 var lines: [Line] = []
@@ -112,12 +116,11 @@ extension InPlaceLayout {
             if let fit = attempt(size, area.original) {
                 if let pitch = area.pitch, fit.lines.count > 1,
                    fit.lines[1].baseline.y - fit.lines[0].baseline.y < pitch {
-                    var taller = area.original
-                    taller.size.height = area.expanded.height
-                    if let spaced = attempt(size, taller) { return spaced }
+                    if let spaced = attempt(size, area.vertical) { return spaced }
                 }
                 return fit
             }
+            if area.vertical != area.original, let fit = attempt(size, area.vertical) { return fit }
             var candidate = size
             while candidate > minimum {
                 if let fit = attempt(candidate, area.expanded) { return fit }

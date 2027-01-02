@@ -12,31 +12,43 @@ public enum InPlaceRenderer {
         func flipped(_ rect: CGRect) -> CGRect {
             CGRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height)
         }
-        for item in layout.placements where item.rounded {
-            for rect in item.masks { restoreBackground(rect, in: context, item: item) }
+        for item in layout.placements {
+            for (index, mask) in item.masks.enumerated() {
+                let bg = item.backgrounds[index]
+                if item.textures[index] {
+                    restoreBackground(mask, in: context, bg: bg, fg: item.foregrounds[index])
+                } else {
+                    context.setFillColor(bg.color())
+                    context.fill(flipped(mask))
+                }
+            }
         }
         for item in layout.placements {
-            context.setFillColor(item.background.color(alpha: item.rounded ? 0.72 : 1))
-            let areas = item.rounded ? item.lines.map(\.ink) : item.masks
-            for rect in areas {
-                if item.rounded {
+            for (index, line) in item.lines.enumerated() {
+                let row = min(index, item.masks.count - 1)
+                if item.textures[row] {
+                    let rect = line.ink
                     let radius = min(rect.width, rect.height) * 0.14
+                    context.setFillColor(item.backgrounds[row].color(alpha: 0.72))
                     context.addPath(CGPath(roundedRect: flipped(rect), cornerWidth: radius, cornerHeight: radius, transform: nil))
                     context.fillPath()
-                } else {
-                    context.fill(flipped(rect))
                 }
             }
         }
         for item in layout.placements {
             context.saveGState()
-            context.setFillColor(item.foreground.color())
-            for line in item.lines {
+            for (index, line) in item.lines.enumerated() {
+                context.setFillColor(item.foregrounds[min(index, item.masks.count - 1)].color())
                 context.textPosition = CGPoint(x: line.baseline.x, y: height - line.baseline.y)
                 let text = InPlaceLayout.Typesetting.attributed(line.text, item.fontSize, item.semibold)
                 CTLineDraw(CTLineCreateWithAttributedString(text), context)
             }
             context.restoreGState()
+        }
+        if !layout.protected.isEmpty {
+            context.clip(to: layout.protected.map(flipped))
+            context.setBlendMode(.copy)
+            context.draw(image, in: layout.bounds)
         }
         guard let result = context.makeImage() else { throw InPlaceLayout.Failure.invalidImage }
         return result
@@ -45,15 +57,13 @@ public enum InPlaceRenderer {
     // Replace only high-contrast glyphs and their antialiasing fringes.
     // Fill inwards one contour at a time. Averaging neighbours on the
     // previous contour avoids dragging streaks through the photograph.
-    private static func restoreBackground(_ rect: CGRect, in context: CGContext, item: InPlaceLayout.Placement) {
+    private static func restoreBackground(_ rect: CGRect, in context: CGContext, bg: Pixel, fg: Pixel) {
         guard let data = context.data else { return }
         let bytes = data.assumingMemoryBound(to: UInt8.self)
         let stride = context.bytesPerRow
         let w = Int(rect.width), h = Int(rect.height)
         let origin = Int(rect.minY) * stride + Int(rect.minX) * 4
         var mask = [Bool](repeating: false, count: w * h)
-        let bg = item.background
-        let fg = item.foreground
         let threshold = max(24, fg.distance(bg) / 2)
         let radius = max(1, h / 24)
         for y in 0..<h {

@@ -446,7 +446,10 @@ public struct TranslationBlock: Sendable, Identifiable {
     // Keep the recognized prefix for copying, but translate only the body.
     var listPrefix: String {
         let trimmed = text.drop(while: \.isWhitespace)
-        guard let marker = TranslationTextLayout.listMarker(in: trimmed) else { return "" }
+        let symbol = trimmed.first.map { "▲▼△▽▶◀◆◇■□●○⬢·▸✓✔✕★☆↑↓→←".contains($0) } ?? false
+        guard let marker = symbol ? trimmed.prefix(1) : TranslationTextLayout.listMarker(in: trimmed) else {
+            return ""
+        }
         let rest = trimmed[marker.endIndex...]
         if marker.last == ".", rest.first?.isNumber == true { return "" }
         return String(text[..<rest.drop(while: \.isWhitespace).startIndex])

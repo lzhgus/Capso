@@ -31,10 +31,29 @@ struct Pixel: Sendable {
     }
 
     func readable(on background: Pixel) -> Pixel {
-        let a = luminance + 0.05
-        let b = background.luminance + 0.05
-        if max(a, b) >= min(a, b) * 4.5 { return self }
-        return b / 0.05 > 1.05 / b ? Pixel(0, 0, 0) : Pixel(255, 255, 255)
+        let base = background.luminance + 0.05
+        func contrast(_ p: Pixel) -> Double {
+            let value = p.luminance + 0.05
+            return max(value, base) / min(value, base)
+        }
+        if contrast(self) >= 3 { return self }
+        let black = Pixel(0, 0, 0), white = Pixel(255, 255, 255)
+        let fallback = contrast(black) > contrast(white) ? black : white
+        guard distance(background) >= 8 else { return fallback }
+        var end = luminance < background.luminance ? black : white
+        if contrast(end) < 3 { end = fallback }
+        // A uniform RGB mix with black or white keeps the hue. Choose the
+        // smallest change that meets the text contrast target.
+        var lo = 0, hi = 255
+        func mix(_ t: Int) -> Pixel {
+            func channel(_ value: Int) -> Int { (value * (255 - t) + end.red * t + 127) / 255 }
+            return Pixel(channel(red), channel(green), channel(blue))
+        }
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if contrast(mix(mid)) >= 3 { hi = mid } else { lo = mid + 1 }
+        }
+        return mix(hi)
     }
 }
 
@@ -91,39 +110,55 @@ struct InPlacePixels {
     }
 
     func foreground(_ frames: [CGRect], on background: Pixel) -> Pixel {
-        // Average the most distant color band so an isolated noisy pixel
-        // cannot dictate the color of an entire paragraph.
-        var bins = Array(repeating: (r: 0, g: 0, b: 0, count: 0), count: 16)
+        // Antialiasing mixes edges with the background. Sample the small
+        // plateau at the centre of the strokes, ignoring isolated outliers.
+        var bins = Array(repeating: (r: 0, g: 0, b: 0, count: 0), count: 256)
+        var ink = 0
         for rect in frames {
             for y in Int(rect.minY)..<Int(rect.maxY) {
                 for x in Int(rect.minX)..<Int(rect.maxX) {
                     let p = pixel(x, y)
-                    let index = p.distance(background) / 16
-                    bins[index].r += p.red
-                    bins[index].g += p.green
-                    bins[index].b += p.blue
-                    bins[index].count += 1
+                    let i = p.distance(background)
+                    if i < 8 { continue }
+                    bins[i].r += p.red
+                    bins[i].g += p.green
+                    bins[i].b += p.blue
+                    bins[i].count += 1
+                    ink += 1
                 }
             }
         }
-        guard let bin = bins.last(where: { $0.count >= 3 }) else { return background.readable(on: background) }
-        return Pixel(bin.r / bin.count, bin.g / bin.count, bin.b / bin.count).readable(on: background)
+        var red = 0, green = 0, blue = 0, count = 0
+        for bin in bins.reversed() where bin.count > 0 {
+            red += bin.r
+            green += bin.g
+            blue += bin.b
+            count += bin.count
+            if count >= max(2, ink / 50) { break }
+        }
+        guard count >= 2 else { return background.readable(on: background) }
+        let peak = Pixel(red / count, green / count, blue / count)
+        if min(peak.red, peak.green, peak.blue) > 242 { return Pixel(255, 255, 255).readable(on: background) }
+        return peak.readable(on: background)
     }
 
     /// Actual ink is less sensitive than Vision's padding to ascenders,
     /// descenders and short labels. Area divided by the number of horizontal
     /// and vertical strokes approximates pen width across different words.
-    func strokes(_ r: CGRect, on bg: Pixel) -> (height: CGFloat, width: CGFloat)? {
-        var first = Int.max, last = 0, count = 0, runs = 0
+    func strokes(_ r: CGRect, on bg: Pixel, foreground: Pixel? = nil) -> (height: CGFloat, width: CGFloat)? {
+        var first = Int.max, last = 0, area = 0.0, runs = 0
         var above = Array(repeating: false, count: Int(r.width))
+        let contrast = Double(max(1, foreground?.distance(bg) ?? 190))
         for y in Int(r.minY)..<Int(r.maxY) {
             var left = false
             for x in above.indices {
-                let ink = pixel(x + Int(r.minX), y).distance(bg) > 80
+                let coverage = Double(pixel(x + Int(r.minX), y).distance(bg)) / contrast
+                let ink = coverage > 0.42
+                if foreground != nil { area += min(1, coverage) }
                 if ink {
                     first = min(first, y)
                     last = y
-                    count += 1
+                    if foreground == nil { area += 1 }
                     if !left { runs += 1 }
                     if !above[x] { runs += 1 }
                 }
@@ -132,7 +167,22 @@ struct InPlacePixels {
             }
         }
         guard runs > 0 else { return nil }
-        return (CGFloat(last - first + 1), CGFloat(2 * count) / CGFloat(runs))
+        return (CGFloat(last - first + 1), 2 * area / CGFloat(runs))
+    }
+
+    // A small filled icon can be read as a single letter. Unlike a letter,
+    // a triangle, disc or square has one solid span on each scanline.
+    private func filledSymbol(_ r: CGRect, on bg: Pixel) -> Bool {
+        guard r.width >= r.height * 0.35, r.width <= r.height * 1.3 else { return false }
+        var widths: [Int] = []
+        for y in Int(r.minY)..<Int(r.maxY) {
+            let xs = (Int(r.minX)..<Int(r.maxX)).filter { pixel($0, y).distance(bg) > 60 }
+            guard let first = xs.first, let last = xs.last else { continue }
+            if last - first + 1 > xs.count { return false }
+            widths.append(xs.count)
+        }
+        guard widths.count >= 4, let widest = widths.max() else { return false }
+        return CGFloat(widest) >= CGFloat(widths.count) * 0.7 && widths.reduce(0, +) * 2 >= widths.count * widest
     }
 
     /// Locate the gap after a list marker from the projection of its ink.
@@ -155,7 +205,9 @@ struct InPlacePixels {
                 if !marker.isEmpty, gap > 0.08, offset > expected * 0.54, offset < expected + 1.25 {
                     let score = gap - abs(offset - expected) * 0.23
                     if best == nil || score > best!.score { best = (x, score) }
-                } else if marker.isEmpty, gap > 0.48, CGFloat(lastInk) - r.minX < 1.35 * h {
+                } else if marker.isEmpty, gap > 0.16, CGFloat(lastInk) - r.minX < 1.35 * h,
+                          gap > 0.48 || filledSymbol(r.divided(atDistance: CGFloat(lastInk + 1) - r.minX,
+                                                               from: .minXEdge).slice, on: bg) {
                     best = (x, gap)
                     break
                 }
@@ -175,6 +227,40 @@ struct InPlacePixels {
         return CGRect(x: left, y: r.minY, width: r.maxX - left, height: h)
     }
 
+    /// A compact chip has the same surrounding surface beyond all four
+    /// sides. Its geometric centre need not match the OCR ink centre.
+    func badge(_ rect: CGRect, color: Pixel) -> CGRect? {
+        let y = Int(rect.midY)
+        var left = Int(rect.minX), right = Int(rect.maxX)
+        while left > 0 && CGFloat(left) > rect.minX - rect.height * 2.5 && pixel(left - 1, y).distance(color) < 10 {
+            left -= 1
+        }
+        while right < context.width && CGFloat(right) < rect.maxX + rect.height * 2.5 && pixel(right, y).distance(color) < 10 {
+            right += 1
+        }
+        let l = Int(rect.minX) - left, r = right - Int(rect.maxX)
+        guard left >= 2, right + 1 < context.width, min(l, r) >= 3,
+              CGFloat(abs(l - r)) < rect.height * 0.55 else { return nil }
+        let outer = pixel(left - 2, y)
+        let other = pixel(right + 1, y)
+        // The surface behind a light control may be a mild gradient.
+        let tolerance = min(32, min(outer.distance(color), other.distance(color)) / 3)
+        guard tolerance > 5, other.distance(outer) < tolerance else { return nil }
+        // Probe the straight portion, avoiding the rounded ends.
+        let xs = [Int(rect.minX + rect.width * 0.2), Int(rect.midX), Int(rect.maxX - rect.width * 0.2)]
+        func boundary(_ direction: Int) -> Int? {
+            for d in Int(rect.height * 0.33)...Int(rect.height * 1.4) {
+                let v = y + direction * d
+                guard v >= 0 && v < context.height else { break }
+                if xs.allSatisfy({ pixel($0, v).distance(outer) < tolerance }) { return v }
+            }
+            return nil
+        }
+        guard let top = boundary(-1), let bottom = boundary(1),
+              bottom - top >= Int(rect.height * 0.85) else { return nil }
+        return CGRect(x: left, y: top + 1, width: right - left, height: bottom - top - 1)
+    }
+
     /// Whitespace alone is weak evidence of a button. Look for a finite,
     /// continuous edge above and below as well as on both sides.
     func enclosed(_ rect: CGRect, color: Pixel, left: CGFloat, right: CGFloat) -> Bool {
@@ -192,6 +278,23 @@ struct InPlacePixels {
         return true
     }
 
+    // A dense baseline can colour most columns but, unlike a rule,
+    // still has short runs of ink separated by gaps between the letters.
+    func clearOrSparse(_ strip: CGRect, on color: Pixel, requireInk: Bool = false) -> Bool {
+        let xs = Int(strip.minX)..<Int(strip.maxX)
+        var run = 0, ink = 0
+        for x in xs {
+            if pixel(x, Int(strip.minY)).distance(color) > 2 {
+                run += 1
+                ink += 1
+                if run * 2 >= xs.count { return false }
+            } else {
+                run = 0
+            }
+        }
+        return (!requireInk || ink > 0) && ink * 10 < xs.count * 9
+    }
+
     // OCR occasionally cuts through the top of an ascender or the bottom
     // of a descender. Follow only sparse ink, stopping before horizontal rules.
     func cover(_ r: CGRect, color: Pixel, uneven: Bool, scale: CGFloat, obstacles: [CGRect]) -> CGRect {
@@ -201,11 +304,7 @@ struct InPlacePixels {
                 let y = above ? mask.minY - 1 : mask.maxY
                 let strip = CGRect(x: r.minX, y: y, width: r.width, height: 1)
                 guard bounds.contains(strip), !obstacles.contains(where: { $0.intersects(strip) }) else { break }
-                if !uneven {
-                    let xs = Int(r.minX)..<Int(r.maxX)
-                    let ink = xs.count { pixel($0, Int(y)).distance(color) > 2 }
-                    guard ink > 0, ink * 2 < xs.count else { break }
-                }
+                if !uneven && !clearOrSparse(strip, on: color, requireInk: true) { break }
                 mask = mask.union(strip)
             }
         }
