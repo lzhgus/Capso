@@ -108,6 +108,26 @@ final class TranslationImageTests: XCTestCase {
         XCTAssertTrue(check(6250))
     }
 
+    func testHoverRequiresThreeHundredMillisecondsOfUninterruptedIdleTime() {
+        let start = ContinuousClock.now
+        var recovery = TranslationImageWindow.ToolbarRecovery()
+        func hover(_ ms: Int, idle: Bool = true) -> Bool {
+            recovery.shouldRestore(at: start.advanced(by: .milliseconds(ms)), idle: idle, hovering: true)
+        }
+        recovery.hide(at: start, idle: true)
+        XCTAssertFalse(hover(0))
+        XCTAssertFalse(hover(299))
+        XCTAssertFalse(recovery.shouldRestore(at: start.advanced(by: .milliseconds(300)), idle: true))
+        XCTAssertTrue(hover(300))
+
+        recovery.hide(at: start.advanced(by: .milliseconds(500)), idle: true)
+        XCTAssertFalse(hover(799))
+        XCTAssertFalse(hover(800, idle: false))
+        XCTAssertFalse(hover(1000))
+        XCTAssertFalse(hover(1299))
+        XCTAssertTrue(hover(1300))
+    }
+
     func testHidingToolbarAgainRestartsIdleInterval() {
         let start = ContinuousClock.now
         var recovery = TranslationImageWindow.ToolbarRecovery()

@@ -76,7 +76,7 @@ final class TranslationImageWindow {
             }, card: onCard
         ))
         let host = NSHostingView(rootView: TranslationImageView(
-            model: image, controls: controls, onMove: { [weak self] in self?.restoreToolbar() }
+            model: image, controls: controls, onMove: { [weak self] in self?.restoreToolbar(hovering: true) }
         ))
         let frames = TranslationImageGeometry(anchor: anchor, pixels: result.layout.bounds.size, scale: image.scale,
                                               screen: screen.frame, visible: screen.visibleFrame, bar: bar.fittingSize)
@@ -132,7 +132,7 @@ final class TranslationImageWindow {
 
     // A selection can end before its asynchronous capture has sampled the screen.
     // Wait for uninterrupted idle time, even if another capture hid an already
-    // hidden toolbar. Hover still restores it immediately when permitted.
+    // hidden toolbar. Hover shortens the wait but shares the same idle clock.
     private func scheduleToolbarRecovery() {
         recovery.hide(at: .now, idle: mayShowToolbar)
         guard recoveryTask == nil else { return }
@@ -140,9 +140,7 @@ final class TranslationImageWindow {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
-                if recovery.shouldRestore(at: .now, idle: mayShowToolbar) {
-                    restoreToolbar()
-                }
+                restoreToolbar()
             }
         }
     }
@@ -152,8 +150,13 @@ final class TranslationImageWindow {
         recoveryTask = nil
     }
 
-    private func restoreToolbar() {
-        guard panel.isVisible, !toolbar.isVisible, mayShowToolbar else { return }
+    private func restoreToolbar(hovering: Bool = false) {
+        guard panel.isVisible, !toolbar.isVisible else { return }
+        if recoveryTask != nil {
+            guard recovery.shouldRestore(at: .now, idle: mayShowToolbar, hovering: hovering) else { return }
+        } else {
+            guard mayShowToolbar else { return }
+        }
         stopToolbarRecovery()
         toolbar.orderFrontRegardless()
     }
@@ -165,12 +168,12 @@ final class TranslationImageWindow {
             idleSince = idle ? now : nil
         }
 
-        mutating func shouldRestore(at now: ContinuousClock.Instant, idle: Bool) -> Bool {
+        mutating func shouldRestore(at now: ContinuousClock.Instant, idle: Bool, hovering: Bool = false) -> Bool {
             guard idle, let idleSince else {
                 hide(at: now, idle: idle)
                 return false
             }
-            return now - idleSince >= .seconds(1)
+            return now - idleSince >= (hovering ? .milliseconds(300) : .seconds(1))
         }
     }
 
