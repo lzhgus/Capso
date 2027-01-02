@@ -56,6 +56,7 @@ final class RecordingCoordinator {
     @ObservationIgnored private var preparedQuitAlert: NSAlert?
     @ObservationIgnored private(set) var systemQuitRequested = false
     @ObservationIgnored private var confirmingQuit = false
+    @ObservationIgnored private weak var confirmingEditor: RecordingEditorWindow?
     @ObservationIgnored private var stopRequestedDuringAlert = false
     @ObservationIgnored private var interruptionDuringAlert: RecordingInterruption?
 
@@ -67,7 +68,7 @@ final class RecordingCoordinator {
             if system { takeOverQuitPrompt() }
             return false
         }
-        systemQuitRequested = system
+        systemQuitRequested = false
         confirmingQuit = true
         defer { confirmingQuit = false }
         let initial: RecordingState = recorder.resumePending ? .recording : recorder.state
@@ -90,10 +91,24 @@ final class RecordingCoordinator {
         return decision == .quit
     }
 
+    func confirmEditorQuit(_ editor: RecordingEditorWindow) -> Bool {
+        // Once the system takes over a prompt, do not open another one.
+        if systemQuitRequested { return true }
+        confirmingEditor = editor
+        defer { confirmingEditor = nil }
+        return RecordingQuit.withSystemQuitHandler({ [weak self] in self?.takeOverQuitPrompt() }) {
+            editor.canCloseEditor()
+        }
+    }
+
     private func takeOverQuitPrompt() {
-        guard quitAlert != nil else { return }
-        systemQuitRequested = true
-        stopRecording()
+        if quitAlert != nil {
+            systemQuitRequested = true
+            stopRecording()
+        } else if let confirmingEditor {
+            systemQuitRequested = true
+            confirmingEditor.dismissFollowConfirmation()
+        }
     }
 
     /// Keep the same window for the life of the filter, including repeated quits.
@@ -102,15 +117,17 @@ final class RecordingCoordinator {
         let alert = makeQuitAlert()
         preparedQuitAlert = alert
         // NSAlert defers creating its WindowServer window until first ordered.
-        // Allocate it without showing, taking focus, or accepting clicks.
+        // Order behind everything, outside the desktop, and remove in the same
+        // turn. Leave the alert's hit testing and opacity untouched.
         let window = alert.window
-        window.alphaValue = 0
-        window.ignoresMouseEvents = true
+        let origin = window.frame.origin
+        let desktop = NSScreen.screens.reduce(CGRect.null) { $0.union($1.frame) }
+        guard !desktop.isNull else { return }
+        window.setFrameOrigin(NSPoint(x: desktop.minX - window.frame.width - 100, y: desktop.minY))
         window.orderBack(nil)
         let number = window.windowNumber
         window.orderOut(nil)
-        window.ignoresMouseEvents = false
-        window.alphaValue = 1
+        window.setFrameOrigin(origin)
         if number > 0 { config.hiddenWindowID = CGWindowID(number) }
     }
 

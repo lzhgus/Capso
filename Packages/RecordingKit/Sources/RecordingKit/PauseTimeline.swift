@@ -45,7 +45,12 @@ public final class PauseTimeline: @unchecked Sendable {
         lock.withLock {
             if let last = spans.last {
                 guard let end = last.end else { return nil }
-                guard receivedAt >= end, pts >= end, (displayedAt ?? pts) >= end else {
+                // Keep even very late frames subject to the display check. Only
+                // discard the auxiliary clock for gross skew (60 frames at 30 fps).
+                let display = displayedAt.flatMap { time in
+                    time.isNumeric && time > .zero && abs(time.seconds - pts.seconds) <= 2 ? time : nil
+                }
+                guard receivedAt >= end, pts >= end, (display ?? pts) >= end else {
                     #if DEBUG
                     let display = displayedAt.map { ($0 - end).seconds } ?? .nan
                     capsoLog("Dropped frame relative to resume (s): display \(display), PTS \((pts - end).seconds), receipt \((receivedAt - end).seconds)")

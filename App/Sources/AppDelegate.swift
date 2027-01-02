@@ -78,7 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let session = window.coordinator.blurFollow
                 return (session, session.request, session.exportPrompt)
             }
-            guard editors.allSatisfy({ $0.canCloseEditor() }) else {
+            guard editors.allSatisfy({ recording?.confirmEditorQuit($0) ?? $0.canCloseEditor() }) else {
                 if !system && recording?.systemQuitRequested != true {
                     for (session, request, prompt) in pending
                         where session.request == request && session.progress != nil && session.exportPrompt == nil {

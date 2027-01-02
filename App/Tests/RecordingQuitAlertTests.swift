@@ -123,6 +123,63 @@ final class RecordingQuitAlertTests: XCTestCase {
         }
     }
 
+    func testPreparedAlertAcceptsMouseAtBothButtonsOnFirstAndSecondPresentation() async throws {
+        for firstButton in [0, 1] {
+            let owner = try makeOwner()
+            var config = RecordingConfig(captureRect: .zero, displayID: CGMainDisplayID())
+            let key = NSApp.keyWindow
+            let wasActive = NSApp.isActive
+            owner.prepareQuitAlert(for: &config)
+            let excluded = try XCTUnwrap(config.hiddenWindowID)
+            // In production the prepared window sits hidden while recording.
+            // Give WindowServer a separate transaction before the first prompt.
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertTrue(NSApp.keyWindow === key)
+            XCTAssertEqual(NSApp.isActive, wasActive)
+            XCTAssertFalse(NSWindow.windowNumbers(options: [.allSpaces])?.contains(NSNumber(value: excluded)) == true)
+
+            for index in [firstButton, 1 - firstButton] {
+                let allowed = confirm(owner) { alert in
+                    let window = alert.window
+                    let button = alert.buttons[index]
+                    let center = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+                    // If another panel covers the button, move only our alert. A hit
+                    // *behind* the alert is a real click-through failure, not an obstruction.
+                    @MainActor func target() -> Int {
+                        NSWindow.windowNumber(at: window.convertPoint(toScreen: center), belowWindowWithWindowNumber: 0)
+                    }
+                    var hit = target()
+                    if hit != Int(excluded), let order = NSWindow.windowNumbers(options: [.allApplications]),
+                       let front = order.firstIndex(of: NSNumber(value: hit)),
+                       let own = order.firstIndex(of: NSNumber(value: excluded)), front < own,
+                       let visible = window.screen?.visibleFrame {
+                        window.setFrameOrigin(NSPoint(x: visible.minX + 40, y: visible.minY + 40))
+                        hit = target()
+                    }
+                    guard hit == Int(excluded), hit == window.windowNumber else {
+                        XCTFail("Mouse at button \(index) would hit \(hit), expected \(excluded)")
+                        NSApp.abortModal()
+                        return
+                    }
+                    XCTAssertFalse(window.ignoresMouseEvents)
+                    // Queue the pair on the host only. NSButton tracks mouse-up in its own loop.
+                    for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
+                        let event = NSEvent.mouseEvent(with: type, location: center, modifierFlags: [],
+                                                       timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: hit, context: nil, eventNumber: 1,
+                                                       clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!
+                        NSApp.postEvent(event, atStart: true)
+                    }
+                }
+                XCTAssertEqual(allowed, index == 0)
+                // Exercise the same prepared window again without actually terminating the host.
+                if allowed { owner.recorder.resume() }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            owner.recorder.pause()
+        }
+    }
+
     func testRepeatedConfirmationWaitsForPresentationAndReusesExcludedWindow() async throws {
         let owner = try makeOwner()
         let screen = try XCTUnwrap(NSScreen.main)
@@ -246,6 +303,37 @@ final class RecordingQuitAlertTests: XCTestCase {
         XCTAssertEqual(calls, 1)
         XCTAssertNil(window.coordinator.blurFollow.progress)
         XCTAssertEqual(owner.recorder.state, .paused)
+    }
+
+    func testSystemQuitDismissesFollowPromptAndSkipsFurtherQuestions() throws {
+        let owner = try makeOwner()
+        let first = analyzingEditor(), next = analyzingEditor()
+        defer {
+            for window in [first, next] { window.coordinator.blurFollow.reset(); window.close() }
+        }
+        next.confirmUnfinishedFollow = { XCTFail("System takeover must skip later prompts"); return false }
+        var tookOver = false
+        let takeover = Timer(fire: .distantFuture, interval: 0, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                XCTAssertNil(owner.quitAlert)
+                XCTAssertNotNil(NSApp.modalWindow)
+                XCTAssertFalse(owner.confirmQuitIfNeeded(system: false))
+                XCTAssertFalse(owner.confirmQuitIfNeeded(system: true))
+                tookOver = true
+            }
+        }
+        defer { takeover.invalidate() }
+        let allowed = confirm(owner, editors: [first, next]) { alert in
+            takeover.fireDate = Date(timeIntervalSinceNow: 0.1)
+            RunLoop.main.add(takeover, forMode: .modalPanel)
+            alert.buttons[0].performClick(nil)
+        }
+        XCTAssertTrue(tookOver)
+        XCTAssertTrue(allowed)
+        XCTAssertTrue(owner.systemQuitRequested)
+        XCTAssertEqual(owner.recorder.state, .paused)
+        XCTAssertNil(first.coordinator.blurFollow.progress)
+        XCTAssertNil(next.coordinator.blurFollow.progress)
     }
 
     func testSystemQuitAsksOnlyTheEditors() throws {

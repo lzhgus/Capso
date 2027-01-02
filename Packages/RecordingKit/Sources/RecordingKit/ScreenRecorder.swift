@@ -1013,24 +1013,39 @@ final class RecordingWriter: @unchecked Sendable {
 }
 
 @MainActor
-private final class ResumeDisplayLink: NSObject {
+final class ResumeDisplayLink: NSObject {
     private var fence = ResumeFence()
     #if DEBUG
     private let requested = CACurrentMediaTime()
     #endif
     private var link: CADisplayLink?
+    private var timeout: Task<Void, Never>?
     private let windowNumber: Int?
     private let resume: () -> Void
 
-    init(screen: NSScreen, windowNumber: Int?, resume: @escaping () -> Void) {
+    init(screen: NSScreen?, windowNumber: Int?, resume: @escaping () -> Void) {
         self.windowNumber = windowNumber
         self.resume = resume
         super.init()
-        link = screen.displayLink(target: self, selector: #selector(refresh(_:)))
+        link = screen?.displayLink(target: self, selector: #selector(refresh(_:)))
         link?.add(to: .main, forMode: .common)
+        // A sleeping display might never deliver another refresh.
+        let deadline = ContinuousClock.now + .milliseconds(500)
+        timeout = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            self?.finish()
+        }
+    }
+
+    private func finish() {
+        guard timeout != nil else { return }
+        invalidate()
+        resume()
     }
 
     func invalidate() {
+        timeout?.cancel()
+        timeout = nil
         link?.invalidate()
         link = nil
     }
@@ -1045,8 +1060,7 @@ private final class ResumeDisplayLink: NSObject {
         #if DEBUG
         capsoLog("Resume refresh after \((sender.timestamp - requested) * 1000) ms")
         #endif
-        invalidate()
-        resume()
+        finish()
     }
 }
 
