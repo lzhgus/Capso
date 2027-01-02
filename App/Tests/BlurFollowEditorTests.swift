@@ -203,7 +203,7 @@ final class BlurFollowEditorTests: XCTestCase {
         editor.seek(to: 6)
         editor.blurFollow.analyze = { _, _, _, _, _ in throw BlurFollowAnalyzer.Failure.noTrackableContent }
         editor.followBlur()
-        XCTAssertTrue(editor.blurFollow.playheadOutside)
+        XCTAssertEqual(editor.blurFollow.outsideReference, .box)
         XCTAssertNil(editor.blurFollow.task)
         await editor.blurFollow.task?.value
     }
@@ -227,6 +227,24 @@ final class BlurFollowEditorTests: XCTestCase {
         let handler = VNImageRequestHandler(cgImage: try XCTUnwrap(bitmap.cgImage))
         try handler.perform([request])
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+    }
+
+    func testWeakFollowHintUsesOneFifthOfTheSegmentWithAHalfSecondMinimum() {
+        XCTAssertTrue(BlurFollowControls.shouldSuggestAnotherFrame(following: 1.1, duration: 20))
+        XCTAssertTrue(BlurFollowControls.shouldSuggestAnotherFrame(following: 3.99, duration: 20))
+        XCTAssertFalse(BlurFollowControls.shouldSuggestAnotherFrame(following: 4, duration: 20))
+        XCTAssertTrue(BlurFollowControls.shouldSuggestAnotherFrame(following: 0.4, duration: 1))
+        XCTAssertFalse(BlurFollowControls.shouldSuggestAnotherFrame(following: 0.5, duration: 1))
+    }
+
+    func testTrimmedTrackReferenceAlsoNeedsANewBox() throws {
+        let editor = editor(track())
+        let id = try XCTUnwrap(editor.selectedEffectSegmentID)
+        editor.resizeEffectSegment(id: id, newStart: 8)
+        editor.seek(to: 10)
+        editor.followBlur()
+        XCTAssertEqual(editor.blurFollow.outsideReference, .box)
+        XCTAssertNil(editor.blurFollow.task)
     }
 
     func testMissingRunRetainsNavigationWithoutOfferingAutomaticCuts() throws {
@@ -381,12 +399,12 @@ final class BlurFollowEditorTests: XCTestCase {
         let editor = editor()
         editor.seek(to: 21)
         editor.followBlur()
-        XCTAssertTrue(editor.blurFollow.playheadOutside)
+        XCTAssertEqual(editor.blurFollow.outsideReference, .playhead)
         XCTAssertNil(editor.blurFollow.failure)
         XCTAssertNil(editor.blurFollow.task)
         editor.seek(to: 1)
         editor.followBlur()
-        XCTAssertFalse(editor.blurFollow.playheadOutside)
+        XCTAssertNil(editor.blurFollow.outsideReference)
         XCTAssertNotNil(editor.blurFollow.task)
         editor.blurFollow.reset()
     }

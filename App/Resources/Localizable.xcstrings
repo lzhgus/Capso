@@ -103007,78 +103007,78 @@
         }
       }
     },
-    "Draw the box on a frame where the content is clear, then turn this on." : {
+    "Draw the box when the content is clear, with no highlight or pointer over it. Then turn this on." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Draw the box on a frame where the content is clear, then turn this on."
+            "value" : "Draw the box when the content is clear, with no highlight or pointer over it. Then turn this on."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ziehe den Rahmen in einem Bild mit gut erkennbarem Inhalt und schalte dann diese Option ein."
+            "value" : "Wähle ein klares Bild ohne Hervorhebung oder Mauszeiger über dem Inhalt. Ziehe den Rahmen und aktiviere die Option."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dibuja el recuadro en un fotograma donde el contenido se vea claro y activa esta opción."
+            "value" : "Dibuja el recuadro cuando el contenido se vea claro, sin resaltar y sin el puntero encima. Luego activa esta opción."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tracez le cadre sur une image où le contenu est bien visible, puis activez cette option."
+            "value" : "Tracez le cadre quand le contenu est net, sans surbrillance ni pointeur dessus. Activez ensuite cette option."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Disegna il riquadro su un fotogramma in cui il contenuto è chiaro, poi attiva l’opzione."
+            "value" : "Disegna il riquadro quando il contenuto è nitido, senza evidenziazione né puntatore sopra. Poi attiva questa opzione."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "内容がはっきり見えるフレームで枠を描いてから、この設定をオンにしてください。"
+            "value" : "内容が鮮明で、ハイライトもポインタも重なっていないときに枠を描き、この設定をオンにしてください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "콘텐츠가 선명하게 보이는 프레임에 상자를 그린 다음 이 기능을 켜세요."
+            "value" : "내용이 선명하고 강조 표시나 포인터가 겹치지 않을 때 상자를 그린 다음 이 기능을 켜세요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Desenhe o quadro em um momento em que o conteúdo esteja nítido e ative esta opção."
+            "value" : "Desenhe o quadro quando o conteúdo estiver nítido, sem destaque e sem o ponteiro sobre ele. Depois ative esta opção."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Нарисуйте рамку на кадре, где объект хорошо виден, затем включите эту функцию."
+            "value" : "Нарисуйте рамку, когда содержимое чётко видно, без подсветки и указателя поверх него. Затем включите эту опцию."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "İçeriğin net göründüğü bir kareye kutu çizin, ardından bu seçeneği açın."
+            "value" : "İçerik net görünürken, vurgulanmamışken ve üzerinde işaretçi yokken kutuyu çizin. Ardından bu seçeneği açın."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "先在内容清晰的一帧上画框，再打开这个开关。"
+            "value" : "选一帧内容清晰、没有高亮也没有被鼠标指针挡住的画面，画好框再打开开关。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "先在內容清楚的影格上畫框，再開啟此選項。"
+            "value" : "選擇內容清楚、沒有反白也沒有被滑鼠指標擋住的影格，畫好框再開啟此選項。"
           }
         }
       }
@@ -103159,78 +103159,78 @@
         }
       }
     },
-    "Only found for %@ s. Try a different frame or keep the blur fixed." : {
+    "Only found for %@ s. Redraw the box on another frame with no highlight or pointer over the content." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Only found for %@ s. Try a different frame or keep the blur fixed."
+            "value" : "Only found for %@ s. Redraw the box on another frame with no highlight or pointer over the content."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nur %@ s lang erkannt. Wähle ein anderes Bild oder lass die Unschärfe fest."
+            "value" : "Nur %@ s erkannt. Ziehe den Rahmen in einem anderen Bild neu, ohne Hervorhebung oder Mauszeiger über dem Inhalt."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Solo se detectó durante %@ s. Prueba otro fotograma o deja fijo el desenfoque."
+            "value" : "Solo se detectó durante %@ s. Vuelve a dibujar el recuadro en otro fotograma sin resaltar el contenido y sin el puntero encima."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Détecté pendant %@ s seulement. Essayez une autre image ou gardez le flou fixe."
+            "value" : "Détecté pendant %@ s seulement. Retracez le cadre sur une autre image, sans surbrillance ni pointeur sur le contenu."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Rilevato solo per %@ s. Prova un altro fotogramma o mantieni fissa la sfocatura."
+            "value" : "Rilevato solo per %@ s. Ridisegna il riquadro in un altro fotogramma, senza evidenziazione né puntatore sul contenuto."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "検出できたのは %@ 秒だけです。別のフレームを試すか、ぼかしを固定してください。"
+            "value" : "検出できたのは%@秒だけです。ハイライトもポインタも内容に重なっていない別のフレームで枠を描き直してください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@초 동안만 찾았습니다. 다른 프레임을 시도하거나 흐림을 고정하세요."
+            "value" : "%@초 동안만 감지됐습니다. 강조 표시나 포인터가 내용에 겹치지 않는 다른 프레임에서 상자를 다시 그리세요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Detectado por apenas %@ s. Tente outro quadro ou mantenha o desfoque fixo."
+            "value" : "Detectado por apenas %@ s. Redesenhe o quadro em outro fotograma, sem destaque nem ponteiro sobre o conteúdo."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Объект виден лишь %@ с. Выберите другой кадр или закрепите размытие."
+            "value" : "Объект найден лишь на %@ с. Заново нарисуйте рамку на другом кадре, где нет подсветки и указатель не закрывает объект."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Yalnızca %@ sn bulundu. Başka bir kare deneyin veya bulanıklığı sabit tutun."
+            "value" : "Yalnızca %@ sn algılandı. İçeriğin vurgulanmadığı ve üzerinde işaretçi olmayan başka bir karede kutuyu yeniden çizin."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "只在 %@ 秒里认出了内容。可以换一帧重新框，或者保持固定位置。"
+            "value" : "只跟上了 %@ 秒。请换一帧内容没有高亮、也没有被鼠标指针挡住的画面，重新画框。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "只在 %@ 秒內辨識出內容。可以換一格重新框選，或保持固定位置。"
+            "value" : "只跟上了 %@ 秒。請改選內容沒有反白、也沒有被滑鼠指標擋住的影格，重新畫框。"
           }
         }
       }
@@ -104751,6 +104751,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "這處模糊只提醒一次。"
+          }
+        }
+      }
+    },
+    "The frame you used is outside this blur segment. Redraw the box on a frame inside it." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The frame you used is outside this blur segment. Redraw the box on a frame inside it."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das gewählte Bild liegt außerhalb des Unschärfeabschnitts. Ziehe den Rahmen in diesem Abschnitt neu."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El fotograma elegido está fuera de este segmento de desenfoque. Vuelve a dibujar el recuadro dentro del segmento."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’image choisie est hors de ce segment de flou. Retracez le cadre sur une image du segment."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il fotogramma scelto è fuori da questo segmento di sfocatura. Ridisegna il riquadro su un fotogramma del segmento."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "枠を描いたフレームがぼかし区間の外にあります。区間内のフレームで枠を描き直してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "선택한 프레임이 이 흐림 구간 밖에 있습니다. 구간 안의 프레임에서 상자를 다시 그리세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O quadro escolhido está fora deste trecho de desfoque. Redesenhe a caixa em um quadro dentro do trecho."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выбранный кадр за пределами этого участка размытия. Заново нарисуйте рамку на кадре внутри участка."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seçtiğiniz kare bu bulanıklaştırma bölümünün dışında. Kutuyu bölüm içindeki bir karede yeniden çizin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画框时选的那一帧已不在这段模糊范围内。请在这段内重新画框。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "畫框時選的影格已不在這段模糊範圍內。請在這段內重新畫框。"
           }
         }
       }

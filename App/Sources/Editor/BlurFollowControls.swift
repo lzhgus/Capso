@@ -86,17 +86,19 @@ struct BlurFollowControls: View {
                     Button("Cancel") { session.reset() }
                 }
                 .controlSize(.small)
-            } else if session.playheadOutside {
-                note("Move the playhead into this blur segment, then try again.")
-                if case .blur(let box) = segment.payload, box.boxTime != nil || box.follow != nil {
-                    note("Draw the box on a frame where the content is clear, then turn this on.")
+            } else if let outside = session.outsideReference {
+                switch outside {
+                case .playhead:
+                    note("Move the playhead into this blur segment, then try again.")
+                case .box:
+                    note("The frame you used is outside this blur segment. Redraw the box on a frame inside it.")
                 }
             } else if let failure = session.failure {
                 failureCard(failure)
             } else if let track = segment.blurTrack {
                 summary(track)
             } else {
-                note("Draw the box on a frame where the content is clear, then turn this on.")
+                note("Draw the box when the content is clear, with no highlight or pointer over it. Then turn this on.")
             }
         }
         .font(.system(size: 12))
@@ -107,6 +109,10 @@ struct BlurFollowControls: View {
 
     private func note(_ text: LocalizedStringKey) -> some View {
         Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    static func shouldSuggestAnotherFrame(following: Double, duration: Double) -> Bool {
+        following < max(0.5, duration / 5)
     }
 
     @ViewBuilder private func summary(_ track: BlurFollowTrack) -> some View {
@@ -130,8 +136,8 @@ struct BlurFollowControls: View {
         if segment.startTime < track.start || segment.endTime > track.end {
             Button("Analyze Again") { coordinator.followBlur() }
         }
-        if following < 0.5 {
-            note("Only found for \(following.formatted(.number.precision(.fractionLength(1)))) s. Try a different frame or keep the blur fixed.")
+        if Self.shouldSuggestAnotherFrame(following: following, duration: segment.duration) {
+            note("Only found for \(following.formatted(.number.precision(.fractionLength(1)))) s. Redraw the box on another frame with no highlight or pointer over the content.")
         }
         if !missing.isEmpty {
             note("Where it's not found, the whole strip is blurred. To blur less, drag the ends of this blur, then check the preview.")
@@ -176,7 +182,7 @@ struct BlurFollowControls: View {
             if failure == .nonUniqueContent {
                 Text("Try a bigger box that also covers the name next to it, then turn this on again.")
             } else {
-                Text("Draw the box on a frame where the content is clear, then turn this on.")
+                Text("Draw the box when the content is clear, with no highlight or pointer over it. Then turn this on.")
             }
             if segment.blurTrack != nil { Button("Analyze Again") { coordinator.followBlur() } }
         }
