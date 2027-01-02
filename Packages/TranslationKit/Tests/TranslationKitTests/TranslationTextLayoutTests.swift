@@ -89,6 +89,50 @@ struct TranslationTextLayoutTests {
         #expect(TranslationTextLayout.compose(regions) == "First line\n\nSecond line")
     }
 
+    private func lines(_ texts: [String]) -> [TranslationTextLine] {
+        texts.enumerated().map { i, text in
+            region(text, x: 0, y: CGFloat(i * 10), width: CGFloat(text.count * 5), height: 8)
+        }
+    }
+
+    @Test func menusAndTerminalOutputStaySeparate() {
+        for labels in [["Open", "Save As…", "Settings", "Quit"], ["显示", "声音", "通知"],
+                       ["$ git status", "On branch main", "$ pwd", "/tmp/project"]] {
+            #expect(TranslationTextLayout.compose(lines(labels)) == labels.joined(separator: "\n"))
+        }
+    }
+
+    @Test func recoversMissingCodeIndentation() {
+        let input = [
+            region("func run() {", x: 10, y: 0, width: 120),
+            region("doWork()", x: 50, y: 24, width: 80),
+            region("}", x: 10, y: 48, width: 10),
+        ]
+        #expect(TranslationTextLayout.compose(input) == "func run() {\n    doWork()\n}")
+    }
+
+    @Test func joinsSmallMixedTextAndEastAsianScripts() {
+        #expect(TranslationTextLayout.compose(lines(["用 Swift 写出的应用，", "也能支持多种语言。"])) == "用 Swift 写出的应用，也能支持多种语言。")
+        #expect(TranslationTextLayout.compose(lines(["日本語の文章を", "読みやすくする。"])) == "日本語の文章を読みやすくする。")
+        #expect(TranslationTextLayout.compose(lines(["한국어 문장을", "번역합니다."])) == "한국어 문장을 번역합니다.")
+    }
+
+    @Test func hardAndSoftHyphens() {
+        for (left, right, expected) in [
+            ("A well-", "known writer.", "A well-known writer."),
+            ("A new applica-", "tion is ready.", "A new application is ready."),
+            ("An inter\u{ad}", "national pro\u{ad}ject.", "An international project."),
+            ("A value of -", "Two units.", "A value of - Two units."),
+        ] {
+            #expect(TranslationTextLayout.compose(lines([left, right])) == expected)
+        }
+    }
+
+    @Test func listsKeepBoundaries() {
+        let input = ["1. Download", "2) Install", "• Open the file", "• Save"]
+        #expect(TranslationTextLayout.compose(lines(input)) == input.joined(separator: "\n"))
+    }
+
     private func region(
         _ text: String,
         x: CGFloat,
