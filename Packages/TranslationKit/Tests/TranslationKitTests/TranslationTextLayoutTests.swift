@@ -255,6 +255,49 @@ struct TranslationTextLayoutTests {
         #expect(TranslationTextLayout.compose(input) == "A line of tightly set text continues on the next line.\n\nA separate body of text continues in the second column.")
     }
 
+    @Test func unrelatedLinesNeverFlowAcrossAGutter() {
+        let left = region("A line reaching the edge of its own pane", x: 0, y: 0, width: 300)
+        for x: CGFloat in [295, 350] {
+            let right = region("and another independent label", x: x, y: 24, width: 180)
+            #expect(TranslationTextLayout.compose([right, left]) == left.text + "\n" + right.text)
+        }
+    }
+
+    @Test func staggeredColumnsDoNotRequireAlignedBaselines() {
+        let input = [
+            region("First column wraps", x: 0, y: 0, width: 185),
+            region("The right column", x: 230, y: 14, width: 185),
+            region("onto another line.", x: 0, y: 28, width: 160),
+            region("has its own rhythm.", x: 230, y: 42, width: 170)
+        ]
+        #expect(TranslationTextLayout.compose(input) == "First column wraps onto another line.\n\nThe right column has its own rhythm.")
+    }
+
+    @Test func rightAlignedMessagesAboveLeftAlignedOnesKeepChronologicalOrder() {
+        let input = [
+            region("The original question", x: 300, y: 0, width: 200),
+            region("ends here.", x: 300, y: 25, width: 120),
+            region("An answer comes", x: 0, y: 90, width: 190),
+            region("afterwards.", x: 0, y: 115, width: 100)
+        ]
+        #expect(TranslationTextLayout.compose(input) == "The original question ends here.\n\nAn answer comes afterwards.")
+    }
+
+    @Test func singleBadgeStaysInSidebar() {
+        let input = [
+            region("Inbox", x: 0, y: 0, width: 60),
+            region("12", x: 145, y: 0, width: 20),
+            region("Sent", x: 0, y: 30, width: 40),
+            region("Trash", x: 0, y: 60, width: 45),
+            region("A message from the team", x: 200, y: 2, width: 300),
+            region("continues here.", x: 200, y: 26, width: 170)
+        ]
+        #expect(TranslationTextLayout.compose(input) == "Inbox\t12\nSent\nTrash\n\nA message from the team continues here.")
+        #expect(TranslationTextLayout.compose(Array(input.prefix(2))) == "Inbox\t12")
+        let kept = TranslationTextLayout.tidy(input, keepLineBreaks: true)
+        #expect(kept.text == "Inbox\t12\nSent\nTrash\nA message from the team\ncontinues here.")
+    }
+
     private func region(
         _ text: String,
         x: CGFloat,
