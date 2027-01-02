@@ -175,6 +175,7 @@ public struct InPlaceLayout: Sendable {
         let left: CGFloat
         let button: Bool
         var baseline: CGFloat? = nil
+        var centered = false
     }
 
     struct Region {
@@ -332,6 +333,20 @@ public struct InPlaceLayout: Sendable {
                 // scale. Very short and low-contrast samples are unreliable.
                 if stroke > regular * 1.18 && stroke - regular > 0.32 * scale {
                     result[i].bold = true
+                }
+            }
+            // A banner title and subtitle can be separate OCR blocks. Require
+            // different widths so a stack of left-aligned labels stays put.
+            for i in regions.indices {
+                let r = regions[i]
+                guard r.masks.count == 1, r.block.source.listPrefix.isEmpty else { continue }
+                result[i].centered = regions.contains { other in
+                    let height = max(r.height, other.height)
+                    let dy = abs(r.original.midY - other.original.midY)
+                    return other.masks.count == 1 && other.block.source.listPrefix.isEmpty
+                        && dy > height * 0.7 && dy < height * 4
+                        && abs(r.left - other.left) > height * 0.4
+                        && abs(r.original.midX - other.original.midX) <= max(2 * scale, height * 0.14)
                 }
             }
             alignRows(regions, styles: &result, scale: scale)

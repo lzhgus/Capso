@@ -21,7 +21,7 @@ extension InPlaceLayout {
             pitch = region.pitch
             maxLines = region.uneven ? masks.count + 2 : .max
             padding = region.uneven ? ceil(3 * scale) : 0
-            var align = style.button ? Alignment.center : .left
+            var align = style.button || style.centered ? Alignment.center : .left
             if masks.count > 1 && region.block.source.listPrefix.isEmpty {
                 func spread(_ key: KeyPath<CGRect, CGFloat>) -> CGFloat {
                     let xs = masks.map { $0[keyPath: key] }
@@ -95,7 +95,7 @@ extension InPlaceLayout {
             }
             vertical = masks.count > 1 ? extendDown(rect) : rect
             if align == .center {
-                let l = pixels.margin(rect, edge: .minXEdge, limit: left, color: bg)
+                let l = pixels.margin(rect, edge: .minXEdge, limit: left, color: bg, textured: textured)
                 rect = rect.insetBy(dx: -max(0, min(l, r) - pad), dy: 0)
             } else if align == .left {
                 let gutter = masks.count > 1 ? max(pad, min(height, r * 0.5)) : pad

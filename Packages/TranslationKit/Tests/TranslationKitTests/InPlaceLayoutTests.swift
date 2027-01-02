@@ -428,4 +428,23 @@ struct InPlaceLayoutTests {
         #expect(placement.frame.maxY > paragraph.frame.maxY)
         #expect(!placement.isTruncated)
     }
+
+    @Test func centeredBannerExpandsSymmetrically() throws {
+        let original = try image(520, 160) { context in
+            for x in 0..<520 {
+                context.setFillColor(red: CGFloat(x) / 520, green: 0.4, blue: 0.7, alpha: 1)
+                context.fill(CGRect(x: x, y: 0, width: 1, height: 160))
+            }
+        }
+        let input = try blocks("banner").map {
+            TranslatedBlock(source: $0, translation: "An afternoon along the coast")
+        }
+        let plan = try InPlaceLayout.make(image: original, blocks: input, scale: 1)
+        #expect(plan.placements.count == 2)
+        for item in plan.placements {
+            #expect(item.alignment == .center)
+            #expect(abs(item.frame.midX - item.block.source.frame.midX) <= 1)
+            #expect(item.frame.width > item.block.source.frame.width)
+        }
+    }
 }
