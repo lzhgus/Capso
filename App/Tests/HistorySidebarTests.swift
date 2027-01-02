@@ -411,7 +411,10 @@ final class HistorySidebarTests: XCTestCase {
         XCTAssertEqual(h.filterState.time, .custom(.init(start, calendar: calendar), .init(day, calendar: calendar)))
     }
 
-    private func withGridWindow(_ body: (HistoryCoordinator, NSWindow) async throws -> Void) async throws {
+    private func withGridWindow(
+        keyboardOnly: Bool = false,
+        _ body: (HistoryCoordinator, NSWindow) async throws -> Void
+    ) async throws {
         let f = try fixture()
         try f.add()
         try f.add(1, linked: true, mode: .recording)
@@ -422,6 +425,16 @@ final class HistorySidebarTests: XCTestCase {
         let history = HistoryWindow(coordinator: h)
         history.show()
         defer { h.browserWindow?.close() }
+        // Hovering a screenshot adds its drag handle to the Tab loop.
+        if keyboardOnly {
+            let window = try XCTUnwrap(h.browserWindow)
+            let frame = window.frame
+            let pointer = NSEvent.mouseLocation
+            if frame.contains(pointer) {
+                let x = pointer.x < frame.midX ? pointer.x + 8 : pointer.x - frame.width - 8
+                window.setFrameOrigin(NSPoint(x: x, y: frame.minY))
+            }
+        }
         try await Task.sleep(for: .milliseconds(250))
         let window = try XCTUnwrap(h.browserWindow)
         XCTAssertFalse(h.showsGridFocusRing)
@@ -478,7 +491,7 @@ final class HistorySidebarTests: XCTestCase {
     }
 
     func testGridRingSurvivesImmediateTabReleaseInBothDirections() async throws {
-        try await withGridWindow { h, window in
+        try await withGridWindow(keyboardOnly: true) { h, window in
             try await tabIntoGrid(h, window)
             for reverse in [true, false] {
                 try await gridKey(window, reverse ? "\u{19}" : "\t", 48, reverse ? .shift : [])
@@ -530,7 +543,7 @@ final class HistorySidebarTests: XCTestCase {
     }
 
     func testGridRingRequiresTabEntry() async throws {
-        try await withGridWindow { h, window in
+        try await withGridWindow(keyboardOnly: true) { h, window in
             try await tabIntoGrid(h, window)
             try await gridKey(window, "\t", 48)
             XCTAssertFalse(h.showsGridFocusRing)
