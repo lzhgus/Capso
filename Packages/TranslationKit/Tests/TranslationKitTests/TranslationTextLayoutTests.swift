@@ -263,6 +263,32 @@ struct TranslationTextLayoutTests {
         }
     }
 
+    @Test func oneColumnOfSentencesDoesNotSplitATable() {
+        let rows = [
+            ["ID", "Status", "Notes"],
+            ["101", "Ready", "Meet at the gate,"],
+            ["102", "Waiting", "wait for a call"],
+            ["103", "Done", "then go."]
+        ]
+        let input = rows.enumerated().flatMap { row, cells in
+            cells.enumerated().map { column, text in
+                region(text, x: CGFloat(column * 180), y: CGFloat(row * 28), width: CGFloat(text.count * 8))
+            }
+        }
+        #expect(TranslationTextLayout.compose(input) == rows.map { $0.joined(separator: "\t") }.joined(separator: "\n"))
+    }
+
+    @Test func narrowPanesKeepRightAlignedContinuationsAndMidSentenceCommas() {
+        let input = [
+            region("Steps", x: 0, y: 0, width: 52),
+            region("To begin,", x: 0, y: 25, width: 110),
+            region("tap here.", x: 0, y: 50, width: 88),
+            region("A line aligned right", x: 200, y: 0, width: 180),
+            region("ends here.", x: 300, y: 25, width: 80)
+        ]
+        #expect(TranslationTextLayout.compose(input) == "Steps\nTo begin, tap here.\n\nA line aligned right ends here.")
+    }
+
     @Test func aHangingIndentCanContinueWithinTheSameColumn() {
         let lines = [
             region("A paragraph with a hanging indent", x: 20, y: 0, width: 320),

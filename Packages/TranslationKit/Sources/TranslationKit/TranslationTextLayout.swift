@@ -221,7 +221,13 @@ public enum TranslationTextLayout {
             // First-line and hanging indents move the leading edge. Centered
             // text can move it even further while keeping a common axis.
             let centered = abs(a.midX - b.midX) <= height * 0.5 && (!pane || b.midY - a.midY <= height * 1.5)
-            guard abs(a.minX - b.minX) <= height * 3 || centered else { return false }
+            if abs(a.minX - b.minX) > height * 3 && !centered {
+                // A short last line of right-aligned text shares the trailing
+                // edge. Don't bridge an empty row or a spaced paragraph end.
+                let gap = b.midY - a.midY
+                guard abs(a.maxX - b.maxX) <= height * 3, gap <= height * 2 else { return false }
+                if gap > height * 1.5, let end = previous.text.last, ".。?!？！؟".contains(end) { return false }
+            }
             // A form's description can end at the right edge just before
             // the next field returns to the label column.
             if pane, a.minX - b.minX > height * 1.5, let end = previous.text.last,
@@ -345,6 +351,24 @@ public enum TranslationTextLayout {
         return full.count < lines.count - 1 || (lines.last?.frame.width ?? 0) >= width * 0.85
     }
 
+    // Short lines can be wrapped prose in a narrow pane. Look for repeated
+    // full lines followed by a sentence ending or a shorter continuation.
+    private static func looksWrapped(_ lines: [Line]) -> Bool {
+        guard lines.count >= 3, let last = lines.last, let width = lines.map(\.frame.width).max() else {
+            return false
+        }
+        // A short heading does not participate in the paragraph's line fill.
+        let body = lines.dropFirst(lines[0].frame.width < width * 0.5 ? 1 : 0).dropLast()
+        for line in body {
+            if let end = line.text.last, ",，、;；".contains(end) { return true }
+        }
+        let full = body.count { $0.frame.width >= width * 0.8 && $0.text.count >= 8 }
+        guard full >= 2, full * 2 >= body.count else { return false }
+        if let end = last.text.last, ".。?!？！؟".contains(end) { return true }
+        guard let first = last.text.first, last.frame.width < width * 0.85 else { return false }
+        return first.isLowercase || isCJK(first)
+    }
+
     /// Only remove a visible hyphen for a recognizable word ending. Ordinary
     /// lowercase continuations can be compounds, so keep their spelling intact.
     private static func isSplitWord(_ left: String, _ right: String) -> Bool {
@@ -392,6 +416,12 @@ public enum TranslationTextLayout {
         let cells = full.joined()
         let short = cells.count { $0.text.count <= 18 && $0.frame.width < height * 10 }
         guard short * 2 > full.count * count else { return false }
+        // Cards can share baselines just like a table. Require evidence
+        // down most columns so that a single description field is safe.
+        if full.count >= 3 {
+            let wrapped = (0..<count).count { index in looksWrapped(full.map { $0[index] }) }
+            guard wrapped * 2 <= count else { return false }
+        }
         if count >= 3 {
             // A row of oversized values or a row of wrapped descriptions
             // indicates aligned cards rather than short table cells.
@@ -468,7 +498,7 @@ public enum TranslationTextLayout {
             $0.frame.width < height * 12 && $0.text.count <= 20
         }
         let menu = rows.count > 1 && !lines.contains(where: \.list)
-            && (depth == 0 ? looksLikeMenu(lines) : compact)
+            && (depth == 0 ? looksLikeMenu(lines) : compact && !looksWrapped(lines))
         return [ReadingBlock(lines, structured: menu, columnRight: columnRight)]
     }
 

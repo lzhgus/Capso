@@ -16,7 +16,7 @@ let package = Package(
             dependencies: ["TranslationKit"],
             resources: [
                 .copy("RecordedLayouts.json"), .copy("CodeDetection.json"),
-                .copy("PaneLayouts.json"), .copy("PaneReview.json")
+                .copy("PaneLayouts.json"), .copy("PaneReview.json"), .copy("NarrowLayouts.json")
             ]
         ),
     ]
