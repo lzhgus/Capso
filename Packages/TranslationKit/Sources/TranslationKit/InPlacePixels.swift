@@ -22,7 +22,7 @@ struct Pixel: Sendable {
         max(abs(red - other.red), abs(green - other.green), abs(blue - other.blue))
     }
 
-    private var luminance: Double {
+    var luminance: Double {
         func linear(_ channel: Int) -> Double {
             let v = Double(channel) / 255
             return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
@@ -348,9 +348,10 @@ extension InPlacePixels {
         }
         let row = boxes.indices.filter { abs(boxes[$0].midY - first.midY) < first.height * 0.5 }
         guard row.count >= 2 else { return [] }
-        func weight(_ box: CGRect) -> CGFloat? {
+        func weight(_ box: CGRect) -> (width: CGFloat, light: Bool)? {
             let (bg, uneven) = background([box])
-            return uneven ? nil : strokes(box, on: bg)?.width
+            guard !uneven, let stroke = strokes(box, on: bg) else { return nil }
+            return (stroke.width, foreground([box], on: bg).luminance > bg.luminance)
         }
         var ratios: [CGFloat] = []
         for index in row {
@@ -359,9 +360,10 @@ extension InPlacePixels {
                 $0.minY > header.maxY && abs($0.minX - header.minX) < header.height * 0.4
                     && abs($0.height - header.height) < header.height * 0.4
             }.prefix(4)
-            let weights = cells.compactMap(weight).sorted()
-            if let top = weight(header), weights.count >= 2 {
-                ratios.append(top / weights[weights.count / 2])
+            guard let top = weight(header) else { continue }
+            let weights = cells.compactMap(weight).filter { $0.light == top.light }.map(\.width).sorted()
+            if weights.count >= 2 {
+                ratios.append(top.width / weights[weights.count / 2])
             }
         }
         let corroborated = ratios.count >= 3 && ratios.allSatisfy { $0 > 1.1 }

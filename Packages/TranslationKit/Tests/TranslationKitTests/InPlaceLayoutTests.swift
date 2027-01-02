@@ -1,3 +1,4 @@
+import ImageIO
 import CoreText
 import CoreGraphics
 import Foundation
@@ -531,5 +532,55 @@ struct InPlaceLayoutTests {
             #expect(rows[0].fontSize >= rows[1].fontSize * 1.18)
         }
         #expect(abs(points[0] - points[1]) <= 1)
+    }
+
+    // Synthetic interface pixels paired with their recorded OCR output.
+    private func recordedWeights(_ name: String, resource: String, sample: String) throws -> [InPlaceLayout.Placement] {
+        let file = try #require(Bundle.module.url(forResource: resource, withExtension: "json"))
+        let records = try JSONDecoder().decode([RecordedLayoutTests.Sample].self, from: Data(contentsOf: file))
+        let lines = try #require(records.first { $0.name == sample }).lines.map(\.region)
+        let url = try #require(Bundle.module.url(forResource: name, withExtension: "png"))
+        let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let original = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let items = TranslationTextLayout.blocks(lines).map { TranslatedBlock(source: $0, translation: "Text") }
+        return try InPlaceLayout.make(image: original, blocks: items, scale: 1).placements
+    }
+
+    @Test func repeatedHeadingRowsStayBoldWithoutChangingBodyText() throws {
+        let items = try recordedWeights("shop", resource: "PaneLayouts", sample: "shop@1.png")
+        let titles = items.filter { ["防水外套", "轻便背包", "登山杖", "配送说明", "会员专享", "门店自提"].contains($0.block.source.text) }
+        let paragraphs = items.filter { $0.block.source.lineFrames.count > 1 }
+        #expect(titles.count == 6)
+        #expect(titles.allSatisfy { $0.semibold })
+        #expect(paragraphs.count == 6)
+        #expect(paragraphs.allSatisfy { !$0.semibold && $0.fontSize <= 14 })
+    }
+
+    @Test func regularLightBubblesStayRegularBesideDarkText() throws {
+        let items = try recordedWeights("chat", resource: "PaneReview", sample: "img2/chat@1.png")
+        let bubbles = items.filter { $0.block.source.lineFrames.count > 1 }
+        #expect(bubbles.count == 3)
+        #expect(bubbles.allSatisfy { !$0.semibold })
+    }
+
+    @Test func boldLightTextHasRegularLightPeers() throws {
+        let rows = try entries("title-18-1x").enumerated().map { id, row in
+            TranslationBlock(id: id, text: row.text, lineFrames: [row.rect], frame: row.rect, isCode: false)
+        }
+        let original = try image(470, 208) { c in
+            c.setFillColor(Pixel(12, 31, 63).color())
+            c.fill(CGRect(x: 0, y: 0, width: 470, height: 208))
+            c.scaleBy(x: 1, y: -1)
+            c.setFillColor(.white)
+            for row in rows {
+                let attr = InPlaceLayout.Typesetting.attributed(row.text, 14, row.id == 0)
+                c.textPosition = CGPoint(x: row.frame.minX, y: -row.frame.midY - 5)
+                CTLineDraw(CTLineCreateWithAttributedString(attr), c)
+            }
+        }
+        let items = rows.map { TranslatedBlock(source: $0, translation: "Text") }
+        let plan = try InPlaceLayout.make(image: original, blocks: items, scale: 1)
+        #expect(plan.placements.count == 5)
+        #expect(plan.placements.filter(\.semibold).map(\.block.id) == [0])
     }
 }

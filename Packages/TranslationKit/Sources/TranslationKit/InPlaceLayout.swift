@@ -194,6 +194,7 @@ public struct InPlaceLayout: Sendable {
         let button: Bool
         let badge: CGRect?
         let stroke: CGFloat?
+        let lightInk: Bool
         let original: CGRect
         let pitch: CGFloat?
         var left: CGFloat { masks[0].minX }
@@ -236,10 +237,15 @@ public struct InPlaceLayout: Sendable {
             let content = icon ? source.text.dropFirst().trimmingCharacters(in: .whitespaces) : source.body
             let widths = zip(lines, source.lineFrames).map { $0.intersection($1) }
             let estimate = Typesetting.estimate(content, masks: widths, height: height)
-            let metrics = pixels.strokes(lines[0], on: bg, foreground: foregrounds[0])
-            stroke = textured ? nil : metrics?.width
+            // A padded first box can include the next line's ascenders.
+            // Measure a clean sibling instead of treating both lines as one tall glyph.
+            let sample = textured ? colors.firstIndex { !$0.uneven } ?? 0 : 0
+            let surface = colors[sample]
+            lightInk = foregrounds[sample].luminance > surface.color.luminance
+            let metrics = pixels.strokes(lines[sample], on: surface.color, foreground: foregrounds[sample])
+            stroke = surface.uneven ? nil : metrics?.width
             if let ink = metrics, ink.height > height * 0.4,
-               !textured || ink.height < lines[0].height * 0.95 {
+               !surface.uneven || ink.height < lines[sample].height * 0.95 {
                 let fraction = Typesetting.inkFraction(content)
                 visualSize = ink.height / fraction
                 size = max(estimate * 0.8, min(estimate, visualSize * 1.08)).rounded()
@@ -252,7 +258,7 @@ public struct InPlaceLayout: Sendable {
                 let r = pixels.margin(original, edge: .maxXEdge, limit: pixels.bounds.width - original.maxX, color: bg)
                 badge = chip
                 button = badge != nil || (min(l, r) > height * 0.25 && max(l, r) < height * 6
-                    && abs(l - r) <= max(height * 0.23, min(l, r) * 0.18)
+                    && abs(l - r) <= ceil(max(height * 0.23, min(l, r) * 0.18))
                     && pixels.enclosed(original, color: bg, left: l, right: r))
             } else {
                 badge = nil
@@ -301,14 +307,14 @@ public struct InPlaceLayout: Sendable {
                     else { return false }
                     let sameSurface = other.background.distance(r.background) < 12
                     let distinctInk = other.foregrounds[0].distance(r.foregrounds[0]) > 40
-                    if !r.uneven && !other.uneven {
-                        if sameSurface && distinctInk { return false }
-                        if !sameSurface && other.background.distance(r.background) > 100
-                            && abs(r.size - other.size) > scale { return false }
-                    }
+                    let reliableInk = (r.stroke != nil && other.stroke != nil) || (!r.uneven && !other.uneven)
+                    if sameSurface && reliableInk && distinctInk { return false }
+                    if !r.uneven && !other.uneven && other.background.distance(r.background) > 100
+                        && abs(r.size - other.size) > scale { return false }
                     return other.block.source.listPrefix.isEmpty == r.block.source.listPrefix.isEmpty
                 }
-                prominent.formUnion(headings(in: column, regions: regions, scale: scale))
+                let comparable = column.filter { regions[$0].lightInk == r.lightInk }
+                prominent.formUnion(headings(in: comparable, regions: regions, scale: scale))
                 let isHeading = prominent.contains(i)
                 let group = column.filter { j in
                     let other = regions[j]
@@ -332,9 +338,10 @@ public struct InPlaceLayout: Sendable {
                     && size > body * 1.14)
                 for j in group {
                     let centered = button || (repeatedBadge && regions[j].badge != nil)
-                    let compact = (regions[j].badge?.height ?? .infinity) < regions[j].height * 1.85
+                    let compact = (regions[j].badge?.height ?? .infinity) < size * 1.85
                     styles[j] = Style(group: i, size: max(9 * scale, size),
-                                      bold: (button && !compact) || heading || headers.contains(regions[j].index),
+                                      bold: (button && !compact) || (heading && regions[j].masks.count == 1)
+                                        || headers.contains(regions[j].index),
                                       left: left, button: centered)
                 }
             }
@@ -355,25 +362,55 @@ public struct InPlaceLayout: Sendable {
                                   left: styles[i]!.left, button: false)
             }
             var result = regions.indices.map { styles[$0]! }
-            for i in regions.indices where !result[i].bold {
-                let r = regions[i]
-                guard let stroke = r.stroke, r.block.source.body.count > 2 else { continue }
-                let peers = regions.compactMap { other -> CGFloat? in
-                    guard other.index != r.index, other.block.source.body.count > 2,
-                          abs(other.size - r.size) <= r.size * 0.22 else { return nil }
-                    return other.stroke
-                }.sorted()
-                guard peers.count >= 4 else { continue }
-                let regular = peers[(peers.count - 1) / 3]
-                // Require clear separation from normal pen widths at this
-                // scale. Very short and low-contrast samples are unreliable.
-                if stroke > regular * 1.18 && stroke - regular > 0.32 * scale {
-                    result[i].bold = true
-                }
-            }
+            applyWeights(regions, styles: &result, scale: scale)
             alignCenteredLabels(regions, styles: &result, scale: scale)
             alignRows(regions, styles: &result, scale: scale)
             return result
+        }
+
+        // The size group can contain both senders and subjects. Split only
+        // on a clear stroke gap, then classify each run by its median. Light
+        // ink has different antialiasing, especially at one pixel per point.
+        private static func applyWeights(_ regions: [Region], styles: inout [Style], scale: CGFloat) {
+            let samples = regions.indices.compactMap { i -> (index: Int, width: CGFloat)? in
+                // Below the layout minimum a single pixel can dominate the measurement.
+                guard regions[i].size >= 9 * scale, let width = regions[i].stroke,
+                      regions[i].block.source.body.count > 2 else { return nil }
+                return (i, width)
+            }.sorted { $0.width < $1.width }
+            var grouped = Set<Int>()
+            for (i, _) in samples where !styles[i].bold && !grouped.contains(i) {
+                let r = regions[i]
+                let paragraph = r.masks.count > 1
+                let peers = samples.filter { j, _ in
+                    let other = regions[j]
+                    return other.lightInk == r.lightInk && abs(other.size - r.size) <= r.size * 0.22
+                }
+                // Four other measurements are needed for a normal-weight reference.
+                guard peers.count >= 5 else { continue }
+                let regular = peers[(peers.count - 2) / 3].width
+                let family = peers.filter { j, _ in
+                    let other = regions[j]
+                    return styles[i].group == styles[j].group && !styles[j].bold && !grouped.contains(j)
+                        && (other.masks.count > 1) == paragraph && other.background.distance(r.background) < 12
+                        && other.foregrounds[0].distance(r.foregrounds[0]) < 16
+                }
+                var start = 0
+                for end in family.indices {
+                    if end + 1 < family.count {
+                        let a = family[end].width, b = family[end + 1].width
+                        if b < a * 1.18 || b - a < 0.4 * scale { continue }
+                    }
+                    let width = family[(start + end) / 2].width
+                    let bold = width > regular * (paragraph ? 1.35 : 1.18)
+                        && width - regular > (paragraph ? 0.55 : 0.32) * scale
+                    for (j, _) in family[start...end] {
+                        grouped.insert(j)
+                        styles[j].bold = bold
+                    }
+                    start = end + 1
+                }
+            }
         }
 
         // A banner title and subtitle may be separate blocks. Parse list
@@ -400,7 +437,28 @@ public struct InPlaceLayout: Sendable {
             }
         }
 
+        // Repeated headings above aligned paragraphs provide stronger
+        // evidence than one short label's noisy stroke measurement.
+        private func headsParagraph(in regions: [Region], size: CGFloat, scale: CGFloat) -> Bool {
+            guard let stroke else { return false }
+            return regions.contains { body in
+                let gap = body.original.minY - original.maxY
+                guard body.masks.count > 1, gap >= -scale, gap < height,
+                      abs(left - body.left) < 4 * scale, lightInk == body.lightInk,
+                      let regular = body.stroke else { return false }
+                return size > body.visualSize * 1.14 && stroke > regular * 1.1
+            }
+        }
+
         private static func alignRows(_ regions: [Region], styles: inout [Style], scale: CGFloat) {
+            // Keep the column grouping before assigning a common row baseline.
+            // A weak sample in one row can use the same title in another row.
+            let columns = styles.map(\.group)
+            let headingColumns = Set(regions.indices.compactMap { i -> Int? in
+                guard regions[i].masks.count == 1, !styles[i].button,
+                      regions[i].headsParagraph(in: regions, size: styles[i].size, scale: scale) else { return nil }
+                return columns[i]
+            })
             var visited = Set<Int>()
             for i in regions.indices where !visited.contains(i) {
                 let first = regions[i]
@@ -431,6 +489,7 @@ public struct InPlaceLayout: Sendable {
                 let mid = group.map { regions[$0].original.midY }.sorted()[group.count / 2]
                 let size = group.map { regions[$0].size }.sorted()[group.count / 2]
                 let bold = group.count(where: { styles[$0].bold }) * 2 > group.count
+                    || group.count(where: { headingColumns.contains(columns[$0]) }) * 2 > group.count
                 for j in group {
                     visited.insert(j)
                     styles[j] = Style(group: i, size: max(9 * scale, size), bold: bold,
