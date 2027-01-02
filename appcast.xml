@@ -6,10 +6,10 @@
     <description>Open-source screenshot and screen recording for macOS</description>
     <language>en</language>
     <item>
-      <title>Version 1.8.0</title>
-      <pubDate>Fri, 01 Jan 2027 18:43:42 +0000</pubDate>
-      <sparkle:version>90</sparkle:version>
-      <sparkle:shortVersionString>1.8.0</sparkle:shortVersionString>
+      <title>Version 1.8.1</title>
+      <pubDate>Sat, 02 Jan 2027 08:42:19 +0000</pubDate>
+      <sparkle:version>91</sparkle:version>
+      <sparkle:shortVersionString>1.8.1</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <description>&lt;style&gt;
   :root { color-scheme: light dark; }
@@ -28,31 +28,27 @@
     .footer { color: #a1a1a6; }
   }
 &lt;/style&gt;
-&lt;h2&gt;What&amp;#x27;s New&lt;/h2&gt;
+&lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;Edit a recording by its text.&lt;/strong&gt; Open the new Transcript tab, select the words you don&amp;#x27;t want, and press Delete. Picture, sound and captions are cut together. Cuts land on real pauses, and you can restore them at any time. Speech recognition runs on your Mac. Requires macOS 26.
+&lt;li&gt;fix: keep auto zoom on clicks next to a pause by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/584"&gt;#584&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Highlight boxes and arrows.&lt;/strong&gt; Point viewers to the right place in a recording. Add them from Add Effect, or double-click the new Mark lane for a box. They follow your zooms.
+&lt;li&gt;feat: blur that follows scrolling content by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/585"&gt;#585&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Keycap shortcuts.&lt;/strong&gt; New recordings show shortcuts as large, separate keys with their names. The classic style is still available.
+&lt;li&gt;fix: hold back recordings while their blur is being analyzed by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/586"&gt;#586&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Speed labels.&lt;/strong&gt; Parts at 2× or faster can show a small label, such as ▶▶ 8×. New fast parts show it by default, and you can turn it off.
+&lt;li&gt;fix: suggest a clearer frame when blur follow finds little by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/587"&gt;#587&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;fix: keep recordings when Capso quits or closes unexpectedly by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/588"&gt;#588&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;fix: skip automatic recording uploads when saving to History fails by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/589"&gt;#589&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;fix: disable window animations before recording starts by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/590"&gt;#590&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;chore: release 1.8.1 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/591"&gt;#591&lt;/a&gt;
 &lt;/li&gt;&lt;/ul&gt;
-&lt;h2&gt;Improvements&lt;/h2&gt;
-&lt;ul&gt;
-&lt;li&gt;Suggested zooms now match the size of your recording, so text is easier to read. Existing zooms don&amp;#x27;t change.
-&lt;/li&gt;
-&lt;li&gt;Timeline lane names are easier to read.
-&lt;/li&gt;&lt;/ul&gt;
-&lt;h2&gt;Captions&lt;/h2&gt;
-&lt;ul&gt;
-&lt;li&gt;Words you cut no longer appear in captions.
-&lt;/li&gt;
-&lt;li&gt;In a muted speed segment, captions that match the original speech are hidden. Captions you imported or rewrote stay visible.
-&lt;/li&gt;&lt;/ul&gt;
-&lt;p&gt;Your existing projects keep their look.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.8.0...v1.8.1"&gt;https://github.com/lzhgus/Capso/compare/v1.8.0...v1.8.1&lt;/a&gt;&lt;/p&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://macward.lzhgus.com/"&gt;MacWard&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
-      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.8.0/Capso-1.8.0.dmg" type="application/octet-stream" sparkle:edSignature="EJegxgfAsNp6jzUKbEAoTxU5Q6edu2hnPZPLObFYox8UqesqQXr6bigZsVbYSZAzuaCDGOkl2NqTHhVgszcGCg==" length="16291105" />
+      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.8.1/Capso-1.8.1.dmg" type="application/octet-stream" sparkle:edSignature="h1/J5N4ByZgruoVSt2suwe1h20d0EG+1uuFH6BjTycYDI50dOhzL2tNKocPHmy04pz56s4yqmNxqT/mf8zWxDQ==" length="16705815" />
     </item>
   </channel>
 </rss>
