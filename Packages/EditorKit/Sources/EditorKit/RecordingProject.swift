@@ -123,6 +123,8 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     public var keystrokeOverlay: KeystrokeOverlayStyle = .default
     /// Timed against the source video, like everything else.
     public var transcript: Transcript?
+    public var showTranscriptOnSharePage = false
+    public internal(set) var chapters: [TranscriptChapter] = []
     public var annotations: [VideoAnnotation] = []
     public var captions: [CaptionCue] = []
     /// How captions, if there are any, are drawn over the recording.
@@ -241,7 +243,8 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         case id, sourceVideoURL, cursorTelemetryURL, cameraVideoURL, showsCursor, cursorScale, videoDuration
         case videoSizeWidth, videoSizeHeight
         case recordingAreaWidth, recordingAreaHeight
-        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, motionBlur, cameraOverlay, audioTracks, normalizeAudio, keystrokeOverlay, transcript, annotations, captions, captionStyle, createdAt
+        case showTranscriptOnSharePage
+        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, motionBlur, cameraOverlay, audioTracks, normalizeAudio, keystrokeOverlay, transcript, chapters, annotations, captions, captionStyle, createdAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -287,6 +290,17 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         captions = try c.decodeIfPresent([CaptionCue].self, forKey: .captions) ?? []
         captionStyle = try c.decodeIfPresent(CaptionStyle.self, forKey: .captionStyle) ?? .default
         createdAt = try c.decode(Date.self, forKey: .createdAt)
+        showTranscriptOnSharePage = (try? c.decode(Bool.self, forKey: .showTranscriptOnSharePage)) ?? false
+        if var list = try? c.nestedUnkeyedContainer(forKey: .chapters) {
+            var seen = Set<Double>()
+            while !list.isAtEnd, let element = try? list.superDecoder() {
+                if let chapter = try? TranscriptChapter(from: element),
+                   chapter.sourceTime >= 0, chapter.sourceTime < videoDuration, seen.insert(chapter.sourceTime).inserted {
+                    chapters.append(chapter)
+                }
+            }
+            chapters.sort { $0.sourceTime < $1.sourceTime }
+        }
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -314,6 +328,8 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         try c.encode(normalizeAudio, forKey: .normalizeAudio)
         try c.encode(keystrokeOverlay, forKey: .keystrokeOverlay)
         try c.encodeIfPresent(transcript, forKey: .transcript)
+        if showTranscriptOnSharePage { try c.encode(true, forKey: .showTranscriptOnSharePage) }
+        if !chapters.isEmpty { try c.encode(chapters, forKey: .chapters) }
         if !annotations.isEmpty { try c.encode(annotations, forKey: .annotations) }
         try c.encode(captions, forKey: .captions)
         try c.encode(captionStyle, forKey: .captionStyle)
@@ -371,15 +387,43 @@ extension RecordingProject {
         return TrimRegion.merging(trimRegions, with: muted, duration: videoDuration)
     }
 
+    /// A mixed transcript has no per-word attribution to a particular track.
+    public var hasMutedTranscriptSource: Bool {
+        guard let transcript else { return false }
+        return audioTracks.contains { $0.effectiveVolume == 0 && transcript.trackIDs.contains($0.id) }
+    }
+
     public var visibleTranscript: PublishedTranscript? {
-        guard let transcript else { return nil }
-        let map = speedMap
+        guard transcript != nil else { return nil }
+        var words: [PublishedTranscript.Word] = []
+        forEachVisibleWord(in: speedMap) { _, word in words.append(word) }
+        return PublishedTranscript(words)
+    }
+
+    /// Use the source index to find sentence breaks locally. It never leaves the project.
+    func forEachVisibleWord(in map: TimelineSpeedMap, _ visit: (Int, PublishedTranscript.Word) -> Void) {
+        guard let transcript, !isAllAudioMuted, !hasMutedTranscriptSource else { return }
         let deleted = transcript.deletedWords(in: hiddenSpeech(in: map))
-        return PublishedTranscript(transcript.texts.indices.compactMap { i in
-            guard !deleted[i], !transcript.texts[i].isEmpty else { return nil }
-            return .init(text: transcript.texts[i], start: map.effectiveTime(forSourceTime: transcript.start(at: i)),
-                         end: map.effectiveTime(forSourceTime: transcript.end(at: i)))
-        })
+        // Starts are ordered, but the end of an overlapping word can precede
+        // the last word's end. Advance only past pieces before the next start.
+        var index = 0, elapsed = 0.0
+        for i in transcript.texts.indices where !deleted[i] && !transcript.texts[i].isEmpty {
+            let start = transcript.start(at: i)
+            while index < map.pieces.count && map.pieces[index].sourceEnd <= start {
+                elapsed += map.pieces[index].effectiveDuration
+                index += 1
+            }
+            func playbackTime(_ time: Double) -> Double {
+                var result = elapsed
+                for piece in map.pieces[index...] {
+                    guard time > piece.sourceStart else { break }
+                    result += (min(time, piece.sourceEnd) - piece.sourceStart) / piece.rate
+                }
+                return result
+            }
+            visit(i, .init(text: transcript.texts[i], start: playbackTime(start),
+                           end: playbackTime(transcript.end(at: i))))
+        }
     }
 
     public var visibleCaptions: [CaptionCue] { captionVisibility.timeline.cues }

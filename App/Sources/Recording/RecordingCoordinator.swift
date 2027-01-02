@@ -1468,6 +1468,13 @@ final class RecordingCoordinator {
             initialCodec: codec,
             persistenceTarget: persistenceTarget
         )
+        if outputFormat == .mp4 {
+            if case .historyManifest(let url) = persistenceTarget, let historyCoordinator {
+                coordinator.transcriptPage = historyCoordinator.transcriptPage(for: url, project: project)
+            } else {
+                coordinator.transcriptPage = CloudAccess.shared.transcripts.makePage()
+            }
+        }
         let window = RecordingEditorWindow(coordinator: coordinator)
         coordinator.onClose = { [weak window] in window?.close() }
         window.onClosed = { [weak self] closed in

@@ -395,6 +395,14 @@ extension HistoryCoordinator {
                 throw RecordingDeliveryError.cannotSaveLink
             }
         }
+        if snapshot.format == .mp4, let cloud = sharing.destination as? CloudDestination,
+           UploadActivity.current?.publishedAfterCancel != true {
+            let file = UploadActivity.current?.cloudFile
+            recordingPublished(entry.id, link: link, uploaded: snapshot.project, access: cloud.access,
+                               owner: file?.owner, file: file?.id)
+        } else {
+            transcriptPages[entry.id]?.detach()
+        }
         if deletePrevious && UploadActivity.current?.publishedAfterCancel != true, let warning = await deletePreviousFile(entry, replacingWith: link, using: sharing) {
             warnings.append(warning)
         }

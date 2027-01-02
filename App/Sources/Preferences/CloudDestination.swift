@@ -73,6 +73,7 @@ final class CloudDestination: ShareDestination {
                 result = try await transfer()
             }
             notices.reset()
+            if let owner = account.accountID { activity?.cloudFile = (owner, result.id) }
             events.published(cancellationRequested: result.cancellationRequested, onLateCancel: { [account, weak history] in
                 activity?.publishedAfterCancel = true
                 notices.published(result, account: account, history: history, reviews: reviews)
