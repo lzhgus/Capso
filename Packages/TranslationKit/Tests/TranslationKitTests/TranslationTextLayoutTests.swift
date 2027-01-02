@@ -291,6 +291,15 @@ struct TranslationTextLayoutTests {
         #expect(TranslationTextLayout.compose(input) == "The original question ends here.\n\nAn answer comes afterwards.")
     }
 
+    @Test func threeShortMessagesAlternateWithoutAnEmptyRow() {
+        let input = [
+            region("Ready?", x: 270, y: 0, width: 70),
+            region("Yes", x: 20, y: 30, width: 40),
+            region("Let's go", x: 250, y: 60, width: 90)
+        ]
+        #expect(TranslationTextLayout.compose(input) == "Ready?\n\nYes\n\nLet's go")
+    }
+
     @Test func singleBadgeStaysInSidebar() {
         let input = [
             region("Inbox", x: 0, y: 0, width: 60),

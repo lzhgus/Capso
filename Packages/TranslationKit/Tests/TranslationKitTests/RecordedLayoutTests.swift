@@ -44,7 +44,7 @@ struct RecordedLayoutTests {
     func paneLayouts(resource: String) throws {
         let url = try #require(Bundle.module.url(forResource: resource, withExtension: "json"))
         let samples = try JSONDecoder().decode([Sample].self, from: Data(contentsOf: url))
-        #expect(samples.count == (resource == "PaneLayouts" ? 14 : 16))
+        #expect(samples.count == (resource == "PaneLayouts" ? 14 : 22))
         for sample in samples {
             let lines = sample.lines.map(\.region)
             let result = TranslationTextLayout.tidy(lines)

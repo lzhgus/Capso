@@ -62,7 +62,7 @@ public enum TranslationTextLayout {
                         if line.frame.minX > previous.frame.maxX { output.append(" ") }
                     } else if line.list && inList {
                         output.append("\n")
-                    } else if layout.paragraphBreak(previous, line) {
+                    } else if layout.paragraphBreak(in: column, at: index) {
                         inList = false
                         output.append("\n\n")
                     } else if preserve || block.structured || line.list
@@ -185,8 +185,16 @@ public enum TranslationTextLayout {
             return abs(CGFloat(snapped) - spaces) <= 1.5 ? snapped : Int(spaces.rounded())
         }
 
-        func paragraphBreak(_ previous: Line, _ current: Line) -> Bool {
-            let gap = current.frame.midY - previous.frame.midY
+        func paragraphBreak(in lines: [Line], at index: Int) -> Bool {
+            let previous = lines[index - 1], current = lines[index]
+            // A smaller vote count can sit slightly above its title. Use the
+            // title's center for the distance between successive entries.
+            var center = current.frame.midY
+            if pane, index + 1 < lines.count, abs(lines[index + 1].frame.midY - center) <= height * 0.5,
+               current.text.allSatisfy(\.isNumber) {
+                center = lines[index + 1].frame.midY
+            }
+            let gap = center - previous.frame.midY
             if gap <= height * 0.5 {
                 return current.frame.minX - previous.frame.maxX > height * 3
             }
@@ -214,6 +222,10 @@ public enum TranslationTextLayout {
             // text can move it even further while keeping a common axis.
             let centered = abs(a.midX - b.midX) <= height * 0.5 && (!pane || b.midY - a.midY <= height * 1.5)
             guard abs(a.minX - b.minX) <= height * 3 || centered else { return false }
+            // A form's description can end at the right edge just before
+            // the next field returns to the label column.
+            if pane, a.minX - b.minX > height * 1.5, let end = previous.text.last,
+               ".。?!？！".contains(end) { return false }
             return !pane || max(a.height, b.height) < min(a.height, b.height) * 1.7
         }
 
@@ -422,7 +434,7 @@ public enum TranslationTextLayout {
         }
         let multiple = rows.contains { $0.count > 1 }
         // Limit recursion on pathological, deeply nested stair-step layouts.
-        if depth < 12, lines.count >= 4, rows.count > 1,
+        if depth < 12, lines.count >= 3, rows.count > 1,
            multiple || lines.contains(where: { abs($0.frame.minX - lines[0].frame.minX) > height * 3 }) {
             let columns = verticalSlices(lines, height: height)
             if columns.isEmpty, let table = embeddedTable(rows, height: height) {
@@ -432,7 +444,7 @@ public enum TranslationTextLayout {
                     readingBlocks($0, height: height, depth: depth + 1)
                 }
             }
-            let bands = horizontalSlices(rows, height: height)
+            let bands = horizontalSlices(rows, height: height, alternating: columns.isEmpty && !multiple)
             // A wide heading can bridge a gutter. A common horizontal gap
             // across several panes also starts a new row of cards.
             let grid = bands.count { band in band.contains { $0.count > 1 } } > 1
@@ -510,32 +522,57 @@ public enum TranslationTextLayout {
             return pairs.count == cells.count && isTabular(pairs, height: height)
         }
 
+        // Votes and line numbers precede the entries they describe. Each
+        // number must have a neighbour, but entries may span several rows.
+        func isNumberColumn(_ numbers: [Line], before entries: [Line]) -> Bool {
+            guard numbers.allSatisfy({ $0.frame.width < height * 5 && $0.text.allSatisfy(\.isNumber) }) else {
+                return false
+            }
+            let rows = physicalRows(numbers + entries, height: height)
+            let sources = Set(numbers.map(\.source))
+            return rows.count { $0.count == 2 && sources.contains($0[0].source)
+                && !sources.contains($0[1].source) } == numbers.count
+        }
+
         var columns: [[Line]] = []
         for slice in slices {
-            if let left = columns.last, isValueColumn(slice, beside: left) {
+            if let left = columns.last, isValueColumn(slice, beside: left)
+                || isNumberColumn(left, before: slice) || !hasParallelLines(left, slice) {
                 columns[columns.count - 1] += slice
             } else {
                 columns.append(slice)
             }
         }
-        // Staggered baselines are fine, but vertically disjoint messages
-        // are a sequence, even if their horizontal extents never intersect.
         guard columns.count > 1, columns.allSatisfy({ $0.count >= 2 }) else { return [] }
-        let bounds = columns.map { column in
-            column.reduce(CGRect.null) { $0.union($1.frame) }
-        }
-        for (a, b) in zip(bounds, bounds.dropFirst()) where min(a.maxY, b.maxY) <= max(a.minY, b.minY) {
-            return []
-        }
         return columns
     }
 
-    private static func horizontalSlices(_ rows: [[Line]], height: CGFloat) -> [[[Line]]] {
+    // Alternating bubbles can span the same vertical range without any two
+    // lines being side by side. Compare individual boxes, allowing staggered baselines.
+    private static func hasParallelLines(_ left: [Line], _ right: [Line]) -> Bool {
+        let a = left.map(\.frame).sorted { $0.minY < $1.minY }
+        let b = right.map(\.frame).sorted { $0.minY < $1.minY }
+        var i = 0, j = 0
+        while i < a.count && j < b.count {
+            if a[i].maxY <= b[j].minY {
+                i += 1
+            } else if b[j].maxY <= a[i].minY {
+                j += 1
+            } else {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func horizontalSlices(_ rows: [[Line]], height: CGFloat, alternating: Bool) -> [[[Line]]] {
         var bands: [[[Line]]] = []
         var start = 0
         var bottom = rows[0].map(\.frame.maxY).max() ?? 0
         for i in 1..<rows.count {
-            if rows[i].allSatisfy({ $0.frame.minY - bottom > height * 1.75 }) {
+            let previous = rows[i - 1][0].frame, current = rows[i][0].frame
+            let switchesSide = alternating && (current.minX > previous.maxX || previous.minX > current.maxX)
+            if switchesSide || rows[i].allSatisfy({ $0.frame.minY - bottom > height * 1.75 }) {
                 bands.append(Array(rows[start..<i]))
                 start = i
             }
