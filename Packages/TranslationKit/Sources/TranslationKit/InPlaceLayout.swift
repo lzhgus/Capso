@@ -260,20 +260,45 @@ public struct InPlaceLayout: Sendable {
             }
         }
 
+        // A tight OCR box can cap a heading's size at the body size. Look
+        // for a gap in the actual ink heights above the column median.
+        // Require independent support from the advance estimate and strokes
+        // so raster fringes or a tall label alone cannot split a menu.
+        private static func headings(in column: [Int], regions: [Region], scale: CGFloat) -> [Int] {
+            guard column.count >= 3 else { return [] }
+            let sorted = column.sorted { regions[$0].visualSize < regions[$1].visualSize }
+            func gap(_ i: Int) -> CGFloat {
+                regions[sorted[i]].visualSize - regions[sorted[i - 1]].visualSize
+            }
+            let upper = (sorted.count / 2 + 1)..<sorted.count
+            guard let split = upper.max(by: { gap($0) < gap($1) }) else { return [] }
+            let lower = sorted.prefix(split)
+            let typical = regions[sorted[split / 2]].visualSize
+            let spread = regions[sorted[split - 1]].visualSize - regions[sorted[0]].visualSize
+            guard gap(split) > max(2 * scale, typical * 0.15, spread) else { return [] }
+            let strokes = lower.compactMap { regions[$0].stroke }.sorted()
+            guard !strokes.isEmpty else { return [] }
+            let size = lower.map { regions[$0].size }.sorted()[split / 2]
+            return sorted[split...].filter {
+                let r = regions[$0]
+                return r.size > size * 1.14 && (r.stroke ?? 0) > strokes[strokes.count / 2] * 1.18
+            }
+        }
+
         static func styles(_ regions: [Region], scale: CGFloat, headers: Set<Int>) -> [Style] {
             guard !regions.isEmpty else { return [] }
             let heights = regions.flatMap { Array(repeating: $0.visualSize, count: $0.masks.count) }.sorted()
             let body = heights[(heights.count - 1) / 2]
             var styles: [Int: Style] = [:]
+            var prominent = Set<Int>()
             // A shared left edge and similar line heights are more stable than
             // OCR text advances (short words and ellipses are particularly noisy).
             for i in regions.indices.sorted(by: { regions[$0].left < regions[$1].left }) where styles[i] == nil {
                 let r = regions[i]
-                let group = regions.indices.filter { j in
+                let column = regions.indices.filter { j in
                     let other = regions[j]
-                    let similar = max(r.visualSize, other.visualSize) <= 1.32 * min(r.visualSize, other.visualSize)
-                    let uniform = max(r.height, other.height) <= 1.36 * min(r.height, other.height)
-                        && max(r.size, other.size) <= 1.25 * min(r.size, other.size)
+                    guard styles[j] == nil, abs(other.left - r.left) <= max(4 * scale, r.height * 0.23)
+                    else { return false }
                     let sameSurface = other.background.distance(r.background) < 12
                     let distinctInk = other.foregrounds[0].distance(r.foregrounds[0]) > 40
                     if !r.uneven && !other.uneven {
@@ -281,19 +306,30 @@ public struct InPlaceLayout: Sendable {
                         if !sameSurface && other.background.distance(r.background) > 100
                             && abs(r.size - other.size) > scale { return false }
                     }
-                    return styles[j] == nil && abs(other.left - r.left) <= max(4 * scale, r.height * 0.23)
-                        && (similar || uniform)
-                        && other.block.source.listPrefix.isEmpty == r.block.source.listPrefix.isEmpty
+                    return other.block.source.listPrefix.isEmpty == r.block.source.listPrefix.isEmpty
+                }
+                prominent.formUnion(headings(in: column, regions: regions, scale: scale))
+                let isHeading = prominent.contains(i)
+                let group = column.filter { j in
+                    let other = regions[j]
+                    let similar = max(r.visualSize, other.visualSize) <= 1.32 * min(r.visualSize, other.visualSize)
+                    let uniform = max(r.height, other.height) <= 1.36 * min(r.height, other.height)
+                        && max(r.size, other.size) <= 1.25 * min(r.size, other.size)
+                    return (similar || uniform) && prominent.contains(j) == isHeading
                 }
                 let median = (group.count - 1) / 2
-                let size = group.map { regions[$0].size }.sorted()[group.count / 2]
+                let size = group.map {
+                    let region = regions[$0]
+                    return isHeading ? max(region.size, region.visualSize.rounded(.down)) : region.size
+                }.sorted()[group.count / 2]
                 let left = group.map { regions[$0].left }.sorted()[median]
                 let button = group.allSatisfy { regions[$0].button } && !regions.contains { other in
                     !other.button && abs(other.left - r.left) < 4 * scale
                         && abs(other.height - r.height) < r.height * 0.3
                 }
                 let repeatedBadge = group.count(where: { regions[$0].badge != nil }) >= 2
-                let heading = group.map { regions[$0].visualSize }.sorted()[median] > body * 1.3 && size > body * 1.14
+                let heading = isHeading || (group.map { regions[$0].visualSize }.sorted()[median] > body * 1.3
+                    && size > body * 1.14)
                 for j in group {
                     let centered = button || (repeatedBadge && regions[j].badge != nil)
                     let compact = (regions[j].badge?.height ?? .infinity) < regions[j].height * 1.85

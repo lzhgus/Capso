@@ -11,10 +11,14 @@ struct InPlaceLayoutTests {
         let rect: CGRect
     }
 
-    private func blocks(_ name: String) throws -> [TranslationBlock] {
+    private func entries(_ name: String) throws -> [Entry] {
         let url = try #require(Bundle.module.url(forResource: "InPlaceOCR", withExtension: "json"))
         let samples = try JSONDecoder().decode([String: [Entry]].self, from: Data(contentsOf: url))
-        return try TranslationTextLayout.blocks(#require(samples[name]).map { .init(text: $0.text, frame: $0.rect) })
+        return try #require(samples[name])
+    }
+
+    private func blocks(_ name: String) throws -> [TranslationBlock] {
+        try TranslationTextLayout.blocks(entries(name).map { .init(text: $0.text, frame: $0.rect) })
     }
 
     @Test func separatesControlsAndWrappedColumns() throws {
@@ -446,5 +450,86 @@ struct InPlaceLayoutTests {
             #expect(abs(item.frame.midX - item.block.source.frame.midX) <= 1)
             #expect(item.frame.width > item.block.source.frame.width)
         }
+    }
+
+    // Recreate the ink on the recorded OCR boxes so that both the width
+    // estimate and the stroke measurements take part in grouping.
+    private func headingLayout(
+        _ input: [TranslationBlock], scale: CGFloat, typography: (Int) -> (CGFloat, Bool)
+    ) throws -> [InPlaceLayout.Placement] {
+        let bounds = input.reduce(CGRect.null) { $0.union($1.frame) }
+        let original = try image(Int(bounds.maxX + 40 * scale), Int(bounds.maxY + 32 * scale)) { c in
+            c.scaleBy(x: 1, y: -1)
+            c.setFillColor(.black)
+            for block in input {
+                let (size, bold) = typography(block.id)
+                // Only the first line contributes to ink height and stroke width.
+                let frame = block.lineFrames[0]
+                let text = InPlaceLayout.Typesetting.attributed(block.text, size * scale, bold)
+                let line = CTLineCreateWithAttributedString(text)
+                let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+                c.saveGState()
+                c.clip(to: CGRect(x: frame.minX, y: -frame.maxY, width: frame.width, height: frame.height))
+                c.textPosition = CGPoint(x: frame.minX, y: -frame.midY - ink.midY)
+                CTLineDraw(line, c)
+                c.restoreGState()
+            }
+        }
+        let items = input.map { TranslatedBlock(source: $0, translation: "安装工具") }
+        let plan = try InPlaceLayout.make(image: original, blocks: items, scale: scale)
+        try #require(plan.placements.count == input.count)
+        return plan.placements
+    }
+
+    @Test func documentTitleKeepsItsSizeAtBothScales() throws {
+        let url = try #require(Bundle.module.url(forResource: "PaneReview", withExtension: "json"))
+        let samples = try JSONDecoder().decode([RecordedLayoutTests.Sample].self, from: Data(contentsOf: url))
+        var sizes: [CGFloat] = []
+        for scale in [1, 2] {
+            let sample = try #require(samples.first { $0.name == "docs@\(scale).png" })
+            let blocks = TranslationTextLayout.blocks(sample.lines.map(\.region))
+            let title = try #require(blocks.last { $0.text == "Install the tool" })
+            let subheading = try #require(blocks.first { $0.text == "Update an older copy" })
+            let rows = try headingLayout(blocks, scale: CGFloat(scale)) { id in
+                if id == title.id { return (22, true) }
+                if id == subheading.id { return (15, true) }
+                return (13, false)
+            }
+            let heading = rows[title.id]
+            let points = heading.fontSize / CGFloat(scale)
+            sizes.append(points)
+            #expect(abs(points - 22) <= 1.5)
+            #expect(heading.fontSize > rows[subheading.id].fontSize)
+            #expect(heading.semibold)
+            #expect(Set(rows.prefix(title.id).map(\.fontSize)).count == 1)
+            let body = rows.filter { $0.block.source.lineFrames.count > 1 }
+            #expect(body.count == 3)
+            #expect(Set(body.map(\.fontSize)).count == 1)
+        }
+        #expect(abs(sizes[0] - sizes[1]) <= 1)
+    }
+
+    @Test(arguments: [18, 21])
+    func distinctHeadingAboveUniformBody(size: Int) throws {
+        var points: [CGFloat] = []
+        for scale in [1, 2] {
+            let input = try entries("title-\(size)-\(scale)x").enumerated().map { id, row in
+                TranslationBlock(id: id, text: row.text, lineFrames: [row.rect], frame: row.rect, isCode: false)
+            }
+            let rows = try headingLayout(input, scale: CGFloat(scale)) { id in
+                id == 0 ? (CGFloat(size), true) : (14, false)
+            }
+            try #require(rows.count == 5)
+            let body = rows.dropFirst()
+            #expect(Set(body.map(\.fontSize)).count == 1)
+            points.append(rows[0].fontSize / CGFloat(scale))
+            // Compare against the same OCR box on its own. The regular
+            // advance estimate can slightly overestimate bold text.
+            let alone = try headingLayout([input[0]], scale: CGFloat(scale)) { _ in (CGFloat(size), true) }
+            #expect(rows[0].fontSize == alone[0].fontSize)
+            #expect(points.last! >= CGFloat(size))
+            #expect(rows[0].fontSize >= rows[1].fontSize * 1.18)
+        }
+        #expect(abs(points[0] - points[1]) <= 1)
     }
 }

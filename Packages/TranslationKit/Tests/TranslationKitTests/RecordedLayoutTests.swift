@@ -5,7 +5,7 @@ import Testing
 /// Vision output from rendered text at 1x and 2x. Keep recognition mistakes in
 /// the snapshots: layout must change separators without inventing content.
 struct RecordedLayoutTests {
-    private struct Sample: Decodable {
+    struct Sample: Decodable {
         struct Line: Decodable {
             let text: String
             let frame: [CGFloat]
