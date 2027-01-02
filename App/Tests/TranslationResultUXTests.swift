@@ -22,6 +22,7 @@ final class TranslationResultUXTests: XCTestCase {
 
     func testTranslationAndOCRMessagesArePresentInEveryLanguage() throws {
         let keys = [
+            "Second Language", "Used when the original is already in the target language.",
             "TRANSLATION", "No text detected", "OCR: %@", "OCR failed: %@", "Translation: %@",
             "No selected text found", "Allow Accessibility to translate selected text", "No text to translate",
             "Source is already %@. Change target via the language pill above.",

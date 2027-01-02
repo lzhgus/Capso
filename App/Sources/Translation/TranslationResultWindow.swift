@@ -22,7 +22,7 @@ final class TranslationResultWindow: NSPanel {
 
     var onClose: (() -> Void)?
     var onPinChanged: ((Bool) -> Void)?
-    var onChangeLanguage: (() -> Void)?
+    var onChangeLanguage: ((String) -> Void)?
 
     override var canBecomeKey: Bool { true }
 
@@ -73,25 +73,29 @@ final class TranslationResultWindow: NSPanel {
         regions: [TextRegion],
         target: String,
         provider: TranslationProviderKind,
-        providerConfig: TranslationProviderConfiguration
+        providerConfig: TranslationProviderConfiguration,
+        automatic: Bool = true
     ) {
         translationCompleted = false
         disarmAutoDismiss()
         let sourceText = TranslationTextLayout.compose(regions.map {
             TranslationTextLine(text: $0.text, frame: $0.boundingBox)
         })
+        let direction = TranslationDirection(
+            text: sourceText, target: target, second: automatic ? settings.translationSecondLanguage : nil
+        )
         let height = Self.preferredHeight(for: sourceText)
         resize(height: height)
         let view = TranslationResultView(
-            regions: regions,
-            target: target,
+            sourceText: sourceText,
+            direction: direction,
             provider: provider,
             providerConfig: providerConfig,
             autoCopy: settings.translationAutoCopy,
             showOriginal: settings.translationShowOriginal,
             onClose:          { [weak self] in self?.onClose?() },
             onPinChanged:     { [weak self] isPinned in self?.onPinChanged?(isPinned) },
-            onChangeLanguage: { [weak self] in self?.onChangeLanguage?() },
+            onChangeLanguage: { [weak self] in self?.onChangeLanguage?(direction.target) },
             onTranslationCompleted: { [weak self] in self?.translationDidComplete() },
             height: height
         )

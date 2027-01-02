@@ -274,7 +274,7 @@ final class TranslationCoordinator {
         anchor: NSRect?,
         anchorScreen: NSScreen?
     ) {
-        window.onChangeLanguage = { [weak self, weak window] in
+        window.onChangeLanguage = { [weak self, weak window] current in
             guard let self, let window, self.resultWindow === window else { return }
             Task { @MainActor [weak self, weak window] in
                 guard let self, let window, self.resultWindow === window else { return }
@@ -282,13 +282,15 @@ final class TranslationCoordinator {
                 guard self.resultWindow === window else { return }
                 let popover = NSPopover()
                 let picker = TranslationLanguagePickerPopover(
-                    current: target,
+                    current: current,
                     available: supportedCodes
                 ) { [weak self, weak window] newCode in
                     popover.performClose(nil)
                     guard let self, let window, self.resultWindow === window else { return }
-                    _ = self.beginTranslationRequest()
-                    self.showLoadingResult(regions: regions, target: newCode, anchor: anchor, anchorScreen: anchorScreen)
+                    window.showTranslation(
+                        regions: regions, target: newCode, provider: self.effectiveTranslationProvider,
+                        providerConfig: self.providerConfig(), automatic: false
+                    )
                 }
                 popover.contentViewController = NSHostingController(rootView: picker)
                 popover.behavior = .transient

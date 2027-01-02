@@ -1,5 +1,4 @@
 import Foundation
-import NaturalLanguage
 import SharedKit
 
 public struct TranslationProviderConfiguration: Sendable {
@@ -180,7 +179,7 @@ public enum ProviderTranslationService {
                         return
                     }
 
-                    let detectedSource = detectedLanguage(in: text)
+                    let detectedSource = TranslationDirection.detectLanguage(in: text)
                     let clock = ContinuousClock()
                     var lastPublishedAt: ContinuousClock.Instant?
                     var lastPublishedText = ""
@@ -590,11 +589,5 @@ public enum ProviderTranslationService {
         case "pt-BR": return "pt"
         default: return target
         }
-    }
-
-    private static func detectedLanguage(in text: String) -> String? {
-        let recognizer = NLLanguageRecognizer()
-        recognizer.processString(text)
-        return recognizer.dominantLanguage?.rawValue
     }
 }

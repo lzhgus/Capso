@@ -1,15 +1,15 @@
 // App/Sources/Translation/TranslationResultView.swift
 import SwiftUI
 import Translation
-import NaturalLanguage
 import AppKit
 import OCRKit
 import SharedKit
 import TranslationKit
 
 struct TranslationResultView: View {
-    let regions: [TextRegion]
-    let target: String
+    let sourceText: String
+    let direction: TranslationDirection
+    private var target: String { direction.target }
     let provider: TranslationProviderKind
     let providerConfig: TranslationProviderConfiguration
     let autoCopy: Bool
@@ -323,7 +323,7 @@ struct TranslationResultView: View {
     }
 
     private func languagePair(detectedCode: String?) -> String {
-        let source = detectedCode?.uppercased() ?? "—"
+        let source = (direction.source ?? detectedCode).map { LanguagePreference.localizedName(for: $0) } ?? "—"
         let targetName = Locale.current.localizedString(forIdentifier: target) ?? target
         return "\(source) → \(targetName)"
     }
@@ -364,22 +364,7 @@ struct TranslationResultView: View {
     // MARK: - Logic
 
     private func buildConfig() {
-        let combined = sourceText
-        let recognizer = NLLanguageRecognizer()
-        recognizer.processString(combined)
-        let detected = recognizer.dominantLanguage?.rawValue
-
-        // Pre-check: if NLLanguageRecognizer confidently detected the source
-        // and it already matches the target, Apple's TranslationSession would
-        // fail with a generic "Unable to Translate" — surface a helpful message
-        // BEFORE calling Apple at all.
-        if let detected, Self.normalizedCode(detected) == Self.normalizedCode(target) {
-            let name = Locale.current.localizedString(forIdentifier: target) ?? target
-            phase = .failed(String(localized: "Source is already \(name). Change target via the language pill above."))
-            runConfig = nil   // don't trigger the translationTask
-            return
-        }
-
+        let detected = direction.source
         let sourceLanguage = detected.map { Locale.Language(identifier: $0) }
         let targetLanguage = Locale.Language(identifier: target)
 // `preferredStrategy:` needs the macOS 26.4 SDK, which first shipped with Swift 6.3.
@@ -401,6 +386,11 @@ struct TranslationResultView: View {
 
     private func startTranslation() {
         originalExpanded = false
+        if direction.isSameLanguage {
+            let name = LanguagePreference.localizedName(for: target)
+            phase = .failed(String(localized: "Source is already \(name). Change target via the language pill above."))
+            return
+        }
         guard provider == .apple else {
             runConfig = nil
             providerTask?.cancel()
@@ -411,19 +401,13 @@ struct TranslationResultView: View {
     }
 
     private func retryTranslation() {
-        providerTask?.cancel()
         manualCopyShown = false
         completionReported = false
         phase = .loading
-
-        if provider == .apple {
-            runConfig = nil
-            Task { @MainActor in
-                await Task.yield()
-                buildConfig()
-            }
-        } else {
-            providerTask = Task { await runProviderTranslation() }
+        runConfig = nil
+        Task { @MainActor in
+            await Task.yield()
+            startTranslation()
         }
     }
 
@@ -436,13 +420,6 @@ struct TranslationResultView: View {
         guard !completionReported else { return }
         completionReported = true
         onTranslationCompleted()
-    }
-
-    /// Normalizes codes for comparison (e.g. NLLanguageRecognizer returns
-    /// "zh-Hans" / "zh-Hant"; our target stores the same form). Makes matching
-    /// robust to minor casing/encoding differences.
-    private static func normalizedCode(_ code: String) -> String {
-        code.lowercased()
     }
 
     static func visibleFailureMessage(for error: Error) -> String? {
@@ -487,7 +464,7 @@ struct TranslationResultView: View {
 
             let merged = TextRegion(
                 text: joinedOriginal,
-                boundingBox: firstMeaningfulRegion?.boundingBox ?? .zero,
+                boundingBox: .zero,
                 confidence: 1.0
             )
             let result = TranslatedRegion(
@@ -511,7 +488,7 @@ struct TranslationResultView: View {
         }
         let merged = TextRegion(
             text: joinedOriginal,
-            boundingBox: firstMeaningfulRegion?.boundingBox ?? .zero,
+            boundingBox: .zero,
             confidence: 1.0
         )
         do {
@@ -563,18 +540,6 @@ struct TranslationResultView: View {
             copyText(region.translation)
         case .loading, .failed:
             return
-        }
-    }
-
-    private var sourceText: String {
-        TranslationTextLayout.compose(regions.map {
-            TranslationTextLine(text: $0.text, frame: $0.boundingBox)
-        })
-    }
-
-    private var firstMeaningfulRegion: TextRegion? {
-        regions.first {
-            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 

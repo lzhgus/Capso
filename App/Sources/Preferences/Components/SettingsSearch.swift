@@ -192,6 +192,7 @@ enum SettingsSearch {
         .init(.ocr, "Text Recognition", "Keep Line Breaks", "Preserve original line structure", keywords: ["OCR"]),
         .init(.ocr, "Text Recognition", "Detect Links", "Auto-detect and linkify URLs", keywords: ["OCR"]),
         .init(.ocr, "Translation", "Target Language", "Language to translate text into"),
+        .init(.ocr, "Translation", "Second Language", "Used when the original is already in the target language."),
         .init(.ocr, "Translation", "Provider",
               keywords: [
                   "API Key", "Stored in Keychain", "Endpoint", "Model", "Connection", "Test Connection",

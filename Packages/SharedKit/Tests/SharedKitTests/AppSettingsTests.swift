@@ -4,6 +4,25 @@ import Testing
 
 @Suite("AppSettings")
 struct AppSettingsTests {
+    @Test func secondLanguageDefaultsAndOverrides() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        #expect(AppSettings.defaultSecondLanguage(target: "en", preferred: ["en-US", "en-GB"]) == nil)
+        #expect(AppSettings.defaultSecondLanguage(target: "en", preferred: ["en", "zh-TW", "ja"]) == "zh-Hant")
+        #expect(AppSettings.defaultSecondLanguage(target: "en", preferred: ["fr-CA"]) == "fr")
+        settings.translationTargetLanguage = "ja"
+        #expect(settings.translationSecondLanguage == "en")
+        settings.translationSecondLanguage = nil
+        #expect(AppSettings(defaults: defaults).translationSecondLanguage == nil)
+        settings.translationSecondLanguage = "fr"
+        settings.translationSecondLanguage = "ja"
+        #expect(settings.translationSecondLanguage == "fr")
+        settings.translationTargetLanguage = "fr"
+        #expect(settings.translationSecondLanguage == "en")
+    }
+
     @Test func agentVisibilityResetsOnReenable() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

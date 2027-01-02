@@ -43,6 +43,25 @@ struct TextAndTranslationSettingsView: View {
                         .frame(width: 180)
                     }
                     SettingRow(
+                        label: "Second Language",
+                        sublabel: "Used when the original is already in the target language.",
+                        showDivider: true
+                    ) {
+                        let second = viewModel.translationSecondLanguage
+                        Picker("", selection: $viewModel.translationSecondLanguage) {
+                            Text("None").tag(nil as String?)
+                            if let second, !translationLanguages.contains(where: { $0.code == second }) {
+                                Text(LanguagePreference.localizedName(for: second)).tag(Optional(second))
+                            }
+                            ForEach(translationLanguages, id: \.code) { lang in
+                                if lang.code != viewModel.translationTargetLanguage {
+                                    Text(lang.name).tag(Optional(lang.code))
+                                }
+                            }
+                        }
+                        .frame(width: 180)
+                    }
+                    SettingRow(
                         label: "Provider",
                         sublabel: viewModel.isOfflineModeActive
                             ? LocalizedStringKey("On-device Apple Translation only in Offline Mode")

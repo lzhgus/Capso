@@ -1192,7 +1192,38 @@ public final class AppSettings: @unchecked Sendable {
         get {
             defaults.string(forKey: "translationTargetLanguage") ?? Self.systemDefaultLanguage()
         }
-        set { defaults.set(newValue, forKey: "translationTargetLanguage") }
+        set {
+            defaults.set(newValue, forKey: "translationTargetLanguage")
+            if defaults.string(forKey: "translationSecondLanguage") == newValue {
+                defaults.removeObject(forKey: "translationSecondLanguage")
+            }
+        }
+    }
+
+    // An absent preference follows the system. An empty string means explicit None.
+    public var translationSecondLanguage: String? {
+        get {
+            let target = translationTargetLanguage
+            if let code = defaults.string(forKey: "translationSecondLanguage"), code != target {
+                return code.isEmpty ? nil : code
+            }
+            return Self.defaultSecondLanguage(target: target, preferred: Locale.preferredLanguages)
+        }
+        set {
+            guard newValue != translationTargetLanguage else { return }
+            defaults.set(newValue ?? "", forKey: "translationSecondLanguage")
+        }
+    }
+
+    static func defaultSecondLanguage(target: String, preferred: [String]) -> String? {
+        guard target == "en" else { return "en" }
+        for identifier in preferred {
+            let language = Locale.Language(identifier: identifier)
+            guard let code = language.languageCode?.identifier, code != "en" else { continue }
+            if code == "zh" { return language.script?.identifier == "Hant" ? "zh-Hant" : "zh-Hans" }
+            return code == "pt" ? "pt-BR" : code
+        }
+        return nil
     }
 
     public var translationProvider: TranslationProviderKind {
