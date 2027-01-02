@@ -11,7 +11,7 @@ struct TranslationResultView: View {
     let autoCopy: Bool
     let showOriginal: Bool
     let onClose: () -> Void
-    let onPinChanged: (Bool) -> Void
+    let controls: TranslationImageControls
     let onInteraction: (Bool) -> Void
     let onShowImage: () -> Void
     let onHeight: (CGFloat) -> Void
@@ -20,7 +20,6 @@ struct TranslationResultView: View {
     @State private var editorFocused = false
     @State private var pickingProvider = false
     @State private var pickingLanguage = false
-    @State private var isPinned = false
     @State private var manualCopyShown = false
 
     private var preferredHeight: CGFloat {
@@ -273,12 +272,12 @@ struct TranslationResultView: View {
                 }
             }
             Spacer()
-            Button(action: togglePin) {
-                Image(systemName: isPinned ? "pin.fill" : "pin")
-                    .foregroundStyle(isPinned ? Color.accentColor : Color.primary)
+            Button { controls.pinned.toggle() } label: {
+                Image(systemName: controls.pinned ? "pin.fill" : "pin")
+                    .foregroundStyle(controls.pinned ? Color.accentColor : Color.primary)
             }
             .buttonStyle(.plain)
-            .help(isPinned ? "Unpin" : "Pin to screen")
+            .help(controls.pinned ? "Unpin" : "Pin to screen")
             Button(action: copyCurrent) { Image(systemName: "doc.on.doc") }
                 .buttonStyle(.plain)
                 .help("Copy translation")
@@ -345,11 +344,6 @@ struct TranslationResultView: View {
     private var languagePair: String {
         let source = card.direction.source.map { LanguagePreference.localizedName(for: $0) } ?? "—"
         return "\(source) ⇄ \(LanguagePreference.localizedName(for: card.direction.target))"
-    }
-
-    private func togglePin() {
-        isPinned.toggle()
-        onPinChanged(isPinned)
     }
 
     private var shouldShowCopied: Bool {

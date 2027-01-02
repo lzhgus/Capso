@@ -7,7 +7,12 @@ final class TranslationImageControls {
     var showsOriginal = false {
         didSet { detailID = nil }
     }
-    var pinned = false
+    var pinned = false {
+        didSet { if pinned != oldValue { pinChanged?() } }
+    }
+    @ObservationIgnored var pinChanged: (() -> Void)?
+    @ObservationIgnored weak var detailHost: NSView?
+    var detailWindow: NSWindow? { detailID == nil ? nil : detailHost?.window }
     private(set) var detailID: Int?
 
     func showDetail(id: Int, truncated: Bool) {
@@ -17,13 +22,27 @@ final class TranslationImageControls {
 
     func dismissDetail() { detailID = nil }
 
-    func shouldClose(escape: Bool, outside: Bool, capturing: Bool) -> Bool {
-        escape || (!pinned && outside && !capturing)
+    func shouldDismissOnOutsideClick(capturing: Bool) -> Bool {
+        !pinned && !capturing
     }
 
     static func mayShowToolbar(recording: Bool, capturing: Bool) -> Bool {
         !recording && !capturing
     }
+}
+
+// SwiftUI can host the popover in a separate key window. Track that
+// specific window instead of treating every local key event as ours.
+private struct TranslationDetailHost: NSViewRepresentable {
+    let controls: TranslationImageControls
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        controls.detailHost = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
 }
 
 struct TranslationImageView: View {
@@ -78,6 +97,7 @@ struct TranslationImageView: View {
                         .padding(14)
                 }
                 .frame(width: 310, height: 140)
+                .background(TranslationDetailHost(controls: controls))
             }
         } else {
             Color.clear.accessibilityElement().accessibilityLabel(label)
@@ -89,7 +109,6 @@ struct TranslationImageView: View {
 struct TranslationImageToolbar: View {
     let controls: TranslationImageControls
     let copy: () -> Void
-    let pinChanged: () -> Void
     let card: () -> Void
     @State private var copied = false
 
@@ -115,7 +134,6 @@ struct TranslationImageToolbar: View {
             // where the unpin command is much longer.
             action("Pin Image", symbol: controls.pinned ? "pin.fill" : "pin") {
                 controls.pinned.toggle()
-                pinChanged()
             }
             .accessibilityLabel(controls.pinned ? "Unpin Image" : "Pin Image")
             .accessibilityAddTraits(controls.pinned ? .isSelected : [])

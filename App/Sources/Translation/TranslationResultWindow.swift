@@ -16,12 +16,12 @@ final class TranslationResultWindow: NSPanel {
     private var dismissTimer: Timer?
     private var localClickMonitor: Any?
     private var globalClickMonitor: Any?
-    private var isPinned = false
+    let controls = TranslationImageControls()
+    var isPinned: Bool { controls.pinned }
     private var translationCompleted = false
     private var lastProgrammaticFrame: NSRect?
 
     var onClose: (() -> Void)?
-    var onPinChanged: ((Bool) -> Void)?
     private var card: TranslationCard?
     private var imageWindow: TranslationImageWindow?
     private var isInteracting = false
@@ -51,6 +51,7 @@ final class TranslationResultWindow: NSPanel {
             backing: .buffered,
             defer: false
         )
+        controls.pinChanged = { [weak self] in self?.updatePinning() }
         level = .floating
         isOpaque = false
         backgroundColor = .clear
@@ -110,7 +111,7 @@ final class TranslationResultWindow: NSPanel {
             autoCopy: autoCopy,
             showOriginal: settings.translationShowOriginal,
             onClose: { [weak self] in self?.onClose?() },
-            onPinChanged: { [weak self] in self?.onPinChanged?($0) },
+            controls: controls,
             onInteraction: { [weak self] in self?.setInteracting($0) },
             onShowImage: { [weak self] in self?.showImage() },
             onHeight: { [weak self] height in
@@ -141,7 +142,7 @@ final class TranslationResultWindow: NSPanel {
         orderOut(nil)
         let window = TranslationImageWindow(
             image: image, result: result, anchor: anchor, screen: anchorScreen,
-            onCard: { [weak self] in self?.returnToCard() },
+            controls: controls, onCard: { [weak self] in self?.returnToCard() },
             onClose: { [weak self] in self?.onClose?() }
         )
         imageWindow = window
@@ -255,8 +256,13 @@ final class TranslationResultWindow: NSPanel {
     }
 
     func setPinned(_ pinned: Bool) {
-        isPinned = pinned
-        if pinned {
+        controls.pinned = pinned
+    }
+
+    private func updatePinning() {
+        level = isPinned ? .screenSaver : .floating
+        imageWindow?.updateLevels()
+        if isPinned {
             disarmAutoDismiss()
         } else {
             armAutoDismissIfNeeded()

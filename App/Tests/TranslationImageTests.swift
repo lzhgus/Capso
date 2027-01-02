@@ -74,14 +74,45 @@ final class TranslationImageTests: XCTestCase {
         XCTAssertFalse(coordinator.dismissCaptureToast())
     }
 
-    func testEscapeOutsidePinAndCapture() {
+    func testEscapeRequiresImageToolbarOrDetailFocus() {
+        let image = NSPanel(), bar = NSPanel(), detail = NSPanel(), unrelated = NSPanel()
+        for key in [image, bar, detail, unrelated, nil] {
+            let handles = TranslationImageWindow.handlesEscape(
+                keyCode: 53, keyWindow: key, panel: image, toolbar: bar, detail: detail
+            )
+            XCTAssertEqual(handles, key === image || key === bar || key === detail)
+        }
+        XCTAssertFalse(TranslationImageWindow.handlesEscape(
+            keyCode: 36, keyWindow: image, panel: image, toolbar: bar, detail: nil
+        ))
+        XCTAssertFalse(TranslationImageWindow.handlesEscape(
+            keyCode: 53, keyWindow: nil, panel: image, toolbar: bar, detail: nil
+        ))
+    }
+
+    func testPinIsSharedAcrossBothPresentations() {
+        let window = TranslationResultWindow(settings: AppSettings(), anchor: nil, anchorScreen: nil)
+        defer { window.close() }
+        window.setPinned(true)
+        let controls = window.controls
+        XCTAssertTrue(controls.pinned)
+        XCTAssertFalse(controls.shouldDismissOnOutsideClick(capturing: false))
+        controls.pinned.toggle()
+        XCTAssertFalse(window.isPinned)
+        XCTAssertEqual(window.level, .floating)
+        controls.pinned.toggle()
+        XCTAssertTrue(window.isPinned)
+        XCTAssertEqual(window.level, .screenSaver)
+        window.setPinned(false)
+        XCTAssertFalse(controls.pinned)
+    }
+
+    func testOutsidePinAndCapture() {
         let state = TranslationImageControls()
         for pinned in [false, true] {
             state.pinned = pinned
             for capturing in [false, true] {
-                XCTAssertTrue(state.shouldClose(escape: true, outside: false, capturing: capturing))
-                XCTAssertFalse(state.shouldClose(escape: false, outside: false, capturing: capturing))
-                XCTAssertEqual(state.shouldClose(escape: false, outside: true, capturing: capturing),
+                XCTAssertEqual(state.shouldDismissOnOutsideClick(capturing: capturing),
                                !pinned && !capturing)
                 XCTAssertFalse(TranslationImageControls.mayShowToolbar(recording: true, capturing: capturing))
                 XCTAssertEqual(TranslationImageControls.mayShowToolbar(recording: false, capturing: capturing),
