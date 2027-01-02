@@ -11,6 +11,8 @@ import EditorKit
 import ExportKit
 import HistoryKit
 import struct RecordingKit.AgentRecordingSource
+import struct RecordingKit.RecordingSave
+import struct RecordingKit.InterruptedRecording
 import ShareKit
 import SharedKit
 
@@ -1189,9 +1191,14 @@ final class HistoryCoordinator {
                                cameraVideoURL: nil, info: info, agentSource: source)?.value
     }
 
-    private func enqueueRecording(
+    func needsRecordingInsert(_ recording: InterruptedRecording, defaults: UserDefaults) throws -> Bool {
+        guard let store else { throw AgentReadError.storageFailure }
+        return try recording.needsInsert(entries: store.entriesDirectory, defaults: defaults, contains: store.containsEntry)
+    }
+
+    func enqueueRecording(
         url: URL, mode: HistoryCaptureMode, entryID: UUID, cursorTelemetryURL: URL?, cameraVideoURL: URL?,
-        info: HistoryRecordingInfo?, agentSource: AgentRecordingSource?
+        info: HistoryRecordingInfo?, agentSource: AgentRecordingSource?, pendingSave: RecordingSave? = nil
     ) -> Task<URL?, Never>? {
         guard settings.historyEnabled, let store else { return nil }
 
@@ -1202,8 +1209,9 @@ final class HistoryCoordinator {
         return Task.detached(priority: .utility) {
             var created = false
             do {
-                try fm.createDirectory(at: entryDir, withIntermediateDirectories: agentSource == nil)
+                try fm.createDirectory(at: entryDir, withIntermediateDirectories: false)
                 created = true
+                try pendingSave?.beginCopy(in: entryDir)
 
                 let fileName = url.lastPathComponent
                 let destURL = entryDir.appendingPathComponent(fileName)
@@ -1212,16 +1220,14 @@ final class HistoryCoordinator {
                 let fileSize = (try? fm.attributesOfItem(atPath: destURL.path)[.size] as? Int64) ?? 0
                 if let cursorTelemetryURL {
                     let destination = entryDir.appendingPathComponent(HistoryRecordingSource.cursorFileName)
-                    if agentSource != nil { try fm.copyItem(at: cursorTelemetryURL, to: destination) }
-                    else { try? fm.copyItem(at: cursorTelemetryURL, to: destination) }
+                    try fm.copyItem(at: cursorTelemetryURL, to: destination)
                 }
                 if let cameraVideoURL {
-                    try? fm.copyItem(at: cameraVideoURL, to: entryDir.appendingPathComponent(HistoryRecordingSource.cameraFileName))
+                    try fm.copyItem(at: cameraVideoURL, to: entryDir.appendingPathComponent(HistoryRecordingSource.cameraFileName))
                 }
                 if let info {
                     let destination = entryDir.appendingPathComponent(HistoryRecordingSource.infoFileName)
-                    if agentSource != nil { try JSONEncoder().encode(info).write(to: destination) }
-                    else { try? JSONEncoder().encode(info).write(to: destination) }
+                    try JSONEncoder().encode(info).write(to: destination)
                 }
 
                 let thumbName = "thumbnail.jpg"

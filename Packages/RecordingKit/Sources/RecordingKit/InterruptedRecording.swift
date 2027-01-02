@@ -5,6 +5,8 @@ import Foundation
 public struct InterruptedRecording: Sendable, Equatable {
     /// What the editor needs besides the video. Missing for recordings made by older versions.
     struct Details: Codable, Sendable, Equatable {
+        var format: RecordingFormat?
+        var deliverOriginal: Bool?
         var entryID: UUID?
         var agentSource: AgentRecordingSource?
         var videoPath: String
@@ -15,6 +17,8 @@ public struct InterruptedRecording: Sendable, Equatable {
         var recordingAreaHeight: Double
     }
 
+    public let format: RecordingFormat?
+    let deliverOriginal: Bool
     public let entryID: UUID?
     public let agentSource: AgentRecordingSource?
     public let videoURL: URL
@@ -30,21 +34,40 @@ public struct InterruptedRecording: Sendable, Equatable {
 
     /// Keep finalized recordings recoverable even if another recording starts before relaunch.
     static func awaitHistoryInsert(defaults: UserDefaults = .standard) {
-        guard let path = defaults.string(forKey: key), let data = defaults.data(forKey: detailsKey) else { return }
+        guard let path = defaults.string(forKey: key) else { return }
+        let data = defaults.data(forKey: detailsKey)
+        let details = data.flatMap { try? JSONDecoder().decode(Details.self, from: $0) }
+        // Older releases may have recorded only the path.
+        let encoded: Data
+        if let data, details?.videoPath == path {
+            encoded = data
+        } else {
+            let fallback = Details(videoPath: path, showsCursor: true, recordingAreaWidth: 0, recordingAreaHeight: 0)
+            guard let data = try? JSONEncoder().encode(fallback) else { return }
+            encoded = data
+        }
         var pending = defaults.dictionary(forKey: pendingKey) ?? [:]
-        pending[path] = data
+        if pending[path] == nil { pending[path] = encoded }
         defaults.set(pending, forKey: pendingKey)
         clear(defaults: defaults)
     }
 
     /// Bind the retry marker before the database insert, including on a recovery attempt.
     public static func associate(_ url: URL, with entryID: UUID, defaults: UserDefaults = .standard) {
+        update(url, defaults: defaults) { $0.entryID = entryID }
+    }
+
+    private static func update(_ url: URL, defaults: UserDefaults, change: (inout Details) -> Void) {
         guard var pending = defaults.dictionary(forKey: pendingKey), let data = pending[url.path] as? Data,
               var details = try? JSONDecoder().decode(Details.self, from: data) else { return }
-        details.entryID = entryID
+        change(&details)
         guard let updated = try? JSONEncoder().encode(details) else { return }
         pending[url.path] = updated
         defaults.set(pending, forKey: pendingKey)
+    }
+
+    static func requireOriginal(_ url: URL, defaults: UserDefaults) {
+        update(url, defaults: defaults) { $0.deliverOriginal = true }
     }
 
     public static func forget(_ url: URL, defaults: UserDefaults = .standard) {
@@ -61,10 +84,11 @@ public struct InterruptedRecording: Sendable, Equatable {
         showsCursor: Bool = true,
         recordingAreaSize: CGSize = .zero,
         agentSource: AgentRecordingSource? = nil,
+        format: RecordingFormat? = nil,
         defaults: UserDefaults = .standard
     ) {
         let details = Details(
-            agentSource: agentSource,
+            format: format, agentSource: agentSource,
             videoPath: url.path,
             cursorTelemetryPath: cursorTelemetryURL?.path,
             cameraVideoPath: cameraVideoURL?.path,
@@ -90,6 +114,29 @@ public struct InterruptedRecording: Sendable, Equatable {
         return recover(path, data: data)
     }
 
+    /// Promote before probing files. A second quit must not consume a failed recovery.
+    public static func prepareRecovery(defaults: UserDefaults = .standard) -> [InterruptedRecording] {
+        awaitHistoryInsert(defaults: defaults)
+        for path in (defaults.dictionary(forKey: pendingKey) ?? [:]).keys {
+            // An unreadable file or a permissions error is not proof of deletion.
+            if access(path, F_OK) != 0 && errno == ENOENT {
+                forget(URL(fileURLWithPath: path), defaults: defaults)
+            }
+        }
+        return pendingRecordings(defaults: defaults)
+    }
+
+    public static func isPending(_ url: URL, defaults: UserDefaults = .standard) -> Bool {
+        defaults.dictionary(forKey: pendingKey)?[url.path] != nil
+    }
+
+    public static func updateFiles(_ save: RecordingSave, defaults: UserDefaults = .standard) {
+        update(save.video, defaults: defaults) {
+            $0.cursorTelemetryPath = save.cursor?.path
+            $0.cameraVideoPath = save.camera?.path
+        }
+    }
+
     /// At launch, give an interrupted agent session the same retry semantics as a failed insert.
     public static func prepareAgentRecovery(defaults: UserDefaults = .standard) -> [InterruptedRecording] {
         if let data = defaults.data(forKey: detailsKey),
@@ -101,6 +148,10 @@ public struct InterruptedRecording: Sendable, Equatable {
     }
 
     static func pendingAgentRecordings(defaults: UserDefaults) -> [InterruptedRecording] {
+        pendingRecordings(defaults: defaults).filter { $0.agentSource != nil }
+    }
+
+    static func pendingRecordings(defaults: UserDefaults) -> [InterruptedRecording] {
         (defaults.dictionary(forKey: pendingKey) ?? [:]).compactMap { path, data in
             recover(path, data: data as? Data)
         }.sorted { $0.videoURL.path < $1.videoURL.path }
@@ -111,7 +162,7 @@ public struct InterruptedRecording: Sendable, Equatable {
         let details = data.flatMap { try? JSONDecoder().decode(Details.self, from: $0) }
             .flatMap { $0.videoPath == path ? $0 : nil }
         return InterruptedRecording(
-            entryID: details?.entryID,
+            format: details?.format, deliverOriginal: details?.deliverOriginal == true, entryID: details?.entryID,
             agentSource: details?.agentSource,
             videoURL: URL(fileURLWithPath: path),
             cursorTelemetryURL: details?.cursorTelemetryPath.flatMap(existingFile),

@@ -171,6 +171,39 @@ struct RecordingWriterTests {
         try await checkMovie(url, duration: duration, frames: [(0, 64), (1, 200), (duration - 1.0 / 30, 200)])
     }
 
+    @Test("Paused, queued and previously displayed frames cannot seed the static hold", arguments: [true, false])
+    func pauseBoundary(staticAfterResume: Bool) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("boundary_\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let timeline = PauseTimeline()
+        let writer = RecordingWriter()
+        try writer.setup(
+            outputURL: url, config: RecordingConfig(windowID: 1, fps: 30, captureSystemAudio: false),
+            videoWidth: 160, videoHeight: 120, pauseTimeline: timeline, onFirstVideoFrame: nil
+        )
+        writer.activate(at: at(0))
+        writer.appendVideo(try makeVideo(at: at(0)))
+        timeline.pause(at: at(2))
+        // Delivery while paused, even with a timestamp outside the pause.
+        writer.appendVideo(try makeVideo(at: at(1), luma: 200), receivedAt: at(3))
+        timeline.resume(at: at(5))
+        // Callback stalled on the writer lock, or a late SCK frame with a newer PTS.
+        writer.appendVideo(CapturedVideoFrame(buffer: try makeVideo(at: at(5), luma: 200),
+                                              displayedAt: nil, receivedAt: at(4)))
+        writer.appendVideo(CapturedVideoFrame(buffer: try makeVideo(at: at(6), luma: 200),
+                                              displayedAt: at(4), receivedAt: at(7)))
+        writer.appendVideo(try makeVideo(at: at(4), luma: 200), receivedAt: at(7))
+        var frames = [(0.0, 64)]
+        if !staticAfterResume {
+            writer.appendVideo(try makeVideo(at: at(7), luma: 120), displayedAt: at(7), receivedAt: at(8))
+            frames.append((4, 120))
+        }
+        #expect(writer.deactivate(at: at(9)) == 6)
+        try await writer.finalize()
+        frames.append((6 - 1.0 / 30, staticAfterResume ? 64 : 120))
+        try await checkMovie(url, duration: 6, frames: frames)
+    }
+
     @Test("The first accepted image fills back to activation after repeated pressure", arguments: [2, 5])
     func startupPressure(count: Int) async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
@@ -448,8 +481,6 @@ struct RecordingWriterTests {
         func at(_ samples: Int) -> CMTime { start + CMTime(value: CMTimeValue(samples), timescale: 48_000) }
 
         let timeline = PauseTimeline()
-        timeline.pause(at: at(48_100))
-        timeline.resume(at: at(96_100))
 
         let firstFrame = FirstFrame()
         let writer = RecordingWriter()
@@ -464,6 +495,10 @@ struct RecordingWriterTests {
         // Audio from before activation must not start the file.
         writer.appendSystemAudio(try makeAudio(at: at(-1600), frames: 1600, planar: true))
         for frame in 0..<90 {
+            // Deliver the pre-pause video before opening the pause, including
+            // the last buffer that straddles its start.
+            if frame == 30 { timeline.pause(at: at(48_100)) }
+            if frame == 60 { timeline.resume(at: at(96_100)) }
             let pts = at(frame * 1600)
             if !lateStaticImage || frame == 15 {
                 writer.appendVideo(try makeVideo(at: pts))

@@ -59,8 +59,18 @@ final class RecordingEditorWindow: NSPanel {
         title = coordinator.projectBundleURL?.lastPathComponent ?? String(localized: "Recording Editor")
     }
 
-    var confirmUnfinishedFollow: () -> Bool = {
+    private weak var followConfirmation: NSAlert?
+
+    func dismissFollowConfirmation() {
+        if let alert = followConfirmation, NSApp.modalWindow === alert.window {
+            NSApp.stopModal(withCode: .alertSecondButtonReturn)
+        }
+    }
+
+    lazy var confirmUnfinishedFollow: @MainActor () -> Bool = { [weak self] in
         let alert = NSAlert()
+        self?.followConfirmation = alert
+        defer { self?.followConfirmation = nil }
         alert.messageText = String(localized: "Follow Content hasn't finished.")
         alert.informativeText = String(localized: "If you close now, the blur stays fixed where you drew it.")
         alert.addButton(withTitle: String(localized: "Keep Editing"))

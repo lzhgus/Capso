@@ -30,17 +30,21 @@ enum DualAudioFixture {
                      audioRange: ClosedRange<Double>? = nil,
                      audioRanges: [ClosedRange<Double>]? = nil,
                      maxKeyFrameInterval: Int? = nil,
+                     interruptedMovie: URL? = nil,
                      centerStripe: Bool = false,
                      color: @escaping (Double) -> (r: Double, g: Double, b: Double) = { _ in (0, 0, 0) },
                      audio: (Int, Double) -> Float = { _, _ in 0 }) async throws -> URL {
         precondition((0...2).contains(audioTrackCount))
 
-        let url = FileManager.default.temporaryDirectory
+        let url = interruptedMovie ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-fixture-\(UUID().uuidString).mov")
         try? FileManager.default.removeItem(at: url)
 
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
 
+        if interruptedMovie != nil {
+            writer.movieFragmentInterval = CMTime(seconds: 5, preferredTimescale: 600)
+        }
         let fps: Int32 = 30
 
         var videoSettings: [String: Any] = [
@@ -50,6 +54,11 @@ enum DualAudioFixture {
         ]
         if let maxKeyFrameInterval {
             videoSettings[AVVideoCompressionPropertiesKey] = [AVVideoMaxKeyFrameIntervalKey: maxKeyFrameInterval]
+        }
+        if interruptedMovie != nil {
+            videoSettings[AVVideoCompressionPropertiesKey] = [
+                AVVideoMaxKeyFrameIntervalKey: 60, AVVideoAllowFrameReorderingKey: false
+            ]
         }
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         videoInput.expectsMediaDataInRealTime = false
@@ -108,7 +117,7 @@ enum DualAudioFixture {
                 if let append = lanes[index].pending.popFirst() {
                     guard try append() else { throw FixtureError.writerFinishFailed(writer.error) }
                 } else {
-                    lanes[index].input.markAsFinished()
+                    if interruptedMovie == nil { lanes[index].input.markAsFinished() }
                     lanes.remove(at: index)
                 }
             }
@@ -116,6 +125,13 @@ enum DualAudioFixture {
                 guard writer.status == .writing else { throw FixtureError.writerFinishFailed(writer.error) }
                 try await Task.sleep(for: .milliseconds(1))
             }
+        }
+        // In the exit test all three inputs are still open when the process dies.
+        if interruptedMovie != nil {
+            // Wait for delivery if Darwin returns from raise before killing the child.
+            raise(SIGKILL)
+            try await Task.sleep(for: .seconds(2))
+            throw FixtureError.writerFinishFailed(nil)
         }
         writer.endSession(atSourceTime: CMTime(seconds: durationSeconds, preferredTimescale: 600))
 

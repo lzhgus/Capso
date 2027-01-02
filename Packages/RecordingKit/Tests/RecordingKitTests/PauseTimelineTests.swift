@@ -125,3 +125,67 @@ struct PauseTimelineTests {
         #expect(timeline.audioSegments(pts: .zero, duration: .invalid, sampleCount: 10).isEmpty)
     }
 }
+
+extension PauseTimelineTests {
+    @Test func waitForPresentationAfterWindowDisappears() {
+        var fence = ResumeFence()
+        #expect(fence.ready(visible: true, lastPresentation: 1, nextPresentation: 1.01) == false)
+        #expect(fence.ready(visible: false, lastPresentation: 1.01, nextPresentation: 1.05) == false)
+        #expect(fence.ready(visible: true, lastPresentation: 1.05, nextPresentation: 1.06) == false)
+        #expect(fence.ready(visible: false, lastPresentation: 1.06, nextPresentation: 1.08) == false)
+        #expect(fence.ready(visible: false, lastPresentation: 1.07, nextPresentation: 1.08) == false)
+        #expect(fence.ready(visible: false, lastPresentation: 1.08, nextPresentation: 1.10) == true)
+    }
+}
+
+extension PauseTimelineTests {
+    @MainActor
+    @Test func ordinaryResumeIsImmediateAndStillRejectsPausedFrames() {
+        let recorder = ScreenRecorder()
+        recorder.recordingConfig = RecordingConfig(captureRect: .zero, displayID: 1)
+        recorder.state = .recording
+        recorder.pause()
+        let paused = CMClockGetTime(CMClockGetHostTimeClock())
+        recorder.resume()
+        let resumed = CMClockGetTime(CMClockGetHostTimeClock())
+        #expect(recorder.state == .recording)
+        #expect(!recorder.resumePending)
+        let timeline = recorder.pauseTimeline
+        #expect(timeline.adjustedVideoTime(for: resumed, displayedAt: paused, receivedAt: resumed) == nil)
+        #expect(timeline.adjustedVideoTime(for: resumed, displayedAt: resumed, receivedAt: resumed) != nil)
+        recorder.pause()
+    }
+
+    @MainActor
+    @Test func missingRefreshResumesOnceAndInvalidationCancelsIt() async throws {
+        var resumes = 0
+        let start = ContinuousClock.now
+        let pending = ResumeDisplayLink(screen: nil, windowNumber: nil) { resumes += 1 }
+        let cancelled = ResumeDisplayLink(screen: nil, windowNumber: nil) { resumes += 10 }
+        defer { pending.invalidate(); cancelled.invalidate() }
+        cancelled.invalidate()
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(resumes == 0)
+        while resumes == 0 && ContinuousClock.now < start + .seconds(1) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(ContinuousClock.now >= start + .milliseconds(500))
+        #expect(resumes == 1)
+    }
+
+    @Test func suspectDisplayTimeNeverOverridesPTSOrReceipt() {
+        let timeline = timeline([(10_000, 12_000)])
+        func video(_ display: CMTime?, pts: Int64 = 12_010, receipt: Int64 = 12_020) -> CMTime? {
+            timeline.adjustedVideoTime(for: ms(pts), displayedAt: display, receivedAt: ms(receipt))
+        }
+        for display in [nil, CMTime.invalid, .zero, ms(100), ms(100_000), ms(10_009)] {
+            #expect(video(display) == ms(10_010))
+            #expect(video(display, pts: 11_999) == nil)
+            #expect(video(display, receipt: 11_999) == nil)
+        }
+        // The compositor can still be displaying the prompt despite a newer PTS.
+        #expect(video(ms(11_977)) == nil)
+        #expect(video(ms(10_010)) == nil)
+        #expect(video(ms(12_000)) == ms(10_010))
+    }
+}

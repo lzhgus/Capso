@@ -14,7 +14,7 @@ public enum RecordingState: String, Sendable {
     }
 }
 
-public enum RecordingFormat: String, Sendable {
+public enum RecordingFormat: String, Sendable, Codable {
     case video
     case gif
 }

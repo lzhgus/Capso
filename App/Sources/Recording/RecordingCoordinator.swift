@@ -3,7 +3,7 @@ import AppKit
 import AgentKit
 // AVFoundation's `AVAssetTrack` and related types aren't annotated as
 // `Sendable` in the SDK yet. Without @preconcurrency, Swift 6 strict-
-// concurrency builds (Xcode 17 CI) fail compiling `openEditor(…)` where
+// concurrency builds (Xcode 17 CI) fail compiling `loadEditor(…)` where
 // `asset.loadTracks(withMediaType:)` returns `[AVAssetTrack]` across an
 // async boundary. Local Debug builds may succeed due to DerivedData
 // caching old artefacts; CI's clean build is authoritative.
@@ -45,6 +45,119 @@ final class RecordingCoordinator {
     var desktopIconsCover: DesktopIconsCover?
 
     private var agentRecording: AgentWindowRecording?
+    @ObservationIgnored private var stopTask: Task<Void, Never>?
+    @ObservationIgnored private var historyWrites: [UUID: Task<UUID?, Never>] = [:]
+    private(set) var quitting = false
+
+    var stoppingRecording: Bool { stopTask != nil }
+    var finishingRecording: Bool { stoppingRecording || !historyWrites.isEmpty }
+
+    @ObservationIgnored private(set) var quitAlert: NSAlert?
+    @ObservationIgnored private(set) var systemQuitRequested = false
+    @ObservationIgnored private var confirmingQuit = false
+    @ObservationIgnored private weak var confirmingEditor: RecordingEditorWindow?
+    @ObservationIgnored private var stopRequestedDuringAlert = false
+    @ObservationIgnored private var interruptionDuringAlert: RecordingInterruption?
+
+    private enum RecordingInterruption { case diskSpace, stream }
+
+    /// Both prompts run nested event loops. Do not tear anything down until both agree.
+    func confirmQuitIfNeeded(system: Bool, askEditors: () -> Bool = { true }) -> Bool {
+        guard !confirmingQuit else {
+            if system { takeOverQuitPrompt() }
+            return false
+        }
+        systemQuitRequested = false
+        confirmingQuit = true
+        defer { confirmingQuit = false }
+        let initial: RecordingState = recorder.resumePending ? .recording : recorder.state
+        var dismissedWindowNumber: Int?
+        let decision = RecordingQuit.decide(
+            state: initial, stopping: stoppingRecording, system: system,
+            pause: {
+                quitAlert = NSAlert()
+                recorder.pause()
+            },
+            askRecording: {
+                askToSaveRecording(wasRecording: initial == .recording, windowNumber: &dismissedWindowNumber)
+            },
+            askEditors: askEditors,
+            resume: {
+                if !stoppingRecording { recorder.resume(afterHiding: dismissedWindowNumber) }
+            }
+        )
+        if let interruption = interruptionDuringAlert {
+            interruptionDuringAlert = nil
+            stopForInterruption(interruption)
+        }
+        return decision == .quit
+    }
+
+    func confirmEditorQuit(_ editor: RecordingEditorWindow) -> Bool {
+        // Once the system takes over a prompt, do not open another one.
+        if systemQuitRequested { return true }
+        confirmingEditor = editor
+        defer { confirmingEditor = nil }
+        return RecordingQuit.withSystemQuitHandler({ [weak self] in self?.takeOverQuitPrompt() }) {
+            editor.canCloseEditor()
+        }
+    }
+
+    private func takeOverQuitPrompt() {
+        if quitAlert != nil {
+            systemQuitRequested = true
+            stopRecording()
+        } else if let confirmingEditor {
+            systemQuitRequested = true
+            confirmingEditor.dismissFollowConfirmation()
+        }
+    }
+
+    private func askToSaveRecording(wasRecording: Bool, windowNumber: inout Int?) -> RecordingQuit.Answer {
+        let alert = quitAlert ?? NSAlert()
+        quitAlert = alert
+        defer {
+            quitAlert = nil
+            stopRequestedDuringAlert = false
+        }
+
+        alert.alertStyle = .warning
+        alert.messageText = String(localized: "Stop recording and quit Capso?")
+        if settings.historyEnabled {
+            alert.informativeText = String(localized: "The recording is paused. It will be saved to History.")
+        } else {
+            let folder = settings.exportLocation.lastPathComponent
+            alert.informativeText = String(localized: "The recording is paused. It will be saved to “\(folder)” the next time you open Capso.")
+        }
+        alert.addButton(withTitle: String(localized: "Stop and Save"))
+        let cancel = wasRecording ? String(localized: "Continue Recording") : String(localized: "Keep Paused")
+        alert.addButton(withTitle: cancel).keyEquivalent = "\u{1b}"
+        alert.window.sharingType = .none
+        alert.window.animationBehavior = .none
+        let response = RecordingQuit.withSystemQuitHandler({ [weak self] in self?.takeOverQuitPrompt() }) {
+            NSApp.activate(ignoringOtherApps: true)
+            return stopRequestedDuringAlert ? .alertFirstButtonReturn : alert.runModal()
+        }
+        windowNumber = alert.window.windowNumber
+        alert.window.orderOut(nil)
+        if interruptionDuringAlert != nil { return .interrupted }
+        return response == .alertFirstButtonReturn || stopRequestedDuringAlert ? .save : .cancel
+    }
+
+    func prepareForQuit() {
+        quitting = true
+        countdownWindow?.cancel()
+        countdownWindow = nil
+        if recorder.state.isActive { stopRecording() }
+    }
+
+    func cancelQuit() { quitting = false }
+
+    func finishForQuit() async {
+        await stopTask?.value
+        for write in Array(historyWrites.values) { _ = await write.value }
+    }
+
     weak var agentTools: RecordingTools?
 
     private var waitingForAgent = false
@@ -83,7 +196,7 @@ final class RecordingCoordinator {
     }
 
     var blocksAgentCapture: Bool {
-        isRecording || waitingForAgent || activeSelectionMode != nil || windowSelectionTask != nil || !overlayWindows.isEmpty
+        quitting || stopTask != nil || isRecording || waitingForAgent || activeSelectionMode != nil || windowSelectionTask != nil || !overlayWindows.isEmpty
             || toolbarWindow != nil || countdownWindow != nil || borderWindow != nil
     }
 
@@ -183,7 +296,7 @@ final class RecordingCoordinator {
 
     /// Opening the setup UI would take the camera and selection away from a recording in progress.
     private var canStartNewRecording: Bool {
-        guard !isRecording, countdownWindow == nil else {
+        guard !quitting, stopTask == nil, !isRecording, countdownWindow == nil else {
             NSSound.beep()
             return false
         }
@@ -192,6 +305,7 @@ final class RecordingCoordinator {
 
     /// Start the recording flow: show overlay for area selection.
     func startRecordingFlow() {
+        guard quitAlert == nil else { return }
         if yieldToUser({ [weak self] in self?.startRecordingFlow() }) { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self, self.canStartNewRecording else { return }
@@ -210,6 +324,7 @@ final class RecordingCoordinator {
     /// The recording toolbar still appears before capture begins so the user
     /// can confirm camera, microphone, system audio, format, and countdown.
     func startFullScreenRecordingFlow() {
+        guard quitAlert == nil else { return }
         if yieldToUser({ [weak self] in self?.startFullScreenRecordingFlow() }) { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self, self.canStartNewRecording else { return }
@@ -778,7 +893,7 @@ final class RecordingCoordinator {
             guard let self else { return }
             Task { @MainActor in
                 // Another recording may have started during the countdown; its UI and cursor data must survive.
-                guard !self.isRecording else { return }
+                guard !self.quitting, self.stopTask == nil, !self.isRecording else { return }
                 do {
                     // Show the red border before starting the stream so its
                     // window ID can be passed to SCContentFilter — otherwise
@@ -810,6 +925,10 @@ final class RecordingCoordinator {
                         self.cameraManager.startRecording(to: cameraVideoURL)
                     }
                     try await self.recorder.startRecording(config: config, excludeWindowIDs: excludeIDs)
+                    if self.quitting {
+                        self.stopRecording()
+                        return
+                    }
                     self.interruptedAgentStop = false
                     self.startClickHighlight()
                     self.showRecordingControls()
@@ -851,71 +970,98 @@ final class RecordingCoordinator {
 
     /// `afterStop` runs only once the recording was stopped and saved.
     func stopRecording(afterStop: (@MainActor () -> Void)? = nil) {
-        Task {
-            // Another stop is already finishing this recording and still needs its cursor data.
-            guard recorder.state.isActive else { return }
+        if let quitAlert {
+            // Let the outer quit request start the single stop task with previews disabled.
+            guard !stopRequestedDuringAlert else { return }
+            stopRequestedDuringAlert = true
+            if NSApp.modalWindow === quitAlert.window { NSApp.stopModal(withCode: .alertFirstButtonReturn) }
+            return
+        }
+        guard stopTask == nil, recorder.state.isActive else { return }
+        stopTask = Task {
+            defer { stopTask = nil }
             do {
                 let result = try await recorder.stopRecording()
                 let cursorTelemetryURL = stopCursorTelemetry()
                 let cameraVideoURL = await cameraManager.stopRecording()
-                    .map(ScreenRecorder.moveToTemporaryDirectory)
+                let save = RecordingSave(video: result.fileURL, cursor: cursorTelemetryURL, camera: cameraVideoURL)
+                InterruptedRecording.updateFiles(save)
                 hideRecordingUI()
 
-                let tempURL = result.fileURL
-
-                // Save to history immediately (before user decides to Save/discard)
-                let format = result.format as RecordingKit.RecordingFormat
-                let entryID = UUID()
-                saveRecordingToHistory(
-                    url: tempURL,
-                    format: format,
-                    entryID: entryID,
-                    cursorTelemetryURL: cursorTelemetryURL,
-                    cameraVideoURL: cameraVideoURL,
-                    info: HistoryRecordingInfo(
-                        showsCursor: result.showsCursorInEditor,
-                        recordingAreaWidth: result.size.width,
-                        recordingAreaHeight: result.size.height
-                    )
-                )
-                startAutomaticClipboardCopyIfNeeded(url: tempURL, format: format)
-                startAutomaticUploadIfNeeded(url: tempURL, format: format, entryID: entryID)
-
-                // Only the editor can show a separately recorded camera, so it opens even if
-                // the setting was switched off during the recording.
-                if settings.openEditorAfterRecording || cameraVideoURL != nil {
-                    // Open the full recording editor (trim, zoom, export)
-                    openEditor(
-                        tempURL: tempURL,
-                        cursorTelemetryURL: cursorTelemetryURL,
-                        cameraVideoURL: cameraVideoURL,
-                        showsCursor: result.showsCursorInEditor,
-                        recordingAreaSize: result.size,
-                        outputFormat: EditorOutputFormat(recordingFormat: format),
-                        persistenceTarget: historyCoordinator?.projectManifestURL(for: entryID)
-                            .map { .historyManifest($0) },
-                        on: selectedScreen
-                    )
-                } else {
-                    // Quick-preview flow: show thumbnail preview with Save/Copy/Discard
-                    let thumbnail = await VideoThumbnail.extractThumbnail(from: tempURL)
-                    let nsThumb = thumbnail.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
-                    let size = VideoThumbnail.formattedFileSize(VideoThumbnail.fileSize(at: tempURL))
-                    let duration = VideoThumbnail.formattedDuration(result.duration)
-                    showRecordingPreview(thumbnail: nsThumb, duration: duration, fileSize: size,
-                                        tempURL: tempURL, format: format)
-                }
-                afterStop?()
+                await deliverRecording(result, save: save)
+                if !quitting { afterStop?() }
             } catch {
-                print("Failed to stop/save recording: \(error)")
+                // The movie may still contain playable fragments. Keep both sidecars for recovery.
+                _ = stopCursorTelemetry()
+                _ = await cameraManager.stopRecording()
                 hideRecordingUI()
+                if !quitting {
+                    let message: String
+                    if case RecordingError.noFramesCaptured = error {
+                        message = String(localized: "No video frames were recorded.")
+                    } else {
+                        message = String(localized: "The recording couldn’t be saved to History. The file is still here. Reopen Capso to recover it.")
+                    }
+                    CaptureCoordinator.postNotification(title: String(localized: "Couldn't save recording"), body: message)
+                }
+            }
+        }
+    }
+
+    func deliverRecording(_ result: RecordingResult, save: RecordingSave, defaults: UserDefaults = .standard) async {
+        let tempURL = save.video
+        let cameraVideoURL = save.camera
+        let format = result.format
+        let usesHistory = settings.historyEnabled
+        var savedID: UUID?
+        if usesHistory {
+            savedID = await saveRecordingToHistory(save, format: format, info: HistoryRecordingInfo(
+                showsCursor: result.showsCursorInEditor,
+                recordingAreaWidth: result.size.width,
+                recordingAreaHeight: result.size.height
+            ), defaults: defaults)
+        }
+        guard !quitting else { return }
+        startAutomaticClipboardCopyIfNeeded(url: tempURL, format: format)
+        startAutomaticUploadIfNeeded(url: tempURL, format: format, entryID: savedID ?? UUID())
+
+        // Only the editor can show a separately recorded camera, so it opens even if
+        // the setting was switched off during the recording.
+        if settings.openEditorAfterRecording || cameraVideoURL != nil {
+            // Open the full recording editor (trim, zoom, export)
+            await loadEditor(
+                tempURL: tempURL,
+                cursorTelemetryURL: save.cursor,
+                cameraVideoURL: cameraVideoURL,
+                showsCursor: result.showsCursorInEditor,
+                recordingAreaSize: result.size,
+                outputFormat: EditorOutputFormat(recordingFormat: format),
+                persistenceTarget: savedID.flatMap { historyCoordinator?.projectManifestURL(for: $0) }
+                    .map { .historyManifest($0) },
+                on: selectedScreen
+            )
+            if !quitting && !usesHistory,
+               editorWindows.contains(where: { $0.isVisible && $0.coordinator.project.sourceVideoURL == tempURL }) {
+                save.finish(.editor, defaults: defaults)
+            }
+        } else {
+            // Quick-preview flow: show thumbnail preview with Save/Copy/Discard
+            let thumbnail = await VideoThumbnail.extractThumbnail(from: tempURL)
+            guard !quitting, !NSScreen.screens.isEmpty else { return }
+            let nsThumb = thumbnail.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
+            let size = VideoThumbnail.formattedFileSize(VideoThumbnail.fileSize(at: tempURL))
+            let duration = VideoThumbnail.formattedDuration(result.duration)
+            showRecordingPreview(thumbnail: nsThumb, duration: duration, fileSize: size,
+                                tempURL: tempURL, format: format, usesHistory: usesHistory, defaults: defaults)
+            if !usesHistory, recordingPreviewWindow?.isVisible == true {
+                save.finish(.preview, defaults: defaults)
             }
         }
     }
 
     private func handleRecordingInterrupted(error: Error) {
         NSLog("[Capso] Recording stream stopped unexpectedly: %@", String(describing: error))
-        stopRecording()
+        stopForInterruption(.stream)
     }
 
     private func showAudioWarning(for issue: AudioIssue) {
@@ -955,7 +1101,14 @@ final class RecordingCoordinator {
     }
 
     private func handleDiskSpaceLow() {
-        stopRecording(afterStop: { [weak self] in self?.showDiskSpaceLowAlert() })
+        stopForInterruption(.diskSpace)
+    }
+
+    private func stopForInterruption(_ reason: RecordingInterruption) {
+        if quitAlert != nil { interruptionDuringAlert = reason }
+        stopRecording { [weak self] in
+            if reason == .diskSpace { self?.showDiskSpaceLowAlert() }
+        }
     }
 
     private func showDiskSpaceLowAlert() {
@@ -992,14 +1145,14 @@ final class RecordingCoordinator {
         guard let format = currentRecordingFormat else { return }
         let restoredCameraPiPState = currentCameraEnabled ? cameraPiPWindow?.restartRestorationState : nil
 
-        Task {
-            guard recorder.state.isActive else { return }
+        guard !quitting, stopTask == nil, recorder.state.isActive else { return }
+        stopTask = Task {
             do {
-                let result = try await recorder.stopRecording()
-                // Discard temp file — restart should not show preview.
+                let result = try await recorder.stopRecording(discarding: .restart)
                 try? FileManager.default.removeItem(at: result.fileURL)
                 hideRecordingUI()
-
+                stopTask = nil
+                guard !quitting else { return }
                 startRecording(
                     format: format,
                     cameraEnabled: currentCameraEnabled,
@@ -1008,6 +1161,7 @@ final class RecordingCoordinator {
                     restoredCameraPiPState: restoredCameraPiPState
                 )
             } catch {
+                stopTask = nil
                 print("Failed to restart recording: \(error)")
                 hideRecordingUI()
             }
@@ -1025,10 +1179,11 @@ final class RecordingCoordinator {
         let response = alert.runModal()
         guard response == .alertFirstButtonReturn else { return }
 
-        Task {
-            guard recorder.state.isActive else { return }
+        guard !quitting, stopTask == nil, recorder.state.isActive else { return }
+        stopTask = Task {
+            defer { stopTask = nil }
             do {
-                let result = try await recorder.stopRecording()
+                let result = try await recorder.stopRecording(discarding: .delete)
                 try? FileManager.default.removeItem(at: result.fileURL)
                 hideRecordingUI()
             } catch {
@@ -1078,7 +1233,6 @@ final class RecordingCoordinator {
                 if let sourceTask = automaticUploadSourceTasks[tempURL] {
                     _ = await sourceTask.value
                 }
-                // Clean up temp file after successful export
                 try? FileManager.default.removeItem(at: tempURL)
             }
             return result
@@ -1093,14 +1247,20 @@ final class RecordingCoordinator {
     }
 
     func recoverInterruptedRecording() {
-        let pending = InterruptedRecording.prepareAgentRecovery()
-        let interrupted = InterruptedRecording.take()
-        if interrupted == nil { ScreenRecorder.removeStaleRecordings() }
+        let pending = InterruptedRecording.prepareRecovery()
         Task {
-            if let interrupted { await recoverUserRecording(interrupted) }
-            if !pending.isEmpty {
+            for url in await ScreenRecorder.removeStaleRecordings(exportDirectory: settings.exportLocation) {
+                notifyOriginalMoved(url, notify: CaptureCoordinator.postNotification)
+            }
+        }
+        Task {
+            for item in pending where item.agentSource == nil {
+                await recoverUserRecording(item)
+            }
+            let agents = pending.filter { $0.agentSource != nil }
+            if !agents.isEmpty {
                 let destination = FileNaming.generateFileURL(in: settings.exportLocation, type: .recording, format: .mp4)
-                await recoverAgentRecordings(pending, destination: destination)
+                await recoverAgentRecordings(agents, destination: destination)
             }
         }
     }
@@ -1158,45 +1318,63 @@ final class RecordingCoordinator {
         }
     }
 
-    private func recoverUserRecording(_ interrupted: InterruptedRecording) async {
-        let url = interrupted.videoURL
-        let duration = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? 0
-        guard duration > 0 else {
-            for file in [url, interrupted.cursorTelemetryURL, interrupted.cameraVideoURL].compactMap(\.self) {
-                try? FileManager.default.removeItem(at: file)
+    private func notifyOriginalMoved(_ url: URL, notify: @MainActor (String, String) -> Void) {
+        notify(String(localized: "Couldn't recover a recording"),
+               String(localized: "The original file was moved to “\(url.path)”."))
+    }
+
+    func recoverUserRecording(
+        _ item: InterruptedRecording, defaults: UserDefaults = .standard,
+        notify: @MainActor (String, String) -> Void = CaptureCoordinator.postNotification
+    ) async {
+        // An earlier insert may have committed before the app could forget its marker.
+        if item.entryID != nil {
+            guard let historyCoordinator, (try? historyCoordinator.needsRecordingInsert(item, defaults: defaults)) == true else { return }
+        }
+        let url = item.videoURL
+        let duration = try? await AVURLAsset(url: url).load(.duration).seconds
+        guard let duration, duration.isFinite, duration > 0 else {
+            do {
+                let moved = try item.handOffOriginal(to: settings.exportLocation, defaults: defaults)
+                if let moved { notifyOriginalMoved(moved, notify: notify) }
+            } catch {
+                // Keep the original and retry on the next launch.
             }
             return
         }
-        guard let savedURL = await exportRecording(url, format: .video, forRecovery: true) else { return }
-        let info: HistoryRecordingInfo? = interrupted.recordingAreaSize.map {
-            HistoryRecordingInfo(
-                showsCursor: interrupted.showsCursor ?? true,
-                recordingAreaWidth: $0.width,
-                recordingAreaHeight: $0.height
-            )
+
+        var camera = item.cameraVideoURL
+        if let file = camera, (try? await AVURLAsset(url: file).load(.isPlayable)) != true {
+            camera = nil
         }
-        var cameraVideoURL = interrupted.cameraVideoURL
-        if let url = cameraVideoURL {
-            let isPlayable = (try? await AVURLAsset(url: url).load(.isPlayable)) ?? false
-            if !isPlayable {
-                try? FileManager.default.removeItem(at: url)
-                cameraVideoURL = nil
+        let save = RecordingSave(video: url, cursor: item.cursorTelemetryURL, camera: camera)
+        InterruptedRecording.updateFiles(save, defaults: defaults)
+        let message: String
+        if settings.historyEnabled {
+            let info = item.recordingAreaSize.map {
+                HistoryRecordingInfo(showsCursor: item.showsCursor ?? true,
+                                     recordingAreaWidth: $0.width, recordingAreaHeight: $0.height)
+            }
+            guard await saveRecordingToHistory(save, format: item.format ?? .video, info: info,
+                                               defaults: defaults, notify: notify) != nil else { return }
+            message = String(localized: "The recording was recovered in History.")
+        } else {
+            let destination = FileNaming.generateFileURL(in: settings.exportLocation, type: .recording, format: .mp4)
+            let result = await item.recoverToFolder(destination, includeCamera: camera != nil, defaults: defaults) { output in
+                await self.exportRecording(url, format: .video, destinationOverride: output,
+                                           deleteSourceOnSuccess: false, forRecovery: true) != nil
+            }
+            switch result {
+            case .exported(let saved):
+                message = String(localized: "The recording was recovered and saved to \(saved.path).")
+            case .original(let moved):
+                notifyOriginalMoved(moved, notify: notify)
+                return
+            case nil:
+                return
             }
         }
-        saveRecordingToHistory(
-            url: savedURL,
-            format: .video,
-            entryID: UUID(),
-            // History copies these in the background, so they can't be deleted here.
-            cursorTelemetryURL: interrupted.cursorTelemetryURL.map(ScreenRecorder.moveToTemporaryDirectory),
-            cameraVideoURL: cameraVideoURL.map(ScreenRecorder.moveToTemporaryDirectory),
-            info: info,
-            agentSource: interrupted.agentSource
-        )
-        CaptureCoordinator.postNotification(
-            title: String(localized: "Recording recovered"),
-            body: String(localized: "Capso quit unexpectedly during a recording. What was captured has been saved to \(savedURL.deletingLastPathComponent().path).")
-        )
+        notify(String(localized: "Recording recovered"), message)
     }
 
     private func showRecordingSaveFailureAlert(format: RecordingKit.RecordingFormat) {
@@ -1226,7 +1404,7 @@ final class RecordingCoordinator {
         alert.runModal()
     }
 
-    func openEditor(
+    private func loadEditor(
         tempURL: URL,
         cursorTelemetryURL: URL?,
         cameraVideoURL: URL? = nil,
@@ -1235,40 +1413,39 @@ final class RecordingCoordinator {
         outputFormat: EditorOutputFormat,
         persistenceTarget: EditorCoordinator.ProjectPersistenceTarget? = nil,
         on screen: NSScreen? = nil
-    ) {
-        Task {
-            let asset = AVURLAsset(url: tempURL)
-            let duration = (try? await asset.load(.duration).seconds) ?? 0
-            let tracks = try? await asset.loadTracks(withMediaType: .video)
-            let naturalSize = (try? await tracks?.first?.load(.naturalSize)) ?? .zero
+    ) async {
+        let asset = AVURLAsset(url: tempURL)
+        let duration = (try? await asset.load(.duration).seconds) ?? 0
+        let tracks = try? await asset.loadTracks(withMediaType: .video)
+        let naturalSize = (try? await tracks?.first?.load(.naturalSize)) ?? .zero
 
-            // A second open can finish loading the same recording while we await its tracks.
-            if let persistenceTarget, focusEditor(savingTo: persistenceTarget.url) { return }
+        guard !quitting else { return }
+        // A second open can finish loading the same recording while we await its tracks.
+        if let persistenceTarget, focusEditor(savingTo: persistenceTarget.url) { return }
 
-            let project = RecordingProject(
-                sourceVideoURL: tempURL,
-                cursorTelemetryURL: cursorTelemetryURL,
-                cameraVideoURL: cameraVideoURL,
-                showsCursor: showsCursor,
-                videoDuration: duration,
-                videoSize: naturalSize,
-                recordingAreaSize: recordingAreaSize == .zero ? naturalSize : recordingAreaSize,
-                cameraOverlay: CameraOverlayStyle(
-                    cameraShape: settings.cameraShape,
-                    mirrored: settings.cameraMirror,
-                    enabled: cameraVideoURL != nil
-                )
+        let project = RecordingProject(
+            sourceVideoURL: tempURL,
+            cursorTelemetryURL: cursorTelemetryURL,
+            cameraVideoURL: cameraVideoURL,
+            showsCursor: showsCursor,
+            videoDuration: duration,
+            videoSize: naturalSize,
+            recordingAreaSize: recordingAreaSize == .zero ? naturalSize : recordingAreaSize,
+            cameraOverlay: CameraOverlayStyle(
+                cameraShape: settings.cameraShape,
+                mirrored: settings.cameraMirror,
+                enabled: cameraVideoURL != nil
             )
+        )
 
-            presentEditor(
-                project: project,
-                outputFormat: outputFormat,
-                quality: settings.exportQuality,
-                codec: settings.videoExportCodec,
-                persistenceTarget: persistenceTarget,
-                on: screen
-            )
-        }
+        presentEditor(
+            project: project,
+            outputFormat: outputFormat,
+            quality: settings.exportQuality,
+            codec: settings.videoExportCodec,
+            persistenceTarget: persistenceTarget,
+            on: screen
+        )
     }
 
     private func presentEditor(
@@ -1335,7 +1512,8 @@ final class RecordingCoordinator {
     }
 
     private func showRecordingPreview(thumbnail: NSImage?, duration: String, fileSize: String,
-                                      tempURL: URL, format: RecordingKit.RecordingFormat) {
+                                      tempURL: URL, format: RecordingKit.RecordingFormat, usesHistory: Bool,
+                                      defaults: UserDefaults) {
         recordingPreviewWindow?.close()
         recordingPreviewWindow = nil
 
@@ -1387,7 +1565,9 @@ final class RecordingCoordinator {
             window?.cancelAutoDismissForSave()
 
             Task { @MainActor in
-                let result = await self.exportRecording(tempURL, format: format) { progress in
+                let result = await self.exportRecording(
+                    tempURL, format: format, deleteSourceOnSuccess: !InterruptedRecording.isPending(tempURL)
+                ) { progress in
                     // VideoExporter calls this from background contexts;
                     // hop to MainActor to mutate Observable state safely.
                     Task { @MainActor in
@@ -1412,6 +1592,7 @@ final class RecordingCoordinator {
             // Closing mid-export would orphan the temp file with no UI to
             // recover from. Block until the save finishes.
             guard !state.isSaving else { return }
+            if !usesHistory { RecordingSave(video: tempURL).finish(.discardPreview, defaults: defaults) }
             self?.recordingPreviewWindow?.close()
             self?.recordingPreviewWindow = nil
         }
@@ -1465,7 +1646,7 @@ final class RecordingCoordinator {
             tempURL,
             format: format,
             destinationOverride: destinationURL,
-            deleteSourceOnSuccess: deleteSourceOnSuccess,
+            deleteSourceOnSuccess: deleteSourceOnSuccess && !InterruptedRecording.isPending(tempURL),
             progress: progress
         )
         if exportedURL == nil {
@@ -1529,7 +1710,9 @@ final class RecordingCoordinator {
         if let sourceTask = automaticUploadSourceTasks[tempURL] {
             _ = await sourceTask.value
         }
-        try? FileManager.default.removeItem(at: tempURL)
+        if !InterruptedRecording.isPending(tempURL) {
+            try? FileManager.default.removeItem(at: tempURL)
+        }
     }
 
     // MARK: - UI Helpers
@@ -1706,20 +1889,13 @@ final class RecordingCoordinator {
     }
 
     private func stopCursorTelemetry() -> URL? {
-        guard let telemetry = cursorTelemetry else { return nil }
-        defer { discardCursorTelemetry() }
-
-        let recordingsDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Capso/Recordings", isDirectory: true)
-        try? FileManager.default.createDirectory(at: recordingsDir, withIntermediateDirectories: true)
-
-        let telemetryURL = recordingsDir.appendingPathComponent("\(UUID().uuidString).cursor.json")
-        do {
-            try telemetry.save(to: telemetryURL)
-            return telemetryURL
-        } catch {
-            return nil
-        }
+        guard let telemetry = cursorTelemetry, let url = inProgressTelemetryURL else { return nil }
+        telemetry.stop()
+        cursorTelemetry = nil
+        inProgressTelemetryURL = nil
+        // Overwrite atomically after draining incremental saves. A failed write leaves the last snapshot.
+        try? telemetry.save(to: url)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     private func showRecordingControls() {
@@ -1807,31 +1983,38 @@ final class RecordingCoordinator {
     }
 
     private func saveRecordingToHistory(
-        url: URL,
-        format: RecordingKit.RecordingFormat,
-        entryID: UUID,
-        cursorTelemetryURL: URL? = nil,
-        cameraVideoURL: URL? = nil,
-        info: HistoryRecordingInfo? = nil,
-        agentSource: AgentRecordingSource? = nil
-    ) {
-        guard let historyCoordinator else { return }
-        let mode: HistoryCaptureMode = format == .gif ? .gif : .recording
-        historyCoordinator.saveRecording(
-            url: url,
-            mode: mode,
-            entryID: entryID,
-            cursorTelemetryURL: cursorTelemetryURL,
-            cameraVideoURL: cameraVideoURL,
-            info: info,
-            agentSource: agentSource
-        )
+        _ save: RecordingSave, format: RecordingKit.RecordingFormat, info: HistoryRecordingInfo?,
+        defaults: UserDefaults = .standard,
+        notify: @MainActor (String, String) -> Void = CaptureCoordinator.postNotification
+    ) async -> UUID? {
+        let entryID = UUID()
+        let write = Task { [historyCoordinator] in
+            await save.insertWithRetry(entryID: entryID, defaults: defaults, prepareRetry: { item in
+                guard let historyCoordinator else { return true }
+                return try historyCoordinator.needsRecordingInsert(item, defaults: defaults)
+            }, insert: { id in
+                await historyCoordinator?.enqueueRecording(
+                    url: save.video, mode: format == .gif ? .gif : .recording, entryID: id,
+                    cursorTelemetryURL: save.cursor, cameraVideoURL: save.camera, info: info, agentSource: nil,
+                    pendingSave: save
+                )?.value
+            })
+        }
+        historyWrites[entryID] = write
+        let saved = await write.value
+        historyWrites[entryID] = nil
+        if saved == nil {
+            notify(String(localized: "Couldn't save recording"),
+                   String(localized: "The recording is still here. Capso will try to save it to History again the next time you open the app."))
+        }
+        return saved
     }
 
     func isAnalyzingBlur(at url: URL) -> Bool {
         editors(savingTo: url).contains { $0.coordinator.blurFollow.progress != nil }
     }
 
+    @discardableResult
     func flushHistoryEdits(at url: URL) -> Bool {
         var saved = true
         for window in editors(savingTo: url) {
@@ -1877,15 +2060,18 @@ final class RecordingCoordinator {
             }
         }
 
-        openEditor(
-            tempURL: source.videoURL,
-            cursorTelemetryURL: source.cursorTelemetryURL,
-            cameraVideoURL: source.cameraVideoURL,
-            showsCursor: source.info?.showsCursor ?? true,
-            recordingAreaSize: source.info.map { CGSize(width: $0.recordingAreaWidth, height: $0.recordingAreaHeight) } ?? .zero,
-            outputFormat: source.mode == .gif ? .gif : .mp4,
-            persistenceTarget: persistenceTarget
-        )
+        let target = persistenceTarget
+        Task {
+            await loadEditor(
+                tempURL: source.videoURL,
+                cursorTelemetryURL: source.cursorTelemetryURL,
+                cameraVideoURL: source.cameraVideoURL,
+                showsCursor: source.info?.showsCursor ?? true,
+                recordingAreaSize: source.info.map { CGSize(width: $0.recordingAreaWidth, height: $0.recordingAreaHeight) } ?? .zero,
+                outputFormat: source.mode == .gif ? .gif : .mp4,
+                persistenceTarget: target
+            )
+        }
     }
 
     func openProjectBundle(at url: URL) {
