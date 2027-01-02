@@ -32,7 +32,8 @@ final class AnnotationEditorUploadTests: XCTestCase {
         activity.automatic = true
         var events: [String] = []
         let notifications = CaptureNotificationDelivery(
-            authorize: { events.append("authorize"); return true },
+            authorizationStatus: { events.append("status"); return .authorized },
+            authorize: { XCTFail("Already authorized"); return true },
             send: { request in
                 events.append("send")
                 XCTAssertEqual(request.content.title, String(localized: "Cloud share failed"))
@@ -41,23 +42,15 @@ final class AnnotationEditorUploadTests: XCTestCase {
             showFailure: { _ in XCTFail("Duplicate toast") }
         )
         await notifications.uploadFailed(ShareError.invalidCredentials, activity: activity)?.value
-        XCTAssertEqual(events, ["authorize", "send"])
+        XCTAssertEqual(events, ["status", "send"])
     }
 
     func testAutomaticFailureFallsBackOnceWhenDeniedOrDeliveryFails() async {
-        enum Outcome: CaseIterable { case denied, declinedPrompt, authorizationError, sendError }
-        for outcome in Outcome.allCases {
+        for status in [UNAuthorizationStatus.denied, .authorized] {
             var events: [String] = []
             let notifications = CaptureNotificationDelivery(
-                authorize: {
-                    events.append("authorize")
-                    switch outcome {
-                    case .denied: return false
-                    case .declinedPrompt: await Task.yield(); return false
-                    case .authorizationError: throw URLError(.unknown)
-                    case .sendError: return true
-                    }
-                },
+                authorizationStatus: { status },
+                authorize: { XCTFail("Permission already decided"); return false },
                 send: { _ in events.append("send"); throw URLError(.unknown) },
                 showFailure: { text in
                     events.append("toast")
@@ -67,7 +60,62 @@ final class AnnotationEditorUploadTests: XCTestCase {
             let activity = UploadActivity()
             activity.automatic = true
             await notifications.uploadFailed(ShareError.quotaExceeded, activity: activity)?.value
-            XCTAssertEqual(events, outcome == .sendError ? ["authorize", "send", "toast"] : ["authorize", "toast"])
+            XCTAssertEqual(events, status == .authorized ? ["send", "toast"] : ["toast"])
+        }
+    }
+
+    func testUnansweredNotificationPromptDoesNotDelayOrRepeatFailure() async throws {
+        for granted in [true, false] {
+            let activity = UploadActivity()
+            activity.automatic = true
+            let prompt = PendingUpload()
+            defer { prompt.finish(false) }
+            var events: [String] = []
+            let notifications = CaptureNotificationDelivery(
+                authorizationStatus: { .notDetermined },
+                authorize: {
+                    events.append("prompt")
+                    let answer = await prompt.run()
+                    events.append("answered")
+                    return answer
+                },
+                send: { _ in XCTFail("This failure was already shown") },
+                showFailure: { _ in events.append("toast") }
+            )
+            let delivery = notifications.uploadFailed(ShareError.invalidCredentials, activity: activity)
+            var finished = false
+            Task {
+                await delivery?.value
+                finished = true
+            }
+            try await waitUntil { prompt.count == 1 && finished }
+            XCTAssertEqual(events, ["toast", "prompt"])
+            prompt.finish(granted)
+            try await waitUntil { events.contains("answered") }
+            XCTAssertEqual(events, ["toast", "prompt", "answered"])
+        }
+    }
+
+    func testAutomaticFailureShowsOnlyExactS3Reasons() async {
+        let activity = UploadActivity()
+        activity.automatic = true
+        var messages: [String] = []
+        let notifications = CaptureNotificationDelivery(
+            authorizationStatus: { .authorized },
+            authorize: { XCTFail("Already authorized"); return false },
+            send: { request in
+                messages.append(request.content.body)
+                throw URLError(.unknown)
+            },
+            showFailure: { messages.append($0) }
+        )
+        for reason in ["Bucket not found — verify the bucket name in Cloud Share settings", "Invalid S3 endpoint URL"] {
+            messages.removeAll()
+            await notifications.uploadFailed(ShareError.unknown(reason), activity: activity)?.value
+            XCTAssertEqual(messages, [reason, String(localized: "Upload failed: \(reason)")])
+            messages.removeAll()
+            await notifications.uploadFailed(ShareError.unknown(reason + ": /private/example"), activity: activity)?.value
+            XCTAssertEqual(messages, ["", String(localized: "Cloud share failed")])
         }
     }
 
@@ -77,7 +125,8 @@ final class AnnotationEditorUploadTests: XCTestCase {
         let reason = String(localized: "The server couldn’t complete the request. Try again.")
         var messages: [String] = []
         let notifications = CaptureNotificationDelivery(
-            authorize: { true },
+            authorizationStatus: { .authorized },
+            authorize: { XCTFail("Already authorized"); return false },
             send: { request in
                 messages.append(request.content.body)
                 throw URLError(.unknown)
@@ -96,7 +145,8 @@ final class AnnotationEditorUploadTests: XCTestCase {
         ]
         var messages: [String] = []
         let notifications = CaptureNotificationDelivery(
-            authorize: { true },
+            authorizationStatus: { .authorized },
+            authorize: { XCTFail("Already authorized"); return false },
             send: { request in
                 messages.append(request.content.title + request.content.body)
                 throw ShareError.unknown(raw)
@@ -119,6 +169,7 @@ final class AnnotationEditorUploadTests: XCTestCase {
 
     func testCancelledAndCloudFailuresDoNotSendAgain() async {
         let notifications = CaptureNotificationDelivery(
+            authorizationStatus: { XCTFail("Unexpected status lookup"); return .denied },
             authorize: { XCTFail("Unexpected authorization"); return false },
             send: { _ in XCTFail("Unexpected notification") },
             showFailure: { _ in XCTFail("Unexpected fallback") }
@@ -141,6 +192,7 @@ final class AnnotationEditorUploadTests: XCTestCase {
     func testManualFailureAndSuccessDoNotUseAutomaticFallback() async {
         var attempts = 0
         let notifications = CaptureNotificationDelivery(
+            authorizationStatus: { XCTFail("Unexpected status lookup"); return .denied },
             authorize: { attempts += 1; return false },
             send: { _ in XCTFail("Denied") },
             showFailure: { _ in XCTFail("Unexpected fallback") }
@@ -161,7 +213,10 @@ final class AnnotationEditorUploadTests: XCTestCase {
         recorder.historyCoordinator = history
         var messages: [String] = []
         let notifications = CaptureNotificationDelivery(
-            authorize: { false }, send: { _ in XCTFail("Denied") }, showFailure: { messages.append($0) }
+            authorizationStatus: { .denied },
+            authorize: { XCTFail("Already denied"); return false },
+            send: { _ in XCTFail("Denied") },
+            showFailure: { messages.append($0) }
         )
         let image = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
         let id = UUID()

@@ -12,6 +12,9 @@ extension Notification.Name {
 
 @MainActor
 struct CaptureNotificationDelivery {
+    var authorizationStatus: () async -> UNAuthorizationStatus = {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
     var authorize: () async throws -> Bool = {
         try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
     }
@@ -41,7 +44,9 @@ struct CaptureNotificationDelivery {
             let safeReasons = [
                 String(localized: "The server couldn’t complete the request. Try again."),
                 String(localized: "Couldn't prepare recording for upload."),
-                String(localized: "Couldn't encode capture for upload.")
+                String(localized: "Couldn't encode capture for upload."),
+                "Bucket not found — verify the bucket name in Cloud Share settings",
+                "Invalid S3 endpoint URL"
             ]
             body = safeReasons.first { $0 == message } ?? ""
         }
@@ -53,18 +58,28 @@ struct CaptureNotificationDelivery {
     @discardableResult
     func post(title: String, body: String, fallback: String? = nil) -> Task<Void, Never> {
         Task {
-            do {
-                if try await authorize() {
-                    let content = UNMutableNotificationContent()
-                    content.title = title
-                    content.body = body
-                    try await send(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            if let fallback {
+                let status = await authorizationStatus()
+                guard status == .authorized else {
+                    showFailure(fallback)
+                    // The answer only affects future notifications.
+                    if status == .notDetermined {
+                        Task { _ = try? await authorize() }
+                    }
                     return
                 }
-            } catch {
-                // Authorization and delivery errors share the same fallback.
+            } else {
+                guard (try? await authorize()) == true else { return }
             }
-            if let fallback { showFailure(fallback) }
+
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            do {
+                try await send(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            } catch {
+                if let fallback { showFailure(fallback) }
+            }
         }
     }
 }
