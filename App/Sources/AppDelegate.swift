@@ -38,11 +38,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if recordingQuit.waiting { return .terminateLater }
-        let system = RecordingQuit.isSystemQuit(NSAppleEventManager.shared().currentAppleEvent)
+        let requestedBySystem = RecordingQuit.isSystemQuit(NSAppleEventManager.shared().currentAppleEvent)
         let user = recordingCoordinator
-        guard Self.confirmTermination(recording: user, system: system, windows: sender.windows) else {
+        guard Self.confirmTermination(recording: user, system: requestedBySystem, windows: sender.windows) else {
             return .terminateCancel
         }
+        let system = requestedBySystem || user?.systemQuitRequested == true
         let active = user?.recorder.state.isActive == true
         let agents = agentService?.recordings
         let history = historyCoordinator
@@ -78,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return (session, session.request, session.exportPrompt)
             }
             guard editors.allSatisfy({ $0.canCloseEditor() }) else {
-                if !system {
+                if !system && recording?.systemQuitRequested != true {
                     for (session, request, prompt) in pending
                         where session.request == request && session.progress != nil && session.exportPrompt == nil {
                         session.exportPrompt = prompt

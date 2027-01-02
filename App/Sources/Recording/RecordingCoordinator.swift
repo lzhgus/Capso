@@ -53,6 +53,8 @@ final class RecordingCoordinator {
     var finishingRecording: Bool { stoppingRecording || !historyWrites.isEmpty }
 
     @ObservationIgnored private(set) var quitAlert: NSAlert?
+    @ObservationIgnored private var preparedQuitAlert: NSAlert?
+    @ObservationIgnored private(set) var systemQuitRequested = false
     @ObservationIgnored private var confirmingQuit = false
     @ObservationIgnored private var stopRequestedDuringAlert = false
     @ObservationIgnored private var interruptionDuringAlert: RecordingInterruption?
@@ -61,19 +63,25 @@ final class RecordingCoordinator {
 
     /// Both prompts run nested event loops. Do not tear anything down until both agree.
     func confirmQuitIfNeeded(system: Bool, askEditors: () -> Bool = { true }) -> Bool {
-        guard !confirmingQuit else { return false }
+        guard !confirmingQuit else {
+            if system { takeOverQuitPrompt() }
+            return false
+        }
+        systemQuitRequested = system
         confirmingQuit = true
         defer { confirmingQuit = false }
-        let initial = recorder.state
+        let initial: RecordingState = recorder.resumePending ? .recording : recorder.state
         let decision = RecordingQuit.decide(
             state: initial, stopping: stoppingRecording, system: system,
             pause: {
-                quitAlert = NSAlert()
+                quitAlert = preparedQuitAlert ?? makeQuitAlert()
                 recorder.pause()
             },
             askRecording: { askToSaveRecording(wasRecording: initial == .recording) },
             askEditors: askEditors,
-            resume: { if !stoppingRecording { recorder.resume() } }
+            resume: {
+                if !stoppingRecording { recorder.resume(afterHiding: preparedQuitAlert?.window.windowNumber) }
+            }
         )
         if let interruption = interruptionDuringAlert {
             interruptionDuringAlert = nil
@@ -82,29 +90,62 @@ final class RecordingCoordinator {
         return decision == .quit
     }
 
+    private func takeOverQuitPrompt() {
+        guard quitAlert != nil else { return }
+        systemQuitRequested = true
+        stopRecording()
+    }
+
+    /// Keep the same window for the life of the filter, including repeated quits.
+    func prepareQuitAlert(for config: inout RecordingConfig) {
+        guard case .displayArea = config.target else { return }
+        let alert = makeQuitAlert()
+        preparedQuitAlert = alert
+        // NSAlert defers creating its WindowServer window until first ordered.
+        // Allocate it without showing, taking focus, or accepting clicks.
+        let window = alert.window
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+        let number = window.windowNumber
+        window.orderOut(nil)
+        window.ignoresMouseEvents = false
+        window.alphaValue = 1
+        if number > 0 { config.hiddenWindowID = CGWindowID(number) }
+    }
+
+    private func makeQuitAlert() -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = String(localized: "Stop recording and quit Capso?")
+        alert.addButton(withTitle: String(localized: "Stop and Save"))
+        alert.addButton(withTitle: String(localized: "Continue Recording")).keyEquivalent = "\u{1b}"
+        alert.window.sharingType = .none
+        alert.window.animationBehavior = .none
+        alert.layout()
+        return alert
+    }
+
     private func askToSaveRecording(wasRecording: Bool) -> RecordingQuit.Answer {
-        let alert = quitAlert ?? NSAlert()
+        let alert = quitAlert ?? preparedQuitAlert ?? makeQuitAlert()
         quitAlert = alert
         defer {
             quitAlert = nil
             stopRequestedDuringAlert = false
         }
 
-        alert.alertStyle = .warning
-        alert.messageText = String(localized: "Stop recording and quit Capso?")
         if settings.historyEnabled {
             alert.informativeText = String(localized: "The recording is paused. It will be saved to History.")
         } else {
             let folder = settings.exportLocation.lastPathComponent
             alert.informativeText = String(localized: "The recording is paused. It will be saved to “\(folder)” the next time you open Capso.")
         }
-        alert.addButton(withTitle: String(localized: "Stop and Save"))
-        let cancel = wasRecording ? String(localized: "Continue Recording") : String(localized: "Keep Paused")
-        alert.addButton(withTitle: cancel).keyEquivalent = "\u{1b}"
-        alert.window.sharingType = .none
-        alert.window.animationBehavior = .none
-        NSApp.activate(ignoringOtherApps: true)
-        let response = stopRequestedDuringAlert ? .alertFirstButtonReturn : alert.runModal()
+        alert.buttons[1].title = wasRecording ? String(localized: "Continue Recording") : String(localized: "Keep Paused")
+        alert.layout()
+        let response = RecordingQuit.withSystemQuitHandler({ [weak self] in self?.takeOverQuitPrompt() }) {
+            NSApp.activate(ignoringOtherApps: true)
+            return stopRequestedDuringAlert ? .alertFirstButtonReturn : alert.runModal()
+        }
         alert.window.orderOut(nil)
         if interruptionDuringAlert != nil { return .interrupted }
         return response == .alertFirstButtonReturn || stopRequestedDuringAlert ? .save : .cancel
@@ -890,6 +931,7 @@ final class RecordingCoordinator {
                     if let cameraVideoURL = config.cameraVideoURL {
                         self.cameraManager.startRecording(to: cameraVideoURL)
                     }
+                    self.prepareQuitAlert(for: &config)
                     try await self.recorder.startRecording(config: config, excludeWindowIDs: excludeIDs)
                     if self.quitting {
                         self.stopRecording()
@@ -899,6 +941,7 @@ final class RecordingCoordinator {
                     self.startClickHighlight()
                     self.showRecordingControls()
                 } catch {
+                    self.preparedQuitAlert = nil
                     print("Recording failed to start: \(error)")
                     if self.interruptedAgentStop {
                         self.showRecordingBusyToast()
@@ -1930,6 +1973,7 @@ final class RecordingCoordinator {
     }
 
     private func hideRecordingUI() {
+        preparedQuitAlert = nil
         stopClickHighlight()
         stopKeyPressOverlay()
         discardCursorTelemetry()

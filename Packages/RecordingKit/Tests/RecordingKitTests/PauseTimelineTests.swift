@@ -125,3 +125,15 @@ struct PauseTimelineTests {
         #expect(timeline.audioSegments(pts: .zero, duration: .invalid, sampleCount: 10).isEmpty)
     }
 }
+
+extension PauseTimelineTests {
+    @Test func waitForPresentationAfterWindowDisappears() {
+        var fence = ResumeFence()
+        #expect(fence.ready(visible: true, lastPresentation: 1, nextPresentation: 1.01) == false)
+        #expect(fence.ready(visible: false, lastPresentation: 1.01, nextPresentation: 1.05) == false)
+        #expect(fence.ready(visible: true, lastPresentation: 1.05, nextPresentation: 1.06) == false)
+        #expect(fence.ready(visible: false, lastPresentation: 1.06, nextPresentation: 1.08) == false)
+        #expect(fence.ready(visible: false, lastPresentation: 1.07, nextPresentation: 1.08) == false)
+        #expect(fence.ready(visible: false, lastPresentation: 1.08, nextPresentation: 1.10) == true)
+    }
+}

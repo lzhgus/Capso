@@ -111,6 +111,47 @@ final class RecordingQuitAlertTests: XCTestCase {
         XCTAssertEqual(owner.recorder.state, .paused)
     }
 
+    func testSystemQuitTakesOverOpenPromptWithoutWaitingForClick() throws {
+        for paused in [false, true] {
+            let owner = try makeOwner(paused: paused)
+            let allowed = confirm(owner) { _ in
+                XCTAssertFalse(owner.confirmQuitIfNeeded(system: true))
+            }
+            XCTAssertTrue(allowed)
+            XCTAssertTrue(owner.systemQuitRequested)
+            XCTAssertEqual(owner.recorder.state, .paused)
+        }
+    }
+
+    func testRepeatedConfirmationWaitsForPresentationAndReusesExcludedWindow() async throws {
+        let owner = try makeOwner()
+        let screen = try XCTUnwrap(NSScreen.main)
+        let number = try XCTUnwrap(screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)
+        var config = RecordingConfig(captureRect: screen.frame, displayID: number.uint32Value)
+        owner.prepareQuitAlert(for: &config)
+        owner.recorder.recordingConfig = config
+        let excluded = try XCTUnwrap(config.hiddenWindowID)
+        var changes: [Bool] = []
+        owner.recorder.onPauseChanged = { paused, _ in changes.append(paused) }
+        for _ in 0..<2 {
+            XCTAssertFalse(confirm(owner) { alert in
+                XCTAssertEqual(alert.window.windowNumber, Int(excluded))
+                XCTAssertEqual(alert.buttons[1].title, String(localized: "Continue Recording"))
+                alert.buttons[1].performClick(nil)
+            })
+            XCTAssertTrue(owner.recorder.resumePending)
+            XCTAssertEqual(owner.recorder.state, .paused)
+            XCTAssertEqual(changes, [true])
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while owner.recorder.resumePending && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(changes, [true, false])
+        XCTAssertEqual(owner.recorder.state, .recording)
+        owner.recorder.pause()
+    }
+
     func testConcurrentStopJoinsQuitWithoutStartingAnotherStop() throws {
         let owner = try makeOwner()
         let allowed = confirm(owner) { _ in

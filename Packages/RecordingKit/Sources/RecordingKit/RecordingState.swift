@@ -41,6 +41,8 @@ public struct AgentRecordingSource: Codable, Equatable, Sendable {
 
 public struct RecordingConfig: Sendable {
     public var agentSource: AgentRecordingSource?
+    /// A window to exclude even before it is first shown (the quit confirmation).
+    public var hiddenWindowID: CGWindowID?
     public let target: RecordingTarget
     public var format: RecordingFormat
     public var fps: Int

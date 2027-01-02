@@ -36,14 +36,34 @@ public final class PauseTimeline: @unchecked Sendable {
 
     /// `pts` with every earlier pause removed, or `nil` if it falls inside a pause.
     public func adjustedTime(for pts: CMTime) -> CMTime? {
+        lock.withLock { retime(pts) }
+    }
+
+    /// A frame can wait in SCK or on the writer lock across a transition. Check
+    /// all three clocks in one snapshot, before it can become the static hold.
+    func adjustedVideoTime(for pts: CMTime, displayedAt: CMTime?, receivedAt: CMTime) -> CMTime? {
         lock.withLock {
-            var adjusted = pts
-            for span in spans where span.start <= pts {
-                guard let end = span.end, end <= pts else { return nil }
-                adjusted = adjusted - (end - span.start)
+            if let last = spans.last {
+                guard let end = last.end else { return nil }
+                guard receivedAt >= end, pts >= end, (displayedAt ?? pts) >= end else {
+                    #if DEBUG
+                    let display = displayedAt.map { ($0 - end).seconds } ?? .nan
+                    capsoLog("Dropped frame relative to resume (s): display \(display), PTS \((pts - end).seconds), receipt \((receivedAt - end).seconds)")
+                    #endif
+                    return nil
+                }
             }
-            return adjusted
+            return retime(pts)
         }
+    }
+
+    private func retime(_ pts: CMTime) -> CMTime? {
+        var adjusted = pts
+        for span in spans where span.start <= pts {
+            guard let end = span.end, end <= pts else { return nil }
+            adjusted = adjusted - (end - span.start)
+        }
+        return adjusted
     }
 
     /// Splits an audio buffer at the pause boundaries it crosses, dropping the paused samples.
@@ -98,5 +118,20 @@ public final class PauseTimeline: @unchecked Sendable {
         lock.withLock {
             spans.contains { $0.start.seconds <= hostSeconds && hostSeconds < ($0.end?.seconds ?? .infinity) }
         }
+    }
+}
+
+/// orderOut changes window ordering before WindowServer presents the new scene.
+struct ResumeFence {
+    private var target: TimeInterval?
+
+    mutating func ready(visible: Bool, lastPresentation: TimeInterval, nextPresentation: TimeInterval) -> Bool {
+        guard !visible else {
+            target = nil
+            return false
+        }
+        if let target { return lastPresentation >= target }
+        target = nextPresentation
+        return false
     }
 }

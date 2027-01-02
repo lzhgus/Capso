@@ -92,3 +92,35 @@ extension RecordingQuitTests {
         }
     }
 }
+
+extension RecordingQuitTests {
+    @Test func systemEventTakesOverOnlyWhileAsking() throws {
+        // Inspect the local dispatch table. Never send a quit event to an application.
+        func installed() -> (AEEventHandlerUPP?, UnsafeMutableRawPointer?) {
+            var handler: AEEventHandlerUPP?
+            var context: UnsafeMutableRawPointer? = nil
+            AEGetEventHandler(kCoreEventClass, kAEQuitApplication, &handler, &context, false)
+            return (handler, context)
+        }
+        let prior = installed()
+        var takeovers = 0
+        try RecordingQuit.withSystemQuitHandler({ takeovers += 1 }) {
+            let (handler, context) = installed()
+            let invoke = try #require(handler)
+            try #require(unsafeBitCast(invoke, to: UInt.self) != unsafeBitCast(prior.0, to: UInt.self))
+            for reason in [kAEQuitAll, kAEReallyLogOut, kAEShutDown, kAERestart] {
+                let event = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass),
+                                                   eventID: AEEventID(kAEQuitApplication),
+                                                   targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID),
+                                                   transactionID: AETransactionID(kAnyTransactionID))
+                event.setParam(NSAppleEventDescriptor(enumCode: OSType(reason)), forKeyword: AEKeyword(kAEQuitReason))
+                _ = invoke(event.aeDesc, nil, context)
+                if reason == kAEQuitAll { #expect(takeovers == 0) }
+            }
+        }
+        #expect(takeovers == 3)
+        let restored = installed()
+        #expect(unsafeBitCast(restored.0, to: UInt.self) == unsafeBitCast(prior.0, to: UInt.self))
+        #expect(restored.1 == prior.1)
+    }
+}

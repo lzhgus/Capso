@@ -60,3 +60,44 @@ extension RecordingQuit {
         return .stay
     }
 }
+
+extension RecordingQuit {
+    private final class SystemQuitHandler {
+        let action: @MainActor () -> Void
+        init(_ action: @escaping @MainActor () -> Void) { self.action = action }
+    }
+
+    /// AppKit can suppress a second terminate() inside its own modal quit loop.
+    /// Observe just the Quit event for the lifetime of the recording prompt.
+    /// The outer termination request remains responsible for the single reply.
+    public static func withSystemQuitHandler<T>(_ onSystemQuit: @escaping @MainActor () -> Void,
+                                                during body: () throws -> T) rethrows -> T {
+        var previous: AEEventHandlerUPP?
+        var previousContext: UnsafeMutableRawPointer?
+        let status = AEGetEventHandler(kCoreEventClass, kAEQuitApplication, &previous, &previousContext, false)
+        guard status == noErr || status == errAEHandlerNotFound else { return try body() }
+
+        let handler: AEEventHandlerUPP = { event, _, context in
+            guard let event, let context, Thread.isMainThread else { return OSErr(errAEEventNotHandled) }
+            var copy = AEDesc()
+            guard AEDuplicateDesc(event, &copy) == noErr else { return OSErr(errAEEventNotHandled) }
+            let descriptor = NSAppleEventDescriptor(aeDescNoCopy: &copy)
+            return MainActor.assumeIsolated {
+                guard RecordingQuit.isSystemQuit(descriptor) else { return OSErr(userCanceledErr) }
+                Unmanaged<SystemQuitHandler>.fromOpaque(context).takeUnretainedValue().action()
+                return OSErr(noErr)
+            }
+        }
+        let observer = SystemQuitHandler(onSystemQuit)
+        let context = Unmanaged.passUnretained(observer).toOpaque()
+        guard AEInstallEventHandler(kCoreEventClass, kAEQuitApplication, handler, context, false) == noErr
+        else { return try body() }
+        defer {
+            AERemoveEventHandler(kCoreEventClass, kAEQuitApplication, handler, false)
+            if let previous {
+                AEInstallEventHandler(kCoreEventClass, kAEQuitApplication, previous, previousContext, false)
+            }
+        }
+        return try withExtendedLifetime(observer, body)
+    }
+}

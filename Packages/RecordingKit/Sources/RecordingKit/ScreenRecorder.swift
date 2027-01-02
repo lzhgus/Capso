@@ -1,5 +1,7 @@
 // Packages/RecordingKit/Sources/RecordingKit/ScreenRecorder.swift
 
+import AppKit
+import QuartzCore
 import Foundation
 import SharedKit
 import AVFoundation
@@ -146,6 +148,8 @@ public final class ScreenRecorder {
     private var lastDiskSpaceCheck: TimeInterval = 0
     private var diskSpaceLowReported = false
 
+    @ObservationIgnored private var resumeLink: ResumeDisplayLink?
+    public var resumePending: Bool { resumeLink != nil }
     private var stream: SCStream?
     private var streamOutput: StreamOutput?
     private var recordingQueue: DispatchQueue?
@@ -233,15 +237,38 @@ public final class ScreenRecorder {
     }
 
     public func pause() {
+        cancelPendingResume()
         guard state == .recording else { return }
-        // The writer stays active: frames captured before this moment may still be on their way.
         let now = CMClockGetTime(CMClockGetHostTimeClock())
         pauseTimeline.pause(at: now)
         state = .paused; stopElapsedTimer()
         onPauseChanged?(true, now.seconds)
     }
 
-    public func resume() {
+    public func resume(afterHiding windowNumber: Int? = nil) {
+        guard state == .paused, !resumePending else { return }
+        // Keep audio, camera, cursor and video paused through the same refresh.
+        if case let .displayArea(displayID, _) = recordingConfig?.target,
+           let screen = NSScreen.screens.first(where: {
+               ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID
+           }) {
+            let hidden = windowNumber ?? recordingConfig?.hiddenWindowID.map(Int.init)
+            resumeLink = ResumeDisplayLink(screen: screen, windowNumber: hidden) { [weak self] in
+                self?.finishResume()
+            }
+        } else {
+            // A desktop-independent window never contains our app's alert.
+            finishResume()
+        }
+    }
+
+    private func cancelPendingResume() {
+        resumeLink?.invalidate()
+        resumeLink = nil
+    }
+
+    private func finishResume() {
+        cancelPendingResume()
         guard state == .paused else { return }
         let now = CMClockGetTime(CMClockGetHostTimeClock())
         pauseTimeline.resume(at: now)
@@ -257,6 +284,7 @@ public final class ScreenRecorder {
         capsoLog("stopRecording state=\(state.rawValue)")
         guard state == .recording || state == .paused else { throw RecordingError.notRecording }
 
+        cancelPendingResume()
         state = .stopping
         stopElapsedTimer()
         elapsedTime = writer.deactivate() ?? elapsedTime
@@ -315,8 +343,11 @@ public final class ScreenRecorder {
     // MARK: - SCStream
 
     private func setupStream(config: RecordingConfig, excludeWindowIDs: [CGWindowID]) async throws -> RecordingStreamSetup {
-        let excludeSet = Set(excludeWindowIDs)
-        let content = try await shareableContent(excludingWindowIDs: excludeSet)
+        var excludeSet = Set(excludeWindowIDs)
+        let hiddenWindowID = config.hiddenWindowID
+        // A hidden window may not be published by SCK. Don't wait for it to appear.
+        let content = try await shareableContent(excludingWindowIDs: excludeSet, includeHidden: hiddenWindowID != nil)
+        if let hiddenWindowID { excludeSet.insert(hiddenWindowID) }
         let target = try makeStreamTarget(for: config.target, content: content, excludeSet: excludeSet)
         let sc = SCStreamConfiguration()
 
@@ -354,7 +385,9 @@ public final class ScreenRecorder {
         let captureStream = SCStream(filter: target.filter, configuration: sc, delegate: output)
 
         let wr = writer
-        output.onVideo = { buf in wr.appendVideo(buf) }
+        output.onVideo = { buffer, display, receipt in
+            wr.appendVideo(buffer, displayedAt: display, receivedAt: receipt)
+        }
         let monitor = audioMonitor
         output.onSystemAudio = { buf in
             monitor.systemAudioBuffer(at: Date())
@@ -440,8 +473,9 @@ public final class ScreenRecorder {
         }
     }
 
-    private func shareableContent(excludingWindowIDs excludeSet: Set<CGWindowID>) async throws -> SCShareableContent {
-        var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    private func shareableContent(excludingWindowIDs excludeSet: Set<CGWindowID>,
+                                  includeHidden: Bool) async throws -> SCShareableContent {
+        var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: !includeHidden)
         guard !excludeSet.isEmpty else { return content }
 
         for attempt in 1...Self.excludedWindowLookupAttempts {
@@ -460,7 +494,7 @@ public final class ScreenRecorder {
             }
 
             try? await Task.sleep(for: Self.excludedWindowLookupDelay)
-            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: !includeHidden)
         }
 
         return content
@@ -712,7 +746,7 @@ final class RecordingWriter: @unchecked Sendable {
         }
     }
 
-    func appendVideo(_ buf: CMSampleBuffer) {
+    func appendVideo(_ buf: CMSampleBuffer, displayedAt: CMTime? = nil, receivedAt: CMTime? = nil) {
         lock.withLock {
             // A static window may send its only complete frame before startCapture returns.
             guard assetWriter != nil else { return }
@@ -720,14 +754,17 @@ final class RecordingWriter: @unchecked Sendable {
                 earlyFrame = buf
                 return
             }
-            writeVideo(buf)
+            writeVideo(buf, displayedAt: displayedAt, receivedAt: receivedAt)
         }
     }
 
-    private func writeVideo(_ buf: CMSampleBuffer) {
+    private func writeVideo(_ buf: CMSampleBuffer, displayedAt: CMTime? = nil, receivedAt: CMTime? = nil) {
         guard let startPTS, endPTS == nil, let w = assetWriter, w.status == .writing,
               let vi = videoInput,
-              let adjusted = pauseTimeline.adjustedTime(for: buf.presentationTimeStamp) else { return }
+              let adjusted = pauseTimeline.adjustedVideoTime(
+                  for: buf.presentationTimeStamp, displayedAt: displayedAt,
+                  receivedAt: receivedAt ?? buf.presentationTimeStamp
+              ) else { return }
         if let latestFrame, adjusted <= latestFrame.presentationTimeStamp { return }
 
         // Try the previous change first, without waiting on the capture queue.
@@ -975,12 +1012,50 @@ final class RecordingWriter: @unchecked Sendable {
     }
 }
 
+@MainActor
+private final class ResumeDisplayLink: NSObject {
+    private var fence = ResumeFence()
+    #if DEBUG
+    private let requested = CACurrentMediaTime()
+    #endif
+    private var link: CADisplayLink?
+    private let windowNumber: Int?
+    private let resume: () -> Void
+
+    init(screen: NSScreen, windowNumber: Int?, resume: @escaping () -> Void) {
+        self.windowNumber = windowNumber
+        self.resume = resume
+        super.init()
+        link = screen.displayLink(target: self, selector: #selector(refresh(_:)))
+        link?.add(to: .main, forMode: .common)
+    }
+
+    func invalidate() {
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func refresh(_ sender: CADisplayLink) {
+        guard sender === link else { return }
+        let visible = windowNumber.map { number in
+            NSWindow.windowNumbers(options: [.allSpaces])?.contains(NSNumber(value: number)) == true
+        } ?? false
+        guard fence.ready(visible: visible, lastPresentation: sender.timestamp,
+                          nextPresentation: sender.targetTimestamp) else { return }
+        #if DEBUG
+        capsoLog("Resume refresh after \((sender.timestamp - requested) * 1000) ms")
+        #endif
+        invalidate()
+        resume()
+    }
+}
+
 // MARK: - StreamOutput
 
 private final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     var onPictureChange: (@Sendable (Bool) -> Void)?
     private var missingPicture = false
-    var onVideo: ((CMSampleBuffer) -> Void)?
+    var onVideo: ((CMSampleBuffer, CMTime?, CMTime) -> Void)?
     var onSystemAudio: ((CMSampleBuffer) -> Void)?
     var onMicAudio: ((CMSampleBuffer) -> Void)?
     var onStreamStopped: (@Sendable (Error) -> Void)?
@@ -996,6 +1071,7 @@ private final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @u
         guard buf.isValid else { return }
         switch type {
         case .screen:
+            let receivedAt = CMClockGetTime(CMClockGetHostTimeClock())
             guard let att = CMSampleBufferGetSampleAttachmentsArray(buf, createIfNecessary: false)
                     as? [[SCStreamFrameInfo: Any]],
                   let sv = att.first?[.status] as? Int,
@@ -1009,7 +1085,9 @@ private final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 }
             }
             guard st == .complete else { return }
-            onVideo?(buf)
+            let ticks = (att.first?[.displayTime] as? NSNumber)?.uint64Value ?? 0
+            let displayedAt = ticks > 0 ? CMClockMakeHostTimeFromSystemUnits(ticks) : nil
+            onVideo?(buf, displayedAt, receivedAt)
         case .audio:
             sysAudioCount += 1
             if sysAudioCount <= 3 { capsoLog("System audio frame #\(sysAudioCount)") }
