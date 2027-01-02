@@ -5,6 +5,23 @@ import SharedKit
 
 @MainActor
 final class RecordingToolbarShortcutTests: XCTestCase {
+    func testRecordingSetupWindowsDisableAnimation() throws {
+        let harness = try makeHarness(show: false)
+        defer { harness.cleanUp() }
+        let screen = try XCTUnwrap(NSScreen.main)
+        let area = CGRect(x: 100, y: 100, width: 640, height: 480)
+        let border = SelectionBorderWindow(selectionRect: area, screen: screen)
+        let countdown = CountdownWindow(selectionRect: area, screen: screen)
+        defer {
+            border.close()
+            countdown.close()
+        }
+
+        XCTAssertEqual(harness.window.animationBehavior, .none)
+        XCTAssertEqual(border.animationBehavior, .none)
+        XCTAssertEqual(countdown.animationBehavior, .none)
+    }
+
     func testReturnStartsVideoRecording() throws {
         let harness = try makeHarness()
         defer { harness.cleanUp() }
@@ -31,7 +48,7 @@ final class RecordingToolbarShortcutTests: XCTestCase {
         XCTAssertEqual(harness.recordedFormats(), [.gif])
     }
 
-    private func makeHarness() throws -> RecordingToolbarHarness {
+    private func makeHarness(show: Bool = true) throws -> RecordingToolbarHarness {
         let suiteName = "RecordingToolbarShortcutTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let settings = AppSettings(defaults: defaults)
@@ -50,7 +67,7 @@ final class RecordingToolbarShortcutTests: XCTestCase {
             onCancel: {},
             onCameraSettingsChanged: {}
         )
-        window.show()
+        if show { window.show() }
 
         return RecordingToolbarHarness(
             window: window,

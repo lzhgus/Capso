@@ -20,6 +20,7 @@ final class SelectionBorderWindow: NSPanel {
 
         self.level = .screenSaver
         self.isOpaque = false
+        self.animationBehavior = .none
         self.backgroundColor = .clear
         self.hasShadow = false
         self.ignoresMouseEvents = true

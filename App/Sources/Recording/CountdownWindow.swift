@@ -33,6 +33,7 @@ final class CountdownWindow: NSPanel {
 
         self.level = .floating
         self.isOpaque = false
+        self.animationBehavior = .none
         self.backgroundColor = .clear
         self.hasShadow = false
         self.ignoresMouseEvents = true
