@@ -30,55 +30,152 @@ public enum TranslationTextLayout {
         let heights = lines.map(\.frame.height).filter { $0 > 0 }.sorted()
         let height = heights.isEmpty ? 0 : heights[heights.count / 2]
         let code = isCode(lines, height: height)
-        let sorted = height > 0 ? readingOrder(lines: lines, medianHeight: height) : lines
-        let columns = zip(sorted, sorted.dropFirst()).contains { $1.frame.midY < $0.frame.midY - height * 0.5 }
-        let preserve = keepLineBreaks || height == 0 || code
-            || (!columns && looksLikeMenu(lines)) || lines.allSatisfy(\.list)
-        let left = code ? lines.map(\.frame.minX).min() ?? 0 : 0
-        let advance = code ? medianAdvance(lines) : 0
-        var result = ""
-        var spans: [(Int, NSRange)] = []
-        spans.reserveCapacity(lines.count)
-        var offset = 0
-        for (index, line) in sorted.enumerated() {
-            if index > 0 {
-                let previous = sorted[index - 1]
-                let separator: String
-                if keepLineBreaks || height == 0 {
-                    separator = "\n"
-                } else if startsNewParagraph(after: previous, before: line, medianHeight: height) {
-                    separator = "\n\n"
-                } else if preserve || previous.structured || line.structured {
-                    separator = "\n"
-                } else if previous.softBreak {
-                    separator = ""
-                } else if previous.text.last == "-", line.text.first?.isLowercase == true {
-                    if isSplitWord(previous.text, line.text) {
-                        result.removeLast()
-                        spans[spans.count - 1].1.length -= 1
-                        offset -= 1
-                    }
-                    separator = ""
-                } else {
-                    separator = naturalJoiner(between: previous.text, and: line.text)
-                }
-                result += separator
-                offset += separator.utf16.count
-            }
-            if advance > 0, line.text.first?.isWhitespace != true {
-                let spaces = Int(min(120, ((line.frame.minX - left) / advance).rounded()))
-                result += String(repeating: " ", count: spaces)
-                offset += spaces
-            }
-            let length = line.text.utf16.count
-            spans.append((line.source, NSRange(location: offset, length: length)))
-            result += line.text
-            offset += length
+        let rows = height > 0 ? physicalRows(lines, height: height) : []
+        let tabular = !code && isTabular(rows, height: height)
+        let rowOrder = rows.flatMap { $0 }
+        let columns: [[Line]]
+        if height == 0 {
+            columns = [lines]
+        } else if tabular || code {
+            columns = [rowOrder]
+        } else {
+            columns = readingColumns(rowOrder, height: height)
         }
-        return Result(text: result, keptOriginalLines: preserve, spans: spans)
+        let menu = columns.count == 1 && !lines.contains(where: \.list) && looksLikeMenu(lines)
+        let preserve = keepLineBreaks || height == 0 || code || tabular || menu || lines.allSatisfy(\.list)
+        var output = Output()
+        output.spans.reserveCapacity(lines.count)
+        for column in columns {
+            let layout = ColumnLayout(column, height: height, code: code)
+            var inList = false
+            for (index, line) in column.enumerated() {
+                if index == 0 {
+                    if !output.spans.isEmpty { output.append(keepLineBreaks ? "\n" : "\n\n") }
+                } else {
+                    let previous = column[index - 1]
+                    let sameRow = abs(previous.frame.midY - line.frame.midY) <= height * 0.5
+                    if height == 0 || (keepLineBreaks && !code && !menu && !tabular) {
+                        output.append("\n")
+                    } else if sameRow && tabular {
+                        output.append("\t")
+                    } else if line.list && inList {
+                        output.append("\n")
+                    } else if layout.paragraphBreak(previous, line) {
+                        inList = false
+                        output.append("\n\n")
+                    } else if preserve || line.list || previous.code || line.code
+                                || layout.hasRoomForNextWord(previous, line) {
+                        output.append("\n")
+                    } else {
+                        output.join(previous, line)
+                    }
+                }
+                if line.list { inList = true }
+                output.append(line, indent: layout.indent(line))
+            }
+        }
+        return Result(text: output.text, keptOriginalLines: preserve, spans: output.spans)
+    }
+
+    private struct Output {
+        var text = ""
+        var spans: [(source: Int, range: NSRange)] = []
+        private var offset = 0
+
+        mutating func append(_ value: String) {
+            text += value
+            offset += value.utf16.count
+        }
+
+        mutating func append(_ line: Line, indent: Int) {
+            if indent > 0 { append(String(repeating: " ", count: indent)) }
+            spans.append((line.source, NSRange(location: offset, length: line.text.utf16.count)))
+            append(line.text)
+        }
+
+        mutating func join(_ previous: Line, _ line: Line) {
+            if previous.softBreak { return }
+            if previous.text.last == "-", line.text.first?.isLowercase == true {
+                if isSplitWord(previous.text, line.text) {
+                    text.removeLast()
+                    spans[spans.count - 1].range.length -= 1
+                    offset -= 1
+                }
+                return
+            }
+            append(naturalJoiner(between: previous.text, and: line.text))
+        }
+    }
+
+    /// Estimate the normal baseline pitch from line centers. Glyph bounds
+    /// vary with ascenders and descenders even within a single paragraph.
+    private struct ColumnLayout {
+        let height: CGFloat
+        let pitch: CGFloat?
+        let breakRatio: CGFloat
+        let left: CGFloat
+        let right: CGFloat
+        let advance: CGFloat
+        let indentStep: Int
+        let hasBraces: Bool
+
+        init(_ lines: [Line], height: CGFloat, code: Bool) {
+            self.height = height
+            left = lines.map(\.frame.minX).min() ?? 0
+            right = lines.map(\.frame.maxX).max() ?? 0
+            let gaps = zip(lines, lines.dropFirst()).map { $1.frame.midY - $0.frame.midY }
+                .filter { $0 > height * 0.5 }.sorted()
+            // Use the lower median to avoid learning paragraph gaps as leading.
+            pitch = gaps.count >= 2 ? gaps[(gaps.count - 1) / 2] : nil
+            // Two measurements alone cannot establish a rhythm. In short
+            // selections and monospaced code require nearly a full empty row.
+            breakRatio = gaps.count == 2 || code ? 1.75 : 1.4
+            advance = code && height > 0 ? medianAdvance(lines) : 0
+            hasBraces = code && lines.contains { $0.text.hasSuffix("{") }
+            if advance > 0, let indented = lines.first(where: { [left, advance] in
+                $0.frame.minX - left > advance * 1.5
+            }) {
+                indentStep = Int(min(120, ((indented.frame.minX - left) / advance).rounded()))
+            } else {
+                indentStep = 1
+            }
+        }
+
+        func indent(_ line: Line) -> Int {
+            guard advance > 0, line.text.first?.isWhitespace != true else { return 0 }
+            let spaces = Int(min(120, ((line.frame.minX - left) / advance).rounded()))
+            // A short token's box can be one character off the established grid.
+            let snapped = Int((CGFloat(spaces) / CGFloat(indentStep)).rounded()) * indentStep
+            return abs(snapped - spaces) <= 1 ? snapped : spaces
+        }
+
+        func paragraphBreak(_ previous: Line, _ current: Line) -> Bool {
+            let gap = current.frame.midY - previous.frame.midY
+            if gap <= height * 0.5 {
+                return current.frame.minX - previous.frame.maxX > height * 3
+            }
+            guard let pitch else { return false }
+            // A solitary closing brace is often missing from OCR. At a dedent
+            // allow one skipped row, without fabricating the missing character.
+            if hasBraces, indent(current) < indent(previous), !current.text.hasPrefix("}"), !previous.text.hasPrefix("}") {
+                return gap > pitch * 2.5
+            }
+            return gap > pitch * breakRatio
+        }
+
+        func hasRoomForNextWord(_ previous: Line, _ current: Line) -> Bool {
+            let remaining = right - previous.frame.maxX
+            guard !previous.softBreak, !previous.text.hasSuffix("-"),
+                  remaining > max(height * 1.5, (right - left) * 0.15),
+                  let first = current.text.first else { return false }
+            let count = isCJK(first) ? 1 : current.text.prefix(while: { !$0.isWhitespace }).count
+            let wordWidth = current.frame.width * CGFloat(count) / CGFloat(current.text.count)
+            return remaining > wordWidth + height
+        }
     }
 
     private static func isCode(_ lines: [Line], height: CGFloat) -> Bool {
+        if let first = lines.first, ["$ ", "% ", ">>> "].contains(where: first.text.hasPrefix) { return true }
         if lines.filter(\.code).count * 2 > lines.count { return true }
         guard lines.count >= 3, height > 0, let left = lines.map(\.frame.minX).min(),
               lines.contains(where: { $0.frame.minX - left >= height }) else { return false }
@@ -93,8 +190,9 @@ public enum TranslationTextLayout {
     private static func looksLikeMenu(_ lines: [Line]) -> Bool {
         guard lines.count > 1 else { return false }
         let labels = lines.filter { line in
-            guard line.text.utf8.count <= 32, let last = line.text.last,
-                  !".。?!！？:：,，-".contains(last), !line.softBreak else { return false }
+            guard line.text.utf8.count <= 32, let last = line.text.last, !line.softBreak else { return false }
+            if line.text.hasSuffix("...") { return true }
+            guard !".。?!！？:：,，-".contains(last) else { return false }
             return line.text.count <= (isCJK(last) ? 6 : 18)
         }
         guard labels.count * 2 > lines.count else { return false }
@@ -116,84 +214,66 @@ public enum TranslationTextLayout {
         }
     }
 
-    private static func readingOrder(
-        lines: [Line],
-        medianHeight: CGFloat
-    ) -> [Line] {
-        let rowOrderedFallback = lines.sorted {
-            if abs($0.frame.midY - $1.frame.midY) <= medianHeight * 0.5 {
-                return $0.frame.minX < $1.frame.minX
+    private static func physicalRows(_ lines: [Line], height: CGFloat) -> [[Line]] {
+        var rows: [[Line]] = []
+        for line in lines.sorted(by: { $0.frame.midY < $1.frame.midY }) {
+            if let first = rows.last?.first, line.frame.midY - first.frame.midY <= height * 0.5 {
+                rows[rows.count - 1].append(line)
+            } else {
+                rows.append([line])
             }
-            return $0.frame.minY < $1.frame.minY
         }
-        guard lines.count >= 4 else { return rowOrderedFallback }
+        for i in rows.indices where rows[i].count > 1 {
+            rows[i].sort { $0.frame.minX < $1.frame.minX }
+        }
+        return rows
+    }
 
-        let xTolerance = medianHeight * 3
+    /// Repeated short cells share a row. Long, independently wrapped text
+    /// shares a column, even when the baselines happen to align.
+    private static func isTabular(_ rows: [[Line]], height: CGFloat) -> Bool {
+        guard rows.count >= 2, let count = rows.map(\.count).max(), count >= 2 else { return false }
+        let full = rows.filter { $0.count == count }
+        guard full.count >= 2 else { return false }
+        for index in 0..<count {
+            let anchor = full[0][index].frame
+            guard full.allSatisfy({ row in
+                let box = row[index].frame
+                return min(abs(box.minX - anchor.minX), abs(box.maxX - anchor.maxX)) < height
+            }) else { return false }
+        }
+        let cells = full.joined()
+        let short = cells.count { $0.text.count <= 18 && $0.frame.width < height * 10 }
+        guard short * 2 > full.count * count else { return false }
+        if count >= 3 { return full.count * 2 > rows.count }
+        // A menu can have a sparse column of shortcut glyphs. OCR often
+        // substitutes letters and digits for the modifier symbols.
+        let compact = full.allSatisfy { $0[1].frame.width < height * 3 }
+        let shortLabels = rows.allSatisfy { $0[0].frame.width < height * 10 }
+        guard shortLabels else { return false }
+        if compact { return true }
+        return full.count == rows.count && rows.count >= 3
+            && full.allSatisfy { $0[1].frame.width < height * 10 }
+    }
+
+    private static func readingColumns(_ lines: [Line], height: CGFloat) -> [[Line]] {
+        guard lines.count >= 4, let left = lines.map(\.frame.minX).min(),
+              lines.contains(where: { $0.frame.minX - left > height * 3 }) else { return [lines] }
         var columns: [Column] = []
-        for line in lines.sorted(by: {
-            $0.frame.minX == $1.frame.minX
-                ? $0.frame.minY < $1.frame.minY
-                : $0.frame.minX < $1.frame.minX
-        }) {
-            // Sorted by x, so only the rightmost column can be closest.
-            if let nearest = columns.indices.last,
-               abs(columns[nearest].anchorX - line.frame.minX) <= xTolerance {
-                columns[nearest].append(line)
+        for line in lines.sorted(by: { $0.frame.minX < $1.frame.minX }) {
+            if let last = columns.indices.last, line.frame.minX - columns[last].anchorX <= height * 3 {
+                columns[last].append(line)
             } else {
                 columns.append(Column(line: line))
             }
         }
-
-        let strongColumns = columns.filter { $0.lines.count >= 2 }
-        guard strongColumns.count >= 2,
-              strongColumns.reduce(0, { $0 + $1.lines.count }) == lines.count,
-              hasVerticallyOverlappingColumns(strongColumns, tolerance: medianHeight) else {
-            return rowOrderedFallback
+        guard columns.count > 1, columns.allSatisfy({ $0.lines.count >= 2 }) else { return [lines] }
+        for (left, right) in zip(columns, columns.dropFirst()) {
+            // Indentation alone is not a gutter.
+            guard left.lines.allSatisfy({ $0.frame.maxX <= right.anchorX }),
+                  left.verticalRange.overlaps(right.verticalRange) else { return [lines] }
         }
-
-        return strongColumns.sorted { $0.anchorX < $1.anchorX }.flatMap { column in
-            column.lines.sorted {
-                $0.frame.minY == $1.frame.minY
-                    ? $0.frame.minX < $1.frame.minX
-                    : $0.frame.minY < $1.frame.minY
-            }
-        }
-    }
-
-    private static func hasVerticallyOverlappingColumns(
-        _ columns: [Column],
-        tolerance: CGFloat
-    ) -> Bool {
-        for leftIndex in columns.indices {
-            for rightIndex in columns.indices where rightIndex > leftIndex {
-                let leftRange = columns[leftIndex].verticalRange
-                let rightRange = columns[rightIndex].verticalRange
-                if min(leftRange.upperBound, rightRange.upperBound)
-                    - max(leftRange.lowerBound, rightRange.lowerBound) >= -tolerance {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    private static func startsNewParagraph(
-        after previous: Line,
-        before current: Line,
-        medianHeight: CGFloat
-    ) -> Bool {
-        if current.frame.minY < previous.frame.minY - medianHeight * 0.5 {
-            return true
-        }
-        let sameRow = abs(previous.frame.midY - current.frame.midY) <= medianHeight * 0.5
-        if sameRow {
-            let horizontalGap = current.frame.minX - previous.frame.maxX
-            return horizontalGap > medianHeight * 3
-        }
-
-        if previous.frame.height > current.frame.height * 1.35 { return true }
-        let verticalGap = current.frame.minY - previous.frame.maxY
-        return verticalGap > medianHeight * 0.65
+        return columns.map { $0.lines.sorted { $0.frame.midY < $1.frame.midY } }
     }
 
     private static func naturalJoiner(between left: String, and right: String) -> String {
@@ -224,7 +304,6 @@ public enum TranslationTextLayout {
         let list: Bool
         let code: Bool
         let symbols: Int
-        var structured: Bool { code || list }
 
         init?(source: Int, line: TranslationTextLine) {
             var value = line.text

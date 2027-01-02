@@ -133,6 +133,48 @@ struct TranslationTextLayoutTests {
         #expect(TranslationTextLayout.compose(lines(input)) == input.joined(separator: "\n"))
     }
 
+    @Test func sparseSpacingEvidenceDoesNotSplitProse() {
+        let input = [
+            region("A paragraph with wide spacing", x: 0, y: 0, width: 240, height: 11),
+            region("should not be split because", x: 0, y: 23, width: 240, height: 14),
+            region("one line was taller.", x: 0, y: 61, width: 160, height: 10)
+        ]
+        #expect(TranslationTextLayout.compose(input) == "A paragraph with wide spacing should not be split because one line was taller.")
+        #expect(TranslationTextLayout.compose([input[0], input[2]]) == "A paragraph with wide spacing one line was taller.")
+    }
+
+    @Test func roomForTheFollowingWordDeterminesIntentionalBreaks() {
+        let input = [
+            region("Opening remarks", x: 0, y: 0, width: 100),
+            region("A long line with room for", x: 0, y: 25, width: 250),
+            region("many words before", x: 0, y: 50, width: 184),
+            region("internationalization.", x: 0, y: 75, width: 150)
+        ]
+        #expect(TranslationTextLayout.compose(input) == "Opening remarks\nA long line with room for many words before internationalization.")
+    }
+
+    @Test func wrappedItemEndsAtTheFollowingMarkerEvenAfterAGap() {
+        let input = [
+            region("1. A wrapped item with", x: 0, y: 0, width: 210),
+            region("a continuation", x: 20, y: 24, width: 105),
+            region("2. Another item", x: 0, y: 68, width: 150),
+            region("3. Last item", x: 0, y: 92, width: 120),
+        ]
+        #expect(TranslationTextLayout.compose(input) == "1. A wrapped item with a continuation\n2. Another item\n3. Last item")
+    }
+
+    @Test func narrowAlignedProseStillReadsByColumn() {
+        let input = [
+            region("A line of tightly set text", x: 0, y: 0, width: 180),
+            region("A separate body of text", x: 230, y: 0, width: 180),
+            region("continues on the next", x: 0, y: 24, width: 180),
+            region("continues in the second", x: 230, y: 24, width: 180),
+            region("line.", x: 0, y: 48, width: 40),
+            region("column.", x: 230, y: 48, width: 70),
+        ]
+        #expect(TranslationTextLayout.compose(input) == "A line of tightly set text continues on the next line.\n\nA separate body of text continues in the second column.")
+    }
+
     private func region(
         _ text: String,
         x: CGFloat,
