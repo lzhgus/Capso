@@ -105,6 +105,7 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 - **Independent Webcam Track** — recorded to its own `camera.mov` stream so you can change shape (circle, rounded rect, square), corner, size, and **Shrink on Zoom** *after* recording — plus live fullscreen presentation mode
 - **Edit by Transcript** — select words and press Delete to cut picture, sound, and captions together; speech recognition runs on your Mac (macOS 26 or later)
 - **Highlight Boxes & Arrows** — point viewers to the right place, with marks that follow your zooms; show shortcuts as keycaps and fast parts with a speed label
+- **Blur That Follows Scrolling** — turn on Follow Content and the blur moves with the content on your Mac; following is approximate, so check the video before you share it
 - **5-Lane Non-Destructive Timeline** — Mark, Cut, Zoom (with smart suggestions), Privacy Blur (locked accurately through zoom), and pitch-preserved **Speed Segments (`0.25×–8×`)** with optional audio mute
 - **Audio Studio** — centered audio waveform, one-click **Cut Silences**, and **Normalize Audio** (`-18 dBFS` with soft anti-clipping limiter)
 - **Lossless Keystrokes & Video Captions** — toggle recorded keystrokes (`Shortcuts Only`, position, size, style) post-recording; auto-generate captions on-device with Apple Speech or import SRT & VTT and export SRT with burned-in styles (`Pill`, `Outline`, `Light`) that automatically dodge keystroke badges
