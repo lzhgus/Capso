@@ -5,6 +5,55 @@ import SharedKit
 
 @Suite("Translation provider requests")
 struct TranslationProviderRequestTests {
+    @Test func cardReadsOnlyTheRequestedProvidersCredentials() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.translationProvider = .deepSeek
+        settings.translationProviderEndpoint = "https://first.example/v1"
+        settings.translationProviderModel = "first"
+        settings.translationProvider = .openRouter
+        settings.translationProviderEndpoint = "https://second.example/v1"
+        settings.translationProviderModel = "second"
+
+        var lookedUp: [TranslationProviderKind] = []
+        let providers = TranslationProviders(settings: settings, policy: NetworkPolicy(isOffline: false)) {
+            lookedUp.append($0)
+            switch $0 {
+            case .deepSeek: return "key-one"
+            case .openRouter: return "key-two"
+            default: return " "
+            }
+        }
+        #expect(lookedUp.isEmpty)
+        #expect(providers.available() == [.apple, .deepSeek, .openRouter])
+        #expect(!lookedUp.contains(.apple))
+        lookedUp.removeAll()
+        for (provider, host, model, key) in [
+            (TranslationProviderKind.deepSeek, "first.example", "first", "key-one"),
+            (.openRouter, "second.example", "second", "key-two"),
+            (.deepSeek, "first.example", "first", "key-one")
+        ] {
+            let request = try ProviderTranslationService.makeRequest(
+                text: "Hello", target: "ja", provider: provider, config: providers.configuration(for: provider)
+            )
+            #expect(request.url?.host == host)
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(key)")
+            let data = try #require(request.httpBody)
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(body["model"] as? String == model)
+            #expect(settings.translationProvider == .openRouter)
+        }
+        #expect(lookedUp == [.deepSeek, .openRouter, .deepSeek])
+        let offline = TranslationProviders(settings: settings, policy: NetworkPolicy(isOffline: true)) { _ in
+            Issue.record("Offline cards must never consult the keychain")
+            return nil
+        }
+        #expect(offline.available() == [.apple])
+        #expect(throws: ProviderTranslationError.offline) { try offline.configuration(for: .openRouter) }
+    }
+
     @Test("OpenAI-compatible providers build chat completion requests")
     func openAICompatibleRequest() throws {
         let config = TranslationProviderConfiguration(

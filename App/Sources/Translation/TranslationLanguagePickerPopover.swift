@@ -4,7 +4,7 @@ import TranslationKit
 
 struct TranslationLanguagePickerPopover: View {
     let current: String
-    let available: [String]   // BCP-47 codes
+    @State private var available = LanguagePreference.fallbackLanguageCodes
     let onPick: (String) -> Void
 
     var body: some View {
@@ -24,6 +24,7 @@ struct TranslationLanguagePickerPopover: View {
             footer
         }
         .frame(width: 260)
+        .task { available = await LanguagePreference.loadSupportedLanguageCodes() }
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }

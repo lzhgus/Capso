@@ -822,6 +822,18 @@ final class PreferencesViewModel {
             }
         }
     }
+    var translationSecondLanguage: String? {
+        get {
+            access(keyPath: \.translationSecondLanguage)
+            access(keyPath: \.translationTargetLanguage)
+            return settings.translationSecondLanguage
+        }
+        set {
+            withMutation(keyPath: \.translationSecondLanguage) {
+                settings.translationSecondLanguage = newValue
+            }
+        }
+    }
     var translationProvider: TranslationProviderKind {
         get {
             access(keyPath: \.translationProvider)
