@@ -1008,7 +1008,10 @@ final class RecordingCoordinator {
         }
     }
 
-    func deliverRecording(_ result: RecordingResult, save: RecordingSave, defaults: UserDefaults = .standard) async {
+    func deliverRecording(
+        _ result: RecordingResult, save: RecordingSave, defaults: UserDefaults = .standard,
+        notify: @MainActor (String, String) -> Void = CaptureCoordinator.postNotification
+    ) async {
         let tempURL = save.video
         let cameraVideoURL = save.camera
         let format = result.format
@@ -1019,11 +1022,13 @@ final class RecordingCoordinator {
                 showsCursor: result.showsCursorInEditor,
                 recordingAreaWidth: result.size.width,
                 recordingAreaHeight: result.size.height
-            ), defaults: defaults)
+            ), defaults: defaults, notify: notify)
         }
         guard !quitting else { return }
         startAutomaticClipboardCopyIfNeeded(url: tempURL, format: format)
-        startAutomaticUploadIfNeeded(url: tempURL, format: format, entryID: savedID ?? UUID())
+        if !usesHistory || savedID != nil {
+            startAutomaticUploadIfNeeded(url: tempURL, format: format, entryID: savedID ?? UUID())
+        }
 
         // Only the editor can show a separately recorded camera, so it opens even if
         // the setting was switched off during the recording.

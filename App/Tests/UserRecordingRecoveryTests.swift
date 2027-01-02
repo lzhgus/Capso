@@ -3,6 +3,7 @@ import AVFoundation
 import HistoryKit
 @testable import RecordingKit
 import SharedKit
+@testable import ShareKit
 import XCTest
 @testable import Capso
 
@@ -51,6 +52,73 @@ final class UserRecordingRecoveryTests: XCTestCase {
         try FileManager.default.copyItem(at: f.video, to: f.camera)
         try Data("[]".utf8).write(to: f.cursor)
         return f
+    }
+
+    @MainActor
+    private final class UploadProbe: ShareDestination {
+        let request = XCTestExpectation(description: "Automatic recording upload")
+        private(set) var entryIDs: [UUID?] = []
+
+        nonisolated func publicURL(for key: String) -> URL? { nil }
+        func validateConfig() async throws {}
+        func delete(key: String) async throws {}
+
+        func upload(file: URL, key: String, contentType: String, events: UploadEvents) async throws -> URL {
+            entryIDs.append(UploadActivity.current?.history?.id)
+            request.fulfill()
+            throw CancellationError()
+        }
+    }
+
+    private func deliverWithAutoUpload(_ f: Fixture, failInsert: Bool = false) async throws -> UploadProbe {
+        let history = try XCTUnwrap(f.owner.historyCoordinator)
+        history.settings.cloudShareAutoUploadEnabled = true
+        let probe = UploadProbe()
+        probe.request.isInverted = failInsert
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        history.shareCoordinator = ShareCoordinator(
+            pasteboard: board, destination: probe, networkPolicy: NetworkPolicy(isOffline: false)
+        )
+        let item = try f.pending()
+        // Fail both history copies while keeping the movie playable and uploadable.
+        if failInsert { try FileManager.default.removeItem(at: f.cursor) }
+        var notices = [String]()
+        await f.owner.deliverRecording(f.result, save: item.save, defaults: f.defaults) { title, _ in
+            notices.append(title)
+        }
+        XCTAssertEqual(notices, failInsert ? [String(localized: "Couldn't save recording")] : [])
+        let editor = try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingEditorWindow }.first {
+            $0.coordinator.project.sourceVideoURL == f.video
+        })
+        defer { editor.close() }
+        if failInsert {
+            XCTAssertNil(editor.coordinator.persistenceTarget)
+            XCTAssertTrue(InterruptedRecording.isPending(f.video, defaults: f.defaults))
+        }
+        await fulfillment(of: [probe.request], timeout: failInsert ? 2 : 8)
+        return probe
+    }
+
+    func testFailedHistoryInsertSkipsAutomaticUpload() async throws {
+        let f = try await makeFixture()
+        let probe = try await deliverWithAutoUpload(f, failInsert: true)
+        XCTAssertTrue(try f.store.fetchAll().isEmpty)
+        XCTAssertEqual(probe.entryIDs, [])
+    }
+
+    func testAutomaticUploadUsesSavedHistoryID() async throws {
+        let f = try await makeFixture()
+        let probe = try await deliverWithAutoUpload(f)
+        let entry = try XCTUnwrap(f.store.fetchAll().first)
+        XCTAssertEqual(probe.entryIDs, [entry.id])
+    }
+
+    func testAutomaticUploadStillRunsWithHistoryOff() async throws {
+        let f = try await makeFixture(history: false)
+        let probe = try await deliverWithAutoUpload(f)
+        XCTAssertTrue(try f.store.fetchAll().isEmpty)
+        XCTAssertEqual(probe.entryIDs.count, 1)
     }
 
     func testHistoryCopiesOriginalAndSidecarsAndSkipsCommittedID() async throws {
