@@ -22,6 +22,7 @@ final class TranslationResultUXTests: XCTestCase {
 
     func testTranslationAndOCRMessagesArePresentInEveryLanguage() throws {
         let keys = [
+            "Original (click to edit)", "Translates automatically after edits",
             "Second Language", "Used when the original is already in the target language.",
             "TRANSLATION", "No text detected", "OCR: %@", "OCR failed: %@", "Translation: %@",
             "No selected text found", "Allow Accessibility to translate selected text", "No text to translate",
@@ -70,6 +71,44 @@ final class TranslationResultUXTests: XCTestCase {
         let longText = String(repeating: "A sentence that needs translation. ", count: 100)
 
         XCTAssertEqual(TranslationResultWindow.preferredHeight(for: longText), 520)
+    }
+
+    func testExpandedEditorGrowsCardAndBoundsLongText() {
+        let compact = TranslationResultWindow.preferredHeight(for: "Hello")
+        let expanded = TranslationResultWindow.preferredHeight(for: "Hello", original: "你好")
+        XCTAssertGreaterThan(expanded, compact)
+        XCTAssertGreaterThan(TranslationResultWindow.preferredHeight(
+            for: "Hello", original: String(repeating: "长文字", count: 200)
+        ), expanded)
+        let visible = NSRect(x: -1440, y: 20, width: 1440, height: 400)
+        let frame = NSRect(x: -120, y: -50, width: 420, height: 520)
+        XCTAssertTrue(visible.contains(TranslationResultWindow.clamped(frame, to: visible)))
+    }
+
+    func testOriginalEditorReportsCompositionAndCommit() {
+        let editor = OriginalTextView(frame: NSRect(x: 0, y: 0, width: 360, height: 80))
+        var changes: [(String, Bool)] = []
+        editor.onChange = { changes.append(($0, $1)) }
+        let current = NSRange(location: NSNotFound, length: 0)
+        editor.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: current)
+        XCTAssertEqual(changes.last?.1, true)
+        editor.insertText("你", replacementRange: current)
+        XCTAssertEqual(changes.last?.0, "你")
+        XCTAssertEqual(changes.last?.1, false)
+    }
+
+    func testEditingSuspendsDismissUntilEditingEnds() {
+        let window = makeWindow(autoDismissDelay: 0.05)
+        defer { window.close() }
+        var closed = false
+        window.onClose = { closed = true }
+        window.translationDidComplete()
+        window.setInteracting(true)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertFalse(closed)
+        window.setInteracting(false)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertTrue(closed)
     }
 
     func testRecognizingFeedbackAppearsBeforeTranslationResult() {
