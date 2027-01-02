@@ -112,7 +112,7 @@ struct BlurFollowControls: View {
     }
 
     static func shouldSuggestAnotherFrame(following: Double, duration: Double) -> Bool {
-        following < max(0.5, duration / 5)
+        following < min(duration, max(0.5, duration / 5))
     }
 
     @ViewBuilder private func summary(_ track: BlurFollowTrack) -> some View {
@@ -137,7 +137,7 @@ struct BlurFollowControls: View {
             Button("Analyze Again") { coordinator.followBlur() }
         }
         if Self.shouldSuggestAnotherFrame(following: following, duration: segment.duration) {
-            note("Only found for \(following.formatted(.number.precision(.fractionLength(1)))) s. Redraw the box on another frame with no highlight or pointer over the content.")
+            note("Only found for \(following.formatted(.number.precision(.fractionLength(1)))) s. If the content is visible for longer, redraw the box on a frame with no highlight or pointer over it.")
         }
         if !missing.isEmpty {
             note("Where it's not found, the whole strip is blurred. To blur less, drag the ends of this blur, then check the preview.")

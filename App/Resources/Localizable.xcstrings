@@ -103159,78 +103159,78 @@
         }
       }
     },
-    "Only found for %@ s. Redraw the box on another frame with no highlight or pointer over the content." : {
+    "Only found for %@ s. If the content is visible for longer, redraw the box on a frame with no highlight or pointer over it." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Only found for %@ s. Redraw the box on another frame with no highlight or pointer over the content."
+            "value" : "Only found for %@ s. If the content is visible for longer, redraw the box on a frame with no highlight or pointer over it."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nur %@ s erkannt. Ziehe den Rahmen in einem anderen Bild neu, ohne Hervorhebung oder Mauszeiger über dem Inhalt."
+            "value" : "Nur %@ s erkannt. Ist der Inhalt länger sichtbar, ziehe den Rahmen neu, sobald weder Hervorhebung noch Mauszeiger stören."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Solo se detectó durante %@ s. Vuelve a dibujar el recuadro en otro fotograma sin resaltar el contenido y sin el puntero encima."
+            "value" : "Solo se detectó durante %@ s. Si el contenido se ve durante más tiempo, vuelve a dibujar el recuadro en un fotograma donde no esté resaltado ni cubierto por el puntero."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Détecté pendant %@ s seulement. Retracez le cadre sur une autre image, sans surbrillance ni pointeur sur le contenu."
+            "value" : "Détecté pendant %@ s seulement. Si le contenu reste visible plus longtemps, retracez le cadre sur une image où il n’est ni en surbrillance ni masqué par le pointeur."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Rilevato solo per %@ s. Ridisegna il riquadro in un altro fotogramma, senza evidenziazione né puntatore sul contenuto."
+            "value" : "Rilevato solo per %@ s. Se il contenuto resta visibile più a lungo, ridisegna il riquadro in un fotogramma in cui non è evidenziato né coperto dal puntatore."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "検出できたのは%@秒だけです。ハイライトもポインタも内容に重なっていない別のフレームで枠を描き直してください。"
+            "value" : "検出できたのは%@秒だけです。もっと長く表示されている場合は、ハイライトもポインタも内容に重なっていないフレームで枠を描き直してください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@초 동안만 감지됐습니다. 강조 표시나 포인터가 내용에 겹치지 않는 다른 프레임에서 상자를 다시 그리세요."
+            "value" : "%@초 동안만 감지됐습니다. 내용이 더 오래 보인다면 강조 표시나 포인터가 내용에 겹치지 않는 프레임에서 상자를 다시 그리세요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Detectado por apenas %@ s. Redesenhe o quadro em outro fotograma, sem destaque nem ponteiro sobre o conteúdo."
+            "value" : "Detectado por apenas %@ s. Se o conteúdo ficar visível por mais tempo, redesenhe o quadro em um momento em que ele não esteja destacado nem coberto pelo ponteiro."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Объект найден лишь на %@ с. Заново нарисуйте рамку на другом кадре, где нет подсветки и указатель не закрывает объект."
+            "value" : "Объект найден лишь на %@ с. Если он виден дольше, заново нарисуйте рамку на кадре, где объект не подсвечен и не закрыт указателем."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Yalnızca %@ sn algılandı. İçeriğin vurgulanmadığı ve üzerinde işaretçi olmayan başka bir karede kutuyu yeniden çizin."
+            "value" : "Yalnızca %@ sn algılandı. İçerik daha uzun süre görünüyorsa kutuyu içeriğin vurgulanmadığı ve üzerinde işaretçi olmayan bir karede yeniden çizin."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "只跟上了 %@ 秒。请换一帧内容没有高亮、也没有被鼠标指针挡住的画面，重新画框。"
+            "value" : "只跟上了 %@ 秒。如果内容实际显示得更久，请选一帧内容没有高亮、也没有被鼠标指针挡住的画面重新画框。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "只跟上了 %@ 秒。請改選內容沒有反白、也沒有被滑鼠指標擋住的影格，重新畫框。"
+            "value" : "只跟上了 %@ 秒。如果內容實際顯示得更久，請選擇內容沒有反白、也沒有被滑鼠指標擋住的影格重新畫框。"
           }
         }
       }

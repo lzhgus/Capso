@@ -237,6 +237,11 @@ final class BlurFollowEditorTests: XCTestCase {
         XCTAssertFalse(BlurFollowControls.shouldSuggestAnotherFrame(following: 0.5, duration: 1))
     }
 
+    func testShortBlurOnlySuggestsAnotherFrameWhenSomeTimeWasMissed() {
+        XCTAssertFalse(BlurFollowControls.shouldSuggestAnotherFrame(following: 0.3, duration: 0.3))
+        XCTAssertTrue(BlurFollowControls.shouldSuggestAnotherFrame(following: 0.29, duration: 0.3))
+    }
+
     func testTrimmedTrackReferenceAlsoNeedsANewBox() throws {
         let editor = editor(track())
         let id = try XCTUnwrap(editor.selectedEffectSegmentID)
