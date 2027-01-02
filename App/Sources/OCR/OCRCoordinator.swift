@@ -110,6 +110,8 @@ final class OCRCoordinator {
         }
     }
 
+    @ObservationIgnored var hideTranslationToolbar: (() -> Bool)?
+
     /// Suppress late feedback from OCR still running when another capture starts.
     @discardableResult
     func dismissCaptureToast() -> Bool {
@@ -117,7 +119,11 @@ final class OCRCoordinator {
         let visible = toastWindow?.isVisible == true
         toastWindow?.closeImmediately()
         toastWindow = nil
-        return visible
+        return Self.dismissedCaptureUI(toastVisible: visible, hideToolbar: hideTranslationToolbar)
+    }
+
+    static func dismissedCaptureUI(toastVisible: Bool, hideToolbar: (() -> Bool)?) -> Bool {
+        hideToolbar?() == true || toastVisible
     }
 
     static func copyFeedback(text: String, regions: [TextRegion]) -> (message: String, canTranslate: Bool) {

@@ -13,6 +13,7 @@ struct TranslationResultView: View {
     let onClose: () -> Void
     let onPinChanged: (Bool) -> Void
     let onInteraction: (Bool) -> Void
+    let onShowImage: () -> Void
     let onHeight: (CGFloat) -> Void
 
     @State private var originalExpanded = false
@@ -23,10 +24,11 @@ struct TranslationResultView: View {
     @State private var manualCopyShown = false
 
     private var preferredHeight: CGFloat {
-        TranslationResultWindow.preferredHeight(
+        let base = TranslationResultWindow.preferredHeight(
             for: card.translation ?? card.text,
             original: originalExpanded ? card.text : nil
         )
+        return card.canShowOnImage ? min(520, base + 16) : base
     }
 
     var body: some View {
@@ -35,7 +37,11 @@ struct TranslationResultView: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
                     if let translation = card.translation {
-                        sectionLabel("TRANSLATION")
+                        if card.canShowOnImage {
+                            imageAction
+                        } else {
+                            sectionLabel("TRANSLATION")
+                        }
                         renderedText(
                             translation, bodyFont: .system(size: 15, weight: .medium),
                             bodyColor: .primary, markerColor: .tertiary
@@ -66,10 +72,26 @@ struct TranslationResultView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
         .onChange(of: preferredHeight, initial: true) { _, height in onHeight(height) }
-        .onChange(of: editorFocused || pickingLanguage || pickingProvider || card.isBusy || card.failure != nil, initial: true) {
+        .onChange(of: card.image?.isPresented) { _, shown in
+            if shown == true { onShowImage() }
+        }
+        .onChange(of: interacting, initial: true) {
             _, interacting in onInteraction(interacting)
         }
         .background {
+            if let image = card.image, let request = image.request {
+                if request.provider == .apple {
+                    Color.clear
+                        .translationTask(configuration(for: request.direction)) { session in
+                            await image.run(request) { AppleTranslationBatchSession(session) }
+                        }
+                        .id(request.id)
+                } else {
+                    Color.clear.task(id: request.id) {
+                        await image.run(request) { try providers.batchSession(for: request.provider) }
+                    }
+                }
+            }
             if let request = card.request, request.provider == .apple {
                 // Recreate just the session, even when two edits use the same language pair.
                 Color.clear
@@ -79,6 +101,44 @@ struct TranslationResultView: View {
                     .id(request.id)
             }
         }
+    }
+
+    private var interacting: Bool {
+        editorFocused || pickingLanguage || pickingProvider || card.isBusy || card.failure != nil
+            || card.image?.request != nil || card.image?.failure != nil
+    }
+
+    private var imageAction: some View {
+        let busy = card.image?.request != nil
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Image Translation")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(action: card.showOnImage) {
+                    HStack(spacing: 5) {
+                        if busy {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "photo")
+                        }
+                        Text(busy ? "Translating…" : "Show on Image")
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .foregroundStyle(.white)
+                    .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+            }
+            if let message = card.image?.failure {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary).font(.callout)
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 9)
     }
 
     private var originalSection: some View {
