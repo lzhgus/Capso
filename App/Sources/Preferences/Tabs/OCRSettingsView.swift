@@ -19,7 +19,7 @@ struct TextAndTranslationSettingsView: View {
 
             SettingGroup(title: "Text Recognition") {
                 SettingCard {
-                    SettingRow(label: "Keep Line Breaks", sublabel: "Preserve original line structure") {
+                    SettingRow(label: "Keep Line Breaks", sublabel: "Keep each line as recognized. Turn off to join wrapped text into paragraphs.") {
                         Toggle("", isOn: $viewModel.ocrKeepLineBreaks)
                             .toggleStyle(.switch)
                             .controlSize(.small)

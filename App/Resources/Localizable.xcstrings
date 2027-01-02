@@ -43455,6 +43455,82 @@
         }
       }
     },
+    "Keep each line as recognized. Turn off to join wrapped text into paragraphs." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep each line as recognized. Turn off to join wrapped text into paragraphs."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erkannte Zeilen beibehalten. Ausschalten, um Zeilen zu Absätzen zu verbinden."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conserva cada línea reconocida. Desactívalo para unir las líneas en párrafos."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conserver les lignes reconnues. Désactivez pour les regrouper en paragraphes."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mantieni le righe riconosciute. Disattiva per unirle in paragrafi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "認識した行の改行を保持します。オフにすると折り返した行を段落にまとめます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "인식된 줄바꿈을 유지합니다. 끄면 줄을 이어 문단으로 정리합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mantém cada linha reconhecida. Desative para juntar as linhas em parágrafos."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранять исходные строки. Выключите, чтобы объединять строки в абзацы."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Algılanan satırları korur. Satırları paragraf olarak birleştirmek için kapatın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启后保留原始换行。关闭后将自动折行的文字连成段落。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟後保留原始換行。關閉後會將自動換行的文字合併為段落。"
+          }
+        }
+      }
+    },
     "Keep Line Breaks" : {
       "localizations" : {
         "de" : {

@@ -138,7 +138,7 @@ struct OCROverlayView: View {
     }
 
     private func copyAll() {
-        let allText = OCRContent.joinedText(regions, separator: "\n")
+        let allText = OCRContent.layout(regions, keepLineBreaks: true).text
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(allText, forType: .string)

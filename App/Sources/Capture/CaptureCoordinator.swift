@@ -532,6 +532,7 @@ final class CaptureCoordinator {
     }
 
     private func scheduleSelectionStart(_ action: @escaping () -> Void) {
+        ocrCoordinator?.dismissCaptureToast()
         pendingSelectionWorkItem?.cancel()
         let workItem = DispatchWorkItem(block: action)
         pendingSelectionWorkItem = workItem
@@ -619,6 +620,7 @@ final class CaptureCoordinator {
     }
 
     func captureWindow() {
+        ocrCoordinator?.dismissCaptureToast()
         isSelectionFlowStarting = true
         pendingSourceApplication = nil
         // Enumerate windows first (async, no focus change), then freeze the
@@ -1265,8 +1267,9 @@ final class CaptureCoordinator {
     /// from any new screenshot. Hide only visible cards for the sampling
     /// interval, then restore them immediately.
     func withQuickAccessHidden<T>(_ operation: () throws -> T) rethrows -> T {
+        let hadToast = ocrCoordinator?.dismissCaptureToast() == true
         let visibleWindows = quickAccessWindows.filter(\.isVisible)
-        guard !visibleWindows.isEmpty else {
+        guard hadToast || !visibleWindows.isEmpty else {
             return try operation()
         }
         hideQuickAccessWindowsImmediately(visibleWindows)
@@ -1276,8 +1279,9 @@ final class CaptureCoordinator {
     }
 
     func withQuickAccessHidden<T>(_ operation: @MainActor () async throws -> T) async rethrows -> T {
+        let hadToast = ocrCoordinator?.dismissCaptureToast() == true
         let visibleWindows = quickAccessWindows.filter(\.isVisible)
-        guard !visibleWindows.isEmpty else {
+        guard hadToast || !visibleWindows.isEmpty else {
             return try await operation()
         }
         hideQuickAccessWindowsImmediately(visibleWindows)

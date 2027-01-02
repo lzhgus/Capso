@@ -23,14 +23,24 @@ final class OCRContentTests: XCTestCase {
         XCTAssertEqual(merged.map(\.isQRCode), [false, true, true])
     }
 
+    func testClipboardTidiesOnlyPrintedLines() {
+        let input = [
+            text("这是一段自动换行的", CGRect(x: 0, y: 0, width: 160, height: 20)),
+            text("中文正文。", CGRect(x: 0, y: 24, width: 100, height: 20)),
+            code("link"),
+        ]
+        XCTAssertEqual(OCRContent.layout(input, keepLineBreaks: false).text, "这是一段自动换行的中文正文。\nlink")
+        XCTAssertEqual(OCRContent.layout(input, keepLineBreaks: true).text, "这是一段自动换行的\n中文正文。\nlink")
+    }
+
     func testJoinedTextAppendsOnlyNewPayloads() {
         let line = text("Visit https://a.com today", .zero)
         XCTAssertEqual(
-            OCRContent.joinedText([line, code("https://a.com"), code("B")], separator: "\n"),
+            OCRContent.layout([line, code("https://a.com"), code("B")], keepLineBreaks: true).text,
             "Visit https://a.com today\nB"
         )
-        XCTAssertEqual(OCRContent.joinedText([code("B")], separator: "\n"), "B")
-        XCTAssertEqual(OCRContent.joinedText([line], separator: " "), line.text)
-        XCTAssertEqual(OCRContent.joinedText([], separator: " "), "")
+        XCTAssertEqual(OCRContent.layout([code("B")], keepLineBreaks: true).text, "B")
+        XCTAssertEqual(OCRContent.layout([line], keepLineBreaks: false).text, line.text)
+        XCTAssertEqual(OCRContent.layout([], keepLineBreaks: false).text, "")
     }
 }
