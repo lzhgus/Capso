@@ -79,6 +79,19 @@ final class OCRContentTests: XCTestCase {
     }
 
     @MainActor
+    func testTableWritesPlainAndHTMLToOnePasteboardItem() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let document = OCRDocument(regions: [], keepLineBreaks: false)
+        let table = try XCTUnwrap(OCRTable(rows: [["A", "B"], ["苹果", "2"]]))
+        document.table = table
+        document.copyTable(to: board)
+        XCTAssertEqual(board.pasteboardItems?.count, 1)
+        XCTAssertEqual(board.string(forType: .string), "A\tB\n苹果\t2")
+        XCTAssertEqual(board.data(forType: .html), Data(table.html.utf8))
+    }
+
+    @MainActor
     func testCaptureToastCannotTakeFocusAndDropsActionsWhenClosed() {
         let toast = ToastWindow(message: "Copied", pauseOnHover: true, actions: [("Edit", {})])
         XCTAssertFalse(toast.canBecomeKey)

@@ -8,8 +8,13 @@ final class OCROverlayWindow: NSPanel {
     var onClose: (() -> Void)?
     var onTranslate: ((String, NSScreen?) -> Void)?
     private let document: OCRDocument
+    private var tableTask: Task<Void, Never>?
+    private var tableImage: CGImage?
 
     init(image: CGImage, regions: [TextRegion], anchorScreen: NSScreen? = nil, keepLineBreaks: Bool = false) {
+        if #available(macOS 26, *), regions.contains(where: { !$0.isQRCode }) {
+            tableImage = image
+        }
         document = OCRDocument(regions: regions, keepLineBreaks: keepLineBreaks)
         // Pick the screen the capture came from, not the primary by default.
         // `NSWindow.center()` centers within the window's *current* screen,
@@ -51,6 +56,13 @@ final class OCROverlayWindow: NSPanel {
     func show() {
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
+        if #available(macOS 26, *), let image = tableImage {
+            tableImage = nil
+            tableTask = Task(priority: .utility) { [weak self] in
+                guard let table = try? await OCRTable.recognize(in: image), !Task.isCancelled else { return }
+                self?.document.table = table
+            }
+        }
     }
 
     private func copyAll() {
@@ -87,6 +99,9 @@ final class OCROverlayWindow: NSPanel {
     }
 
     override func close() {
+        tableTask?.cancel()
+        tableTask = nil
+        tableImage = nil
         contentView = nil
         onClose?()
         super.close()

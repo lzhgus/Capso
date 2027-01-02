@@ -118,6 +118,9 @@ struct OCROverlayView: View {
             }
             Divider()
             HStack(spacing: 8) {
+                if document.table != nil {
+                    Button("Copy Table") { document.copyTable() }
+                }
                 Spacer(minLength: 0)
                 Button("Translate") {
                     let draft = document.current

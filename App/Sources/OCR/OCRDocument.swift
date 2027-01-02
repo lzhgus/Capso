@@ -6,6 +6,15 @@ import OCRKit
 /// Never replace an editor's string on SwiftUI updates (especially during IME input).
 @MainActor @Observable
 final class OCRDocument {
+    var table: OCRTable?
+
+    func copyTable(to pasteboard: NSPasteboard = .general) {
+        guard let table else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(table.tsv, forType: .string)
+        pasteboard.setData(Data(table.html.utf8), forType: .html)
+    }
+
     var keepLines: Bool
     private let original: OCRDraft
     private let tidy: OCRDraft
