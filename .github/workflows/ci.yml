@@ -79,6 +79,10 @@ jobs:
         timeout-minutes: 10
         run: swift test --package-path Packages/OCRKit
 
+      - name: Test TranslationKit
+        timeout-minutes: 10
+        run: swift test --package-path Packages/TranslationKit
+
       - name: Test Capso app interactions
         timeout-minutes: 15
         run: |

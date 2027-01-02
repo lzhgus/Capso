@@ -174,7 +174,7 @@ struct TranslationBatchTests {
         #expect(await fake.calls.map(\.count) == [53, 52])
     }
 
-    @Test func limitsChatRequestsAndCancelsSiblings() async throws {
+    @Test(.timeLimit(.minutes(1))) func limitsChatRequestsAndCancelsSiblings() async throws {
         let short = (0..<84).map { TranslationItem(id: $0, text: "Item \($0)") }
         let long = (84..<87).map { TranslationItem(id: $0, text: String(repeating: "文", count: 2100)) }
         let http = ChatHTTP()
@@ -195,6 +195,7 @@ struct TranslationBatchTests {
 }
 
 private actor ChatHTTP {
+    private let secondRequest = AsyncStream<Void>.makeStream()
     let fail: Bool
     var counts: [Int] = []
     var maximum = 0
@@ -214,12 +215,17 @@ private actor ChatHTTP {
         maximum = max(maximum, active)
         #expect(items.count <= 40)
         #expect(items.reduce(0) { $0 + $1.text.count } <= 4000)
-        if fail && counts.count == 2 { throw ProviderTranslationError.badResponse }
-        do {
-            try await Task.sleep(for: fail ? .seconds(1) : .milliseconds(25))
-        } catch {
-            cancelled += 1
-            throw error
+        // Keep the first request in flight until the second arrives. On
+        // failure only cancellation of the task group can release it.
+        if counts.count == 1 {
+            for await _ in secondRequest.stream {}
+            if Task.isCancelled {
+                cancelled += 1
+                throw CancellationError()
+            }
+        } else if counts.count == 2 {
+            if fail { throw ProviderTranslationError.badResponse }
+            secondRequest.continuation.finish()
         }
         return try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": json]]]])
     }

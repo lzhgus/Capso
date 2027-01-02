@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 import SharedKit
 @testable import TranslationKit
@@ -120,7 +121,7 @@ struct TranslationCardTests {
         #expect(makeCard().direction.target == "zh-Hans")
     }
 
-    @Test func replacingAnOnlineRequestCancelsTheStream() async throws {
+    @Test(.timeLimit(.minutes(1))) func replacingAnOnlineRequestCancelsTheStream() async throws {
         let stream = AsyncThrowingStream<ProviderTranslationResult, Error>.makeStream()
         var copied: [String] = []
         let card = TranslationCard(
@@ -130,8 +131,15 @@ struct TranslationCardTests {
         #expect(card.delay == .milliseconds(1200))
         card.start()
         let task = try #require(card.task)
+        let preview = AsyncStream<Void>.makeStream()
+        withObservationTracking {
+            _ = card.translation
+        } onChange: {
+            preview.continuation.finish()
+        }
         stream.continuation.yield(.init(text: "Partial", detectedSource: nil))
-        await Task.yield()
+        for await _ in preview.stream {}
+        #expect(card.translation == "Partial")
         card.edit("Changed", marked: false)
         await task.value
         #expect(task.isCancelled)
