@@ -120,6 +120,7 @@ final class CaptureOverlayWindow: NSPanel {
     override var canBecomeMain: Bool { false }
 
     func activate(mode: CaptureOverlayMode = .area) {
+        AppDelegate.shared?.ocrCoordinator?.dismissCaptureToast()
         overlayView.setMode(mode)
         overlayView.resetSelection()
 

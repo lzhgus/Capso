@@ -189,7 +189,7 @@ enum SettingsSearch {
         .init(.export, "Opened Images", "When Saving an Opened Image",
               "Applies to images opened from Finder or the Open Image panel"),
 
-        .init(.ocr, "Text Recognition", "Keep Line Breaks", "Preserve original line structure", keywords: ["OCR"]),
+        .init(.ocr, "Text Recognition", "Keep Line Breaks", "Keep each line as recognized. Turn off to join wrapped text into paragraphs.", keywords: ["OCR"]),
         .init(.ocr, "Text Recognition", "Detect Links", "Auto-detect and linkify URLs", keywords: ["OCR"]),
         .init(.ocr, "Translation", "Target Language", "Language to translate text into"),
         .init(.ocr, "Translation", "Second Language", "Used when the original is already in the target language."),

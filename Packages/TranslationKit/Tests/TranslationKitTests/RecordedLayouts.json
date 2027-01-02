@@ -1,0 +1,487 @@
+[
+  {
+    "name": "chat@1.png",
+    "expected": "王小明 10:32\n明天下午三点开会可以吗？\n\nAnna 10:33\n可以，我把会议链接发给你。",
+    "lines": [
+      {"text": "王小明 10:32", "frame": [23.91722478423479, 29.57653424936901, 90.1655502319336, 18.846931457519496]},
+      {"text": "明天下午三点开会可以吗？", "frame": [24.000000574999973, 53.99999975, 185.99999999999997, 19.999999999999993]},
+      {"text": "Anna 10:33", "frame": [21.951804253313163, 96.68754396016675, 78.32058715820311, 15.350771903991687]},
+      {"text": "可以，我把会议链接发给你。", "frame": [21.999999896774195, 121.99999998924733, 204, 19.999999999999993]}
+    ]
+  },
+  {
+    "name": "code@1.png",
+    "expected": "func copy_ text: String) {\n    let board = NSPasteboard. general\n    board.clearContents()\n\n    if text.isEmpty {\n        return\n    board.setString(text, forType: .string)",
+    "lines": [
+      {"text": "func copy_ text: String) {", "frame": [23.901190883333754, 25.742991808761175, 230.24388122558594, 21.186824798583935]},
+      {"text": "let board = NSPasteboard. general", "frame": [55.93986514398954, 47.93996577214443, 274.1624755859375, 17.728775024414052]},
+      {"text": "board.clearContents()", "frame": [57.999999901136334, 69.99999999090907, 178, 16.000000000000007]},
+      {"text": "if text.isEmpty {", "frame": [57.821382666395714, 109.85166989215163, 146.38307189941403, 20.027617454528812]},
+      {"text": "return", "frame": [81.98185913230604, 133.9055523370092, 62.03628158569337, 12.188895225524892]},
+      {"text": "board.setString(text, forType: .string)", "frame": [57.99999991164385, 173.99999999383562, 330.00000000000006, 18.00000000000006]}
+    ]
+  },
+  {
+    "name": "columns-zh@1.png",
+    "expected": "截图完成后，文字会自动放进剪贴板，不需要再打开别窗口。整理段落时候，中文之间不应该出现多余空格，英文单词例如 Capso 和 macos 两边保持原来旳样子。如果选中的内容是一段很长文章，每一行都会接起来。\n\n第二段从这里开始，它和上一段之间有明显空隙。用户希望粘贴出来时候仍然是两段，而不是全部挤在一起。\n\n截图完成后，文字会自动放进剪贴板，不需要再打开别前窗口。整理段落时候，中文之间不应该出现多余空格，英文单词例如 Capso 和 macos 两边保持原来样子。如果选中的内容是一段很长文章，每一行都会接起来。",
+    "lines": [
+      {"text": "截图完成后，文字会自动放进剪贴板，不需要再打开别", "frame": [23.99999989949748, 29.999999994974864, 400, 19.999999999999993]},
+      {"text": "截图完成后，文字会自动放进剪贴板，不需要再打开别前", "frame": [467.9088967330731, 27.927570031156243, 402.18429565429693, 23.7407245635986]},
+      {"text": "窗口。整理段落时候，中文之间不应该出现多余空", "frame": [23.999999900000006, 55.999999994148936, 384.00000000000006, 21.999999999999986]},
+      {"text": "窗口。整理段落时候，中文之间不应该出现多余空", "frame": [467.9999998955801, 55.99999999392263, 386, 21.999999999999986]},
+      {"text": "格，英文单词例如 Capso 和 macos 两边保持原来旳样", "frame": [21.99999990053763, 83.99999999462365, 378, 20.000000000000053]},
+      {"text": "格，英文单词例如 Capso 和 macos 两边保持原来样", "frame": [467.99999990053766, 83.99999999462365, 378, 20.000000000000053]},
+      {"text": "子。如果选中的内容是一段很长文章，每一行都会接起", "frame": [21.999999899497453, 111.99999999497489, 403.99999999999994, 19.999999999999993]},
+      {"text": "子。如果选中的内容是一段很长文章，每一行都会接起", "frame": [467.99999515000013, 107.9999997, 404, 23.99999999999998]},
+      {"text": "来。", "frame": [21.999999833333334, 139.99999984999997, 28, 18]},
+      {"text": "来。", "frame": [467.9999997833333, 137.99999983333333, 30.000000000000043, 19.999999999999993]},
+      {"text": "第二段从这里开始，它和上一段之间有明显空隙。用户", "frame": [23.999999900000006, 181.99999999494946, 400.00000000000006, 20.000000000000053]},
+      {"text": "希望粘贴出来时候仍然是两段，而不是全部挤在一起。", "frame": [21.999999889017374, 207.99999999364164, 396, 22.000000000000046]}
+    ]
+  },
+  {
+    "name": "columns@1.png",
+    "expected": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.\n\nA second paragraph starts here. It should stay separate from the first one after the text has been tidied.\n\nThe quick screenshot tool copies recognized text to the clipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.",
+    "lines": [
+      {"text": "The quick screenshot tool copies recognized text to the", "frame": [23.999999897093033, 29.99999999534883, 354.00000000000006, 16.000000000000007]},
+      {"text": "The quick screenshot tool copies recognized text to the", "frame": [469.99999989768787, 29.999999995375752, 354.00000000000006, 15.999999999999943]},
+      {"text": "clipboard right away. Wrapped lines should be joined with a", "frame": [23.999999897311852, 53.9999999956989, 386, 16.000000000000007]},
+      {"text": "clipboard right away. Wrapped lines should be joined with a", "frame": [467.999999897861, 53.99999999572191, 390, 16.000000000000007]},
+      {"text": "single space, and well-known compound words must keep", "frame": [21.999999895428573, 77.99999999542855, 378, 16.000000000000007]},
+      {"text": "single space, and well-known compound words must keep", "frame": [469.99999989550565, 77.99999999550565, 376, 15.999999999999943]},
+      {"text": "their hyphen when a line happens to end there.", "frame": [21.999999890510935, 101.99999999416059, 304, 16.000000000000007]},
+      {"text": "their hyphen when a line happens to end there.", "frame": [467.9999998943663, 101.99999999436619, 304, 16.000000000000007]},
+      {"text": "A second paragraph starts here. It should stay separate from the", "frame": [23.999999898492433, 141.99999999597992, 407.99999999999994, 16.000000000000007]},
+      {"text": "first one after the text has been tidied.", "frame": [21.999999898347113, 165.99999999338843, 246, 16.000000000000007]}
+    ]
+  },
+  {
+    "name": "en-1.3@1.png",
+    "expected": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.\n\nA second paragraph starts here. It should stay separate from the first one after the text has been tidied.",
+    "lines": [
+      {"text": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped", "frame": [23.99999998590602, 25.999999993959726, 554, 18]},
+      {"text": "lines should be joined with a single space, and well-known compound words must keep", "frame": [21.999999895910776, 47.99999999665427, 564.0000000000001, 18]},
+      {"text": "their hyphen when a line happens to end there.", "frame": [21.999999890510935, 69.99999999416058, 304, 16.000000000000007]},
+      {"text": "A second paragraph starts here. It should stay separate from the first one after the text", "frame": [23.9999999290909, 103.99999999181817, 551.9999999999999, 18]},
+      {"text": "has been tidied.", "frame": [21.999999931428565, 125.99999997999997, 104, 14.000000000000012]}
+    ]
+  },
+  {
+    "name": "en-1.6@1.png",
+    "expected": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.\n\nA second paragraph starts here. It should stay separate from the first one after the text has been tidied.",
+    "lines": [
+      {"text": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped", "frame": [23.999999899999978, 29.999999997101476, 556, 16.000000000000007]},
+      {"text": "lines should be joined with a single space, and well-known compound words must keep", "frame": [21.999999895910776, 55.999999996654296, 564.0000000000001, 18]},
+      {"text": "their hyphen when a line happens to end there.", "frame": [21.999999892029, 81.99999999420287, 302, 16.000000000000007]},
+      {"text": "A second paragraph starts here. It should stay separate from the first one after the text", "frame": [23.999999712987005, 121.9999999883117, 550.0000000000001, 18]},
+      {"text": "has been tidied.", "frame": [22.00000129999995, 148.00000021017047, 106.00000000000001, 15.999999523162876]}
+    ]
+  },
+  {
+    "name": "en-1.8@1.png",
+    "expected": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.\n\nA second paragraph starts here. It should stay separate from the first one after the text has been tidied.",
+    "lines": [
+      {"text": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped", "frame": [23.963387185869745, 29.970696209142183, 554.1021728515626, 19.9632625579834]},
+      {"text": "lines should be joined with a single space, and well-known compound words must keep", "frame": [21.9999998962686, 59.99999999664179, 564, 18]},
+      {"text": "their hyphen when a line happens to end there.", "frame": [23.999999890510935, 89.99999999416056, 300, 16.000000000000007]},
+      {"text": "A second paragraph starts here. It should stay separate from the first one after the text", "frame": [23.999998075000065, 131.99999977500002, 550.0000000000001, 17.999999999999936]},
+      {"text": "has been tidied.", "frame": [19.99999992894736, 161.99999997894744, 102, 15.999999999999943]}
+    ]
+  },
+  {
+    "name": "en-2.0@1.png",
+    "expected": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.\n\nA second paragraph starts here. It should stay separate from the first one after the text has been tidied.",
+    "lines": [
+      {"text": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped", "frame": [23.999999899999978, 33.99999999711191, 554, 16.000000000000007]},
+      {"text": "lines should be joined with a single space, and well-known compound words must keep", "frame": [21.99999989629623, 65.99999999703707, 564, 16.000000000000007]},
+      {"text": "their hyphen when a line happens to end there.", "frame": [21.999999891240858, 97.9999999941606, 301.99999999999994, 16.000000000000007]},
+      {"text": "A second paragraph starts here. It should stay separate from the first one after the text", "frame": [23.99999993, 143.9999999918182, 550.0000000000001, 17.999999999999936]},
+      {"text": "has been tidied.", "frame": [21.999999895833326, 177.99999998541668, 104, 13.99999999999995]}
+    ]
+  },
+  {
+    "name": "heading@1.png",
+    "expected": "如何使用文字识别\n\n截图完成后，文字会自动放进剪贴板，不需要再打开别窗口。整理段落时候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macOS 两边保持原来样子。如果选中的内容是一段很长文章，每一行都会接起来。\n\nSecond heading\n\nThe quick screenshot tool copies recognized text to the clipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.",
+    "lines": [
+      {"text": "如何使用文字识别", "frame": [24.000000159999985, 29.999999719999995, 192, 28.000000000000025]},
+      {"text": "截图完成后，文字会自动放进剪贴板，不需要再打开别窗口。整理段落时", "frame": [23.999999939999956, 85.99999999388888, 544, 21.999999999999986]},
+      {"text": "候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macOS 两边保持原", "frame": [21.999999900403225, 111.99999999556452, 570.0000000000001, 21.999999999999986]},
+      {"text": "来样子。如果选中的内容是一段很长文章，每一行都会接起来。", "frame": [21.999999000000003, 135.99999972500004, 476.00000000000006, 21.999999999999986]},
+      {"text": "Second heading", "frame": [21.564953595102224, 186.22501203458822, 165.01783752441406, 28.15676116943358]},
+      {"text": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped", "frame": [23.963487329940506, 241.97085614024198, 556.0872802734375, 19.963344573974567]},
+      {"text": "lines should be joined with a single space, and well-known compound words must keep", "frame": [21.999999896703287, 269.9999999970696, 563.9999999999999, 16.000000000000007]},
+      {"text": "their hyphen when a line happens to end there.", "frame": [21.999999901694906, 293.99999999322034, 303.99999999999994, 16.000000000000007]}
+    ]
+  },
+  {
+    "name": "list@1.png",
+    "expected": "•第一项：截图后自动复制到剪贴板，不用再点一次按钮，也不用打开别窗口。\n• 第二项：录屏支持系统声音和委克风。\n•第三项：翻译\n1. Open the settings window and choose the Translation tab on the left side of the list.\n2. Paste your key.\n3. Done",
+    "lines": [
+      {"text": "•第一项：截图后自动复制到剪贴板，不用再点一次按钮，也不用打开别窗", "frame": [44.000000252380914, 27.999999947619017, 550, 22.000000000000046]},
+      {"text": "口。", "frame": [63.99999982, 55.99999982, 26.00000000000001, 18]},
+      {"text": "• 第二项：录屏支持系统声音和委克风。", "frame": [41.99999990476192, 79.99999999206352, 288, 19.999999999999993]},
+      {"text": "•第三项：翻译", "frame": [43.9999999195652, 105.99999998043481, 118, 17.999999999999936]},
+      {"text": "1. Open the settings window and choose the Translation tab on the left side of the", "frame": [47.999999897637785, 147.99999999685045, 524, 15.999999999999943]},
+      {"text": "list.", "frame": [61.99999976666666, 173.99999988333332, 27.999999999999996, 13.99999999999995]},
+      {"text": "2. Paste your key.", "frame": [47.676740836650566, 199.38633392733433, 116.6728057861328, 18.202365875244215]},
+      {"text": "3. Done", "frame": [47.98413641902069, 225.94829363558992, 52.031726837158196, 16.103412628173803]}
+    ]
+  },
+  {
+    "name": "menu-zh@1.png",
+    "expected": "通用\n截图\n录屏\n文字识别\n翻译\n快捷键\n关于",
+    "lines": [
+      {"text": "通用", "frame": [21.9999999, 33.99999994000001, 34, 18]},
+      {"text": "截图", "frame": [21.9999999, 69.99999994000001, 34, 18]},
+      {"text": "录屏", "frame": [21.99999990714285, 103.99999993571427, 34, 18]},
+      {"text": "文字识别", "frame": [21.999999903333332, 139.99999997000003, 66.00000000000001, 17.999999999999936]},
+      {"text": "翻译", "frame": [22.000000099999994, 173.99999975, 36, 19.999999999999993]},
+      {"text": "快捷键", "frame": [21.999999895652167, 209.99999996086956, 52.00000000000001, 18]},
+      {"text": "关于", "frame": [21.99999989999999, 245.99999994375, 36, 18]}
+    ]
+  },
+  {
+    "name": "menu@1.png",
+    "expected": "New Window\tHBN\nOpen File...\t980\nSave\t96S\nExport as PDF...\nPrint...\t96 P\nClose Window\t96 W",
+    "lines": [
+      {"text": "New Window", "frame": [23.99999987142857, 31.999999982857126, 90, 12.00000000000002]},
+      {"text": "HBN", "frame": [247.99999989230767, 29.999999938461563, 28.000000000000014, 16.000000000000007]},
+      {"text": "Open File...", "frame": [23.999999864285716, 57.99999997142855, 80, 16.000000000000007]},
+      {"text": "980", "frame": [247.99999989285715, 57.99999994285712, 30.000000000000007, 16.000000000000007]},
+      {"text": "Save", "frame": [23.99999966000001, 85.99999988000002, 34, 12.00000000000002]},
+      {"text": "96S", "frame": [249.9999998923077, 83.99999993076926, 27.999999999999975, 17.999999999999936]},
+      {"text": "Export as PDF...", "frame": [24.000001066666627, 112.00000021017047, 112.00000000000001, 15.999999523162876]},
+      {"text": "Print...", "frame": [23.34244750451235, 140.21820171790546, 49.34268951416016, 15.232561111450211]},
+      {"text": "96 P", "frame": [249.99999988333337, 137.99999992499997, 28.000000000000014, 18.00000000000006]},
+      {"text": "Close Window", "frame": [23.999999873684203, 167.99999998421058, 96, 11.999999999999957]},
+      {"text": "96 W", "frame": [243.99999989375, 165.99999994374997, 33.99999999999999, 18.00000000000006]}
+    ]
+  },
+  {
+    "name": "small@1.png",
+    "expected": "截图完成后，文字会自动放进剪貼板，不需要再打开别们窗口。整理段落雨时候，中文之间不应该出现多余们空格，英文单词例如 Capso 和 macOs 两边保持原来们样子。如果选中们内容是一段很长们文章，每一行都会接起来。\n\nThe quick screenshot tool copies recognized text to the clipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.",
+    "lines": [
+      {"text": "截图完成后，文字会自动放进剪貼板，不需要再打开别们窗口。整理段落雨", "frame": [23.999999900000006, 25.999999996111143, 364.00000000000006, 13.99999999999995]},
+      {"text": "时候，中文之间不应该出现多余们空格，英文单词例如 Capso 和 macOs 两边", "frame": [23.91071538621253, 40.71454779539014, 368.2005615234375, 19.034994125366218]},
+      {"text": "保持原来们样子。如果选中们内容是一段很长们文章，每一行都会接起来。", "frame": [23.999999857599988, 57.99999999360001, 359.99999999999994, 16.000000000000007]},
+      {"text": "The quick screenshot tool copies recognized text to the clipboard right away.", "frame": [23.999999889610393, 87.9999999961039, 340, 12.00000000000002]},
+      {"text": "Wrapped lines should be joined with a single space, and well-known compound", "frame": [21.999999900000006, 103.9999999965909, 356, 12.00000000000002]},
+      {"text": "words must keep their hyphen when a line happens to end there.", "frame": [21.999999900000006, 121.99999999548871, 286, 12.00000000000002]}
+    ]
+  },
+  {
+    "name": "table@1.png",
+    "expected": "Plan\tPrice\tStorage\nFree\tSO\t5 GB\nMonthly\t$8\t100 GB\nYearly\t$72\t100 GB",
+    "lines": [
+      {"text": "Plan", "frame": [29.999999900000006, 35.99999995000001, 36, 16.000000000000007]},
+      {"text": "Price", "frame": [117.9414919395123, 33.862621128294066, 42.11701583862304, 18.27475738525388]},
+      {"text": "Storage", "frame": [187.9180220486671, 35.732241596229166, 58.163955688476584, 18.53551673889161]},
+      {"text": "Free", "frame": [29.999999700000004, 69.99999983999997, 33.99999999999999, 16.000000000000068]},
+      {"text": "SO", "frame": [117.99999989999999, 69.99999991111112, 22.00000000000001, 16.000000000000007]},
+      {"text": "5 GB", "frame": [187.99999989999998, 69.99999995294121, 37.999999999999986, 16.000000000000007]},
+      {"text": "Monthly", "frame": [29.999999884615384, 105.99999996538459, 60, 18.00000000000006]},
+      {"text": "$8", "frame": [117.99999989999999, 103.99999990000003, 22.00000000000001, 18]},
+      {"text": "100 GB", "frame": [188.00000002727273, 103.99999991818181, 53.999999999999986, 18]},
+      {"text": "Yearly", "frame": [29.79871928141139, 139.47239870785396, 46.40256118774414, 19.055202484130824]},
+      {"text": "$72", "frame": [117.99999989999999, 139.99999993846154, 30.00000000000001, 16.000000000000007]},
+      {"text": "100 GB", "frame": [185.92517880630575, 137.76445084456418, 56.14964294433597, 18.47109794616695]}
+    ]
+  },
+  {
+    "name": "terminal@1.png",
+    "expected": "$ git status\nOn branch main\nYour branch is up to date with 'origin/main'.\n\nChanges not staged for commit:\n  modified: App/Sources/AppDelegate.swift\n  modified: README.md",
+    "lines": [
+      {"text": "$ git status", "frame": [21.99999967142858, 25.9999999, 97.99999999999999, 14.000000000000012]},
+      {"text": "On branch main", "frame": [21.99999991190475, 43.999999983333325, 114, 14.000000000000012]},
+      {"text": "Your branch is up to date with 'origin/main'.", "frame": [23.99999989824559, 61.99999999532167, 352, 15.999999999999943]},
+      {"text": "Changes not staged for commit:", "frame": [21.889291304499093, 96.72324054236535, 238.25613403320312, 19.053037643432607]},
+      {"text": "modified: App/Sources/AppDelegate.swift", "frame": [36.00000076666663, 116.00000021017051, 325.99999999999994, 15.999999523162813]},
+      {"text": "modified: README.md", "frame": [37.887735306389715, 132.73383538479098, 168.26577758789062, 17.603332519531207]}
+    ]
+  },
+  {
+    "name": "zh-1.3@1.png",
+    "expected": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落时候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macos 两边保持原来的样子。如果选中的内容是一段很长昀文章，每一行都会接起来。\n\n第二段从这里开始，它和上一段之间有明显空隙。用户希望粘贴出来时候仍然是两段，而不是全部挤在一起。",
+    "lines": [
+      {"text": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落时", "frame": [23.333345754774538, 23.00000029550514, 545.4166259765625, 20.999999999999986]},
+      {"text": "候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macos 两边保持原", "frame": [23.999999900000034, 45.999999995564515, 568, 21.999999999999986]},
+      {"text": "来的样子。如果选中的内容是一段很长昀文章，每一行都会接起来。", "frame": [21.99999989781657, 67.9999999956332, 475.99999999999994, 19.999999999999993]},
+      {"text": "第二段从这里开始，它和上一段之间有明显空隙。用户希望粘贴出来时候仍", "frame": [23.99999989964027, 103.99999999640289, 561.9999999999999, 19.999999999999993]},
+      {"text": "然是两段，而不是全部挤在一起。", "frame": [23.999999831884086, 123.99999998405798, 236.00000000000003, 21.999999999999986]}
+    ]
+  },
+  {
+    "name": "zh-1.6@1.png",
+    "expected": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落所时候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macos 两边保持原来的样子。如果选中的内容是一段很长昀文章，每一行都会接起来。\n\n第二段从这里开始，它和上一段之间有明显空隙。用户希望粘贴出来时候仍然是两段，而不是全部挤在一起。",
+    "lines": [
+      {"text": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落所时", "frame": [21.99999990983605, 27.999999995491773, 548, 22.000000000000046]},
+      {"text": "候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macos 两边保持原", "frame": [23.99999992186048, 53.999999994883694, 568, 22.000000000000046]},
+      {"text": "来的样子。如果选中的内容是一段很长昀文章，每一行都会接起来。", "frame": [21.99999989826091, 79.99999999565217, 476.00000000000006, 19.999999999999993]},
+      {"text": "第二段从这里开始，它和上一段之间有明显空隙。用户希望粘贴出来时候仍", "frame": [23.333323014973928, 119.58333364588007, 562.9166870117189, 20.416666030883786]},
+      {"text": "然是两段，而不是全部挤在一起。", "frame": [23.999999610344815, 145.99999996551725, 234, 19.999999999999993]}
+    ]
+  },
+  {
+    "name": "zh-1.8@1.png",
+    "expected": "截图完成后，文字会自动放进剪贴板，不需要再打开别钓窗口。整理段落时候，中文之间不应该出现多余的空格，英文单词例如 Capso和 macos 两边保持原来的样子。如果选中的内容是一段很长昀文章，每一行都会接起来。\n\n第二段从这里开始，它和上一段之间有明是空隙。用户希望粘贴出来时候仍然是两段，而不是全部挤在一起。",
+    "lines": [
+      {"text": "截图完成后，文字会自动放进剪贴板，不需要再打开别钓窗口。整理段落时", "frame": [23.999999899629586, 29.99999999629628, 545.9999999999999, 19.999999999999993]},
+      {"text": "候，中文之间不应该出现多余的空格，英文单词例如 Capso和 macos 两边保持原", "frame": [23.333333188259584, 55.00000031181504, 568.7499999999999, 23.99999999999998]},
+      {"text": "来的样子。如果选中的内容是一段很长昀文章，每一行都会接起来。", "frame": [21.99999989826091, 87.99999999565215, 476.00000000000006, 19.999999999999993]},
+      {"text": "第二段从这里开始，它和上一段之间有明是空隙。用户希望粘贴出来时候仍", "frame": [23.202078401451043, 127.49178016223922, 563.1456909179688, 27.09115791320798]},
+      {"text": "然是两段，而不是全部挤在一起。", "frame": [23.999999878494634, 159.99999998817205, 233.99999999999997, 21.999999999999986]}
+    ]
+  },
+  {
+    "name": "zh-2.0@1.png",
+    "expected": "截图完成后，文字会自动放进剪贴板，不需要再打开别昀窗口。整理段落时时候，中文之间不应该出现多余空格，英文单词例如 Capso 和 macOs 两边保持原来样子。如果选中的内容是一段很长文章，每一行都会接起来。\n\n第二段从这里开始，它和上一段之间有明显空隙。用户希望粘贴出来昀时候仍然是两段，而不是全部挤在一起。",
+    "lines": [
+      {"text": "截图完成后，文字会自动放进剪贴板，不需要再打开别昀窗口。整理段落时时", "frame": [21.99999990037037, 31.99999999629627, 545.9999999999999, 20.000000000000053]},
+      {"text": "候，中文之间不应该出现多余空格，英文单词例如 Capso 和 macOs 两边保持原", "frame": [21.999999900354563, 63.99999999645389, 570.0000000000001, 19.999999999999993]},
+      {"text": "来样子。如果选中的内容是一段很长文章，每一行都会接起来。", "frame": [21.9999999022624, 93.99999999502263, 476.00000000000006, 21.999999999999986]},
+      {"text": "第二段从这里开始，它和上一段之间有明显空隙。用户希望粘贴出来昀时候仍", "frame": [23.999999899999978, 143.99999999640295, 560, 19.99999999999993]},
+      {"text": "然是两段，而不是全部挤在一起。", "frame": [23.99999989545455, 175.99999999090915, 233.99999999999997, 19.99999999999993]}
+    ]
+  },
+  {
+    "name": "chat@2.png",
+    "expected": "王小明 10:32\n明天下午三点开会可以吗？\n\nAnna 10:33\n可以，我把会议链接发给你。",
+    "lines": [
+      {"text": "王小明 10:32", "frame": [50.87209346463936, 58.947368228170625, 177.03488159179688, 32.52268600463868]},
+      {"text": "明天下午三点开会可以吗？", "frame": [48.83720459946622, 109.76406474000912, 370.3488464355468, 34.5553550720215]},
+      {"text": "Anna 10:33", "frame": [46.8023290310728, 194.99999999523752, 152.61627197265628, 27.00000000000003]},
+      {"text": "可以，我把会议链接发给你。", "frame": [48.661033930545095, 242.0297120399041, 403.21185302734375, 41.012434005737255]}
+    ]
+  },
+  {
+    "name": "code@2.png",
+    "expected": "func copy(_ text: String) {\n    let board = NSPasteboard.general\n    board.clearContents()\n\n    if text.isEmpty {\n        return\n    board.setString(text, forType: .string)",
+    "lines": [
+      {"text": "func copy(_ text: String) {", "frame": [46.666671461263036, 52.50000061026203, 466.6666564941406, 40.83333206176757]},
+      {"text": "let board = NSPasteboard.general", "frame": [118.02326209960934, 99.60072619488753, 537.2092895507814, 28.457349777221808]},
+      {"text": "board.clearContents()", "frame": [115.81448014147514, 138.3871965950959, 352.3739318847656, 31.117021560668938]},
+      {"text": "if text.isEmpty {", "frame": [117.8550760882494, 221.45404652792814, 287.2989196777344, 34.508714675903335]},
+      {"text": "return", "frame": [185.01441621605628, 267.5927029734885, 97.99442291259763, 23.798259735107337]},
+      {"text": "board.setString(text, forType: .string)", "frame": [110.83334496419269, 344.00000059101023, 670.8333129882814, 40.99999999999998]}
+    ]
+  },
+  {
+    "name": "columns-zh@2.png",
+    "expected": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落的时候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macos 两边保持原来的样子。如果选中的内容是一段很长的文章，每一行都会接起来。\n\n第二段从这里开始，它和上一段之间有明显的空隙。用户希望粘贴出来的时候仍然是两段，而不是全部挤在一起。\n\n截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落的时候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macOs 两边保持原来的样子。如果选中的内容是一段很长的文章，每一行都会接起来。",
+    "lines": [
+      {"text": "截图完成后，文字会自动放进剪贴板，不需要再打开别的", "frame": [49.18605069981089, 56.99999984982252, 800.6395263671875, 41.34146308898924]},
+      {"text": "截图完成后，文字会自动放进剪贴板，不需要再打开别的", "frame": [940.0000111241615, 56.999999848314964, 803.3720703124999, 41.34146308898924]},
+      {"text": "窗口。整理段落的时候，中文之间不应该出现多余的空", "frame": [46.99999960433672, 109.65034929292102, 775.5, 47.34965133667]},
+      {"text": "窗口。整理段落的时候，中文之间不应该出现多余的空", "frame": [939.9999870885717, 112.00000045778384, 770.5814208984375, 40.99999999999998]},
+      {"text": "格，英文单词例如 Capso 和 macos 两边保持原来的样", "frame": [46.34667545566754, 163.9457576609987, 754.4223022460938, 43.86892890930183]},
+      {"text": "格，英文单词例如 Capso 和 macOs 两边保持原来的样", "frame": [940.0000055537835, 166.63414679837564, 754.1860351562501, 41.36585235595714]},
+      {"text": "子。如果选中的内容是一段很长的文章，每一行都会接起", "frame": [46.45349961862212, 221.00000036423114, 803.3720703125, 38.999999999999986]},
+      {"text": "子。如果选中的内容是一段很长的文章，每一行都会接起", "frame": [940.0000112192262, 220.999999760258, 803.3720703124999, 41.24390220642084]},
+      {"text": "来。", "frame": [46.453488951913386, 278.6341459312989, 54.651161193847656, 35.512195587158274]},
+      {"text": "来。", "frame": [937.2674418728693, 275.90243982119557, 57.38372039794927, 38.24390029907221]},
+      {"text": "第二段从这里开始，它和上一段之间有明显的空隙。用户", "frame": [47.000022575303376, 351.9999996035882, 806.8333129882811, 47.440557479858384]},
+      {"text": "希望粘贴出来的时候仍然是两段，而不是全部挤在一起。", "frame": [46.999989019661484, 407.00000083136376, 791.1666870117188, 47.26573371887213]}
+    ]
+  },
+  {
+    "name": "columns@2.png",
+    "expected": "The quick screenshot tool copies recognized text to the chipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.\n\nA second paragraph starts here. It should stay separate from the first one after the text has been tidied.\n\nThe quick screenshot tool copies recognized text to the clipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.",
+    "lines": [
+      {"text": "The quick screenshot tool copies recognized text to the", "frame": [47.35464537467999, 60.00000013543597, 707.68896484375, 35]},
+      {"text": "The quick screenshot tool copies recognized text to the", "frame": [939.2005755830719, 60.00000013667693, 707.6889648437501, 35]},
+      {"text": "chipboard right away. Wrapped lines should be joined with a", "frame": [47.257506889791784, 107.64747423219333, 771.0172119140625, 35.60960769653322]},
+      {"text": "clipboard right away. Wrapped lines should be joined with a", "frame": [939.2005876435351, 107.79342812734997, 773.4592895507812, 34.206571578979506]},
+      {"text": "single space, and well-known compound words must keep", "frame": [44.72384203923741, 157.74647977116516, 752.4127807617188, 34.25352096557617]},
+      {"text": "single space, and well-known compound words must keep", "frame": [936.5697722722725, 157.7464797711404, 752.4127807617188, 34.25352096557617]},
+      {"text": "their hyphen when a line happens to end there.", "frame": [44.723824300235265, 204.99999957543366, 602.4564208984375, 32.000000953674274]},
+      {"text": "their hyphen when a line happens to end there.", "frame": [936.5697545327935, 204.99999957543366, 602.4564208984374, 32.000000953674274]},
+      {"text": "A second paragraph starts here. It should stay separate from the", "frame": [44.72382359550852, 283.94366286892017, 818.1831665039062, 34.178401947021385]},
+      {"text": "first one after the text has been tidied.", "frame": [44.72385189357283, 330.9999997113711, 491.96218872070307, 32.000000000000014]}
+    ]
+  },
+  {
+    "name": "en-1.3@2.png",
+    "expected": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.\n\nA second paragraph starts here. It should stay separate from the first one after the text has been tidied.",
+    "lines": [
+      {"text": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped", "frame": [46.80234110208096, 56.91470019351128, 1109.0115966796873, 30.490018844604503]},
+      {"text": "lines should be joined with a single space, and well-known compound words must keep", "frame": [44.76746589286029, 99.60072595986568, 1125.2906494140625, 32.52268600463868]},
+      {"text": "their hyphen when a line happens to end there.", "frame": [44.76745168061438, 140.00000045073574, 602.3255615234375, 31.000000000000014]},
+      {"text": "A second paragraph starts here. It should stay separate from the first one after the text", "frame": [46.802351079851405, 213.00000085324567, 1098.837158203125, 33.00000000000001]},
+      {"text": "has been tidied.", "frame": [46.80232618395035, 253.9999995597343, 205.52325439453128, 31.000000000000014]}
+    ]
+  },
+  {
+    "name": "en-1.6@2.png",
+    "expected": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.\n\nA second paragraph starts here. It should stay separate from the first one after the text has been tidied.",
+    "lines": [
+      {"text": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped", "frame": [46.802333233557654, 60.98003590149192, 1109.0115966796875, 33.01996421813968]},
+      {"text": "lines should be joined with a single space, and well-known compound words must keep", "frame": [44.76746589327729, 113.8294010959818, 1125.2906494140625, 32.52268600463868]},
+      {"text": "their hyphen when a line happens to end there.", "frame": [44.76745169221505, 164.6460976495905, 602.3255615234374, 30.490018844604503]},
+      {"text": "A second paragraph starts here. It should stay separate from the first one after the text", "frame": [46.80235102211509, 247.98548059279142, 1098.837158203125, 30.490018844604503]},
+      {"text": "has been tidied.", "frame": [46.8023262207833, 296.76950961153995, 205.52325439453125, 30.490018844604503]}
+    ]
+  },
+  {
+    "name": "en-1.8@2.png",
+    "expected": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.\n\nA second paragraph starts here. It should stay separate from the first one after the text has been tidied.",
+    "lines": [
+      {"text": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped", "frame": [46.80234110208096, 64.99999969058607, 1109.0115966796873, 31.000000000000014]},
+      {"text": "lines should be joined with a single space, and well-known compound words must keep", "frame": [44.76746588466767, 123.9927404791801, 1125.2906494140625, 33.00725936889652]},
+      {"text": "their hyphen when a line happens to end there.", "frame": [40.83332284718722, 175.00000061382949, 606.6666870117188, 40.99999999999998]},
+      {"text": "A second paragraph starts here. It should stay separate from the first one after the text", "frame": [46.80235101588665, 269.9999995831074, 1098.837158203125, 31.000000000000014]},
+      {"text": "has been tidied.", "frame": [46.802325156685576, 327.0000001968448, 203.4883728027344, 29.00000000000002]}
+    ]
+  },
+  {
+    "name": "en-2.0@2.png",
+    "expected": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.\n\nA second paragraph starts here. It should stay separate from the first one after the text has been tidied.",
+    "lines": [
+      {"text": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped", "frame": [46.666689184635395, 63.99999926213381, 1114.1666259765625, 40.99999999999998]},
+      {"text": "lines should be joined with a single space, and well-known compound words must keep", "frame": [40.83335337403764, 127.999999988904, 1131.6666259765625, 41.166666030883746]},
+      {"text": "their hyphen when a line happens to end there.", "frame": [44.76745169902467, 196.9999995330905, 602.3255615234375, 31.000000000000014]},
+      {"text": "A second paragraph starts here. It should stay separate from the first one after the text", "frame": [46.80235101564233, 292.70417387754634, 1098.8371582031248, 30.49001884460438]},
+      {"text": "has been tidied.", "frame": [44.76744352971667, 355.71687803861926, 207.5581359863281, 30.490018844604503]}
+    ]
+  },
+  {
+    "name": "heading@2.png",
+    "expected": "如何使用文字识别\n\n截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落的时候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macOS 两边保持原来的样子。如果选中的内容是一段很长的文章，每一行都会接起来。\n\nSecond heading\n\nThe quick screenshot tool copies recognized text to the clipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.",
+    "lines": [
+      {"text": "如何使用文字识别", "frame": [46.80232831849563, 62.99999968432058, 384.593017578125, 51.00000000000007]},
+      {"text": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落的时", "frame": [46.802346771177895, 174.80943751444693, 1090.6976318359373, 38.62068939208985]},
+      {"text": "候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macOS 两边保持原", "frame": [46.80232548309664, 225.62613442896506, 1137.5, 38.62068939208985]},
+      {"text": "来的样子。如果选中的内容是一段很长的文章，每一行都会接起来。", "frame": [46.66665618580726, 273.99999934963375, 956.6666870117188, 40.99999999999998]},
+      {"text": "Second heading", "frame": [45.861650346460785, 371.1945217939691, 327.7315368652344, 54.35892486572268]},
+      {"text": "The quick screenshot tool copies recognized text to the clipboard right away. Wrapped", "frame": [46.80234107568617, 487.840290029045, 1109.0115966796875, 30.49001884460438]},
+      {"text": "lines should be joined with a single space, and well-known compound words must keep", "frame": [44.70910544484639, 537.1164210493486, 1125.4210205078125, 37.82417297363274]},
+      {"text": "their hyphen when a line happens to end there.", "frame": [44.76744731967665, 589.0000001242702, 602.3255615234375, 31.000000000000014]}
+    ]
+  },
+  {
+    "name": "list@2.png",
+    "expected": "•第一项：截图后自动复制到剪贴板，不用再点一次按钮，也不用打开别的窗口。\n•第二项：录屏支持系统声音和麦克风。\n•第三项：翻译\n1. Open the settings window and choose the Translation tab on the left side of the list.\n2. Paste your key.\n3. Done",
+    "lines": [
+      {"text": "•第一项：截图后自动复制到剪贴板，不用再点一次按钮，也不用打开别的窗", "frame": [91.56977439687569, 56.914700670535545, 1092.7325439453127, 39.08529853820802]},
+      {"text": "口。", "frame": [128.99751521335625, 109.18683382904028, 54.00086975097658, 37.53099441528324]},
+      {"text": "•第二项：录屏支持系统声音和麦克风。", "frame": [93.4987099939973, 158.40072877765795, 567.9611206054688, 38.84991836547856]},
+      {"text": "•第三项：翻译", "frame": [95.6395374396462, 210.9999998743653, 225.87208557128906, 33.00000000000001]},
+      {"text": "1. Open the settings window and choose the Translation tab on the left side of the", "frame": [97.67441424632204, 298.80217750739735, 1041.8604736328125, 30.490018844604503]},
+      {"text": "list.", "frame": [125.2824272656134, 348.034669347431, 55.08468627929687, 29.076599121093682]},
+      {"text": "2. Paste your key.", "frame": [93.11077178060708, 394.5076303602067, 235.1103820800781, 38.946556091308615]},
+      {"text": "3. Done", "frame": [93.43641640313194, 448.626390796005, 106.15042114257811, 31.67643737792975]}
+    ]
+  },
+  {
+    "name": "menu-zh@2.png",
+    "expected": "通用\n截图\n录屏\n文字识别\n翻译\n快捷键\n关于",
+    "lines": [
+      {"text": "通用", "frame": [47.99999989999999, 69.99999993846154, 64, 32.000000000000014]},
+      {"text": "截图", "frame": [47.99999989999999, 139.99999993846154, 64, 32.000000000000014]},
+      {"text": "录屏", "frame": [47.999999908333336, 209.99999992916662, 64, 34]},
+      {"text": "文字识别", "frame": [45.96776570804788, 279.8744105991058, 132.06446838378903, 34.25117874145505]},
+      {"text": "翻译", "frame": [47.999999900000006, 351.9999999407407, 65.99999999999999, 32.000000000000135]},
+      {"text": "快捷键", "frame": [47.74016021692191, 419.86011163421364, 98.48683166503906, 35.39645767211907]},
+      {"text": "关于", "frame": [47.99999989999999, 491.99999993846154, 64, 32.000000000000014]}
+    ]
+  },
+  {
+    "name": "menu@2.png",
+    "expected": "New Window\tKN\nOpen File...\nSave\nExport as PDF...\nPrint...\nClose Window\t96 W",
+    "lines": [
+      {"text": "New Window", "frame": [45.999999873913055, 63.99999998115939, 182, 26.000000000000032]},
+      {"text": "KN", "frame": [499.99999977999994, 59.99999972000001, 53.99999999999996, 28.000000000000025]},
+      {"text": "Open File...", "frame": [47.796461682016016, 117.45785764251828, 160.2257385253906, 32.01201248168957]},
+      {"text": "Save", "frame": [47.8905405144676, 173.7049863374475, 64.21891784667969, 24.590026855468814]},
+      {"text": "Export as PDF...", "frame": [47.99999988351647, 227.99999998351652, 219.99999999999997, 30.000000000000018]},
+      {"text": "Print...", "frame": [47.38551454303187, 284.63233243049837, 95.38825988769533, 24.34595680236807]},
+      {"text": "Close Window", "frame": [47.999999874647905, 333.9999999802817, 194, 28.000000000000025]},
+      {"text": "96 W", "frame": [491.4495245701522, 334.1625406484841, 62.921398162841754, 27.265939712524325]}
+    ]
+  },
+  {
+    "name": "small@2.png",
+    "expected": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落的时候，中文之间不应该出现多余的空格，英文单词例如 Capso和 macos 两边保持原来的样子。如果选中的内容是一段很长的文章，每一行都会接起来。\n\nThe quick screenshot tool copies recognized text to the clipboard right away. Wrapped lines should be joined with a single space, and well-known compound words must keep their hyphen when a line happens to end there.",
+    "lines": [
+      {"text": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落的", "frame": [45.99999642000006, 51.99999972000004, 730.0000000000001, 27.9999999999999]},
+      {"text": "时候，中文之间不应该出现多余的空格，英文单词例如 Capso和 macos 两边", "frame": [47.9999998598455, 85.99999999459455, 738, 28.000000000000025]},
+      {"text": "保持原来的样子。如果选中的内容是一段很长的文章，每一行都会接起来。", "frame": [47.925241414355014, 117.55408511666795, 720.1511840820314, 30.410999298095707]},
+      {"text": "The quick screenshot tool copies recognized text to the clipboard right away.", "frame": [45.99999988954244, 177.9999999960784, 679.9999999999999, 24.00000000000004]},
+      {"text": "Wrapped lines should be joined with a single space, and well-known compound", "frame": [47.999999900574664, 209.99999999626442, 704, 25.999999999999908]},
+      {"text": "words must keep their hyphen when a line happens to end there.", "frame": [47.99999989495802, 243.9999999953781, 568, 22.000000000000046]}
+    ]
+  },
+  {
+    "name": "table@2.png",
+    "expected": "Plan\tPrice\tStorage\nFree\t$O\t5 GB\nMonthly\t$8\t100 GB\nYearly\t$72\t100 GB",
+    "lines": [
+      {"text": "Plan", "frame": [61.894025184258766, 67.55566632033623, 71.68665313720703, 36.93199539184582]},
+      {"text": "Price", "frame": [237.89759121908065, 68.68523108442585, 79.72807312011717, 35.40630722045911]},
+      {"text": "Storage", "frame": [376.1268583600945, 67.92815267639996, 116.43988037109374, 39.28711318969732]},
+      {"text": "Free", "frame": [63.08139489277306, 140.25408278437646, 65.11627960205078, 34.5553550720215]},
+      {"text": "$O", "frame": [238.0813946257835, 136.1887476215594, 42.732559204101555, 38.62068939208985]},
+      {"text": "5 GB", "frame": [376.45348957847705, 138.00000037054457, 75.29069519042969, 35]},
+      {"text": "Monthly", "frame": [62.44809095267337, 209.25444680623548, 117.64197540283202, 37.752407073974524]},
+      {"text": "$8", "frame": [238.08139449302496, 209.3647905883692, 38.662792205810554, 34.5553550720215]},
+      {"text": "100 GB", "frame": [376.4534902403162, 209.00000009847997, 105.81394958496098, 37.000000000000114]},
+      {"text": "Yearly", "frame": [63.08139631165971, 282.54083552693874, 89.53488159179689, 36.58802032470703]},
+      {"text": "$72", "frame": [238.08139454586058, 278.4754991436405, 56.97674560546876, 38.62068939208985]},
+      {"text": "100 GB", "frame": [374.3099483422082, 279.2470477570707, 108.26333618164067, 37.02320861816405]}
+    ]
+  },
+  {
+    "name": "terminal@2.png",
+    "expected": "$ git status\nOn branch main\nYour branch is up to date with 'origin/main'.\n\nChanges not staged for commit:\n  modified: App/Sources/AppDelegate.swift\n  modified: README.md",
+    "lines": [
+      {"text": "$ git status", "frame": [48.10465228388727, 55.999999667247415, 186.40552077362503, 26.14669036865239]},
+      {"text": "On branch main", "frame": [48.104657320196424, 89.99999997925335, 218.47528254191081, 24.203934669494558]},
+      {"text": "Your branch is up to date with 'origin/main'.", "frame": [46.10029225374132, 124.00000089142088, 705.5348808841428, 32.27906799316395]},
+      {"text": "Changes not staged for commit:", "frame": [48.104654250826634, 202.00000043434338, 467.0159819893215, 26.407870292663578]},
+      {"text": "modified: App/Sources/AppDelegate.swift", "frame": [78.17006159059311, 237.99999952483583, 643.3997022103573, 26.47227191925051]},
+      {"text": "modified: README.md", "frame": [78.17006443299647, 273.99999974785896, 330.71946397864303, 25.000000000000036]}
+    ]
+  },
+  {
+    "name": "zh-1.3@2.png",
+    "expected": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落的时候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macOS 两边保持原来的样子。如果选中的内容是一段很长的文章，每一行都会接起来。\n\n第二段从这里开始，它和上一段之间有明显的空隙。用户希望粘贴出来的时候仍然是两段，而不是全部挤在一起。",
+    "lines": [
+      {"text": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落的时", "frame": [46.802346767998074, 52.84936491905094, 1090.6976318359377, 38.62068939208985]},
+      {"text": "候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macOS 两边保持原", "frame": [46.80232547983621, 95.53539032766734, 1137.5000000000002, 38.62068939208985]},
+      {"text": "来的样子。如果选中的内容是一段很长的文章，每一行都会接起来。", "frame": [46.802333284424776, 136.00000045261288, 948.2557983398438, 38.999999999999986]},
+      {"text": "第二段从这里开始，它和上一段之间有明显的空隙。用户希望粘贴出来的时候仍", "frame": [46.802302759459394, 208.99999954609717, 1123.2558593750002, 38.999999999999986]},
+      {"text": "然是两段，而不是全部挤在一起。", "frame": [48.68217949210487, 249.90975175401684, 468.3258361816406, 40.37675094604488]}
+    ]
+  },
+  {
+    "name": "zh-1.6@2.png",
+    "expected": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落的时候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macOs 两边保持原来的样子。如果选中的内容是一段很长的文章，每一行都会接起来。\n\n第二段从这里开始，它和上一段之间有明显的空隙。用户希望粘贴出来的时候仍然是两段，而不是全部挤在一起。",
+    "lines": [
+      {"text": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落的时", "frame": [52.49997938171999, 52.50000062404915, 1090.8333740234375, 40.83333206176757]},
+      {"text": "候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macOs 两边保持原", "frame": [48.73521815461083, 105.99798157282437, 1135.662353515625, 44.147403717041]},
+      {"text": "来的样子。如果选中的内容是一段很长的文章，每一行都会接起来。", "frame": [46.80231909020711, 160.58076237768472, 950.2907104492189, 38.62068939208985]},
+      {"text": "第二段从这里开始，它和上一段之间有明显的空隙。用户希望粘贴出来的时候仍", "frame": [46.666646029947856, 238.99999935352776, 1125.8333740234377, 40.99999999999998]},
+      {"text": "然是两段，而不是全部挤在一起。", "frame": [40.83332794403998, 291.6666660005808, 478.33334350585943, 46.66666793823243]}
+    ]
+  },
+  {
+    "name": "zh-1.8@2.png",
+    "expected": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落的时候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macOS 两边保持原来的样子。如果选中的内容是一段很长的文章，每一行都会接起来。\n\n第二段从这里开始，它和上一段之间有明显的空隙。用户希望粘贴出来的时候仍然是两段，而不是全部挤在一起。",
+    "lines": [
+      {"text": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落的时", "frame": [46.80234677059956, 60.98003642552469, 1090.6976318359375, 39.019964218139656]},
+      {"text": "候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macOS 两边保持原", "frame": [46.802325479651245, 119.92740544231181, 1137.5, 37.07259368896487]},
+      {"text": "来的样子。如果选中的内容是一段很长的文章，每一行都会接起来。", "frame": [46.80231909021609, 176.84210598603127, 950.2907104492189, 36.58802032470703]},
+      {"text": "第二段从这里开始，它和上一段之间有明显的空隙。用户希望粘贴出来的时候仍", "frame": [46.7462786179816, 263.91956742782423, 1123.3770751953125, 41.55762481689452]},
+      {"text": "然是两段，而不是全部挤在一起。", "frame": [46.802327248699164, 323.00000020953297, 470.05813598632807, 36.99999999999999]}
+    ]
+  },
+  {
+    "name": "zh-2.0@2.png",
+    "expected": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落的时候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macOs 两边保持原来的样子。如果选中的内容是一段很长的文章，每一行都会接起来。\n\n第二段从这里开始，它和上一段之间有明显的空隙。用户希望粘贴出来的时候仍然是两段，而不是全部挤在一起。",
+    "lines": [
+      {"text": "截图完成后，文字会自动放进剪贴板，不需要再打开别的窗口。整理段落的时", "frame": [46.66668672005221, 63.99999935324038, 1096.6666259765627, 40.99999999999998]},
+      {"text": "候，中文之间不应该出现多余的空格，英文单词例如 Capso 和 macOs 两边保持原", "frame": [46.802325530819076, 128.00000080410842, 1137.4999999999998, 40.99999999999998]},
+      {"text": "来的样子。如果选中的内容是一段很长的文章，每一行都会接起来。", "frame": [46.80231909342331, 192.99999953515612, 950.2907104492189, 38.999999999999986]},
+      {"text": "第二段从这里开始，它和上一段之间有明显的空隙。用户希望粘贴出来的时候仍", "frame": [46.80230275923475, 288.6388386031392, 1123.2558593750002, 38.62068939208985]},
+      {"text": "然是两段，而不是全部挤在一起。", "frame": [46.80232896662267, 351.65154245942995, 470.05813598632807, 38.62068939208985]}
+    ]
+  }
+]
