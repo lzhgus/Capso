@@ -25,7 +25,12 @@ final class TranslationProviderButton: NSPopUpButton, NSMenuDelegate {
     private let openSettings: () -> Void
     private let tracking: (Bool) -> Void
     var current: TranslationProviderKind = .apple {
-        didSet { title = NSLocalizedString(current.displayName, comment: "") }
+        didSet {
+            guard current != oldValue else { return }
+            item(at: 0)?.title = NSLocalizedString(current.displayName, comment: "")
+            synchronizeTitleAndSelectedItem()
+            invalidateIntrinsicContentSize()
+        }
     }
 
     init(
@@ -38,7 +43,7 @@ final class TranslationProviderButton: NSPopUpButton, NSMenuDelegate {
         self.tracking = tracking
         super.init(frame: .zero, pullsDown: true)
         controlSize = .small
-        usesItemFromMenu = false
+        usesItemFromMenu = true
         menu = NSMenu()
         menu?.delegate = self
         addItem(withTitle: NSLocalizedString(current.displayName, comment: ""))
@@ -55,7 +60,9 @@ final class TranslationProviderButton: NSPopUpButton, NSMenuDelegate {
     @objc private func populate() {
         guard let menu else { return }
         tracking(true)
-        menu.removeAllItems()
+        // AppKit displays item zero on the pull-down button and hides it
+        // during tracking. Keep it separate from every selectable provider.
+        for item in menu.items.dropFirst() { menu.removeItem(item) }
         for provider in providers.available() {
             let item = menu.addItem(
                 withTitle: NSLocalizedString(provider.displayName, comment: ""),
@@ -77,6 +84,7 @@ final class TranslationProviderButton: NSPopUpButton, NSMenuDelegate {
     @objc private func selectProvider(_ item: NSMenuItem) {
         guard let raw = item.representedObject as? String,
               let provider = TranslationProviderKind(rawValue: raw) else { return }
+        current = provider
         pick(provider)
     }
 
