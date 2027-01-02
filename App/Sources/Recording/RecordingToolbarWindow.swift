@@ -53,6 +53,7 @@ final class RecordingToolbarWindow: NSPanel {
 
         self.level = .screenSaver + 1
         self.isOpaque = false
+        self.animationBehavior = .none
         self.backgroundColor = .clear
         self.hasShadow = false
         self.collectionBehavior = [.canJoinAllSpaces, .transient]

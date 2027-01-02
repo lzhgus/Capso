@@ -467,6 +467,7 @@ public final class ScreenRecorder {
     }
 
     private func shareableContent(excludingWindowIDs excludeSet: Set<CGWindowID>) async throws -> SCShareableContent {
+        // Do not skip the on-screen check for the red border, which also confirms the setup windows are gone.
         var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard !excludeSet.isEmpty else { return content }
 
