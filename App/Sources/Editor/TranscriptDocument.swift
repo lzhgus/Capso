@@ -7,13 +7,21 @@ struct TranscriptDocument {
         let words: Range<Int>
         let time: TrimRegion.TimeRange
         let characters: NSRange
+        let rowTime: Double
         var isGap: Bool { words.isEmpty }
     }
 
+    struct ChapterAction: Equatable, Sendable {
+        let time: Double
+        let title: String? // nil for the add button after a pause
+        let characters: NSRange
+    }
+
+    private(set) var chapterActions: [ChapterAction] = []
     let transcript: Transcript
     let duration: Double
-    private let units: [Transcript.Unit]
-    var canCut: Bool { !units.isEmpty }
+    private let passages: [Transcript.Passage]
+    var canCut: Bool { transcript.hasSelectableUnits(duration: duration) }
     private(set) var string = ""
     private(set) var spans: [Span] = []
     private(set) var wordRanges: [NSRange] = []
@@ -22,10 +30,14 @@ struct TranscriptDocument {
     private(set) var removed: [Bool] = []
     private(set) var deleted: [Bool] = []
 
-    init(_ transcript: Transcript, duration: Double) {
+    init(_ transcript: Transcript, duration: Double, chapterProject: RecordingProject? = nil) {
+        let chapters = chapterProject.map { project in
+            zip(project.chapters, project.chapterTitles()).map { (time: $0.sourceTime, title: $1) }
+        } ?? []
+        let showChapters = chapterProject != nil
         self.transcript = transcript
         self.duration = duration
-        units = transcript.units(duration: duration)
+        passages = transcript.passages(duration: duration)
         var offset = 0
         func append(_ text: String) -> NSRange {
             let range = NSRange(location: offset, length: text.utf16.count)
@@ -33,16 +45,23 @@ struct TranscriptDocument {
             offset += range.length
             return range
         }
-        var rowStart = 0, startTime = 0.0
-        func add(_ words: Range<Int>, _ time: TrimRegion.TimeRange) {
-            let newRow = spans.isEmpty || spans.last?.isGap == true ||
-                (!words.isEmpty && (time.start - startTime >= 5 || offset - rowStart >= 55 ||
-                    spans.last.flatMap { $0.words.last }.flatMap { transcript.texts[$0].last }
-                        .map { "。！？.!?".contains($0) } == true))
-            if newRow {
-                if !spans.isEmpty { _ = append("\n") }
-                startTime = time.start
-                rowStart = offset
+        var chapter = 0, rowTime = 0.0
+        func heading() {
+            if offset > 0 { _ = append("\n") }
+            let title = chapters[chapter].title.components(separatedBy: .newlines).joined(separator: " ")
+            let range = append("\t" + title)
+            chapterActions.append(.init(time: chapters[chapter].time, title: title, characters: range))
+            chapter += 1
+        }
+        for passage in passages {
+            let words = passage.unit.words, time = passage.unit.range
+            let before = chapter
+            if showChapters && !words.isEmpty {
+                while chapter < chapters.count && chapters[chapter].time < time.end { heading() }
+            }
+            if passage.startsRow || before != chapter {
+                if offset > 0 { _ = append("\n") }
+                rowTime = time.start
                 let stamp = append(Self.clock(time.start) + "\t")
                 timestamps.append(stamp)
             } else if words.isEmpty {
@@ -69,20 +88,18 @@ struct TranscriptDocument {
                 }
                 if start == offset { _ = append("…") }
             }
-            spans.append(Span(words: words, time: time, characters: NSRange(location: start, length: offset - start)))
-        }
-        if canCut {
-            for unit in units { add(unit.words, unit.range) }
-        } else {
-            // Read-only passages still need timestamps and double-click correction.
-            var first = 0
-            for i in transcript.texts.indices {
-                if i + 1 == transcript.texts.count || transcript.end(at: i) - transcript.start(at: first) >= 5 ||
-                    transcript.texts[i].last.map({ "。！？.!?".contains($0) }) == true {
-                    add(first..<(i + 1), .init(start: transcript.start(at: first), end: transcript.end(at: i)))
-                    first = i + 1
-                }
+            spans.append(Span(words: words, time: time, characters: NSRange(location: start, length: offset - start),
+                              rowTime: rowTime))
+            if showChapters && words.isEmpty && time.end < duration && chapters.count < 100 &&
+                !chapters.contains(where: { $0.time == time.end }) {
+                _ = append("  ")
+                let label = String(localized: "Chapter").replacingOccurrences(of: " ", with: "\u{a0}")
+                let range = append(" ＋\u{a0}" + label + " ")
+                chapterActions.append(.init(time: time.end, title: nil, characters: range))
             }
+        }
+        if showChapters {
+            while chapter < chapters.count { heading() }
         }
     }
 
@@ -96,7 +113,7 @@ struct TranscriptDocument {
         deleted = spans.enumerated().map { index, span in
             if span.isGap {
                 let overlapping = cuts.filter { $0.endTime > span.time.start && $0.startTime < span.time.end }
-                return units[index].isGapDeleted(in: overlapping)
+                return passages[index].unit.isGapDeleted(in: overlapping)
             }
             return span.words.allSatisfy { removed[$0] }
         }

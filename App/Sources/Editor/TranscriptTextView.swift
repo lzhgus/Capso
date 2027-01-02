@@ -2,7 +2,7 @@ import AppKit
 import EditorKit
 
 /// A single read-only text system for the entire recording. A field editor
-/// exists only for the word being corrected.
+/// exists only while correcting a word or editing a chapter title.
 final class TranscriptTextView: NSTextView, NSTextFieldDelegate {
     private weak var editor: EditorCoordinator?
     private var selection = TranscriptSelection()
@@ -16,6 +16,13 @@ final class TranscriptTextView: NSTextView, NSTextFieldDelegate {
     private var tracking: NSTrackingArea?
     private var correction: (index: Int, field: NSTextField)?
     private var elements: [PassageElement]?
+    private var chapterEdit: (action: TranscriptDocument.ChapterAction, field: NSTextField)?
+    private struct ChapterInput: Equatable {
+        let chapters: [TranscriptChapter]
+        let speeds: [RecordingEffectSegment]
+        let audioTracks: [AudioTrackMix]
+    }
+    private var chapterInput: ChapterInput?
 
     func configure(editor: EditorCoordinator, selection: TranscriptSelection) {
         self.editor = editor
@@ -56,17 +63,24 @@ final class TranscriptTextView: NSTextView, NSTextFieldDelegate {
 
     func refresh(transcript: Transcript, cuts: [TrimRegion]) {
         guard let editor else { return }
-        let rebuild = document?.transcript != transcript
+        // A stale update can arrive while undo replaces or removes the transcript.
+        let project = editor.chaptersEnabled && editor.project.transcript == transcript ? editor.project : nil
+        let input = project.map {
+            ChapterInput(chapters: $0.chapters, speeds: $0.effectSegments.speedSegments, audioTracks: $0.audioTracks)
+        }
+        let rebuild = document?.transcript != transcript || input != chapterInput ||
+            (input?.chapters.isEmpty == false && sourceCuts != cuts)
         guard rebuild || sourceCuts != cuts else { return }
         if rebuild {
-            if correction != nil { finishEditing(commit: false) }
+            finishEditing(commit: false)
+            chapterInput = input
             if let old = document?.transcript,
                old.times != transcript.times || old.breakWords != transcript.breakWords || old.breakTimes != transcript.breakTimes {
                 selection.select(nil)
                 hovered = nil
                 current = nil
             }
-            document = TranscriptDocument(transcript, duration: editor.duration)
+            document = TranscriptDocument(transcript, duration: editor.duration, chapterProject: project)
             elements = nil
         }
         sourceCuts = cuts
@@ -90,6 +104,20 @@ final class TranscriptTextView: NSTextView, NSTextFieldDelegate {
             storage.setAttributedString(NSAttributedString(string: document.string, attributes: [
                 .font: NSFont.systemFont(ofSize: 13), .baselineOffset: 3, .paragraphStyle: style, .foregroundColor: NSColor.labelColor
             ]))
+            if !document.chapterActions.isEmpty {
+                let heading = style.mutableCopy() as! NSMutableParagraphStyle
+                heading.lineBreakMode = .byTruncatingTail
+                for action in document.chapterActions {
+                    if action.title == nil {
+                        storage.addAttributes([.font: NSFont.systemFont(ofSize: 11, weight: .medium),
+                                               .baselineOffset: 4, .foregroundColor: NSColor.linkColor],
+                                              range: action.characters)
+                    } else {
+                        storage.addAttributes([.font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                                               .paragraphStyle: heading], range: action.characters)
+                    }
+                }
+            }
             for range in document.timestamps {
                 storage.addAttributes([.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium),
                                        .foregroundColor: NSColor.secondaryLabelColor], range: range)
@@ -167,7 +195,36 @@ final class TranscriptTextView: NSTextView, NSTextFieldDelegate {
                 NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3).fill()
             }
         }
+        if !document.chapterActions.isEmpty {
+            let area = dirtyRect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
+            let glyphs = layoutManager.glyphRange(forBoundingRect: area, in: textContainer)
+            let visible = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            for action in document.chapterActions where NSIntersectionRange(visible, action.characters).length > 0 {
+                drawChapter(action)
+            }
+        }
         super.draw(dirtyRect)
+    }
+
+    private func chapterBounds(_ action: TranscriptDocument.ChapterAction) -> NSRect {
+        let rect = bounds(of: action.characters)
+        if action.title == nil { return rect.insetBy(dx: 0, dy: 2) }
+        return NSRect(x: 10, y: rect.minY - 2, width: bounds.width - 20, height: 26)
+    }
+
+    private func drawChapter(_ action: TranscriptDocument.ChapterAction) {
+        let box = chapterBounds(action)
+        if action.title == nil {
+            NSColor.linkColor.setStroke()
+            NSBezierPath(roundedRect: box, xRadius: 9, yRadius: 9).stroke()
+        } else {
+            NSColor.labelColor.withAlphaComponent(0.07).setFill()
+            NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6).fill()
+            let palette = NSImage.SymbolConfiguration(paletteColors: [.controlAccentColor])
+            NSImage(systemSymbolName: "bookmark.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(palette)?
+                .draw(in: NSRect(x: box.minX + 7, y: box.midY - 6, width: 10, height: 12))
+        }
     }
 
     override func updateTrackingAreas() {
@@ -186,6 +243,8 @@ final class TranscriptTextView: NSTextView, NSTextFieldDelegate {
         let offset = layoutManager.characterIndex(for: location, in: textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
         guard let index = document.index(atCharacter: offset) else { return nil }
         let span = document.spans[index]
+        if offset < span.characters.location,
+           document.chapterActions.contains(where: { NSLocationInRange(offset, $0.characters) }) { return nil }
         let box = bounds(of: span.characters)
         guard point.y >= box.minY, point.y <= box.maxY else { return nil }
         let word = span.words.first { NSLocationInRange(offset, document.wordRanges[$0]) }
@@ -205,13 +264,23 @@ final class TranscriptTextView: NSTextView, NSTextFieldDelegate {
     override func mouseDown(with event: NSEvent) {
         guard editor?.isExporting == false else { return }
         window?.makeFirstResponder(self)
+        if let actions = document?.chapterActions, !actions.isEmpty {
+            let point = convert(event.locationInWindow, from: nil)
+            let offset = characterIndexForInsertion(at: point)
+            if let action = actions.first(where: {
+                $0.characters.location <= offset && offset <= NSMaxRange($0.characters) && chapterBounds($0).contains(point)
+            }) {
+                activateChapter(action)
+                return
+            }
+        }
         guard let target = hit(event) else { return }
         select(target.index, extending: event.modifierFlags.contains(.shift), word: target.word)
         if event.clickCount == 2, target.word != nil { editWord() }
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard selection.anchor != nil, correction == nil else { return }
+        guard selection.anchor != nil, correction == nil, chapterEdit == nil else { return }
         autoscroll(with: event)
         if let target = hit(event), selection.head != target.index {
             select(target.index, extending: true, word: target.word)
@@ -290,6 +359,10 @@ final class TranscriptTextView: NSTextView, NSTextFieldDelegate {
         let range = selectedRange()
         guard range.length > 0, let document, document.canCut, let first = document.index(atCharacter: range.location),
               let last = document.index(atCharacter: NSMaxRange(range) - 1) else { return }
+        if document.chapterActions.contains(where: { NSIntersectionRange(range, $0.characters) == range }) {
+            selection.select(nil)
+            return
+        }
         selection.select(first)
         selection.select(last, extending: true)
         selection.word = document.spans[first].words.first { NSLocationInRange(range.location, document.wordRanges[$0]) }
@@ -322,7 +395,42 @@ final class TranscriptTextView: NSTextView, NSTextFieldDelegate {
         add(String(localized: "Correct Word…"), #selector(editWord), "\r", enabled: selection.word != nil)
         add(String(localized: "Copy"), #selector(copy(_:)), "c",
             enabled: selection.range.map { !document.retainedText(in: $0).isEmpty } ?? false)
+        let span = document.spans[target.index]
+        if let editor, editor.chaptersEnabled, !span.isGap {
+            let available = editor.project.chapters.count < 100 &&
+                !editor.project.chapters.contains { $0.sourceTime == span.rowTime }
+            menu.addItem(.separator())
+            add(String(localized: "Start Chapter Here"), #selector(startChapter(_:)), "", enabled: available)
+            menu.items.last?.representedObject = span.rowTime
+        }
         return menu
+    }
+
+    @objc private func startChapter(_ item: NSMenuItem) {
+        if let time = item.representedObject as? Double { editor?.addChapter(at: time) }
+    }
+
+    fileprivate func activateChapter(_ action: TranscriptDocument.ChapterAction) {
+        guard let editor, editor.chaptersEnabled, !editor.isExporting else { return }
+        finishEditing()
+        selection.select(nil)
+        guard let title = action.title else {
+            editor.addChapter(at: action.time)
+            return
+        }
+        scrollRangeToVisible(action.characters)
+        let box = chapterBounds(action)
+        let field = NSTextField(string: title)
+        field.font = .systemFont(ofSize: 13, weight: .semibold)
+        field.lineBreakMode = .byClipping
+        field.setAccessibilityLabel(String(localized: "Chapter"))
+        field.frame = NSRect(x: box.minX + 36, y: box.midY - 11, width: box.width - 42, height: 22)
+        field.delegate = self
+        // The field background is translucent in dark appearance.
+        textStorage?.addAttribute(.foregroundColor, value: NSColor.clear, range: action.characters)
+        chapterEdit = (action, field)
+        addSubview(field)
+        field.selectText(nil)
     }
 
     @objc func editWord() {
@@ -364,11 +472,33 @@ final class TranscriptTextView: NSTextView, NSTextFieldDelegate {
         return true
     }
 
+    func controlTextDidChange(_ notification: Notification) {
+        guard let field = chapterEdit?.field, notification.object as? NSTextField === field,
+              let input = field.currentEditor() as? NSTextView, !input.hasMarkedText() else { return }
+        let limited = TranscriptChapter.limitedTitle(input.string)
+        guard limited != input.string else { return }
+        let position = min(input.selectedRange().location, limited.utf16.count)
+        input.string = limited
+        input.setSelectedRange(NSRange(location: position, length: 0))
+    }
+
     func controlTextDidEndEditing(_ obj: Notification) {
         finishEditing()
     }
 
     func finishEditing(commit: Bool = true) {
+        if let (action, field) = chapterEdit {
+            chapterEdit = nil
+            textStorage?.addAttribute(.foregroundColor, value: NSColor.labelColor, range: action.characters)
+            let value = (field.currentEditor()?.string ?? field.stringValue)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            field.delegate = nil
+            field.removeFromSuperview()
+            if commit, value != action.title, editor?.project.chapters == chapterInput?.chapters {
+                editor?.renameChapter(at: action.time, to: value)
+            }
+            return
+        }
         guard let (index, field) = correction else { return }
         correction = nil
         if let document, document.wordRanges.indices.contains(index) {
@@ -394,7 +524,16 @@ final class TranscriptTextView: NSTextView, NSTextFieldDelegate {
     override func accessibilityChildren() -> [Any]? {
         guard let document else { return [] }
         if elements == nil {
-            elements = document.spans.indices.map { PassageElement(view: self, index: $0) }
+            var children = document.spans.indices.map {
+                PassageElement(view: self, index: $0, characters: document.spans[$0].characters)
+            }
+            if !document.chapterActions.isEmpty {
+                children += document.chapterActions.enumerated().map { index, action in
+                    PassageElement(view: self, index: index, characters: action.characters, chapter: action)
+                }
+                children.sort { $0.characters.location < $1.characters.location }
+            }
+            elements = children
         }
         return (elements ?? []) + subviews
     }
@@ -416,33 +555,46 @@ final class TranscriptTextView: NSTextView, NSTextFieldDelegate {
 private final class PassageElement: NSAccessibilityElement {
     weak var view: TranscriptTextView?
     let index: Int
+    let chapter: TranscriptDocument.ChapterAction?
+    let characters: NSRange
 
-    init(view: TranscriptTextView, index: Int) {
+    init(view: TranscriptTextView, index: Int, characters: NSRange,
+         chapter: TranscriptDocument.ChapterAction? = nil) {
         self.view = view
         self.index = index
+        self.characters = characters
+        self.chapter = chapter
         super.init()
         setAccessibilityParent(view)
         setAccessibilityRole(.button)
     }
 
     override func accessibilityLabel() -> String? {
-        MainActor.assumeIsolated { [weak view, index] in view?.label(index) }
+        if let chapter { return chapter.title ?? String(localized: "Start Chapter Here") }
+        return MainActor.assumeIsolated { [weak view, index] in view?.label(index) }
     }
 
     override func accessibilityFrame() -> NSRect {
-        MainActor.assumeIsolated { [weak view, index] in
-            guard let view, let document = view.document, document.spans.indices.contains(index),
+        MainActor.assumeIsolated { [weak view, characters] in
+            guard let view, NSMaxRange(characters) <= (view.textStorage?.length ?? 0),
                   let window = view.window else { return .zero }
-            return window.convertToScreen(view.convert(view.bounds(of: document.spans[index].characters), to: nil))
+            return window.convertToScreen(view.convert(view.bounds(of: characters), to: nil))
         }
     }
 
     override func accessibilityPerformPress() -> Bool {
-        MainActor.assumeIsolated { [weak view, index] in
-            guard let view, let document = view.document, document.spans.indices.contains(index) else { return false }
+        MainActor.assumeIsolated { [weak view, index, chapter, characters] in
+            guard let view, let document = view.document else { return false }
             view.window?.makeFirstResponder(view)
-            view.select(index)
-            view.scrollRangeToVisible(document.spans[index].characters)
+            if let chapter {
+                guard document.chapterActions.indices.contains(index),
+                      document.chapterActions[index] == chapter else { return false }
+                view.activateChapter(chapter)
+            } else {
+                guard document.spans.indices.contains(index), document.spans[index].characters == characters else { return false }
+                view.select(index)
+            }
+            view.scrollRangeToVisible(characters)
             return true
         }
     }

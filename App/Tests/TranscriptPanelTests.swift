@@ -444,3 +444,124 @@ final class TranscriptPanelTests: XCTestCase {
         XCTAssertEqual(editor.project, original)
     }
 }
+
+extension TranscriptPanelTests {
+    func testChapterControlsAndUndoRespectCapability() throws {
+        let editor = try makeEditor()
+        let window = RecordingEditorWindow(coordinator: editor)
+        defer { window.close(); editor.closeEditor() }
+        let selection = TranscriptSelection()
+        let text = try reader(editor, selection: selection)
+        window.contentView?.addSubview(text)
+        let initial = editor.project
+        func refresh() throws -> TranscriptDocument {
+            text.refresh(transcript: try XCTUnwrap(editor.project.transcript), cuts: editor.project.trimRegions)
+            return try XCTUnwrap(text.document)
+        }
+        func event(_ range: NSRange, _ type: NSEvent.EventType) throws -> NSEvent {
+            let rect = text.bounds(of: range)
+            let point = text.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        func enterTitle(_ value: String, cancel: Bool = false) throws {
+            let heading = try XCTUnwrap(refresh().chapterActions.first { $0.title != nil })
+            text.mouseDown(with: try event(heading.characters, .leftMouseDown))
+            let field = try XCTUnwrap(window.firstResponder as? NSTextView)
+            XCTAssertTrue(field.isEditable)
+            let control = try XCTUnwrap(text.subviews.compactMap { $0 as? NSTextField }.first)
+            field.selectAll(nil)
+            field.insertText(value, replacementRange: field.selectedRange())
+            XCTAssertLessThanOrEqual(field.string.utf16.count, 120)
+            func titleColor() -> NSColor? {
+                text.textStorage?.attribute(.foregroundColor, at: heading.characters.location + 1,
+                                            effectiveRange: nil) as? NSColor
+            }
+            XCTAssertEqual(titleColor(), .clear)
+            let command = cancel ? #selector(NSResponder.cancelOperation(_:)) : #selector(NSResponder.insertNewline(_:))
+            XCTAssertTrue(text.control(control, textView: field, doCommandBy: command))
+            XCTAssertEqual(titleColor(), .labelColor)
+        }
+        let original = try refresh()
+        let title = String(localized: "Start Chapter Here")
+        XCTAssertTrue(original.chapterActions.isEmpty)
+        XCTAssertNil(try text.menu(for: event(original.wordRanges[2], .rightMouseDown))?.item(withTitle: title))
+        editor.addChapter(at: 0)
+        editor.suggestChapters()
+        XCTAssertEqual(editor.project, initial)
+
+        editor.chaptersEnabled = true
+        let add = try XCTUnwrap(refresh().chapterActions.first)
+        XCTAssertNil(add.title)
+        let controls = try XCTUnwrap(text.accessibilityChildren() as? [NSAccessibilityElement])
+        XCTAssertEqual(controls.count, original.spans.count + 1)
+        XCTAssertEqual(controls[3].accessibilityLabel(), title)
+        text.mouseDown(with: try event(add.characters, .leftMouseDown))
+        XCTAssertEqual(editor.project.chapters.map(\.sourceTime), [3])
+        let automatic = editor.project
+        XCTAssertEqual(try refresh().chapterActions.first?.title, "after the pause.")
+        editor.undo()
+        XCTAssertEqual(editor.project, initial)
+        editor.redo()
+        try enterTitle(String(repeating: "🙂", count: 61), cancel: true)
+        try enterTitle("Not saved", cancel: true)
+        XCTAssertEqual(editor.project, automatic)
+        try enterTitle("Handwritten title")
+        let named = editor.project
+        XCTAssertEqual(named.chapters.first?.title, "Handwritten title")
+        editor.undo()
+        XCTAssertEqual(editor.project, automatic)
+        editor.redo()
+        try enterTitle("")
+        XCTAssertEqual(editor.project, initial)
+        editor.undo()
+        XCTAssertEqual(editor.project, named)
+        editor.chaptersEnabled = false
+        XCTAssertEqual(try refresh().string, original.string)
+        XCTAssertEqual(editor.currentManifest().project, named)
+        let worker = CompositionWorker(project: named, visibleCaptions: [], telemetry: nil,
+                                       quality: "", codec: "", destination: named.sourceVideoURL, background: false)
+        XCTAssertTrue(worker.project.chapters.isEmpty)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(worker), as: UTF8.self).contains("Handwritten title"))
+
+        editor.chaptersEnabled = true
+        let menu = try XCTUnwrap(text.menu(for: event(refresh().wordRanges[2], .rightMouseDown)))
+        let index = menu.indexOfItem(withTitle: title)
+        guard index >= 0 else { return XCTFail("Missing chapter action") }
+        menu.performActionForItem(at: index)
+        XCTAssertEqual(editor.project.chapters.map(\.sourceTime), [0, 3])
+        editor.undo()
+        XCTAssertEqual(editor.project, named)
+        editor.suggestChapters()
+        XCTAssertEqual(editor.project.chapters.map(\.sourceTime), [0, 3])
+        editor.undo()
+        XCTAssertEqual(editor.project, named)
+        XCTAssertTrue(editor.project.trimRegions.isEmpty)
+        let stale = try XCTUnwrap(Transcript(locale: "en", trackIDs: [], texts: ["Old"], times: [0, 1]))
+        text.refresh(transcript: stale, cuts: [])
+        XCTAssertTrue(try XCTUnwrap(text.document).chapterActions.isEmpty)
+    }
+
+    func testChapterHeadingsTrackCutsAndWordEdits() throws {
+        let editor = try makeEditor()
+        defer { editor.closeEditor() }
+        editor.chaptersEnabled = true
+        editor.addChapter(at: 0)
+        let text = try reader(editor, selection: TranscriptSelection())
+        func compare() throws {
+            text.refresh(transcript: try XCTUnwrap(editor.project.transcript), cuts: editor.project.trimRegions)
+            let document = try XCTUnwrap(text.document)
+            XCTAssertEqual(document.chapterActions.compactMap(\.title), editor.project.shareTranscript()?.chapters.map(\.title))
+            XCTAssertEqual(document.spans.count, 4)
+        }
+        try compare()
+        text.select(0)
+        text.select(1, extending: true)
+        text.toggleCut()
+        try compare()
+        XCTAssertEqual(text.document?.chapterActions.first?.title, "after the pause.")
+        try editor.applyTranscriptEdits([.setText(3, "Following")])
+        try compare()
+        XCTAssertEqual(text.document?.chapterActions.first?.title, "Following the pause.")
+    }
+}

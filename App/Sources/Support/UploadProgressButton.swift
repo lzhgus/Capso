@@ -7,6 +7,7 @@ import SwiftUI
 final class UploadActivity {
     @TaskLocal static var current: UploadActivity?
     var history: UploadHistory?
+    var cloudFile: (owner: UUID, id: UUID)?
     var editedImage: Bool?
     var automatic = false
     // Automatic uploads without a screenshot card share a single replaceable notice.

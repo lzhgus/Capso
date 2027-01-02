@@ -80,11 +80,36 @@ struct TranscriptPanel: View {
                     footer
                 }
             } else {
-                welcome
+                welcome.frame(maxHeight: coordinator.chaptersEnabled ? .infinity : nil)
+            }
+            if let page = coordinator.transcriptPage {
+                TranscriptShareControls(state: page.state(for: coordinator.project), enabled: page.enabled,
+                    sharing: Binding(get: { coordinator.project.showTranscriptOnSharePage }, set: { enabled in
+                        selection.reader?.finishEditing()
+                        coordinator.setTranscriptSharing(enabled)
+                    }), retry: coordinator.retryTranscriptSharing)
+            }
+            if transcript != nil && !coordinator.recognizingTranscript && coordinator.chaptersEnabled {
+                Divider()
+                HStack(spacing: 8) {
+                    Text("Chapters")
+                    Spacer()
+                    Text(coordinator.project.chapters.count.formatted())
+                        .monospacedDigit().foregroundStyle(.secondary)
+                    Button("Suggest") {
+                        selection.reader?.finishEditing()
+                        coordinator.suggestChapters()
+                    }
+                    .controlSize(.small)
+                }
+                .font(.system(size: 13))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .disabled(coordinator.isExporting)
+        .task(id: coordinator.transcriptPage?.lookup) { await coordinator.transcriptPage?.refresh() }
         .task { await coordinator.loadCaptionLanguages() }
         .onChange(of: coordinator.isGeneratingCaptions) { _, generating in
             if generating && coordinator.recognizingTranscript { selection.select(nil) }
