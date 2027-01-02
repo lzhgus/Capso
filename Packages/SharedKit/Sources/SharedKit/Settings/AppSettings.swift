@@ -1163,7 +1163,7 @@ public final class AppSettings: @unchecked Sendable {
 
     // MARK: OCR
     public var ocrKeepLineBreaks: Bool {
-        get { defaults.object(forKey: "ocrKeepLineBreaks") as? Bool ?? true }
+        get { defaults.object(forKey: "ocrKeepLineBreaks") as? Bool ?? false }
         set { defaults.set(newValue, forKey: "ocrKeepLineBreaks") }
     }
 
