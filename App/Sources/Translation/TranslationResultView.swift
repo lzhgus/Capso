@@ -7,6 +7,7 @@ import TranslationKit
 
 struct TranslationResultView: View {
     let card: TranslationCard
+    let providers: TranslationProviders
     let autoCopy: Bool
     let showOriginal: Bool
     let onClose: () -> Void
@@ -16,6 +17,7 @@ struct TranslationResultView: View {
 
     @State private var originalExpanded = false
     @State private var editorFocused = false
+    @State private var pickingProvider = false
     @State private var pickingLanguage = false
     @State private var isPinned = false
     @State private var manualCopyShown = false
@@ -64,7 +66,7 @@ struct TranslationResultView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
         .onChange(of: preferredHeight, initial: true) { _, height in onHeight(height) }
-        .onChange(of: editorFocused || pickingLanguage || card.isBusy || card.failure != nil, initial: true) {
+        .onChange(of: editorFocused || pickingLanguage || pickingProvider || card.isBusy || card.failure != nil, initial: true) {
             _, interacting in onInteraction(interacting)
         }
         .background {
@@ -230,9 +232,12 @@ struct TranslationResultView: View {
 
     private func footer(copiedMessage: String?) -> some View {
         HStack {
-            Text(LocalizedStringKey(card.provider.displayName))
-                .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
+            TranslationProviderMenu(
+                providers: providers, current: card.provider,
+                pick: card.pickProvider, openSettings: openTranslationSettings,
+                tracking: { pickingProvider = $0 }
+            )
+            .fixedSize()
             if let copiedMessage {
                 Circle().fill(Color.green).frame(width: 4, height: 4)
                 Text(LocalizedStringKey(copiedMessage))

@@ -13,6 +13,51 @@ public struct TranslationProviderConfiguration: Sendable {
     }
 }
 
+/// The menu and each individual request resolve credentials by provider ID.
+/// Constructing a card never enumerates the keychain.
+public struct TranslationProviders {
+    private let settings: AppSettings
+    private let policy: NetworkPolicy
+    private let keyLookup: (TranslationProviderKind) -> String?
+
+    public init(
+        settings: AppSettings, policy: NetworkPolicy,
+        keyLookup: ((TranslationProviderKind) -> String?)? = nil
+    ) {
+        self.settings = settings
+        self.policy = policy
+        self.keyLookup = keyLookup ?? settings.translationAPIKey(for:)
+    }
+
+    public func available() -> [TranslationProviderKind] {
+        guard !policy.isOffline else { return [.apple] }
+        return TranslationProviderKind.allCases.filter { provider in
+            provider == .apple || keyLookup(provider)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        }
+    }
+
+    func configuration(for provider: TranslationProviderKind) throws -> TranslationProviderConfiguration {
+        guard !policy.isOffline else { throw ProviderTranslationError.offline }
+        guard provider != .apple else { throw ProviderTranslationError.badEndpoint }
+        return TranslationProviderConfiguration(
+            apiKey: keyLookup(provider) ?? "",
+            endpoint: settings.translationProviderEndpoint(for: provider),
+            model: settings.translationProviderModel(for: provider)
+        )
+    }
+
+    public func updates(for request: TranslationCard.Request) -> AsyncThrowingStream<ProviderTranslationResult, Error> {
+        do {
+            return try ProviderTranslationService.translationUpdates(
+                text: request.text, target: request.direction.target, provider: request.provider,
+                config: configuration(for: request.provider), networkPolicy: policy
+            )
+        } catch {
+            return AsyncThrowingStream { $0.finish(throwing: error) }
+        }
+    }
+}
+
 public struct ProviderTranslationResult: Sendable {
     public let text: String
     public let detectedSource: String?

@@ -72,6 +72,12 @@ public final class TranslationCard {
         !marked && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    public func pickProvider(_ provider: TranslationProviderKind) {
+        guard provider != self.provider else { return }
+        self.provider = provider
+        start()
+    }
+
     public func pickTarget(_ code: String) {
         manualTarget = code
         if code != direction.target || isWaiting { start() }

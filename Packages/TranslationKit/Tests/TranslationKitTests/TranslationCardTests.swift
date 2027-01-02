@@ -5,6 +5,35 @@ import SharedKit
 
 @MainActor
 struct TranslationCardTests {
+    @Test func switchingProviderKeepsManualTargetAndRejectsLateResults() async throws {
+        var copied: [String] = []
+        let card = TranslationCard(
+            text: "Hello", target: "zh-Hans", second: "en", provider: .apple,
+            updates: { request in
+                #expect(request.provider == .deepSeek)
+                #expect(request.direction.target == "ja")
+                #expect(request.text == "Edited text")
+                return .init { continuation in
+                    continuation.yield(.init(text: "Part", detectedSource: nil))
+                    continuation.yield(.init(text: "Complete", detectedSource: nil))
+                    continuation.finish()
+                }
+            },
+            onCompletion: { copied.append($0) }
+        )
+        card.pickTarget("ja")
+        let old = try #require(card.request)
+        card.edit("Edited text", marked: false)
+        card.pickProvider(.deepSeek)
+        await card.task?.value
+        card.finish("Late", for: old)
+        #expect(copied == ["Complete"])
+        #expect(card.translation == "Complete")
+        card.pickProvider(.apple)
+        #expect(card.request?.direction.target == "ja")
+        #expect(card.request?.text == "Edited text")
+    }
+
     @Test func latestCompletionWinsEvenWhenCancelledServiceReturnsLate() throws {
         var copied: [String] = []
         let card = makeCard { copied.append($0) }

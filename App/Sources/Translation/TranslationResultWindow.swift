@@ -75,7 +75,7 @@ final class TranslationResultWindow: NSPanel {
         regions: [TextRegion],
         target: String,
         provider: TranslationProviderKind,
-        providerConfig: TranslationProviderConfiguration
+        providers: TranslationProviders
     ) {
         translationCompleted = false
         disarmAutoDismiss()
@@ -86,12 +86,7 @@ final class TranslationResultWindow: NSPanel {
         let card = TranslationCard(
             text: sourceText, target: target, second: settings.translationSecondLanguage,
             provider: provider,
-            updates: { request in
-                ProviderTranslationService.translationUpdates(
-                    text: request.text, target: request.direction.target,
-                    provider: request.provider, config: providerConfig
-                )
-            },
+            updates: providers.updates(for:),
             onCompletion: { [weak self] result in
                 if autoCopy {
                     NSPasteboard.general.clearContents()
@@ -104,6 +99,7 @@ final class TranslationResultWindow: NSPanel {
         resize(height: Self.preferredHeight(for: sourceText))
         let view = TranslationResultView(
             card: card,
+            providers: providers,
             autoCopy: autoCopy,
             showOriginal: settings.translationShowOriginal,
             onClose: { [weak self] in self?.onClose?() },

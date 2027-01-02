@@ -22,7 +22,7 @@ final class TranslationResultUXTests: XCTestCase {
 
     func testTranslationAndOCRMessagesArePresentInEveryLanguage() throws {
         let keys = [
-            "Original (click to edit)", "Translates automatically after edits",
+            "Translation Settings…", "Original (click to edit)", "Translates automatically after edits",
             "Second Language", "Used when the original is already in the target language.",
             "TRANSLATION", "No text detected", "OCR: %@", "OCR failed: %@", "Translation: %@",
             "No selected text found", "Allow Accessibility to translate selected text", "No text to translate",
@@ -83,6 +83,32 @@ final class TranslationResultUXTests: XCTestCase {
         let visible = NSRect(x: -1440, y: 20, width: 1440, height: 400)
         let frame = NSRect(x: -120, y: -50, width: 420, height: 520)
         XCTAssertTrue(visible.contains(TranslationResultWindow.clamped(frame, to: visible)))
+    }
+
+    func testProviderMenuLoadsOnlyOnOpenAndDoesNotChangeTheDefault() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        var reads = 0
+        let providers = TranslationProviders(settings: settings, policy: NetworkPolicy(isOffline: false)) { provider in
+            reads += 1
+            return provider == .deepL ? "fake-key" : nil
+        }
+        var selection: TranslationProviderKind?
+        let button = TranslationProviderButton(
+            providers: providers, pick: { selection = $0 }, openSettings: {}, tracking: { _ in }
+        )
+        button.current = .apple
+        XCTAssertEqual(reads, 0)
+        NotificationCenter.default.post(name: NSPopUpButton.willPopUpNotification, object: button)
+        XCTAssertGreaterThan(reads, 0)
+        let menu = try XCTUnwrap(button.menu)
+        XCTAssertEqual(menu.items.compactMap { $0.representedObject as? String }, ["apple", "deepL"])
+        XCTAssertEqual(menu.items.last?.title, String(localized: "Translation Settings…"))
+        menu.performActionForItem(at: try XCTUnwrap(menu.items.firstIndex { ($0.representedObject as? String) == "deepL" }))
+        XCTAssertEqual(selection, .deepL)
+        XCTAssertEqual(settings.translationProvider, .apple)
     }
 
     func testOriginalEditorReportsCompositionAndCommit() {

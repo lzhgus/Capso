@@ -278,7 +278,7 @@ final class TranslationCoordinator {
             regions: regions,
             target: target,
             provider: effectiveTranslationProvider,
-            providerConfig: providerConfig()
+            providers: TranslationProviders(settings: settings, policy: networkPolicy)
         )
     }
 
@@ -341,17 +341,6 @@ final class TranslationCoordinator {
         } catch {
             showToast(error.localizedDescription, icon: "text.cursor", iconColor: .systemYellow)
         }
-    }
-
-    private func providerConfig() -> TranslationProviderConfiguration {
-        guard !networkPolicy.isOffline else {
-            return TranslationProviderConfiguration(apiKey: "", endpoint: "", model: "")
-        }
-        return TranslationProviderConfiguration(
-            apiKey: settings.translationAPIKey() ?? "",
-            endpoint: settings.translationProviderEndpoint,
-            model: settings.translationProviderModel
-        )
     }
 
     @discardableResult
