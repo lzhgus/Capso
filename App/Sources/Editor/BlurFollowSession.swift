@@ -16,8 +16,10 @@ extension RecordingEffectSegment {
 
 @MainActor @Observable
 final class BlurFollowSession {
+    enum OutsideReference { case playhead, box }
+
     var exportPrompt: BlurExportPrompt?
-    var playheadOutside = false
+    var outsideReference: OutsideReference?
     var failure: BlurFollowAnalyzer.Failure?
     var duplicate: BlurFollowAnalyzer.Duplicate?
     var progress: Double?
@@ -38,7 +40,7 @@ final class BlurFollowSession {
         analyzingSegment = nil
         progress = nil
         duplicate = nil
-        playheadOutside = false
+        outsideReference = nil
         failure = nil
         exportPrompt = nil
         previewRect = nil
@@ -52,7 +54,7 @@ final class BlurFollowSession {
         }
         if let source = analyzingSegment, !new.effectSegments.contains(source) { reset() }
         duplicate = nil
-        playheadOutside = false
+        outsideReference = nil
         failure = nil
         previewRect = nil
     }
@@ -64,9 +66,10 @@ extension EditorCoordinator {
               segment.duration > 0 else { return }
         let state = blurFollow
         state.reset()
-        let reference = payload.boxTime ?? payload.follow?.referenceTime ?? currentTime
+        let boxTime = payload.boxTime ?? payload.follow?.referenceTime
+        let reference = boxTime ?? currentTime
         guard segment.contains(reference) else {
-            state.playheadOutside = true
+            state.outsideReference = boxTime == nil ? .playhead : .box
             return
         }
         pause()
