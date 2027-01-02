@@ -11662,6 +11662,12 @@
             "value" : "1 : 1 (квадрат)"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 : 1 (Kare)"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -24456,6 +24462,12 @@
             "value" : "Облачный API · Полный ответ"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bulut API’si · Tam yanıt"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -24519,6 +24531,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Облачный API · Потоковая передача"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bulut API’si · Akış"
           }
         },
         "zh-Hans" : {
@@ -26449,6 +26467,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Настроенный эндпоинт · Полный ответ"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yapılandırılmış uç nokta · Tam yanıt"
           }
         },
         "zh-Hans" : {
@@ -38364,6 +38388,12 @@
             "value" : "Следить"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Takip Et"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -39128,6 +39158,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Произвольно"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Serbest"
           }
         },
         "zh-Hans" : {
@@ -47276,6 +47312,12 @@
             "value" : "Нет текста для перевода."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Çevrilecek metin yok."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -47900,6 +47942,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "На устройстве · Высокая точность, если доступна"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cihazda · Mümkün olduğunda yüksek doğruluk"
           }
         },
         "zh-Hans" : {
@@ -49987,6 +50035,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Исходное соотношение"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Orijinal Oran"
           }
         },
         "zh-Hans" : {
@@ -56109,6 +56163,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Сообщить"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bildir"
           }
         },
         "zh-Hans" : {
