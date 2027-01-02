@@ -2839,7 +2839,10 @@ final class CaptureCoordinator {
 
     // MARK: - Cloud Share Upload
 
-    func performShareAfterCapture(result: CaptureResult, entryID: UUID, coord: ShareCoordinator, automatic: Bool = false) {
+    func performShareAfterCapture(
+        result: CaptureResult, entryID: UUID, coord: ShareCoordinator, automatic: Bool = false,
+        notifications: CaptureNotificationDelivery = .init()
+    ) {
         let handle = historyCoordinator?.uploadHandle(for: entryID) ?? UploadRegistry.Handle()
         let output = settings.screenshotOutputOptions
         handle.start(automatic: automatic) { [weak historyCoordinator] activity in
@@ -2857,9 +2860,7 @@ final class CaptureCoordinator {
                     )
                 }
             } catch {
-                if let message = Self.uploadFailureMessage(error) {
-                    Self.postNotification(title: String(localized: "Cloud share failed"), body: message)
-                }
+                notifications.uploadFailed(error, activity: activity)
                 throw error
             }
         }
@@ -2939,18 +2940,8 @@ final class CaptureCoordinator {
         }
     }
 
-    /// Background agent requests must not open a system authorization dialog.
     static func postNotification(title: String, body: String) {
-        @Sendable func deliver() {
-            let content = UNMutableNotificationContent()
-            content.title = title
-            content.body = body
-            let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-            UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
-        }
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
-            if granted { deliver() }
-        }
+        CaptureNotificationDelivery().post(title: title, body: body)
     }
 
     // MARK: - Synchronous Display Capture
