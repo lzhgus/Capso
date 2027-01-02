@@ -140,6 +140,23 @@ extension PauseTimelineTests {
 
 extension PauseTimelineTests {
     @MainActor
+    @Test func ordinaryResumeIsImmediateAndStillRejectsPausedFrames() {
+        let recorder = ScreenRecorder()
+        recorder.recordingConfig = RecordingConfig(captureRect: .zero, displayID: 1)
+        recorder.state = .recording
+        recorder.pause()
+        let paused = CMClockGetTime(CMClockGetHostTimeClock())
+        recorder.resume()
+        let resumed = CMClockGetTime(CMClockGetHostTimeClock())
+        #expect(recorder.state == .recording)
+        #expect(!recorder.resumePending)
+        let timeline = recorder.pauseTimeline
+        #expect(timeline.adjustedVideoTime(for: resumed, displayedAt: paused, receivedAt: resumed) == nil)
+        #expect(timeline.adjustedVideoTime(for: resumed, displayedAt: resumed, receivedAt: resumed) != nil)
+        recorder.pause()
+    }
+
+    @MainActor
     @Test func missingRefreshResumesOnceAndInvalidationCancelsIt() async throws {
         var resumes = 0
         let start = ContinuousClock.now

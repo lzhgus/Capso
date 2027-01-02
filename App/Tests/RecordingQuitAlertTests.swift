@@ -22,9 +22,10 @@ final class RecordingQuitAlertTests: XCTestCase {
 
     /// Drive just the host's modal loop. No global keyboard or mouse events.
     private func confirm(_ owner: RecordingCoordinator, system: Bool = false,
-                         editors: [RecordingEditorWindow] = [], action: @escaping @MainActor (NSAlert) -> Void) -> Bool {
+                         editors: [RecordingEditorWindow] = [], delay: TimeInterval = 0.1,
+                         action: @escaping @MainActor (NSAlert) -> Void) -> Bool {
         var shown = false
-        let timer = Timer(fire: Date(timeIntervalSinceNow: 0.1), interval: 0, repeats: false) { _ in
+        let timer = Timer(fire: Date(timeIntervalSinceNow: delay), interval: 0, repeats: false) { _ in
             MainActor.assumeIsolated {
                 guard let alert = owner.quitAlert, NSApp.modalWindow === alert.window else {
                     XCTFail("Expected the quit alert to own the modal session")
@@ -123,23 +124,11 @@ final class RecordingQuitAlertTests: XCTestCase {
         }
     }
 
-    func testPreparedAlertAcceptsMouseAtBothButtonsOnFirstAndSecondPresentation() async throws {
+    func testMouseAtBothButtonsOnFirstAndSecondConfirmation() throws {
         for firstButton in [0, 1] {
             let owner = try makeOwner()
-            var config = RecordingConfig(captureRect: .zero, displayID: CGMainDisplayID())
-            let key = NSApp.keyWindow
-            let wasActive = NSApp.isActive
-            owner.prepareQuitAlert(for: &config)
-            let excluded = try XCTUnwrap(config.hiddenWindowID)
-            // In production the prepared window sits hidden while recording.
-            // Give WindowServer a separate transaction before the first prompt.
-            try await Task.sleep(for: .milliseconds(300))
-            XCTAssertTrue(NSApp.keyWindow === key)
-            XCTAssertEqual(NSApp.isActive, wasActive)
-            XCTAssertFalse(NSWindow.windowNumbers(options: [.allSpaces])?.contains(NSNumber(value: excluded)) == true)
-
             for index in [firstButton, 1 - firstButton] {
-                let allowed = confirm(owner) { alert in
+                let allowed = confirm(owner, delay: 0.5) { alert in
                     let window = alert.window
                     let button = alert.buttons[index]
                     let center = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
@@ -149,15 +138,15 @@ final class RecordingQuitAlertTests: XCTestCase {
                         NSWindow.windowNumber(at: window.convertPoint(toScreen: center), belowWindowWithWindowNumber: 0)
                     }
                     var hit = target()
-                    if hit != Int(excluded), let order = NSWindow.windowNumbers(options: [.allApplications]),
+                    if hit != window.windowNumber, let order = NSWindow.windowNumbers(options: [.allApplications]),
                        let front = order.firstIndex(of: NSNumber(value: hit)),
-                       let own = order.firstIndex(of: NSNumber(value: excluded)), front < own,
+                       let own = order.firstIndex(of: NSNumber(value: window.windowNumber)), front < own,
                        let visible = window.screen?.visibleFrame {
                         window.setFrameOrigin(NSPoint(x: visible.minX + 40, y: visible.minY + 40))
                         hit = target()
                     }
-                    guard hit == Int(excluded), hit == window.windowNumber else {
-                        XCTFail("Mouse at button \(index) would hit \(hit), expected \(excluded)")
+                    guard hit == window.windowNumber else {
+                        XCTFail("Mouse at button \(index) would hit \(hit), expected \(window.windowNumber)")
                         NSApp.abortModal()
                         return
                     }
@@ -172,31 +161,34 @@ final class RecordingQuitAlertTests: XCTestCase {
                     }
                 }
                 XCTAssertEqual(allowed, index == 0)
-                // Exercise the same prepared window again without actually terminating the host.
                 if allowed { owner.recorder.resume() }
-                try await Task.sleep(for: .milliseconds(200))
             }
             owner.recorder.pause()
         }
     }
 
-    func testRepeatedConfirmationWaitsForPresentationAndReusesExcludedWindow() async throws {
+    func testEachConfirmationWaitsForItsOwnWindowToDisappear() async throws {
         let owner = try makeOwner()
         let screen = try XCTUnwrap(NSScreen.main)
         let number = try XCTUnwrap(screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)
-        var config = RecordingConfig(captureRect: screen.frame, displayID: number.uint32Value)
-        owner.prepareQuitAlert(for: &config)
-        owner.recorder.recordingConfig = config
-        let excluded = try XCTUnwrap(config.hiddenWindowID)
+        owner.recorder.recordingConfig = RecordingConfig(captureRect: screen.frame, displayID: number.uint32Value)
+        var previous: NSAlert?
         var changes: [Bool] = []
         owner.recorder.onPauseChanged = { paused, _ in changes.append(paused) }
         for _ in 0..<2 {
+            var displayedNumber = 0
             XCTAssertFalse(confirm(owner) { alert in
-                XCTAssertEqual(alert.window.windowNumber, Int(excluded))
+                XCTAssertFalse(alert === previous)
+                previous = alert
+                displayedNumber = alert.window.windowNumber
+                XCTAssertGreaterThan(displayedNumber, 0)
+                XCTAssertEqual(alert.window.animationBehavior, .none)
+                XCTAssertEqual(alert.window.sharingType, .none)
                 XCTAssertEqual(alert.buttons[1].title, String(localized: "Continue Recording"))
                 alert.buttons[1].performClick(nil)
             })
             XCTAssertTrue(owner.recorder.resumePending)
+            XCTAssertEqual(owner.recorder.resumeLink?.windowNumber, displayedNumber)
             XCTAssertEqual(owner.recorder.state, .paused)
             XCTAssertEqual(changes, [true])
         }
@@ -206,6 +198,10 @@ final class RecordingQuitAlertTests: XCTestCase {
         }
         XCTAssertEqual(changes, [true, false])
         XCTAssertEqual(owner.recorder.state, .recording)
+        owner.recorder.pause()
+        owner.recorder.resume()
+        XCTAssertFalse(owner.recorder.resumePending)
+        XCTAssertEqual(changes, [true, false, true, false])
         owner.recorder.pause()
     }
 

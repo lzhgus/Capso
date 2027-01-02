@@ -188,8 +188,10 @@ struct RecordingWriterTests {
         writer.appendVideo(try makeVideo(at: at(1), luma: 200), receivedAt: at(3))
         timeline.resume(at: at(5))
         // Callback stalled on the writer lock, or a late SCK frame with a newer PTS.
-        writer.appendVideo(try makeVideo(at: at(5), luma: 200), receivedAt: at(4))
-        writer.appendVideo(try makeVideo(at: at(6), luma: 200), displayedAt: at(4), receivedAt: at(7))
+        writer.appendVideo(CapturedVideoFrame(buffer: try makeVideo(at: at(5), luma: 200),
+                                              displayedAt: nil, receivedAt: at(4)))
+        writer.appendVideo(CapturedVideoFrame(buffer: try makeVideo(at: at(6), luma: 200),
+                                              displayedAt: at(4), receivedAt: at(7)))
         writer.appendVideo(try makeVideo(at: at(4), luma: 200), receivedAt: at(7))
         var frames = [(0.0, 64)]
         if !staticAfterResume {
