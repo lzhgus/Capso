@@ -34,6 +34,7 @@ final class CloudAccess {
     }
 
     private let defaults: UserDefaults
+    @ObservationIgnored lazy var transcripts = TranscriptAccess(cloud: self, defaults: defaults)
     private(set) var selected: Bool
     var automatic: Bool {
         didSet { defaults.set(automatic, forKey: "CapsoCloudAutoUpload") }
@@ -57,6 +58,7 @@ final class CloudAccess {
         self.configuration = enabled ? configuration : nil
         selected = enabled && configuration != nil && defaults.bool(forKey: "UploadToCapsoCloud")
         automatic = defaults.bool(forKey: "CapsoCloudAutoUpload")
+        if let account { transcripts.observe(account) }
     }
 
     var isAvailable: Bool { configuration != nil }
@@ -83,7 +85,10 @@ final class CloudAccess {
     }
 
     func openPage() -> CloudAccount? {
-        if openedAccount == nil { openedAccount = CloudAccount(configuration: configuration) }
+        if openedAccount == nil, let account = CloudAccount(configuration: configuration) {
+            openedAccount = account
+            transcripts.observe(account)
+        }
         return openedAccount
     }
 
@@ -136,6 +141,7 @@ final class CloudAccess {
         let results = await account.confirmPendingUploads()
         for result in results {
             let attached = await history?.recoverUpload(result) == true
+            if attached { history?.recoverTranscript(result, access: self) }
             if !attached || result.cancellationRequested {
                 notices.published(result, account: account, history: history, reviews: reviews,
                                   unattached: !result.cancellationRequested)
@@ -151,6 +157,8 @@ final class CloudAccess {
         pending = Task(priority: .utility) {
             guard selected, !Task.isCancelled, (try? await account.restoreUploadSession()) != nil,
                   selected, !Task.isCancelled else { return }
+            await transcripts.restore(account)
+            guard selected, !Task.isCancelled else { return }
             await recoverPending(account: account, history: AppDelegate.shared?.historyCoordinator)
         }
     }

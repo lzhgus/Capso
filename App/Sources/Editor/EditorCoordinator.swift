@@ -16,6 +16,37 @@ enum SubtitleImportError: LocalizedError {
 @MainActor @Observable
 final class EditorCoordinator {
 
+    // A single capability gates every chapter control, including the context menu.
+    var transcriptPage: TranscriptPage?
+    private var localChapters = false
+    var chaptersEnabled: Bool {
+        get { transcriptPage?.enabled ?? localChapters }
+        set { localChapters = newValue }
+    }
+
+    // Undoing an edit must never silently opt a recording back into sharing.
+    private var removingTranscript = false
+
+    func setTranscriptSharing(_ enabled: Bool) {
+        guard !isExporting, let page = transcriptPage,
+              enabled ? page.enabled && project.transcript != nil : page.permission != nil else { return }
+        endEditTransaction()
+        project.showTranscriptOnSharePage = enabled
+        removingTranscript = !enabled
+        scheduleAutoSave()
+        flushPendingProjectSave()
+    }
+
+    func retryTranscriptSharing() {
+        if let page = transcriptPage, page.state(for: project) == .lookupFailed {
+            Task { await page.refresh() }
+        } else if hasUnsavedChanges {
+            flushPendingProjectSave()
+        } else {
+            transcriptPage?.saved(project, removing: !project.showTranscriptOnSharePage)
+        }
+    }
+
     // MARK: - Project
 
     /// Changed only through the editing methods below, so every edit can be undone.
@@ -304,6 +335,7 @@ final class EditorCoordinator {
 
     private func restore(_ snapshot: RecordingProject) {
         var restored = snapshot
+        restored.showTranscriptOnSharePage = project.showTranscriptOnSharePage
         // Edits made before the source's tracks were read have none in their snapshot.
         if restored.audioTracks.isEmpty { restored.audioTracks = project.audioTracks }
         replaceProject(with: restored)
@@ -390,6 +422,8 @@ final class EditorCoordinator {
             case .historyManifest(let url):
                 try CapsoProjectBundle.saveManifest(currentManifest(), to: url)
                 NotificationCenter.default.post(name: .historyRecordingProjectChanged, object: url)
+                transcriptPage?.saved(project, removing: removingTranscript)
+                removingTranscript = false
             case .projectBundle(let url):
                 try CapsoProjectBundle.saveBundle(currentManifest(), to: url)
             }
@@ -420,6 +454,7 @@ final class EditorCoordinator {
 
         bundleMedia = (saved.project.sourceVideoURL, saved.project.cursorTelemetryURL, saved.project.cameraVideoURL)
         persistenceTarget = .projectBundle(url)
+        transcriptPage = CloudAccess.shared.transcripts.makePage()
         hasUnsavedChanges = false
         showSavedStatus()
         onProjectBundleChange?()
@@ -1150,6 +1185,21 @@ final class EditorCoordinator {
         mutateProject { $0.effectSegments.append(segment) }
         selectedEffectSegmentID = segment.id
         selectedCutRegionID = nil
+    }
+
+    func addChapter(at time: Double) {
+        guard chaptersEnabled, !isExporting, project.transcript != nil, project.chapters.count < 100 else { return }
+        mutateProject { $0.addChapter(at: time) }
+    }
+
+    func renameChapter(at time: Double, to title: String) {
+        guard chaptersEnabled, !isExporting else { return }
+        mutateProject { $0.renameChapter(at: time, to: title) }
+    }
+
+    func suggestChapters() {
+        guard chaptersEnabled, !isExporting else { return }
+        mutateProject { $0.suggestChapters() }
     }
 
     func addBlurEffect(at time: TimeInterval) {

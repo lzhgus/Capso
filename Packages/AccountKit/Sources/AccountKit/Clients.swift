@@ -107,6 +107,7 @@ struct CloudClient: Sendable {
             }
             let refund: Refund?
             struct Storage: Decodable {
+                let supportsTranscript: Bool?
                 let usedBytes, reservedBytes, quotaBytes, maxFileBytes: Int64
                 let linksUntil, deleteAfter: String?
                 let deviceLimit: Int?
@@ -136,7 +137,8 @@ struct CloudClient: Sendable {
         let storage = usage?.storage.flatMap { value -> CloudAccount.Storage? in
             guard value.usedBytes >= 0, value.reservedBytes >= 0, value.quotaBytes > 0,
                   value.maxFileBytes > 0 else { return nil }
-            return .init(usedBytes: value.usedBytes, reservedBytes: value.reservedBytes,
+            return .init(supportsTranscript: value.supportsTranscript == true,
+                         usedBytes: value.usedBytes, reservedBytes: value.reservedBytes,
                          quotaBytes: value.quotaBytes, maxFileBytes: value.maxFileBytes,
                          linksUntil: value.linksUntil.flatMap { try? parse($0) },
                          deleteAfter: value.deleteAfter.flatMap { try? parse($0) })
@@ -148,10 +150,11 @@ struct CloudClient: Sendable {
                          storage: storage, deviceLimit: snapshot.deviceLimit ?? usage?.storage?.deviceLimit)
     }
 
-    func files(cursor: UUID?, token: String) async throws -> CloudFilePage {
+    func files(cursor: UUID?, token: String, reportMissingCursor: Bool = false) async throws -> CloudFilePage {
         var url = config.server.appending(path: "files")
         if let cursor { url.append(queryItems: [.init(name: "cursor", value: cursor.uuidString)]) }
         let (data, status) = try await http.request(.files, url: url, token: token)
+        if reportMissingCursor, cursor != nil, status == 404 { throw UploadError.invalidFile }
         try validate(status)
         let page: CloudFilePage = try decode(data)
         for file in page.items {

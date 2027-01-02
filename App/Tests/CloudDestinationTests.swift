@@ -1,6 +1,7 @@
 import AppKit
 import CaptureKit
 import enum AgentKit.AgentUploadFailure
+import EditorKit
 import HistoryKit
 import enum RecordingKit.RecordingFormat
 import SharedKit
@@ -108,6 +109,266 @@ private final class UploadFixture: CredentialStore {
 
 @MainActor
 struct CloudDestinationTests {
+    @Test(arguments: [false, true])
+    func automaticUploadChecksBlurBeforePublishingTheMatchingTranscript(_ timelineChanged: Bool) async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        let root = FileManager.default.temporaryDirectory.appending(path: name)
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: root)
+            board.releaseGlobally()
+        }
+        let store = try HistoryStore(directory: root)
+        let entry = HistoryEntry(captureMode: .recording, imageWidth: 160, imageHeight: 120,
+                                 thumbnailFileName: "thumb.jpg", fullImageFileName: "rec.mov", fileSize: 0)
+        try store.insert(entry)
+        let policy = NetworkPolicy(isOffline: false)
+        let history = HistoryCoordinator(settings: AppSettings(defaults: defaults), store: store, networkPolicy: policy)
+        let manifest = try #require(history.storedManifestURL(for: entry.id))
+        let video = try await DualAudioFixture.make(audioTrackCount: 1, durationSeconds: 2)
+        defer { try? FileManager.default.removeItem(at: video) }
+
+        var project = RecordingProject(sourceVideoURL: video, videoDuration: 2, videoSize: .zero,
+                                       recordingAreaSize: .zero, transcript: Transcript(
+                                        locale: "en", trackIDs: [0], texts: ["Original", "words."], times: [0, 1, 1, 2]))
+        project.showTranscriptOnSharePage = true
+        try CapsoProjectBundle.saveManifest(.init(outputFormat: "mp4", project: project), to: manifest)
+
+        let fixture = UploadFixture(subscribed: true)
+        let http = CloudHTTP(send: { request in
+            guard request.url?.path == "/uploads/start" else { return try await fixture.send(request) }
+            let body = try #require(request.httpBody)
+            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let id = try #require(json["id"] as? String)
+            let bytes = try #require(json["bytes"] as? Int)
+            fixture.calls.withLock { $0.append("/uploads/start") }
+            let reply = #"{"state":"ready","id":"\#(id)","link":"\#(fixture.link)","bytes":\#(bytes)}"#
+            return (Data(reply.utf8), 200, nil)
+        }, offline: { false }, log: { _, _ in })
+        let account = CloudAccount(configuration: fixture.config, http: http, store: fixture,
+                                   uploadRoot: root.appending(path: "uploads"),
+                                   transport: UploadTransport { _, _, _ in throw URLError(.badServerResponse) })
+        let access = CloudAccess(configuration: fixture.config, enabled: true, defaults: defaults, account: account)
+        let destination = CloudDestination(access: access, account: account, history: history)
+        history.shareCoordinator = ShareCoordinator(pasteboard: board, destination: destination, networkPolicy: policy)
+        var writes: [Data?] = []
+        let page = TranscriptPage(defaults: defaults, access: { .init(owner: fixture.uid, canUpload: true) },
+                                  offline: { false }, read: { _, _, _ in nil }, write: { [weak history] data, link, _, _ in
+            #expect(link == fixture.link)
+            #expect(history?.recordingEntry(entry.id)?.cloudURL == link.absoluteString)
+            writes.append(data)
+            return fixture.next
+        })
+        history.transcriptPages[entry.id] = page
+        let session = BlurFollowSession()
+        history.recordingExports.isAnalyzingBlur = { $0 == manifest && session.progress != nil }
+        do {
+            _ = try await history.uploadRecording(url: video, mode: .recording, entryID: entry.id,
+                                                  waitForCopy: { session.progress = 0 })
+            Issue.record("Analysis started before transfer")
+        } catch RecordingDeliveryError.analyzingBlur {}
+        #expect(!fixture.calls.withLock { $0.contains("/uploads/start") })
+        #expect(page.link == nil && writes.isEmpty)
+
+        // Retrying an original video can publish text only on the original timeline.
+        session.reset()
+        project.transcript = Transcript(locale: "en", trackIDs: [0], texts: ["Corrected", "words."], times: [0, 1, 1, 2])
+        if timelineChanged { project.trimRegions = [.init(startTime: 0, endTime: 1)] }
+        try CapsoProjectBundle.saveManifest(.init(outputFormat: "mp4", project: project), to: manifest)
+        let link = try await history.uploadRecording(url: video, mode: .recording, entryID: entry.id)
+        await page.waitForIdle()
+        #expect(page.link == link)
+        #expect(fixture.calls.withLock { $0.filter { $0 == "/uploads/start" }.count } == 1)
+        if timelineChanged {
+            #expect(writes.isEmpty)
+        } else {
+            let expected = try #require(try project.transcriptForUpload(cc: true))
+            #expect(writes == [Optional(expected)])
+        }
+    }
+
+    private func transcriptLogin(_ fixture: UploadFixture, defaults: UserDefaults,
+                                 other: UploadFixture? = nil) async -> CloudAccess {
+        let http = CloudHTTP(send: { request in
+            if request.httpMethod == "PUT" {
+                fixture.calls.withLock { $0.append("PUT") }
+                if fixture.failure.withLock({ $0 != nil }) { return (Data(), 503, nil) }
+                return (Data(#"{"saved":true}"#.utf8), 200, nil)
+            }
+            switch request.url?.path {
+            case "/otp": return (Data(), 202, nil)
+            case "/auth/v1/logout": return (Data(), 204, nil)
+            case "/auth/v1/verify":
+                let other = try #require(other)
+                let login = #"{"access_token":"new","refresh_token":"next","expires_in":3600,"user":{"id":"\#(other.uid)","email":"other@example.invalid"}}"#
+                return (Data(login.utf8), 200, nil)
+            case "/status":
+                let reply = #"{"auto_renew":false,"available_until":"2040-01-01T00:00:00Z","offers":["monthly"],"storage":{"used_bytes":1,"reserved_bytes":0,"quota_bytes":2,"max_file_bytes":2,"supports_transcript":true}}"#
+                return (Data(reply.utf8), 200, nil)
+            case "/files":
+                let reply = """
+                {"items":[{"id":"\(fixture.next)","link":"\(fixture.link)","type":"video/mp4","bytes":1,"created_at":"","transcript":true}]}
+                """
+                return (Data(reply.utf8), 200, nil)
+            default: return try await fixture.send(request)
+            }
+        }, offline: { false }, log: { _, _ in })
+        let account = CloudAccount(configuration: fixture.config, http: http, store: fixture)
+        await account.refreshStatus()
+        return CloudAccess(configuration: fixture.config, enabled: true, defaults: defaults, account: account)
+    }
+
+    @Test(arguments: ["recover", "exhaust", "reenable", "switch", "signOut", "success", "coalesce", "putFailure"])
+    func failedWithdrawalRetriesWithoutUserAction(_ mode: String) async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(true, forKey: "UploadToCapsoCloud")
+        let user = UploadFixture()
+        let other = UploadFixture()
+        let access = await transcriptLogin(user, defaults: defaults, other: other)
+        defer { withExtendedLifetime(access) {} }
+        let account = try #require(access.openedAccount)
+        let queue = TranscriptWithdrawals(defaults: defaults, owner: user.uid)
+        let page = access.transcripts.makePage()
+        page.attach(user.link, raw: true, verified: nil)
+        await page.refresh()
+        var project = RecordingProject(sourceVideoURL: URL(fileURLWithPath: "/fixture.mov"),
+                                       videoDuration: 2, videoSize: .zero, recordingAreaSize: .zero,
+                                       transcript: Transcript(locale: "en", trackIDs: [0], texts: ["Hello"], times: [0, 1]))
+        #expect(page.state(for: project) == .removeOnly)
+        func attempts() -> Int {
+            user.calls.withLock { $0.filter { $0.hasSuffix("/transcript") }.count }
+        }
+        #expect(access.transcripts.withdrawalRetry == nil)
+        var delays: [Duration] = []
+        access.transcripts.waitForWithdrawalRetry = { delay in
+            delays.append(delay)
+            #expect(attempts() == delays.count)
+            #expect(page.state(for: project) == .removalFailed)
+            switch mode {
+            case "recover" where delays.count == 2:
+                user.rejectDelete.withLock { $0 = false }
+            case "coalesce" where delays.count == 1:
+                // A second failed withdrawal during the wait shares this timer.
+                page.saved(project, removing: true)
+                await page.waitForIdle()
+                #expect(attempts() == 2)
+                user.rejectDelete.withLock { $0 = false }
+            case "reenable":
+                project.showTranscriptOnSharePage = true
+                page.saved(project)
+                await page.waitForIdle()
+            case "signOut", "switch":
+                await account.signOut()
+                #expect(account.accountID == nil)
+                if mode == "switch" {
+                    await account.sendCode(to: "other@example.invalid")
+                    await account.verify(code: "123456")
+                    #expect(account.accountID == other.uid)
+                }
+            default: break
+            }
+        }
+        user.rejectDelete.withLock { $0 = mode != "success" }
+        if mode == "putFailure" {
+            user.failure.withLock { $0 = "unavailable" }
+            project.showTranscriptOnSharePage = true
+        }
+        page.saved(project, removing: !project.showTranscriptOnSharePage)
+        await page.waitForIdle()
+        await access.transcripts.withdrawalRetry?.task.value
+        #expect(access.transcripts.withdrawalRetry == nil)
+        switch mode {
+        case "recover":
+            #expect(delays == [.seconds(60), .seconds(300)])
+            #expect(attempts() == 3)
+            #expect(queue.entries.isEmpty)
+            #expect(page.state(for: project) == .off)
+        case "exhaust":
+            #expect(delays == [.seconds(60), .seconds(300), .seconds(900)])
+            #expect(attempts() == 4)
+            #expect(queue.entries.count == 1)
+            #expect(page.state(for: project) == .removalFailed)
+        case "coalesce":
+            #expect(delays == [.seconds(60)])
+            #expect(attempts() == 3)
+            #expect(queue.entries.isEmpty)
+        case "putFailure":
+            #expect(delays.isEmpty)
+            #expect(user.calls.withLock { $0.contains("PUT") })
+            #expect(attempts() == 0)
+        case "success":
+            #expect(delays.isEmpty)
+            #expect(attempts() == 1)
+            #expect(queue.entries.isEmpty)
+            #expect(page.state(for: project) == .off)
+        default:
+            #expect(delays == [.seconds(60)])
+            #expect(attempts() == 1)
+            #expect(queue.entries.isEmpty == (mode == "reenable"))
+            if mode == "reenable" {
+                guard case .updated = page.state(for: project) else {
+                    Issue.record("Re-enabled text missing")
+                    return
+                }
+            }
+        }
+    }
+
+    @Test(arguments: ["exit", "failure", "reopened"])
+    func withdrawalsResumeOnlyForTheirOwnerWithoutAnEditor(_ mode: String) async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(true, forKey: "UploadToCapsoCloud")
+        let user = UploadFixture()
+        let other = UploadFixture()
+        let path = "/files/\(user.next)/transcript"
+        func attempts(_ fixture: UploadFixture) -> Int {
+            fixture.calls.withLock { $0.filter { $0.hasSuffix("/transcript") }.count }
+        }
+        func recover(_ fixture: UploadFixture) async throws {
+            let access = await transcriptLogin(fixture, defaults: defaults)
+            let account = try #require(access.openedAccount)
+            await access.transcripts.restore(account)
+        }
+        var project = RecordingProject(sourceVideoURL: URL(fileURLWithPath: "/fixture.mov"),
+                                       videoDuration: 2, videoSize: .zero, recordingAreaSize: .zero)
+        do {
+            let access = await transcriptLogin(user, defaults: defaults)
+            defer { withExtendedLifetime(access) {} }
+            let page = access.transcripts.makePage()
+            page.attach(user.link, raw: true, verified: nil)
+            await page.refresh()
+            #expect(page.state(for: project) == .removeOnly)
+            user.rejectDelete.withLock { $0 = true }
+            page.saved(project, removing: true)
+            if mode == "exit" {
+                page.detach() // The process cannot finish the scheduled task.
+            } else {
+                await page.waitForIdle()
+                #expect(attempts(user) == 1)
+            }
+            if mode == "reopened" {
+                project.showTranscriptOnSharePage = true
+                page.saved(project)
+            }
+        }
+        let before = attempts(user)
+        await Task.yield()
+        user.rejectDelete.withLock { $0 = false }
+        try await recover(other)
+        #expect(attempts(other) == 0)
+        try await recover(user)
+        let expected = mode == "reopened" ? 0 : 1
+        #expect(user.calls.withLock { $0.filter { $0 == path }.count } == before + expected)
+        try await recover(user)
+        #expect(attempts(user) == before + expected)
+    }
+
     @Test func firstClickCancelsAgentUploadInNonKeyPanel() async throws {
         let display = AgentUploadProgress()
         var cancellations = 0

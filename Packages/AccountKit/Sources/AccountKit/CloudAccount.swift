@@ -99,6 +99,8 @@ public final class CloudAccount {
     public private(set) var hasResent = false
     public private(set) var paymentPlan: Plan?
 
+    // A cursor is only a hint. Publication is always read from a fresh response.
+    @ObservationIgnored var transcriptCursors: [URL: (owner: UUID, file: UUID, cursor: UUID)] = [:]
     let uploads: CloudUploader
     let session: AccountSession
     let cloud: CloudClient
@@ -610,6 +612,7 @@ public final class CloudAccount {
     }
 
     private func reset() {
+        transcriptCursors.removeAll()
         stopPayment()
         clearCode()
         status = nil
