@@ -71,6 +71,19 @@ final class OCROverlayWindow: NSPanel {
         close()
     }
 
+    // The OCR panel alone leaves the app in accessory mode. Route these
+    // commands to the editor even when there is no visible Edit menu.
+    static func performEdit(_ key: String?, modifiers: NSEvent.ModifierFlags, in editor: NSTextView) -> Bool {
+        guard modifiers == .command, !editor.hasMarkedText() else { return false }
+        switch key {
+        case "a": editor.selectAll(nil)
+        case "x": editor.cut(nil)
+        case "v": editor.paste(nil)
+        default: return false
+        }
+        return true
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let draft = document.current
         let editor = draft.textView
@@ -79,7 +92,9 @@ final class OCROverlayWindow: NSPanel {
         if let responder = firstResponder as? NSTextView, responder !== editor || responder.hasMarkedText() {
             return super.performKeyEquivalent(with: event)
         }
-        switch (event.charactersIgnoringModifiers?.lowercased(), modifiers) {
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if Self.performEdit(key, modifiers: modifiers, in: editor) { return true }
+        switch (key, modifiers) {
         case ("c", .command):
             if let selected = draft.selectedText {
                 NSPasteboard.general.clearContents()

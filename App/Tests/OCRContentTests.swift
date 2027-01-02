@@ -92,6 +92,31 @@ final class OCRContentTests: XCTestCase {
     }
 
     @MainActor
+    func testQRFeedbackOnlySuppressesTranslationForCodesAlone() {
+        let qr = code("https://example.org")
+        let only = OCRCoordinator.copyFeedback(text: qr.text, regions: [qr])
+        XCTAssertEqual(only.message, String(localized: "Copied QR code"))
+        XCTAssertFalse(only.canTranslate)
+        let mixed = OCRCoordinator.copyFeedback(text: qr.text, regions: [text(qr.text, .zero), qr])
+        XCTAssertEqual(mixed.message, OCRCoordinator.copiedCharacters(qr.text.count))
+        XCTAssertTrue(mixed.canTranslate)
+    }
+
+    @MainActor
+    func testEditorShortcutsWithoutWindowOrMainMenu() {
+        let editor = ShortcutEditor()
+        editor.string = "Select this"
+        XCTAssertNil(editor.window)
+        XCTAssertTrue(OCROverlayWindow.performEdit("a", modifiers: .command, in: editor))
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: editor.string.utf16.count))
+        XCTAssertTrue(OCROverlayWindow.performEdit("x", modifiers: .command, in: editor))
+        XCTAssertTrue(OCROverlayWindow.performEdit("v", modifiers: .command, in: editor))
+        XCTAssertFalse(OCROverlayWindow.performEdit("v", modifiers: [.command, .option], in: editor))
+        XCTAssertFalse(OCROverlayWindow.performEdit("x", modifiers: [], in: editor))
+        XCTAssertEqual(editor.actions, ["cut", "paste"])
+    }
+
+    @MainActor
     func testCaptureToastCannotTakeFocusAndDropsActionsWhenClosed() {
         let toast = ToastWindow(message: "Copied", pauseOnHover: true, actions: [("Edit", {})])
         XCTAssertFalse(toast.canBecomeKey)
@@ -109,4 +134,11 @@ final class OCRContentTests: XCTestCase {
         let sentence = text("This is a sentence.", CGRect(x: 0, y: 0, width: 150, height: 20))
         XCTAssertTrue(OCRDocument(regions: [sentence], keepLineBreaks: true).keepLines)
     }
+}
+
+// Exercise AppKit dispatch without replacing the user's clipboard.
+private final class ShortcutEditor: NSTextView {
+    var actions: [String] = []
+    override func cut(_ sender: Any?) { actions.append("cut") }
+    override func paste(_ sender: Any?) { actions.append("paste") }
 }

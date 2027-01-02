@@ -120,10 +120,18 @@ final class OCRCoordinator {
         return visible
     }
 
+    static func copyFeedback(text: String, regions: [TextRegion]) -> (message: String, canTranslate: Bool) {
+        if regions.allSatisfy(\.isQRCode) {
+            return (String(localized: "Copied QR code"), false)
+        }
+        return (copiedCharacters(text.count), true)
+    }
+
     private func showCopiedToast(text: String, image: CGImage, regions: [TextRegion], screen: NSScreen) {
         toastWindow?.closeImmediately()
         var actions: [(String, @MainActor () -> Void)] = []
-        if regions.contains(where: { !$0.isQRCode }) {
+        let feedback = Self.copyFeedback(text: text, regions: regions)
+        if feedback.canTranslate {
             actions.append((String(localized: "Translate"), { [weak self] in
                 self?.dismissCaptureToast()
                 self?.onTranslateText?(text, screen)
@@ -133,7 +141,7 @@ final class OCRCoordinator {
             self?.dismissCaptureToast()
             self?.showOCROverlay(image: image, regions: regions, anchorScreen: screen)
         }))
-        let toast = ToastWindow(message: Self.copiedCharacters(text.count), icon: "checkmark",
+        let toast = ToastWindow(message: feedback.message, icon: "checkmark",
                                 screen: screen, pauseOnHover: true, actions: actions)
         toastWindow = toast
         toast.show(autoDismissAfter: 4, withoutActivation: true)
