@@ -289,38 +289,11 @@ final class TranslationCoordinator {
         anchor: NSRect?,
         anchorScreen: NSScreen?
     ) {
-        window.onChangeLanguage = { [weak self, weak window] in
-            guard let self, let window, self.resultWindow === window else { return }
-            Task { @MainActor [weak self, weak window] in
-                guard let self, let window, self.resultWindow === window else { return }
-                let supportedCodes = await LanguagePreference.loadSupportedLanguageCodes()
-                guard self.resultWindow === window else { return }
-                let popover = NSPopover()
-                let picker = TranslationLanguagePickerPopover(
-                    current: target,
-                    available: supportedCodes
-                ) { [weak self, weak window] newCode in
-                    popover.performClose(nil)
-                    guard let self, let window, self.resultWindow === window else { return }
-                    _ = self.beginTranslationRequest()
-                    self.showLoadingResult(regions: regions, target: newCode, anchor: anchor, anchorScreen: anchorScreen)
-                }
-                popover.contentViewController = NSHostingController(rootView: picker)
-                popover.behavior = .transient
-                if let contentView = window.contentView {
-                    popover.show(
-                        relativeTo: contentView.bounds,
-                        of: contentView,
-                        preferredEdge: .maxY
-                    )
-                }
-            }
-        }
         window.showTranslation(
             regions: regions,
             target: target,
             provider: effectiveTranslationProvider,
-            providerConfig: providerConfig()
+            providers: TranslationProviders(settings: settings, policy: networkPolicy)
         )
     }
 
@@ -383,17 +356,6 @@ final class TranslationCoordinator {
         } catch {
             showToast(error.localizedDescription, icon: "text.cursor", iconColor: .systemYellow)
         }
-    }
-
-    private func providerConfig() -> TranslationProviderConfiguration {
-        guard !networkPolicy.isOffline else {
-            return TranslationProviderConfiguration(apiKey: "", endpoint: "", model: "")
-        }
-        return TranslationProviderConfiguration(
-            apiKey: settings.translationAPIKey() ?? "",
-            endpoint: settings.translationProviderEndpoint,
-            model: settings.translationProviderModel
-        )
     }
 
     @discardableResult

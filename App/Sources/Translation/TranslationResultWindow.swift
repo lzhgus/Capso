@@ -22,7 +22,9 @@ final class TranslationResultWindow: NSPanel {
 
     var onClose: (() -> Void)?
     var onPinChanged: ((Bool) -> Void)?
-    var onChangeLanguage: (() -> Void)?
+    private var card: TranslationCard?
+    private var isInteracting = false
+    private var draggedTopLeft: NSPoint?
 
     override var canBecomeKey: Bool { true }
 
@@ -73,43 +75,100 @@ final class TranslationResultWindow: NSPanel {
         regions: [TextRegion],
         target: String,
         provider: TranslationProviderKind,
-        providerConfig: TranslationProviderConfiguration
+        providers: TranslationProviders
     ) {
         translationCompleted = false
         disarmAutoDismiss()
         let sourceText = TranslationTextLayout.compose(regions.map {
             TranslationTextLine(text: $0.text, frame: $0.boundingBox)
         })
-        let height = Self.preferredHeight(for: sourceText)
-        resize(height: height)
-        let view = TranslationResultView(
-            regions: regions,
-            target: target,
+        let autoCopy = settings.translationAutoCopy
+        let card = TranslationCard(
+            text: sourceText, target: target, second: settings.translationSecondLanguage,
             provider: provider,
-            providerConfig: providerConfig,
-            autoCopy: settings.translationAutoCopy,
-            showOriginal: settings.translationShowOriginal,
-            onClose:          { [weak self] in self?.onClose?() },
-            onPinChanged:     { [weak self] isPinned in self?.onPinChanged?(isPinned) },
-            onChangeLanguage: { [weak self] in self?.onChangeLanguage?() },
-            onTranslationCompleted: { [weak self] in self?.translationDidComplete() },
-            height: height
+            updates: providers.updates(for:),
+            onCompletion: { [weak self] result in
+                if autoCopy {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(result, forType: .string)
+                }
+                self?.translationDidComplete()
+            }
         )
-        // Plain NSHostingView (no NSHostingController sizingOptions) — prevents
-        // the window <=> SwiftUI layout feedback loop that was causing stack overflow.
-        contentView = NSHostingView(rootView: view)
-
+        self.card = card
+        resize(height: Self.preferredHeight(for: sourceText))
+        let view = TranslationResultView(
+            card: card,
+            providers: providers,
+            autoCopy: autoCopy,
+            showOriginal: settings.translationShowOriginal,
+            onClose: { [weak self] in self?.onClose?() },
+            onPinChanged: { [weak self] in self?.onPinChanged?($0) },
+            onInteraction: { [weak self] in self?.setInteracting($0) },
+            onHeight: { [weak self] height in
+                // Resize outside SwiftUI layout. Never feed the measured window
+                // size back into the view's preferred content height.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.isVisible else { return }
+                    self.resize(height: height)
+                }
+            }
+        )
+        // Only the panel sizes the plain host, avoiding recursive layout.
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        contentView = host
         makeKeyAndOrderFront(nil)
+        card.start()
     }
 
-    static func preferredHeight(for text: String) -> CGFloat {
-        let estimatedLineCount = text
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .reduce(0) { count, line in
-                count + max(1, Int(ceil(Double(line.count) / 48)))
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if let card, modifiers == .command {
+            if event.keyCode == 36 || event.keyCode == 76 {
+                card.submit()
+                return true
             }
-        let estimatedHeight = 130 + CGFloat(estimatedLineCount) * 22
-        return min(520, max(240, estimatedHeight))
+            if event.charactersIgnoringModifiers?.lowercased() == "c" {
+                if let text = Self.copyContent(responder: firstResponder, translation: card.translation) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+                return true
+            }
+        }
+        if card != nil, modifiers.isEmpty, event.keyCode == 53,
+           (firstResponder as? OriginalTextView)?.hasMarkedText() != true {
+            onClose?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    static func copyContent(responder: NSResponder?, translation: String?) -> String? {
+        guard let editor = responder as? OriginalTextView, editor.selectedRange().length > 0 else {
+            return translation
+        }
+        return (editor.string as NSString).substring(with: editor.selectedRange())
+    }
+
+    static func editorHeight(for text: String) -> CGFloat {
+        min(180, max(60, textHeight(text, fontSize: 13, width: 366) + 22))
+    }
+
+    static func preferredHeight(for text: String, original: String? = nil) -> CGFloat {
+        let result = max(240, 150 + textHeight(text, fontSize: 15, width: 388))
+        return min(520, result + (original.map { editorHeight(for: $0) + 14 } ?? 0))
+    }
+
+    private static func textHeight(_ text: String, fontSize: CGFloat, width: CGFloat) -> CGFloat {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 3
+        return ceil((String(text.prefix(2500)) as NSString).boundingRect(
+            with: NSSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: NSFont.systemFont(ofSize: fontSize), .paragraphStyle: paragraph]
+        ).height)
     }
 
     static func frameAfterResize(
@@ -136,8 +195,13 @@ final class TranslationResultWindow: NSPanel {
         armAutoDismissIfNeeded()
     }
 
+    func setInteracting(_ value: Bool) {
+        isInteracting = value
+        if value { disarmAutoDismiss() } else { armAutoDismissIfNeeded() }
+    }
+
     private func armAutoDismissIfNeeded() {
-        guard translationCompleted, !isPinned else { return }
+        guard translationCompleted, !isPinned, !isInteracting else { return }
         disarmAutoDismiss()
         if settings.translationAutoDismiss == .afterDelay {
             dismissTimer = Timer.scheduledTimer(
@@ -145,7 +209,7 @@ final class TranslationResultWindow: NSPanel {
                 repeats: false
             ) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, self.translationCompleted, !self.isPinned else { return }
+                    guard let self, self.translationCompleted, !self.isPinned, !self.isInteracting else { return }
                     self.onClose?()
                 }
             }
@@ -165,6 +229,9 @@ final class TranslationResultWindow: NSPanel {
     }
 
     override func close() {
+        card?.cancel()
+        card = nil
+        translationCompleted = false
         disarmAutoDismiss()
         super.close()
     }
@@ -182,15 +249,31 @@ final class TranslationResultWindow: NSPanel {
             anchorScreen: anchorScreen,
             position: settings.translationCardPosition
         )
-        let resizedFrame = Self.frameAfterResize(
-            currentFrame: frame,
-            lastProgrammaticFrame: lastProgrammaticFrame,
-            preferredFrame: preferredFrame
+        let resized = Self.frameAfterResize(
+            currentFrame: frame, lastProgrammaticFrame: lastProgrammaticFrame, preferredFrame: preferredFrame
         )
-        let targetScreen = anchorScreen ?? screen ?? NSScreen.main ?? NSScreen.screens.first!
-        let constrainedFrame = constrainFrameRect(resizedFrame, to: targetScreen)
-        setFrame(constrainedFrame, display: true)
-        lastProgrammaticFrame = constrainedFrame
+        if let lastProgrammaticFrame, frame.origin != lastProgrammaticFrame.origin {
+            draggedTopLeft = NSPoint(x: resized.minX, y: resized.maxY)
+        }
+        var desired = preferredFrame
+        if let draggedTopLeft {
+            desired.origin = NSPoint(x: draggedTopLeft.x, y: draggedTopLeft.y - height)
+        }
+        let display = draggedTopLeft == nil ? anchorScreen ?? screen : screen
+        guard let visible = (display ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
+        let constrained = Self.clamped(desired, to: visible)
+        if frame != constrained { setFrame(constrained, display: true) }
+        lastProgrammaticFrame = frame
+    }
+
+    static func clamped(_ frame: NSRect, to visible: NSRect) -> NSRect {
+        let width = min(frame.width, visible.width)
+        let height = min(frame.height, visible.height)
+        return NSRect(
+            x: min(max(frame.minX, visible.minX), visible.maxX - width),
+            y: min(max(frame.minY, visible.minY), visible.maxY - height),
+            width: width, height: height
+        )
     }
 
     private func installClickOutsideMonitors() {

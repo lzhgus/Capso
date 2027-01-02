@@ -1192,7 +1192,38 @@ public final class AppSettings: @unchecked Sendable {
         get {
             defaults.string(forKey: "translationTargetLanguage") ?? Self.systemDefaultLanguage()
         }
-        set { defaults.set(newValue, forKey: "translationTargetLanguage") }
+        set {
+            defaults.set(newValue, forKey: "translationTargetLanguage")
+            if defaults.string(forKey: "translationSecondLanguage") == newValue {
+                defaults.removeObject(forKey: "translationSecondLanguage")
+            }
+        }
+    }
+
+    // An absent preference follows the system. An empty string means explicit None.
+    public var translationSecondLanguage: String? {
+        get {
+            let target = translationTargetLanguage
+            if let code = defaults.string(forKey: "translationSecondLanguage"), code != target {
+                return code.isEmpty ? nil : code
+            }
+            return Self.defaultSecondLanguage(target: target, preferred: Locale.preferredLanguages)
+        }
+        set {
+            guard newValue != translationTargetLanguage else { return }
+            defaults.set(newValue ?? "", forKey: "translationSecondLanguage")
+        }
+    }
+
+    static func defaultSecondLanguage(target: String, preferred: [String]) -> String? {
+        guard target == "en" else { return "en" }
+        for identifier in preferred {
+            let language = Locale.Language(identifier: identifier)
+            guard let code = language.languageCode?.identifier, code != "en" else { continue }
+            if code == "zh" { return language.script?.identifier == "Hant" ? "zh-Hant" : "zh-Hans" }
+            return code == "pt" ? "pt-BR" : code
+        }
+        return nil
     }
 
     public var translationProvider: TranslationProviderKind {
@@ -1207,32 +1238,36 @@ public final class AppSettings: @unchecked Sendable {
         }
     }
 
+    public func translationProviderModel(for provider: TranslationProviderKind) -> String {
+        migrateLegacyTranslationProviderSettingsIfNeeded()
+        return defaults.string(forKey: translationProviderSettingKey("model", for: provider))
+            ?? provider.defaultModel
+    }
+
     public var translationProviderModel: String {
-        get {
-            migrateLegacyTranslationProviderSettingsIfNeeded()
-            return defaults.string(forKey: translationProviderSettingKey("model"))
-                ?? translationProvider.defaultModel
-        }
+        get { translationProviderModel(for: translationProvider) }
         set {
             migrateLegacyTranslationProviderSettingsIfNeeded()
-            defaults.set(newValue, forKey: translationProviderSettingKey("model"))
+            defaults.set(newValue, forKey: translationProviderSettingKey("model", for: translationProvider))
         }
+    }
+
+    public func translationProviderEndpoint(for provider: TranslationProviderKind) -> String {
+        migrateLegacyTranslationProviderSettingsIfNeeded()
+        return defaults.string(forKey: translationProviderSettingKey("endpoint", for: provider))
+            ?? provider.defaultEndpoint
     }
 
     public var translationProviderEndpoint: String {
-        get {
-            migrateLegacyTranslationProviderSettingsIfNeeded()
-            return defaults.string(forKey: translationProviderSettingKey("endpoint"))
-                ?? translationProvider.defaultEndpoint
-        }
+        get { translationProviderEndpoint(for: translationProvider) }
         set {
             migrateLegacyTranslationProviderSettingsIfNeeded()
-            defaults.set(newValue, forKey: translationProviderSettingKey("endpoint"))
+            defaults.set(newValue, forKey: translationProviderSettingKey("endpoint", for: translationProvider))
         }
     }
 
-    private func translationProviderSettingKey(_ field: String) -> String {
-        "translationProvider.\(translationProvider.rawValue).\(field)"
+    private func translationProviderSettingKey(_ field: String, for provider: TranslationProviderKind) -> String {
+        "translationProvider.\(provider.rawValue).\(field)"
     }
 
     private func migrateLegacyTranslationProviderSettingsIfNeeded() {
@@ -1240,10 +1275,10 @@ public final class AppSettings: @unchecked Sendable {
         guard !defaults.bool(forKey: migrationKey) else { return }
 
         if let model = defaults.string(forKey: "translationProviderModel") {
-            defaults.set(model, forKey: translationProviderSettingKey("model"))
+            defaults.set(model, forKey: translationProviderSettingKey("model", for: translationProvider))
         }
         if let endpoint = defaults.string(forKey: "translationProviderEndpoint") {
-            defaults.set(endpoint, forKey: translationProviderSettingKey("endpoint"))
+            defaults.set(endpoint, forKey: translationProviderSettingKey("endpoint", for: translationProvider))
         }
         defaults.set(true, forKey: migrationKey)
     }
@@ -1287,8 +1322,12 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     public func translationAPIKey() -> String? {
+        translationAPIKey(for: translationProvider)
+    }
+
+    public func translationAPIKey(for provider: TranslationProviderKind) -> String? {
         try? KeychainHelper(service: "com.awesomemacapps.capso.translation")
-            .get(account: translationProvider.rawValue)
+            .get(account: provider.rawValue)
     }
 
     public func setTranslationAPIKey(_ value: String?) throws {

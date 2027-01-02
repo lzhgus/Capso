@@ -1,193 +1,139 @@
 // App/Sources/Translation/TranslationResultView.swift
 import SwiftUI
 import Translation
-import NaturalLanguage
 import AppKit
-import OCRKit
 import SharedKit
 import TranslationKit
 
 struct TranslationResultView: View {
-    let regions: [TextRegion]
-    let target: String
-    let provider: TranslationProviderKind
-    let providerConfig: TranslationProviderConfiguration
+    let card: TranslationCard
+    let providers: TranslationProviders
     let autoCopy: Bool
     let showOriginal: Bool
     let onClose: () -> Void
     let onPinChanged: (Bool) -> Void
-    let onChangeLanguage: () -> Void
-    let onTranslationCompleted: () -> Void
-    let height: CGFloat
+    let onInteraction: (Bool) -> Void
+    let onHeight: (CGFloat) -> Void
 
-    enum Phase {
-        case loading
-        case streaming(TranslatedRegion)
-        case done([TranslatedRegion])
-        case failed(String)
+    @State private var originalExpanded = false
+    @State private var editorFocused = false
+    @State private var pickingProvider = false
+    @State private var pickingLanguage = false
+    @State private var isPinned = false
+    @State private var manualCopyShown = false
+
+    private var preferredHeight: CGFloat {
+        TranslationResultWindow.preferredHeight(
+            for: card.translation ?? card.text,
+            original: originalExpanded ? card.text : nil
+        )
     }
-
-    @State private var phase: Phase = .loading
-    @State private var runConfig: TranslationSession.Configuration?
-    @State private var originalExpanded: Bool = false
-    @State private var isPinned: Bool = false
-    @State private var manualCopyShown: Bool = false
-    @State private var providerTask: Task<Void, Never>?
-    @State private var completionReported: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header(detectedCode: currentDetectedCode)
-
-            // One scrollview wraps the variable-height middle. Header & footer stay pinned.
-            ScrollView(.vertical, showsIndicators: true) {
-                middleContent
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            footer(copiedMessage: shouldShowCopied ? "Copied" : nil)
-        }
-        .frame(width: 420, height: height)
-        .background(hiddenEscape)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
-        )
-        .onAppear { startTranslation() }
-        .onDisappear { providerTask?.cancel() }
-        .translationTask(runConfig) { session in
-            await runTranslation(using: session)
-        }
-    }
-
-    // MARK: - Middle content (inside scrollview)
-
-    @ViewBuilder
-    private var middleContent: some View {
-        switch phase {
-        case .loading:
-            VStack(spacing: 12) {
-                ProgressView().controlSize(.small)
-                Text("Translating…")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 36)
-        case .done(let regions):
-            doneSections(region: regions.first)
-        case .streaming(let region):
-            streamingSection(region: region)
-        case .failed(let message):
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
-                    Text(message)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.primary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                HStack(spacing: 8) {
-                    Button("Retry", action: retryTranslation)
-                        .buttonStyle(.borderedProminent)
-                    Button("Open Settings", action: openTranslationSettings)
-                        .buttonStyle(.bordered)
-                }
-                .controlSize(.small)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 20)
-        }
-    }
-
-    private func doneSections(region: TranslatedRegion?) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let region {
-                // TRANSLATION first
-                sectionLabel("TRANSLATION")
-                renderedText(
-                    region.translation,
-                    bodyFont: .system(size: 15, weight: .medium),
-                    bodyColor: .primary,
-                    markerColor: .tertiary
-                )
-                .padding(.horizontal, 16)
-                .padding(.bottom, 14)
-
-                Divider().padding(.horizontal, 12)
-
-                if showOriginal {
-                    // ORIGINAL (collapsible)
-                    HStack(spacing: 8) {
-                        Button(action: toggleOriginal) {
-                            HStack(spacing: 8) {
-                                Text("ORIGINAL")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
-                                    .tracking(1.0)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
-                                    .rotationEffect(.degrees(originalExpanded ? 90 : 0))
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .frame(maxWidth: .infinity)
-
-                        Button(action: { copyText(region.original.text) }) {
-                            Image(systemName: "doc.on.doc")
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.tertiary)
-                        .help("Copy original")
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-
-                    if originalExpanded {
+            header()
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let translation = card.translation {
+                        sectionLabel("TRANSLATION")
                         renderedText(
-                            region.original.text,
-                            bodyFont: .system(size: 13),
-                            bodyColor: .secondary,
-                            markerColor: .tertiary
+                            translation, bodyFont: .system(size: 15, weight: .medium),
+                            bodyColor: .primary, markerColor: .tertiary
                         )
                         .padding(.horizontal, 16)
                         .padding(.bottom, 14)
-                        .transition(.opacity)
                     }
+                    if card.isBusy {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Translating…").foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, card.translation == nil ? 36 : 8)
+                    }
+                    if let message = card.failure {
+                        failureSection(message)
+                    }
+                    if showOriginal { originalSection }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            footer(copiedMessage: shouldShowCopied ? "Copied" : nil)
+        }
+        .background(hiddenEscape)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+        .onChange(of: preferredHeight, initial: true) { _, height in onHeight(height) }
+        .onChange(of: editorFocused || pickingLanguage || pickingProvider || card.isBusy || card.failure != nil, initial: true) {
+            _, interacting in onInteraction(interacting)
+        }
+        .background {
+            if let request = card.request, request.provider == .apple {
+                // Recreate just the session, even when two edits use the same language pair.
+                Color.clear
+                    .translationTask(configuration(for: request.direction)) { session in
+                        await runTranslation(using: session, request: request)
+                    }
+                    .id(request.id)
             }
         }
     }
 
-    private func streamingSection(region: TranslatedRegion) -> some View {
+    private var originalSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            sectionLabel("TRANSLATION")
-            Text(region.translation)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineSpacing(3)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 14)
-
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
-                Text("Translating…")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
+            Divider().padding(.horizontal, 12)
+            HStack(spacing: 8) {
+                Button {
+                    originalExpanded.toggle()
+                    if !originalExpanded { editorFocused = false }
+                } label: {
+                    HStack {
+                        Text("Original (click to edit)")
+                            .font(.system(size: 10, weight: .semibold))
+                        Spacer()
+                        Image(systemName: originalExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption2)
+                    }
+                    .contentShape(Rectangle())
+                }
+                Button { copyText(card.text) } label: { Image(systemName: "doc.on.doc") }
+                    .help("Copy original")
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
             .padding(.horizontal, 16)
-            .padding(.bottom, 12)
+            .padding(.vertical, 10)
+
+            if originalExpanded {
+                TranslationOriginalEditor(card: card) { editorFocused = $0 }
+                    .frame(height: TranslationResultWindow.editorHeight(for: card.text))
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7)
+                            .stroke(editorFocused ? Color.accentColor : Color.secondary.opacity(0.3),
+                                    lineWidth: editorFocused ? 2 : 1)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 14)
+            }
         }
+    }
+
+    private func failureSection(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                Text(message).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 8) {
+                Button("Retry", action: card.start).buttonStyle(.borderedProminent)
+                Button("Open Settings", action: openTranslationSettings)
+            }
+            .controlSize(.small)
+        }
+        .padding(16)
     }
 
     @ViewBuilder
@@ -249,18 +195,23 @@ struct TranslationResultView: View {
         }
     }
 
-    // MARK: - Chrome (pinned)
-
-    private func header(detectedCode: String?) -> some View {
+    private func header() -> some View {
         HStack(spacing: 10) {
             closeDot
             Spacer()
-            Button(action: onChangeLanguage) {
-                Text(languagePair(detectedCode: detectedCode))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+            Button { pickingLanguage = true } label: {
+                HStack(spacing: 5) {
+                    Text(languagePair).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.caption2)
+                }
             }
-            .buttonStyle(.plain)
+            .controlSize(.small)
+            .popover(isPresented: $pickingLanguage) {
+                TranslationLanguagePickerPopover(current: card.direction.target) { code in
+                    pickingLanguage = false
+                    card.pickTarget(code)
+                }
+            }
             Spacer()
             Button(action: togglePin) {
                 Image(systemName: isPinned ? "pin.fill" : "pin")
@@ -271,7 +222,6 @@ struct TranslationResultView: View {
             Button(action: copyCurrent) { Image(systemName: "doc.on.doc") }
                 .buttonStyle(.plain)
                 .help("Copy translation")
-                .keyboardShortcut("c", modifiers: .command)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -281,9 +231,12 @@ struct TranslationResultView: View {
 
     private func footer(copiedMessage: String?) -> some View {
         HStack {
-            Text(provider.displayName)
-                .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
+            TranslationProviderMenu(
+                providers: providers, current: card.provider,
+                pick: card.pickProvider, openSettings: openTranslationSettings,
+                tracking: { pickingProvider = $0 }
+            )
+            .fixedSize()
             if let copiedMessage {
                 Circle().fill(Color.green).frame(width: 4, height: 4)
                 Text(LocalizedStringKey(copiedMessage))
@@ -291,9 +244,16 @@ struct TranslationResultView: View {
                     .foregroundStyle(.tertiary)
             }
             Spacer()
-            Text(autoCopy ? "Esc" : "⌘C  Esc")
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.tertiary)
+            if originalExpanded {
+                Text("Translates automatically after edits")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            } else {
+                Text(autoCopy ? "Esc" : "⌘C  Esc")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -322,16 +282,9 @@ struct TranslationResultView: View {
         .help("Close")
     }
 
-    private func languagePair(detectedCode: String?) -> String {
-        let source = detectedCode?.uppercased() ?? "—"
-        let targetName = Locale.current.localizedString(forIdentifier: target) ?? target
-        return "\(source) → \(targetName)"
-    }
-
-    private func toggleOriginal() {
-        withAnimation(.easeOut(duration: 0.22)) {
-            originalExpanded.toggle()
-        }
+    private var languagePair: String {
+        let source = card.direction.source.map { LanguagePreference.localizedName(for: $0) } ?? "—"
+        return "\(source) ⇄ \(LanguagePreference.localizedName(for: card.direction.target))"
     }
 
     private func togglePin() {
@@ -339,243 +292,56 @@ struct TranslationResultView: View {
         onPinChanged(isPinned)
     }
 
-    // MARK: - Derived state
-
-    private var currentDetectedCode: String? {
-        if case .done(let regions) = phase {
-            return regions.first?.detectedSource.languageCode?.identifier
-        }
-        if case .streaming(let region) = phase {
-            return region.detectedSource.languageCode?.identifier
-        }
-        return nil
-    }
-
-    private var isDone: Bool {
-        if case .done = phase { return true }
-        return false
-    }
-
     private var shouldShowCopied: Bool {
-        if autoCopy && isDone { return true }
-        return manualCopyShown
+        manualCopyShown || (autoCopy && !card.isBusy && card.failure == nil && card.translation != nil)
     }
 
-    // MARK: - Logic
-
-    private func buildConfig() {
-        let combined = sourceText
-        let recognizer = NLLanguageRecognizer()
-        recognizer.processString(combined)
-        let detected = recognizer.dominantLanguage?.rawValue
-
-        // Pre-check: if NLLanguageRecognizer confidently detected the source
-        // and it already matches the target, Apple's TranslationSession would
-        // fail with a generic "Unable to Translate" — surface a helpful message
-        // BEFORE calling Apple at all.
-        if let detected, Self.normalizedCode(detected) == Self.normalizedCode(target) {
-            let name = Locale.current.localizedString(forIdentifier: target) ?? target
-            phase = .failed(String(localized: "Source is already \(name). Change target via the language pill above."))
-            runConfig = nil   // don't trigger the translationTask
-            return
-        }
-
-        let sourceLanguage = detected.map { Locale.Language(identifier: $0) }
-        let targetLanguage = Locale.Language(identifier: target)
+    private func configuration(for direction: TranslationDirection) -> TranslationSession.Configuration {
+        let sourceLanguage = direction.source.map { Locale.Language(identifier: $0) }
+        let targetLanguage = Locale.Language(identifier: direction.target)
 // `preferredStrategy:` needs the macOS 26.4 SDK, which first shipped with Swift 6.3.
 #if compiler(>=6.3)
         if #available(macOS 26.4, *) {
-            runConfig = TranslationSession.Configuration(
+            return TranslationSession.Configuration(
                 source: sourceLanguage,
                 target: targetLanguage,
                 preferredStrategy: .highFidelity
             )
-            return
         }
 #endif
-        runConfig = TranslationSession.Configuration(
+        return TranslationSession.Configuration(
             source: sourceLanguage,
             target: targetLanguage
         )
-    }
-
-    private func startTranslation() {
-        originalExpanded = false
-        guard provider == .apple else {
-            runConfig = nil
-            providerTask?.cancel()
-            providerTask = Task { await runProviderTranslation() }
-            return
-        }
-        buildConfig()
-    }
-
-    private func retryTranslation() {
-        providerTask?.cancel()
-        manualCopyShown = false
-        completionReported = false
-        phase = .loading
-
-        if provider == .apple {
-            runConfig = nil
-            Task { @MainActor in
-                await Task.yield()
-                buildConfig()
-            }
-        } else {
-            providerTask = Task { await runProviderTranslation() }
-        }
     }
 
     private func openTranslationSettings() {
         NotificationCenter.default.post(name: .openPreferencesTab, object: PreferencesTab.ocr)
     }
 
-    private func finishTranslation(with result: TranslatedRegion) {
-        phase = .done([result])
-        guard !completionReported else { return }
-        completionReported = true
-        onTranslationCompleted()
-    }
-
-    /// Normalizes codes for comparison (e.g. NLLanguageRecognizer returns
-    /// "zh-Hans" / "zh-Hant"; our target stores the same form). Makes matching
-    /// robust to minor casing/encoding differences.
-    private static func normalizedCode(_ code: String) -> String {
-        code.lowercased()
-    }
-
     static func visibleFailureMessage(for error: Error) -> String? {
-        if error is CancellationError {
-            return nil
-        }
-        if let urlError = error as? URLError, urlError.code == .cancelled {
-            return nil
-        }
-        return error.localizedDescription
+        TranslationCard.visibleFailureMessage(for: error)
     }
 
-    private func runTranslation(using session: TranslationSession) async {
-        let joinedOriginal = sourceText
-        guard !joinedOriginal.isEmpty else {
-            phase = .failed(String(localized: "No text to translate"))
-            return
-        }
-
+    private func runTranslation(using session: TranslationSession, request: TranslationCard.Request) async {
+        guard card.request?.id == request.id, !Task.isCancelled else { return }
         nonisolated(unsafe) let s = session
         do {
-            let response = try await s.translate(joinedOriginal)
-            let translation = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let detectedSource = response.sourceLanguage.languageCode?.identifier ?? ""
-
-            if !detectedSource.isEmpty && detectedSource == target {
-                let name = Locale.current.localizedString(forIdentifier: target) ?? target
-                phase = .failed(String(localized: "Source is already \(name). Change target via the language pill above."))
+            let response = try await s.translate(request.text)
+            guard !Task.isCancelled else { return }
+            if response.sourceLanguage.languageCode?.identifier == request.direction.target {
+                let name = LanguagePreference.localizedName(for: request.direction.target)
+                card.fail(String(localized: "Source is already \(name). Change target via the language pill above."), for: request)
                 return
             }
-
-            if translation.isEmpty {
-                phase = .failed(String(localized: "Translation returned no results. Try changing the target language."))
-                return
-            }
-
-            if autoCopy {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(response.targetText, forType: .string)
-            }
-
-            let merged = TextRegion(
-                text: joinedOriginal,
-                boundingBox: firstMeaningfulRegion?.boundingBox ?? .zero,
-                confidence: 1.0
-            )
-            let result = TranslatedRegion(
-                original: merged,
-                translation: response.targetText,
-                detectedSource: Locale.Language(identifier: detectedSource.isEmpty ? "en" : detectedSource)
-            )
-            finishTranslation(with: result)
+            card.finish(response.targetText, for: request)
         } catch {
-            if let message = Self.visibleFailureMessage(for: error) {
-                phase = .failed(message)
-            }
-        }
-    }
-
-    private func runProviderTranslation() async {
-        let joinedOriginal = sourceText
-        guard !joinedOriginal.isEmpty else {
-            phase = .failed(String(localized: "No text to translate"))
-            return
-        }
-        let merged = TextRegion(
-            text: joinedOriginal,
-            boundingBox: firstMeaningfulRegion?.boundingBox ?? .zero,
-            confidence: 1.0
-        )
-        do {
-            var response: ProviderTranslationResult?
-            for try await update in ProviderTranslationService.translationUpdates(
-                text: joinedOriginal,
-                target: target,
-                provider: provider,
-                config: providerConfig
-            ) {
-                try Task.checkCancellation()
-                response = update
-                phase = .streaming(TranslatedRegion(
-                    original: merged,
-                    translation: update.text,
-                    detectedSource: Locale.Language(identifier: update.detectedSource ?? "und")
-                ))
-            }
-            guard let response, !response.text.isEmpty else {
-                phase = .failed(String(localized: "Translation returned no results. Try changing the target language."))
-                return
-            }
-
-            if autoCopy {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(response.text, forType: .string)
-            }
-
-            let result = TranslatedRegion(
-                original: merged,
-                translation: response.text,
-                detectedSource: Locale.Language(identifier: response.detectedSource ?? "und")
-            )
-            finishTranslation(with: result)
-        } catch {
-            if let message = Self.visibleFailureMessage(for: error) {
-                phase = .failed(message)
-            }
+            card.fail(Self.visibleFailureMessage(for: error), for: request)
         }
     }
 
     private func copyCurrent() {
-        switch phase {
-        case .streaming(let region):
-            copyText(region.translation)
-        case .done(let regions):
-            guard let region = regions.first else { return }
-            copyText(region.translation)
-        case .loading, .failed:
-            return
-        }
-    }
-
-    private var sourceText: String {
-        TranslationTextLayout.compose(regions.map {
-            TranslationTextLine(text: $0.text, frame: $0.boundingBox)
-        })
-    }
-
-    private var firstMeaningfulRegion: TextRegion? {
-        regions.first {
-            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        if let translation = card.translation { copyText(translation) }
     }
 
     private func copyText(_ text: String) {
