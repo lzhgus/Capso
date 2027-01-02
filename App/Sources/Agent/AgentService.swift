@@ -176,6 +176,7 @@ final class AgentService {
         WindowSource(bundleID: bundleID, permitted: { CGPreflightScreenCaptureAccess() }, busy: busy, windows: {
             try await ContentEnumerator.windows().map(AgentWindow.init)
         }, capture: { @MainActor id, agent, policy, validate in
+            AppDelegate.shared?.ocrCoordinator?.dismissCaptureToast()
             let result: CaptureResult
             do {
                 result = try await ScreenCaptureManager.captureWindow(

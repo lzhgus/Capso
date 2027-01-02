@@ -17,6 +17,8 @@ final class OCRCoordinator {
     private var onboardingWindow: OCROnboardingWindow?
     private var ocrOverlayWindow: OCROverlayWindow?
     private var toastWindow: ToastWindow?
+    private var captureGeneration = 0
+    var onTranslateText: ((String, NSScreen?) -> Void)?
 
     init(settings: AppSettings, ocrPrewarmer: OCRPrewarmer) {
         self.settings = settings
@@ -26,6 +28,7 @@ final class OCRCoordinator {
     // MARK: - Instant OCR
 
     func startInstantOCR() {
+        dismissCaptureToast()
         if !settings.ocrOnboardingShown {
             showOnboarding { [weak self] in
                 self?.beginInstantOCRFlow()
@@ -67,6 +70,7 @@ final class OCRCoordinator {
     }
 
     private func performInstantOCR(rect: CGRect, screen: NSScreen) {
+        let generation = captureGeneration
         Task {
             do {
                 let screenFrame = screen.frame
@@ -85,28 +89,62 @@ final class OCRCoordinator {
                     displayID: displayID
                 )
 
-
                 let regions = try await OCRContent.recognize(image: result.image, detectURLs: false)
-                let separator = settings.ocrKeepLineBreaks ? "\n" : " "
-                let text = OCRContent.joinedText(regions, separator: separator)
-
-
+                let text = OCRContent.layout(regions, keepLineBreaks: settings.ocrKeepLineBreaks).text
+                let showFeedback = generation == captureGeneration
                 if text.isEmpty {
+                    guard showFeedback else { return }
                     showToast(String(localized: "No text detected"), icon: "info.circle.fill", iconColor: .systemYellow, screen: screen)
                 } else {
                     let pasteboard = NSPasteboard.general
                     pasteboard.clearContents()
                     pasteboard.setString(text, forType: .string)
-                    let message = regions.allSatisfy(\.isQRCode)
-                        ? String(localized: "Copied QR code")
-                        : Self.copiedCharacters(text.count)
-                    showToast(message, screen: screen)
+                    guard showFeedback else { return }
+                    showCopiedToast(text: text, image: result.image, regions: regions, screen: screen)
                 }
             } catch {
+                guard generation == captureGeneration else { return }
                 logger.error("Instant OCR failed: \(error.localizedDescription, privacy: .public)")
                 showToast(String(localized: "OCR: \(error.localizedDescription)"), icon: "xmark.circle.fill", iconColor: .systemRed, screen: screen)
             }
         }
+    }
+
+    /// Suppress late feedback from OCR still running when another capture starts.
+    @discardableResult
+    func dismissCaptureToast() -> Bool {
+        captureGeneration &+= 1
+        let visible = toastWindow?.isVisible == true
+        toastWindow?.closeImmediately()
+        toastWindow = nil
+        return visible
+    }
+
+    static func copyFeedback(text: String, regions: [TextRegion]) -> (message: String, canTranslate: Bool) {
+        if regions.allSatisfy(\.isQRCode) {
+            return (String(localized: "Copied QR code"), false)
+        }
+        return (copiedCharacters(text.count), true)
+    }
+
+    private func showCopiedToast(text: String, image: CGImage, regions: [TextRegion], screen: NSScreen) {
+        toastWindow?.closeImmediately()
+        var actions: [(String, @MainActor () -> Void)] = []
+        let feedback = Self.copyFeedback(text: text, regions: regions)
+        if feedback.canTranslate {
+            actions.append((String(localized: "Translate"), { [weak self] in
+                self?.dismissCaptureToast()
+                self?.onTranslateText?(text, screen)
+            }))
+        }
+        actions.append((String(localized: "Edit"), { [weak self] in
+            self?.dismissCaptureToast()
+            self?.showOCROverlay(image: image, regions: regions, anchorScreen: screen)
+        }))
+        let toast = ToastWindow(message: feedback.message, icon: "checkmark",
+                                screen: screen, pauseOnHover: true, actions: actions)
+        toastWindow = toast
+        toast.show(autoDismissAfter: 4, withoutActivation: true)
     }
 
     static func copiedCharacters(_ count: Int, bundle: Bundle = .main, locale: Locale = .current) -> String {
@@ -152,7 +190,10 @@ final class OCRCoordinator {
 
     private func showOCROverlay(image: CGImage, regions: [TextRegion], anchorScreen: NSScreen?) {
         ocrOverlayWindow?.close()
-        ocrOverlayWindow = OCROverlayWindow(image: image, regions: regions, anchorScreen: anchorScreen)
+        ocrOverlayWindow = OCROverlayWindow(
+            image: image, regions: regions, anchorScreen: anchorScreen, keepLineBreaks: settings.ocrKeepLineBreaks
+        )
+        ocrOverlayWindow?.onTranslate = onTranslateText
         ocrOverlayWindow?.onClose = { [weak self] in
             self?.ocrOverlayWindow = nil
         }
@@ -188,7 +229,7 @@ final class OCRCoordinator {
     }
 
     private func showToast(_ message: String, icon: String = "checkmark.circle.fill", iconColor: NSColor = .systemGreen, screen: NSScreen? = nil) {
-        toastWindow?.orderOut(nil)
+        toastWindow?.closeImmediately()
         toastWindow = ToastWindow(message: message, icon: icon, iconColor: iconColor, screen: screen)
         toastWindow?.show()
     }

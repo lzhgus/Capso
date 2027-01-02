@@ -1,245 +1,150 @@
-// App/Sources/OCR/OCROverlayView.swift
 import SwiftUI
 import OCRKit
 
 struct OCROverlayView: View {
     let image: CGImage
     let regions: [TextRegion]
-    let onClose: () -> Void
+    @Bindable var document: OCRDocument
+    let onTranslate: (String) -> Void
+    let onCopyAll: () -> Void
 
-    @State private var selectedID: UUID?
-    @State private var copiedID: UUID?
-
-    private var imageSize: CGSize {
-        CGSize(width: CGFloat(image.width), height: CGFloat(image.height))
-    }
+    @State private var copied: TextRegion?
+    @State private var dragging = false
 
     var body: some View {
-        HStack(spacing: 0) {
-            imagePanel
-                .frame(minWidth: 400)
-            Divider()
-            textPanel
-                .frame(width: 300)
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                imagePanel
+                Divider()
+                textPanel
+                    .frame(width: max(320, geometry.size.width * 0.4375))
+            }
         }
-        .frame(minWidth: 700, minHeight: 400)
     }
-
-    // MARK: - Image Panel
 
     private var imagePanel: some View {
         GeometryReader { geo in
-            let scale = min(
-                (geo.size.width - 32) / imageSize.width,
-                (geo.size.height - 32) / imageSize.height,
-                1.0
-            )
-            let scaledW = imageSize.width * scale
-            let scaledH = imageSize.height * scale
-
+            let scale = max(0.001, min(
+                (geo.size.width - 32) / CGFloat(image.width),
+                (geo.size.height - 32) / CGFloat(image.height), 1
+            ))
             ZStack {
                 Color(white: 0.12)
-
-                ZStack(alignment: .topLeading) {
-                    Image(decorative: image, scale: 1.0)
-                        .resizable()
-                        .frame(width: scaledW, height: scaledH)
-
-                    ForEach(Array(regions.enumerated()), id: \.element.id) { index, region in
-                        let rect = scaledRect(region.boundingBox, scale: scale)
-                        RegionOverlay(
-                            isSelected: selectedID == region.id,
-                            isCopied: copiedID == region.id
-                        )
-                        .frame(width: rect.width, height: rect.height)
-                        .offset(x: rect.minX, y: rect.minY)
-                        .onTapGesture { selectAndCopy(region) }
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .frame(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+                    .overlay {
+                        Canvas { [highlights = document.current.highlights] context, _ in
+                            context.scaleBy(x: scale, y: scale)
+                            for rect in highlights {
+                                context.fill(Path(rect), with: .color(.blue.opacity(0.3)))
+                            }
+                            if let copied {
+                                context.fill(Path(copied.boundingBox), with: .color(.green.opacity(0.3)))
+                            }
+                        }
                     }
+                    .contentShape(Rectangle())
+                    .gesture(selectionGesture(scale: scale))
+                if copied != nil {
+                    Text("COPIED ✓")
+                        .font(.callout.weight(.medium))
+                        .padding(8)
+                        .background(.regularMaterial, in: Capsule())
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .padding()
+                        .allowsHitTesting(false)
                 }
-                .frame(width: scaledW, height: scaledH)
+            }
+            .task(id: copied?.id) {
+                guard copied != nil else { return }
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { copied = nil }
             }
         }
     }
 
-    private func scaledRect(_ rect: CGRect, scale: CGFloat) -> CGRect {
-        CGRect(
-            x: rect.origin.x * scale,
-            y: rect.origin.y * scale,
-            width: rect.width * scale,
-            height: rect.height * scale
-        )
+    private func selectionGesture(scale: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                guard dragging || hypot(value.translation.width, value.translation.height) >= 3 else { return }
+                dragging = true
+                copied = nil
+                document.current.select(
+                    from: CGPoint(x: value.startLocation.x / scale, y: value.startLocation.y / scale),
+                    to: CGPoint(x: value.location.x / scale, y: value.location.y / scale)
+                )
+            }
+            .onEnded { value in
+                defer { dragging = false }
+                guard !dragging else { return }
+                document.current.clearSelection()
+                let point = CGPoint(x: value.startLocation.x / scale, y: value.startLocation.y / scale)
+                guard let line = regions.first(where: { $0.boundingBox.contains(point) }) else { return }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(line.text.replacingOccurrences(of: "\u{ad}", with: ""), forType: .string)
+                copied = line
+            }
     }
-
-    // MARK: - Text Panel
 
     private var textPanel: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Recognized Text")
-                    .font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Text("\(regions.count) regions · \(totalChars) chars")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+            Picker("Text Recognition", selection: $document.keepLines) {
+                Text("Tidy Paragraphs").tag(false)
+                Text("Original Lines").tag(true)
             }
-            .padding(.horizontal, 16)
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
             .padding(.vertical, 10)
-
             Divider()
-
-            ScrollView {
-                LazyVStack(spacing: 6) {
-                    ForEach(regions) { region in
-                        TextBlockView(
-                            region: region,
-                            isSelected: selectedID == region.id,
-                            isCopied: copiedID == region.id
-                        )
-                        .onTapGesture { selectAndCopy(region) }
+            OCRTextEditor(draft: document.current)
+                .id(document.keepLines)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ForEach(regions.filter(\.isQRCode)) { code in
+                Divider()
+                HStack {
+                    Image(systemName: "qrcode").accessibilityLabel(Text("QR Code"))
+                    Text(verbatim: code.text).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    if code.isURL, let url = URL(string: code.text) {
+                        Button("Open Link") { NSWorkspace.shared.open(url) }
                     }
                 }
-                .padding(12)
+                .font(.callout)
+                .padding(10)
             }
-
             Divider()
-
             HStack(spacing: 8) {
-                Spacer()
-                Button("Copy All") {
-                    copyAll()
+                if document.table != nil {
+                    Button("Copy Table") { document.copyTable() }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .keyboardShortcut("c", modifiers: .command)
+                Spacer(minLength: 0)
+                Button("Translate") {
+                    let draft = document.current
+                    onTranslate(draft.selectedText ?? draft.textView.string)
+                }
+                Button("Copy All", action: onCopyAll)
+                    .buttonStyle(.borderedProminent)
             }
+            .controlSize(.small)
             .padding(12)
         }
         .background(.ultraThinMaterial)
     }
-
-    private var totalChars: Int {
-        regions.reduce(0) { $0 + $1.text.count }
-    }
-
-    // MARK: - Actions
-
-    private func selectAndCopy(_ region: TextRegion) {
-        selectedID = region.id
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(region.text, forType: .string)
-
-        copiedID = region.id
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            if copiedID == region.id {
-                copiedID = nil
-            }
-        }
-    }
-
-    private func copyAll() {
-        let allText = OCRContent.joinedText(regions, separator: "\n")
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(allText, forType: .string)
-        onClose()
-    }
 }
 
-// MARK: - Region Overlay
+private struct OCRTextEditor: NSViewRepresentable {
+    let draft: OCRDraft
 
-private struct RegionOverlay: View {
-    let isSelected: Bool
-    let isCopied: Bool
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 3)
-            .fill(fillColor)
-            .overlay(
-                RoundedRectangle(cornerRadius: 3)
-                    .stroke(borderColor, lineWidth: 1.5)
-            )
-            .shadow(color: shadowColor, radius: isSelected ? 6 : 0)
-            .contentShape(Rectangle())
-    }
-
-    private var fillColor: Color {
-        if isCopied || isSelected { return Color.green.opacity(0.15) }
-        return Color.blue.opacity(0.1)
-    }
-
-    private var borderColor: Color {
-        if isCopied || isSelected { return Color.green.opacity(0.6) }
-        return Color.blue.opacity(0.4)
-    }
-
-    private var shadowColor: Color {
-        if isCopied || isSelected { return Color.green.opacity(0.3) }
-        return .clear
-    }
-}
-
-// MARK: - Text Block
-
-private struct TextBlockView: View {
-    let region: TextRegion
-    let isSelected: Bool
-    let isCopied: Bool
-
-    var body: some View {
-        HStack {
-            if region.isQRCode {
-                Text(verbatim: "QR")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.accentColor))
-                    .accessibilityLabel(Text("QR Code"))
-            }
-
-            Text(region.text)
-                .font(.system(size: 13))
-                .lineLimit(nil)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            if isCopied {
-                Text("COPIED ✓")
-                    .font(.system(size: 9, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.green)
-            }
-
-            if region.isQRCode, region.isURL, let url = URL(string: region.text) {
-                Button {
-                    NSWorkspace.shared.open(url)
-                } label: {
-                    Image(systemName: "arrow.up.right.square")
-                        .font(.system(size: 13, weight: .medium))
-                }
-                .buttonStyle(.borderless)
-                .help("Open Link")
-                .accessibilityLabel(Text("Open Link"))
-            }
+    func makeNSView(context: Context) -> NSScrollView {
+        DispatchQueue.main.async { [weak view = draft.textView] in
+            view?.window?.makeFirstResponder(view)
         }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(backgroundColor)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(borderColor, lineWidth: 1)
-        )
-        .contentShape(Rectangle())
+        return draft.scrollView
     }
 
-    private var backgroundColor: Color {
-        if isCopied || isSelected { return Color.green.opacity(0.06) }
-        return Color.white.opacity(0.04)
-    }
-
-    private var borderColor: Color {
-        if isCopied || isSelected { return Color.green.opacity(0.25) }
-        return Color.clear
-    }
+    func updateNSView(_ nsView: NSScrollView, context: Context) {}
 }

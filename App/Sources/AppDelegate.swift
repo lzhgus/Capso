@@ -128,6 +128,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         translationCoordinator = TranslationCoordinator(
             settings: settings, ocrPrewarmer: ocrPrewarmer, networkPolicy: networkPolicy
         )
+        ocrCoordinator?.onTranslateText = { [weak self] text, screen in
+            self?.translationCoordinator?.translate(text: text, anchorScreen: screen)
+        }
         historyCoordinator = HistoryCoordinator(settings: settings)
         shareCoordinator = makeShareCoordinator(settings: settings)
         captureCoordinator!.ocrCoordinator = ocrCoordinator

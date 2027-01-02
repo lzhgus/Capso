@@ -65,6 +65,21 @@ final class TranslationCoordinator {
         }
     }
 
+    func translate(text: String, anchorScreen: NSScreen?) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let start = { [weak self] in
+            guard let self else { return }
+            _ = self.beginTranslationRequest()
+            self.showLoadingResult(
+                regions: [TextRegion(text: text, boundingBox: .zero, confidence: 1)],
+                target: self.settings.translationTargetLanguage,
+                anchor: nil,
+                anchorScreen: anchorScreen
+            )
+        }
+        if settings.translationOnboardingShown { start() } else { showOnboarding(then: start) }
+    }
+
     func translateSelectedText() {
         if !settings.translationOnboardingShown {
             showOnboarding { [weak self] in self?.beginSelectedTextFlow() }

@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import OCRKit
+import TranslationKit
 
 /// Printed text and QR codes read from one image.
 enum OCRContent {
@@ -30,10 +31,21 @@ enum OCRContent {
         return printed + codes.filter { payloads.insert($0.text).inserted }
     }
 
-    /// Text for the clipboard. Payloads that are also printed in the image appear once.
-    static func joinedText(_ regions: [TextRegion], separator: String) -> String {
-        let printed = regions.filter { !$0.isQRCode }.map(\.text).joined(separator: separator)
-        let payloads = regions.filter { $0.isQRCode && !printed.contains($0.text) }.map(\.text)
-        return ([printed] + payloads).filter { !$0.isEmpty }.joined(separator: separator)
+    /// Keep QR payloads out of paragraph detection and append each unprinted payload once.
+    static func layout(_ regions: [TextRegion], keepLineBreaks: Bool) -> (
+        text: String, keptOriginalLines: Bool, spans: [(region: TextRegion, range: NSRange)]
+    ) {
+        let printed = regions.filter { !$0.isQRCode }
+        let result = TranslationTextLayout.tidy(printed.map {
+            TranslationTextLine(text: $0.text, frame: $0.boundingBox)
+        }, keepLineBreaks: keepLineBreaks)
+        var text = result.text
+        var spans = result.spans.map { (printed[$0.source], $0.range) }
+        for code in regions where code.isQRCode && !result.text.contains(code.text) {
+            if !text.isEmpty { text += "\n" }
+            spans.append((code, NSRange(location: text.utf16.count, length: code.text.utf16.count)))
+            text += code.text
+        }
+        return (text, result.keptOriginalLines, spans)
     }
 }

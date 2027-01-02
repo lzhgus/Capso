@@ -23,6 +23,19 @@ struct AppSettingsTests {
         #expect(settings.translationSecondLanguage == "en")
     }
 
+    @Test func ocrTidiesByDefaultWithoutOverwritingExplicitChoices() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        #expect(!settings.ocrKeepLineBreaks)
+        #expect(defaults.object(forKey: "ocrKeepLineBreaks") == nil)
+        for choice in [true, false] {
+            settings.ocrKeepLineBreaks = choice
+            #expect(AppSettings(defaults: defaults).ocrKeepLineBreaks == choice)
+        }
+    }
+
     @Test func agentVisibilityResetsOnReenable() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

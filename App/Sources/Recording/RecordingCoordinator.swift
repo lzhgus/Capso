@@ -278,6 +278,7 @@ final class RecordingCoordinator {
         onFinish: @escaping (AgentWindowRecording.Outcome) -> Void
     ) async throws -> AgentWindowRecording {
         guard !blocksAgentCapture else { throw RecordingError.alreadyRecording }
+        AppDelegate.shared?.ocrCoordinator?.dismissCaptureToast()
         let session = AgentWindowRecording(size: size, driver: driver)
         agentRecording = session
         do {
@@ -306,6 +307,7 @@ final class RecordingCoordinator {
     /// Start the recording flow: show overlay for area selection.
     func startRecordingFlow() {
         guard quitAlert == nil else { return }
+        AppDelegate.shared?.ocrCoordinator?.dismissCaptureToast()
         if yieldToUser({ [weak self] in self?.startRecordingFlow() }) { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self, self.canStartNewRecording else { return }
@@ -325,6 +327,7 @@ final class RecordingCoordinator {
     /// can confirm camera, microphone, system audio, format, and countdown.
     func startFullScreenRecordingFlow() {
         guard quitAlert == nil else { return }
+        AppDelegate.shared?.ocrCoordinator?.dismissCaptureToast()
         if yieldToUser({ [weak self] in self?.startFullScreenRecordingFlow() }) { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self, self.canStartNewRecording else { return }
@@ -335,6 +338,7 @@ final class RecordingCoordinator {
     func startRecordingFlow(withSelectedArea rect: CGRect, screen: NSScreen) {
         if yieldToUser({ [weak self] in self?.startRecordingFlow(withSelectedArea: rect, screen: screen) }) { return }
         guard canStartNewRecording else { return }
+        AppDelegate.shared?.ocrCoordinator?.dismissCaptureToast()
         dismissOverlay()
         dismissToolbarUI()
         handleAreaSelected(rect: rect, screen: screen)
@@ -829,6 +833,7 @@ final class RecordingCoordinator {
         restoredCameraPiPState: CameraPiPRestorationState? = nil
     ) {
         guard canStartNewRecording else { return }
+        AppDelegate.shared?.ocrCoordinator?.dismissCaptureToast()
         // A selection left open from a second start would replace the area being recorded.
         dismissOverlay()
 
