@@ -5,7 +5,7 @@ import Testing
 /// Vision output from rendered text at 1x and 2x. Keep recognition mistakes in
 /// the snapshots: layout must change separators without inventing content.
 struct RecordedLayoutTests {
-    private struct Sample: Decodable {
+    struct Sample: Decodable {
         struct Line: Decodable {
             let text: String
             let frame: [CGFloat]
@@ -51,8 +51,39 @@ struct RecordedLayoutTests {
             #expect(result.text == sample.expected, "\(sample.name)")
             #expect(TranslationTextLayout.compose(lines) == sample.expected, "\(sample.name)")
             #expect(result.spans.map(\.source).sorted() == Array(lines.indices))
+            let blocks = TranslationTextLayout.blocks(lines)
+            #expect(blocks.flatMap(\.lineFrames) == result.spans.map { lines[$0.source].frame }, "\(sample.name)")
+            for block in blocks {
+                #expect(sample.expected.contains(block.text), "\(sample.name): \(block.text)")
+                // On these pane fixtures all lines in a paragraph share
+                // horizontal space, including hanging and right-aligned lines.
+                let left = try #require(block.lineFrames.map(\.minX).max())
+                let right = try #require(block.lineFrames.map(\.maxX).min())
+                #expect(left < right, "\(sample.name): \(block.text)")
+            }
             for span in result.spans {
                 #expect((result.text as NSString).substring(with: span.range) == lines[span.source].text, "\(sample.name)")
+            }
+        }
+    }
+
+    @Test func blockGeometryAndReadingOrder() throws {
+        let url = try #require(Bundle.module.url(forResource: "RecordedLayouts", withExtension: "json"))
+        for sample in try JSONDecoder().decode([Sample].self, from: Data(contentsOf: url)) {
+            let lines = sample.lines.map(\.region)
+            let blocks = TranslationTextLayout.blocks(lines)
+            let tidy = TranslationTextLayout.tidy(lines)
+            #expect(blocks.flatMap(\.lineFrames) == tidy.spans.map { lines[$0.source].frame })
+            #expect(blocks.map(\.id) == Array(blocks.indices))
+            for block in blocks {
+                #expect(block.frame == block.lineFrames.reduce(CGRect.null) { $0.union($1) })
+            }
+            if tidy.isCode {
+                #expect(blocks.allSatisfy { $0.isCode })
+            } else if ["menu", "menu-zh", "table", "columns", "columns-zh", "list", "heading"]
+                .contains(sample.name.split(separator: "@").first) {
+                #expect(blocks.map(\.text) == sample.expected.split { $0 == "\n" || $0 == "\t" }.map(String.init),
+                        "\(sample.name)")
             }
         }
     }

@@ -15,8 +15,10 @@ let package = Package(
             name: "TranslationKitTests",
             dependencies: ["TranslationKit"],
             resources: [
-                .copy("RecordedLayouts.json"), .copy("CodeDetection.json"),
-                .copy("PaneLayouts.json"), .copy("PaneReview.json"), .copy("NarrowLayouts.json")
+                .copy("RecordedLayouts.json"), .copy("CodeDetection.json"), .copy("InPlaceOCR.json"),
+                .copy("PaneLayouts.json"), .copy("PaneReview.json"), .copy("NarrowLayouts.json"),
+                .copy("shop.png"), .copy("chat.png"), .copy("bullet.png"), .copy("edge.png"),
+                .copy("numbering.png")
             ]
         ),
     ]

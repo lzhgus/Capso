@@ -633,6 +633,17 @@ public enum TranslationTextLayout {
         }
     }
 
+    fileprivate static func listMarker(in text: Substring) -> Substring? {
+        if ["•", "- ", "* ", "– ", "— ", "▪", "◦"].contains(where: text.hasPrefix) {
+            return text.prefix(1)
+        }
+        let digits = text.prefix(while: \.isNumber)
+        guard !digits.isEmpty, let next = text.dropFirst(digits.count).first, ".)、".contains(next) else {
+            return nil
+        }
+        return text.prefix(digits.count + 1)
+    }
+
     private struct Line {
         let source: Int
         let text: String
@@ -652,10 +663,87 @@ public enum TranslationTextLayout {
             text = value
             frame = line.frame
             let trimmed = value.drop(while: \.isWhitespace)
-            let number = trimmed.prefix(while: \.isNumber)
-            list = ["•", "- ", "* ", "– ", "— ", "▪", "◦"].contains(where: trimmed.hasPrefix)
-                || (!number.isEmpty && trimmed.dropFirst(number.count).first.map { ".)、".contains($0) } == true)
+            list = listMarker(in: trimmed) != nil
             evidence = CodeEvidence(trimmed)
         }
+    }
+}
+
+/// One independently replaceable region, in top-left image pixels.
+public struct TranslationBlock: Sendable, Identifiable {
+    public let id: Int
+    public let text: String
+    public let lineFrames: [CGRect]
+    public let frame: CGRect
+    public let isCode: Bool
+
+    // Keep the recognized prefix for copying, but translate only the body.
+    var listPrefix: String {
+        let trimmed = text.drop(while: \.isWhitespace)
+        let symbol = trimmed.first.map { "▲▼△▽▶◀◆◇■□●○⬢·▸✓✔✕★☆↑↓→←".contains($0) } ?? false
+        // OCR can remove the space after a dash or read an enumeration
+        // comma as an ASCII comma. Keep this local to image translation.
+        let dash = trimmed.first == "-" && trimmed.dropFirst().first?.isLetter == true
+        let digits = trimmed.prefix(while: \.isNumber)
+        let suffix = trimmed[digits.endIndex...]
+        let numbered = !digits.isEmpty && (suffix.hasPrefix(", ") || suffix.hasPrefix("）"))
+        let prefix = symbol || dash ? trimmed.prefix(1) : (numbered ? trimmed.prefix(digits.count + 1) : nil)
+        guard let marker = prefix ?? TranslationTextLayout.listMarker(in: trimmed) else {
+            return ""
+        }
+        let rest = trimmed[marker.endIndex...]
+        if marker.last == ".", rest.first?.isNumber == true { return "" }
+        return String(text[..<rest.drop(while: \.isWhitespace).startIndex])
+    }
+
+    var body: String {
+        String(text.dropFirst(listPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+extension TranslationTextLayout {
+    /// Read back the exact UTF-16 spans produced by tidy, including its
+    /// dehyphenation. Only the overlay needs to separate adjacent controls
+    /// and isolated non-translatable labels even when prose would join them.
+    public static func blocks(_ lines: [TranslationTextLine]) -> [TranslationBlock] {
+        let result = tidy(lines)
+        let output = result.text as NSString
+        var blocks: [TranslationBlock] = []
+        var frames: [CGRect] = []
+        var start = 0
+        var end = 0
+        var isolated = false
+        var code = false
+        func finish() {
+            guard !frames.isEmpty else { return }
+            blocks.append(TranslationBlock(
+                id: blocks.count, text: output.substring(with: NSRange(location: start, length: end - start)),
+                lineFrames: frames, frame: frames.reduce(.null) { $0.union($1) }, isCode: code
+            ))
+            frames.removeAll()
+        }
+        for (source, range) in result.spans {
+            let frame = lines[source].frame
+            let text = output.substring(with: range).trimmingCharacters(in: .whitespaces)
+            let syntax = result.isCode || CodeEvidence(text[...]) == .syntax
+            let separate = syntax || TranslationBatch.isLiteral(text)
+            if let last = frames.last {
+                let separator = output.substring(with: NSRange(location: end, length: range.location - end))
+                // Short, widely spaced labels can share a prose paragraph
+                // but need independent masks (e.g. two switches in a list).
+                let height = max(frame.height, last.height)
+                let distinctLabels = frame.minY - last.maxY > height * 0.72 && min(frame.width, last.width) < height * 9
+                if isolated || separate || distinctLabels || separator.contains("\n") || separator.contains("\t") {
+                    finish()
+                }
+            }
+            if frames.isEmpty { start = range.location }
+            frames.append(frame)
+            end = range.upperBound
+            code = syntax
+            isolated = separate
+        }
+        finish()
+        return blocks
     }
 }

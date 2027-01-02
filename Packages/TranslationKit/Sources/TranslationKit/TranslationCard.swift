@@ -21,6 +21,19 @@ public final class TranslationCard {
     public private(set) var provider: TranslationProviderKind
     public private(set) var request: Request?
     public var translation: String? { completed?.result ?? preview }
+    public let image: ImageTranslation?
+    private let initialText: String
+    public var canShowOnImage: Bool {
+        guard image?.original != nil, text == initialText, !marked, !isBusy, failure == nil,
+              let previous = completed?.request else { return false }
+        return previous.text == text && previous.provider == provider && previous.direction == direction
+    }
+
+    public func showOnImage() {
+        guard canShowOnImage else { return }
+        image?.start(provider: provider, direction: direction)
+    }
+
     private var preview: String?
     public private(set) var failure: String?
     public private(set) var isWaiting = false
@@ -38,8 +51,11 @@ public final class TranslationCard {
 
     public init(
         text: String, target: String, second: String?, provider: TranslationProviderKind,
+        image: ImageTranslation? = nil,
         updates: @escaping Updates, onCompletion: @escaping (String) -> Void
     ) {
+        self.image = image
+        self.initialText = text
         self.text = text
         self.target = target
         self.second = second
@@ -89,6 +105,7 @@ public final class TranslationCard {
     }
 
     public func cancel() {
+        image?.cancel()
         task?.cancel()
         task = nil
         request = nil

@@ -16,13 +16,14 @@ final class TranslationResultWindow: NSPanel {
     private var dismissTimer: Timer?
     private var localClickMonitor: Any?
     private var globalClickMonitor: Any?
-    private var isPinned = false
+    let controls = TranslationImageControls()
+    var isPinned: Bool { controls.pinned }
     private var translationCompleted = false
     private var lastProgrammaticFrame: NSRect?
 
     var onClose: (() -> Void)?
-    var onPinChanged: ((Bool) -> Void)?
     private var card: TranslationCard?
+    private var imageWindow: TranslationImageWindow?
     private var isInteracting = false
     private var draggedTopLeft: NSPoint?
 
@@ -50,6 +51,7 @@ final class TranslationResultWindow: NSPanel {
             backing: .buffered,
             defer: false
         )
+        controls.pinChanged = { [weak self] in self?.updatePinning() }
         level = .floating
         isOpaque = false
         backgroundColor = .clear
@@ -74,18 +76,24 @@ final class TranslationResultWindow: NSPanel {
     func showTranslation(
         regions: [TextRegion],
         target: String,
+        capture: CGImage?,
         provider: TranslationProviderKind,
         providers: TranslationProviders
     ) {
         translationCompleted = false
         disarmAutoDismiss()
-        let sourceText = TranslationTextLayout.compose(regions.map {
+        let lines = regions.map {
             TranslationTextLine(text: $0.text, frame: $0.boundingBox)
-        })
+        }
+        let sourceText = TranslationTextLayout.compose(lines)
+        let image = capture.flatMap { bitmap -> ImageTranslation? in
+            guard anchor != nil, let anchorScreen else { return nil }
+            return ImageTranslation(original: bitmap, scale: anchorScreen.backingScaleFactor, lines: lines)
+        }
         let autoCopy = settings.translationAutoCopy
         let card = TranslationCard(
             text: sourceText, target: target, second: settings.translationSecondLanguage,
-            provider: provider,
+            provider: provider, image: image,
             updates: providers.updates(for:),
             onCompletion: { [weak self] result in
                 if autoCopy {
@@ -103,8 +111,9 @@ final class TranslationResultWindow: NSPanel {
             autoCopy: autoCopy,
             showOriginal: settings.translationShowOriginal,
             onClose: { [weak self] in self?.onClose?() },
-            onPinChanged: { [weak self] in self?.onPinChanged?($0) },
+            controls: controls,
             onInteraction: { [weak self] in self?.setInteracting($0) },
+            onShowImage: { [weak self] in self?.showImage() },
             onHeight: { [weak self] height in
                 // Resize outside SwiftUI layout. Never feed the measured window
                 // size back into the view's preferred content height.
@@ -120,6 +129,32 @@ final class TranslationResultWindow: NSPanel {
         contentView = host
         makeKeyAndOrderFront(nil)
         card.start()
+    }
+
+    func cancelImageRequest() {
+        card?.image?.cancel()
+    }
+
+    private func showImage() {
+        guard let image = card?.image, image.isPresented, let anchor, let anchorScreen,
+              let result = image.result, imageWindow == nil else { return }
+        disarmAutoDismiss()
+        orderOut(nil)
+        let window = TranslationImageWindow(
+            image: image, result: result, anchor: anchor, screen: anchorScreen,
+            controls: controls, onCard: { [weak self] in self?.returnToCard() },
+            onClose: { [weak self] in self?.onClose?() }
+        )
+        imageWindow = window
+        window.show()
+    }
+
+    private func returnToCard() {
+        imageWindow?.close()
+        imageWindow = nil
+        card?.image?.returnToCard()
+        makeKeyAndOrderFront(nil)
+        armAutoDismissIfNeeded()
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -201,7 +236,7 @@ final class TranslationResultWindow: NSPanel {
     }
 
     private func armAutoDismissIfNeeded() {
-        guard translationCompleted, !isPinned, !isInteracting else { return }
+        guard translationCompleted, !isPinned, !isInteracting, imageWindow == nil, card?.image?.isPresented != true else { return }
         disarmAutoDismiss()
         if settings.translationAutoDismiss == .afterDelay {
             dismissTimer = Timer.scheduledTimer(
@@ -209,7 +244,8 @@ final class TranslationResultWindow: NSPanel {
                 repeats: false
             ) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, self.translationCompleted, !self.isPinned, !self.isInteracting else { return }
+                    guard let self, self.translationCompleted, !self.isPinned, !self.isInteracting,
+                          self.imageWindow == nil, self.card?.image?.request == nil else { return }
                     self.onClose?()
                 }
             }
@@ -220,8 +256,13 @@ final class TranslationResultWindow: NSPanel {
     }
 
     func setPinned(_ pinned: Bool) {
-        isPinned = pinned
-        if pinned {
+        controls.pinned = pinned
+    }
+
+    private func updatePinning() {
+        level = isPinned ? .screenSaver : .floating
+        imageWindow?.updateLevels()
+        if isPinned {
             disarmAutoDismiss()
         } else {
             armAutoDismissIfNeeded()
@@ -229,6 +270,9 @@ final class TranslationResultWindow: NSPanel {
     }
 
     override func close() {
+        imageWindow?.close()
+        imageWindow = nil
+        card?.image?.close()
         card?.cancel()
         card = nil
         translationCompleted = false

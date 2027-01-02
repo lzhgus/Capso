@@ -57,6 +57,7 @@ final class TranslationCoordinator {
     // MARK: - Entry points
 
     func startCaptureAndTranslate() {
+        resultWindow?.cancelImageRequest()
         if !settings.translationOnboardingShown {
             ocrPrewarmer.prewarmForInteraction()
             showOnboarding { [weak self] in self?.beginCaptureFlow() }
@@ -67,6 +68,7 @@ final class TranslationCoordinator {
 
     func translate(text: String, anchorScreen: NSScreen?) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        resultWindow?.cancelImageRequest()
         let start = { [weak self] in
             guard let self else { return }
             _ = self.beginTranslationRequest()
@@ -81,6 +83,7 @@ final class TranslationCoordinator {
     }
 
     func translateSelectedText() {
+        resultWindow?.cancelImageRequest()
         if !settings.translationOnboardingShown {
             showOnboarding { [weak self] in self?.beginSelectedTextFlow() }
         } else {
@@ -89,6 +92,7 @@ final class TranslationCoordinator {
     }
 
     func translateTypedText() {
+        resultWindow?.cancelImageRequest()
         typedInputWindow?.close()
         let window = TypedTranslationInputWindow(
             onSubmit: { [weak self] text in
@@ -111,6 +115,7 @@ final class TranslationCoordinator {
     ///   translating a screenshot taken on a secondary screen would bounce the
     ///   card back to the primary.
     func translate(image: CGImage, anchorScreen: NSScreen? = nil) {
+        resultWindow?.cancelImageRequest()
         if !settings.translationOnboardingShown {
             ocrPrewarmer.prewarmForInteraction()
             showOnboarding { [weak self] in
@@ -227,8 +232,7 @@ final class TranslationCoordinator {
                     in: window,
                     regions: regions,
                     target: target,
-                    anchor: anchor,
-                    anchorScreen: anchorScreen
+                    capture: anchor == nil ? nil : image
                 )
                 translationTask = nil
             } catch {
@@ -253,9 +257,7 @@ final class TranslationCoordinator {
         showTranslation(
             in: window,
             regions: regions,
-            target: target,
-            anchor: anchor,
-            anchorScreen: anchorScreen
+            target: target
         )
     }
 
@@ -270,14 +272,6 @@ final class TranslationCoordinator {
             guard let self, let window, self.resultWindow === window else { return }
             self.closeResultWindow(window)
         }
-        window.onPinChanged = { [weak self, weak window] isPinned in
-            guard let self, let window, self.resultWindow === window else { return }
-            // `.screenSaver` floats above everything — including other apps'
-            // windows — making the translation card genuinely always-on-top
-            // when pinned. Unpinning returns to regular floating level.
-            window.setPinned(isPinned)
-            window.level = isPinned ? .screenSaver : .floating
-        }
         resultWindow = window
         return window
     }
@@ -286,12 +280,12 @@ final class TranslationCoordinator {
         in window: TranslationResultWindow,
         regions: [TextRegion],
         target: String,
-        anchor: NSRect?,
-        anchorScreen: NSScreen?
+        capture: CGImage? = nil
     ) {
         window.showTranslation(
             regions: regions,
             target: target,
+            capture: capture,
             provider: effectiveTranslationProvider,
             providers: TranslationProviders(settings: settings, policy: networkPolicy)
         )

@@ -46,11 +46,15 @@ struct TranslationProviderRequestTests {
             #expect(settings.translationProvider == .openRouter)
         }
         #expect(lookedUp == [.deepSeek, .openRouter, .deepSeek])
+        lookedUp.removeAll()
+        _ = try providers.batchSession(for: .deepSeek)
+        #expect(lookedUp == [.deepSeek])
         let offline = TranslationProviders(settings: settings, policy: NetworkPolicy(isOffline: true)) { _ in
             Issue.record("Offline cards must never consult the keychain")
             return nil
         }
         #expect(offline.available() == [.apple])
+        #expect(throws: ProviderTranslationError.offline) { try offline.batchSession(for: .openRouter) }
         #expect(throws: ProviderTranslationError.offline) { try offline.configuration(for: .openRouter) }
     }
 
