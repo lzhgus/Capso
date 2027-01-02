@@ -14,7 +14,10 @@ let package = Package(
         .testTarget(
             name: "TranslationKitTests",
             dependencies: ["TranslationKit"],
-            resources: [.copy("RecordedLayouts.json"), .copy("CodeDetection.json")]
+            resources: [
+                .copy("RecordedLayouts.json"), .copy("CodeDetection.json"),
+                .copy("PaneLayouts.json"), .copy("PaneReview.json"), .copy("NarrowLayouts.json")
+            ]
         ),
     ]
 )

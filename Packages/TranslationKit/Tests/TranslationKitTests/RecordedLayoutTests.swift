@@ -38,6 +38,25 @@ struct RecordedLayoutTests {
         }
     }
 
+    // Each pair is the same rendered UI at 1x and 2x. The expected order
+    // follows the visible panels, cards and table rows, including OCR typos.
+    @Test(arguments: [("PaneLayouts", 14), ("PaneReview", 22), ("NarrowLayouts", 14)])
+    func paneLayouts(resource: String, count: Int) throws {
+        let url = try #require(Bundle.module.url(forResource: resource, withExtension: "json"))
+        let samples = try JSONDecoder().decode([Sample].self, from: Data(contentsOf: url))
+        #expect(samples.count == count)
+        for sample in samples {
+            let lines = sample.lines.map(\.region)
+            let result = TranslationTextLayout.tidy(lines)
+            #expect(result.text == sample.expected, "\(sample.name)")
+            #expect(TranslationTextLayout.compose(lines) == sample.expected, "\(sample.name)")
+            #expect(result.spans.map(\.source).sorted() == Array(lines.indices))
+            for span in result.spans {
+                #expect((result.text as NSString).substring(with: span.range) == lines[span.source].text, "\(sample.name)")
+            }
+        }
+    }
+
     // Vision captures at different pixel offsets. Indents are relative to
     // the leftmost recognized line (Vision can drop both outer braces).
     private struct DetectionSample: Decodable {
