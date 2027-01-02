@@ -92,6 +92,21 @@ struct TranslationCardTests {
         #expect(card.task == nil)
     }
 
+    @Test func revertingAnEditRestoresTheCompletedPairWithoutResubmitting() throws {
+        let card = makeCard()
+        card.start()
+        card.finish("你好", for: try #require(card.request))
+        card.edit("你的试用明天结束", marked: false)
+        card.submit()
+        let stale = try #require(card.request)
+        #expect(stale.direction.target == "en")
+        card.edit("Hello", marked: false)
+        card.finish("Late", for: stale)
+        #expect(card.direction.target == "zh-Hans")
+        #expect(card.translation == "你好")
+        #expect(!card.isBusy)
+    }
+
     @Test func debounceAndManualOverride() async throws {
         let card = makeCard()
         #expect(card.delay == .milliseconds(600))

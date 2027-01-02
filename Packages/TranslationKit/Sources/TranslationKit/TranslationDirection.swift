@@ -14,7 +14,7 @@ public struct TranslationDirection: Equatable, Sendable {
 
     static func detectLanguage(in text: String) -> String? {
         let stripped = text.replacingOccurrences(
-            of: #"(?i)(?:https?://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}\b)[^\s，。！？、]*"#,
+            of: #"(?i)(?:https?://|www\.|(?<![a-z0-9-])(?:[a-z0-9-]+\.)+[a-z]{2,}\b)[^\s，。！？、]*"#,
             with: " ", options: .regularExpression
         )
         var han = ""
@@ -43,9 +43,14 @@ public struct TranslationDirection: Equatable, Sendable {
             recognizer.processString(han)
             return recognizer.dominantLanguage?.rawValue
         }
-        recognizer.processString(other)
+        recognizer.processString(other.trimmingCharacters(in: .whitespaces))
         guard let language = recognizer.dominantLanguage,
               language != .undetermined else { return nil }
+        // For a few letters the top guess can be almost arbitrary. Require
+        // a majority before reversing direction for short tokens like "PDF".
+        if otherCount <= 3, (recognizer.languageHypotheses(withMaximum: 1)[language] ?? 0) < 0.5 {
+            return nil
+        }
         return language == .portuguese ? "pt-BR" : language.rawValue
     }
 }

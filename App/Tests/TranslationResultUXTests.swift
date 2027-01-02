@@ -111,6 +111,16 @@ final class TranslationResultUXTests: XCTestCase {
         XCTAssertEqual(settings.translationProvider, .apple)
     }
 
+    func testCopyUsesSelectionOnlyWhenOriginalHasOne() {
+        let editor = OriginalTextView(frame: NSRect(x: 0, y: 0, width: 360, height: 80))
+        editor.string = "🌍你好"
+        editor.setSelectedRange(NSRange(location: 2, length: 2))
+        XCTAssertEqual(TranslationResultWindow.copyContent(responder: editor, translation: "Hello"), "你好")
+        editor.setSelectedRange(NSRange(location: 2, length: 0))
+        XCTAssertEqual(TranslationResultWindow.copyContent(responder: editor, translation: "Hello"), "Hello")
+        XCTAssertEqual(TranslationResultWindow.copyContent(responder: nil, translation: "Hello"), "Hello")
+    }
+
     func testOriginalEditorReportsCompositionAndCommit() {
         let editor = OriginalTextView(frame: NSRect(x: 0, y: 0, width: 360, height: 80))
         var changes: [(String, Bool)] = []

@@ -222,7 +222,6 @@ struct TranslationResultView: View {
             Button(action: copyCurrent) { Image(systemName: "doc.on.doc") }
                 .buttonStyle(.plain)
                 .help("Copy translation")
-                .keyboardShortcut("c", modifiers: .command)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)

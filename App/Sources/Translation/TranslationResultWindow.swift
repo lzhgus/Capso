@@ -123,19 +123,33 @@ final class TranslationResultWindow: NSPanel {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-           let card {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if let card, modifiers == .command {
             if event.keyCode == 36 || event.keyCode == 76 {
                 card.submit()
                 return true
             }
-            if event.charactersIgnoringModifiers?.lowercased() == "c",
-               let editor = firstResponder as? OriginalTextView, editor.selectedRange().length > 0 {
-                editor.copy(nil)
+            if event.charactersIgnoringModifiers?.lowercased() == "c" {
+                if let text = Self.copyContent(responder: firstResponder, translation: card.translation) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
                 return true
             }
         }
+        if card != nil, modifiers.isEmpty, event.keyCode == 53,
+           (firstResponder as? OriginalTextView)?.hasMarkedText() != true {
+            onClose?()
+            return true
+        }
         return super.performKeyEquivalent(with: event)
+    }
+
+    static func copyContent(responder: NSResponder?, translation: String?) -> String? {
+        guard let editor = responder as? OriginalTextView, editor.selectedRange().length > 0 else {
+            return translation
+        }
+        return (editor.string as NSString).substring(with: editor.selectedRange())
     }
 
     static func editorHeight(for text: String) -> CGFloat {
