@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import TranslationKit
 
@@ -109,6 +110,85 @@ struct TranslationTextLayoutTests {
             region("}", x: 10, y: 48, width: 10),
         ]
         #expect(TranslationTextLayout.compose(input) == "func run() {\n    doWork()\n}")
+    }
+
+    @Test func keepsCodeWhenVisionMisreadsDelimitersAndDropsBraces() {
+        for call in ["board.clearContents ()", "board. clearContents)", "board.clearContents (]"] {
+            let input = [
+                region("func copy(_ text: String) {", x: 0, y: 0, width: 270),
+                region("let board = NSPasteboard.general", x: 40, y: 24, width: 320),
+                region(call, x: 40, y: 48, width: 210),
+                region("if text. isEmpty {", x: 40, y: 96, width: 170),
+                region("return", x: 80, y: 120, width: 60),
+                region("board.setString(text, forType: .string)", x: 40, y: 168, width: 390)
+            ]
+            let result = TranslationTextLayout.tidy(input)
+            #expect(result.keptOriginalLines)
+            #expect(result.text == """
+            func copy(_ text: String) {
+                let board = NSPasteboard.general
+                \(call)
+
+                if text. isEmpty {
+                    return
+                board.setString(text, forType: .string)
+            """)
+        }
+    }
+
+    @Test func shortControlFlowFragmentsSupportDamagedCode() {
+        let input = [
+            region("def check(value) 1", x: 0, y: 0, width: 180),
+            region("if ready", x: 40, y: 24, width: 80),
+            region("return", x: 80, y: 48, width: 60),
+            region("else", x: 40, y: 72, width: 40),
+            region("end", x: 0, y: 96, width: 30)
+        ]
+        #expect(TranslationTextLayout.tidy(input).isCode)
+        #expect(TranslationTextLayout.compose(input) == "def check(value) 1\n    if ready\n        return\n    else\nend")
+    }
+
+    @Test func splitStatementUsesOnlyTheFirstBoxForIndentation() {
+        let input = [
+            region("import os", x: 23.92, y: 27.53, width: 82.15, height: 14.94),
+            region("def read_", x: 23.83, y: 69.14, width: 78.33, height: 17.72),
+            region("_name(path) :", x: 95.68, y: 69.76, width: 108.56, height: 18.43),
+            region("if not path:", x: 59.74, y: 91.84, width: 108.54, height: 17.06),
+            region("return", x: 93.97, y: 115.86, width: 58.06, height: 12.28),
+            region("else:", x: 59.62, y: 137.22, width: 46.7, height: 14.61),
+            region("print (os.path.basename(path))", x: 95.89, y: 157.49, width: 262.23, height: 19.01)
+        ]
+        // Both underscores belong to Vision's output. Keep the source spans intact.
+        let result = TranslationTextLayout.tidy(input)
+        #expect(result.text == """
+        import os
+
+        def read__name(path) :
+            if not path:
+                return
+            else:
+                print (os.path.basename(path))
+        """)
+        for span in result.spans {
+            #expect((result.text as NSString).substring(with: span.range) == input[span.source].text)
+        }
+    }
+
+    @Test func memberCallsTolerateSpacingWithoutTreatingAnnotationsAsCalls() {
+        #expect(TranslationTextLayout.tidy(lines(["cache . flush ()", "cache.save (value)"])).isCode)
+        #expect(!TranslationTextLayout.tidy(lines(["Total (USD)", "Cost (monthly)"])).isCode)
+        #expect(!TranslationTextLayout.tidy(lines(["请调用 print(value)", "接下来调用 save(value)"])).isCode)
+    }
+
+    @Test func sparseShortcutDoesNotCreateAMenuParagraph() {
+        let input = [
+            region("New Window", x: 24, y: 30, width: 90),
+            region("Open File...", x: 24, y: 58, width: 80),
+            region("म भ मै", x: 248, y: 56, width: 39),
+            region("Save", x: 24, y: 86, width: 35),
+            region("Export as PDF...", x: 24, y: 112, width: 125)
+        ]
+        #expect(TranslationTextLayout.compose(input) == "New Window\nOpen File...\tम भ मै\nSave\nExport as PDF...")
     }
 
     @Test func joinsSmallMixedTextAndEastAsianScripts() {
