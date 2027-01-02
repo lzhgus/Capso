@@ -1,3 +1,4 @@
+import AppKit
 import OCRKit
 import XCTest
 @testable import Capso
@@ -42,5 +43,57 @@ final class OCRContentTests: XCTestCase {
         XCTAssertEqual(OCRContent.layout([code("B")], keepLineBreaks: true).text, "B")
         XCTAssertEqual(OCRContent.layout([line], keepLineBreaks: false).text, line.text)
         XCTAssertEqual(OCRContent.layout([], keepLineBreaks: false).text, "")
+    }
+
+    @MainActor
+    func testEditorKeepsBothDraftsAndDetachesStaleHighlights() {
+        let regions = [
+            text("Screen recordings now save", CGRect(x: 0, y: 0, width: 240, height: 20)),
+            text("while running.", CGRect(x: 0, y: 24, width: 140, height: 20))
+        ]
+        let document = OCRDocument(regions: regions, keepLineBreaks: false)
+        XCTAssertFalse(document.keepLines)
+        let draft = document.current
+        XCTAssertEqual(draft.textView.string, "Screen recordings now save while running.")
+        draft.select(from: CGPoint(x: 5, y: 10), to: CGPoint(x: 35, y: 10))
+        XCTAssertEqual(draft.selectedText, "Screen")
+        XCTAssertEqual(draft.textView.selectedRange(), NSRange(location: 0, length: 6))
+        draft.textView.insertText("Video", replacementRange: draft.textView.selectedRange())
+        XCTAssertTrue(draft.highlights.isEmpty)
+        draft.select(from: CGPoint(x: 5, y: 10), to: CGPoint(x: 35, y: 10))
+        XCTAssertEqual(draft.selectedText, "Screen")
+        XCTAssertEqual(draft.textView.selectedRange().length, 0)
+        document.keepLines = true
+        XCTAssertEqual(document.current.textView.string, "Screen recordings now save\nwhile running.")
+        document.current.textView.insertText("New ", replacementRange: NSRange(location: 0, length: 0))
+        document.keepLines = false
+        XCTAssertEqual(document.current.textView.string, "Video recordings now save while running.")
+        document.keepLines = true
+        XCTAssertTrue(document.current.textView.string.hasPrefix("New "))
+        document.current.textView.undoManager?.undo()
+        XCTAssertEqual(document.current.textView.string, "Screen recordings now save\nwhile running.")
+        document.keepLines = false
+        XCTAssertTrue(document.current.textView.string.hasPrefix("Video"))
+        XCTAssertTrue(document.current.textView.usesFindBar)
+        XCTAssertTrue(document.current.textView.allowsUndo)
+    }
+
+    @MainActor
+    func testCaptureToastCannotTakeFocusAndDropsActionsWhenClosed() {
+        let toast = ToastWindow(message: "Copied", pauseOnHover: true, actions: [("Edit", {})])
+        XCTAssertFalse(toast.canBecomeKey)
+        XCTAssertTrue(toast.styleMask.contains(.nonactivatingPanel))
+        toast.closeImmediately()
+        XCTAssertNil(toast.contentView)
+    }
+
+    @MainActor
+    func testEditorStartsWithOriginalLinesForCodeOrExplicitChoice() {
+        let code = ["func run() {", "work()", "}"].enumerated().map {
+            text($1, CGRect(x: 0, y: $0 * 24, width: 100, height: 20))
+        }
+        XCTAssertTrue(OCRDocument(regions: code, keepLineBreaks: false).keepLines)
+        let sentence = text("This is a sentence.", CGRect(x: 0, y: 0, width: 150, height: 20))
+        XCTAssertTrue(OCRDocument(regions: [sentence], keepLineBreaks: true).keepLines)
     }
 }

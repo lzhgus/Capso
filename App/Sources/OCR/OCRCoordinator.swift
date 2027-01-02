@@ -182,7 +182,10 @@ final class OCRCoordinator {
 
     private func showOCROverlay(image: CGImage, regions: [TextRegion], anchorScreen: NSScreen?) {
         ocrOverlayWindow?.close()
-        ocrOverlayWindow = OCROverlayWindow(image: image, regions: regions, anchorScreen: anchorScreen)
+        ocrOverlayWindow = OCROverlayWindow(
+            image: image, regions: regions, anchorScreen: anchorScreen, keepLineBreaks: settings.ocrKeepLineBreaks
+        )
+        ocrOverlayWindow?.onTranslate = onTranslateText
         ocrOverlayWindow?.onClose = { [weak self] in
             self?.ocrOverlayWindow = nil
         }
