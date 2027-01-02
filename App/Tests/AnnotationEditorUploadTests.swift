@@ -3,9 +3,11 @@ import AnnotationKit
 import CaptureKit
 import ExportKit
 import HistoryKit
+import enum RecordingKit.RecordingFormat
 @testable import ShareKit
 import SharedKit
 import SQLite3
+import UserNotifications
 import XCTest
 import SwiftUI
 @testable import Capso
@@ -23,6 +25,212 @@ final class AnnotationEditorUploadTests: XCTestCase {
             return CaptureCoordinator.uploadFailureMessage(error)
         }.value
         XCTAssertNil(message)
+    }
+
+    func testAutomaticFailureUsesAuthorizedNotificationOnly() async {
+        let activity = UploadActivity()
+        activity.automatic = true
+        var events: [String] = []
+        let notifications = CaptureNotificationDelivery(
+            authorizationStatus: { events.append("status"); return .authorized },
+            authorize: { XCTFail("Already authorized"); return true },
+            send: { request in
+                events.append("send")
+                XCTAssertEqual(request.content.title, String(localized: "Cloud share failed"))
+                XCTAssertEqual(request.content.body, String(localized: "Cloud credentials are invalid."))
+            },
+            showFailure: { _ in XCTFail("Duplicate toast") }
+        )
+        await notifications.uploadFailed(ShareError.invalidCredentials, activity: activity)?.value
+        XCTAssertEqual(events, ["status", "send"])
+    }
+
+    func testAutomaticFailureFallsBackOnceWhenDeniedOrDeliveryFails() async {
+        for status in [UNAuthorizationStatus.denied, .authorized] {
+            var events: [String] = []
+            let notifications = CaptureNotificationDelivery(
+                authorizationStatus: { status },
+                authorize: { XCTFail("Permission already decided"); return false },
+                send: { _ in events.append("send"); throw URLError(.unknown) },
+                showFailure: { text in
+                    events.append("toast")
+                    XCTAssertFalse(text.isEmpty)
+                }
+            )
+            let activity = UploadActivity()
+            activity.automatic = true
+            await notifications.uploadFailed(ShareError.quotaExceeded, activity: activity)?.value
+            XCTAssertEqual(events, status == .authorized ? ["send", "toast"] : ["toast"])
+        }
+    }
+
+    func testUnansweredNotificationPromptDoesNotDelayOrRepeatFailure() async throws {
+        for granted in [true, false] {
+            let activity = UploadActivity()
+            activity.automatic = true
+            let prompt = PendingUpload()
+            defer { prompt.finish(false) }
+            var events: [String] = []
+            let notifications = CaptureNotificationDelivery(
+                authorizationStatus: { .notDetermined },
+                authorize: {
+                    events.append("prompt")
+                    let answer = await prompt.run()
+                    events.append("answered")
+                    return answer
+                },
+                send: { _ in XCTFail("This failure was already shown") },
+                showFailure: { _ in events.append("toast") }
+            )
+            let delivery = notifications.uploadFailed(ShareError.invalidCredentials, activity: activity)
+            var finished = false
+            Task {
+                await delivery?.value
+                finished = true
+            }
+            try await waitUntil { prompt.count == 1 && finished }
+            XCTAssertEqual(events, ["toast", "prompt"])
+            prompt.finish(granted)
+            try await waitUntil { events.contains("answered") }
+            XCTAssertEqual(events, ["toast", "prompt", "answered"])
+        }
+    }
+
+    func testAutomaticFailureShowsOnlyExactS3Reasons() async {
+        let activity = UploadActivity()
+        activity.automatic = true
+        var messages: [String] = []
+        let notifications = CaptureNotificationDelivery(
+            authorizationStatus: { .authorized },
+            authorize: { XCTFail("Already authorized"); return false },
+            send: { request in
+                messages.append(request.content.body)
+                throw URLError(.unknown)
+            },
+            showFailure: { messages.append($0) }
+        )
+        for reason in ["Bucket not found — verify the bucket name in Cloud Share settings", "Invalid S3 endpoint URL"] {
+            messages.removeAll()
+            await notifications.uploadFailed(ShareError.unknown(reason), activity: activity)?.value
+            XCTAssertEqual(messages, [reason, String(localized: "Upload failed: \(reason)")])
+            messages.removeAll()
+            await notifications.uploadFailed(ShareError.unknown(reason + ": /private/example"), activity: activity)?.value
+            XCTAssertEqual(messages, ["", String(localized: "Cloud share failed")])
+        }
+    }
+
+    func testStorageServerFailureKeepsOnlyTheSafeExplanation() async {
+        let activity = UploadActivity()
+        activity.automatic = true
+        let reason = String(localized: "The server couldn’t complete the request. Try again.")
+        var messages: [String] = []
+        let notifications = CaptureNotificationDelivery(
+            authorizationStatus: { .authorized },
+            authorize: { XCTFail("Already authorized"); return false },
+            send: { request in
+                messages.append(request.content.body)
+                throw URLError(.unknown)
+            },
+            showFailure: { messages.append($0) }
+        )
+        await notifications.uploadFailed(ShareError.serverFailure, activity: activity)?.value
+        XCTAssertEqual(messages, [reason, String(localized: "Upload failed: \(reason)")])
+    }
+
+    func testAutomaticFailureDoesNotExposeStorageDetails() async {
+        let raw = "https://example.invalid/files?key=secret-123 /Users/test/private.mov"
+        let errors: [Error] = [
+            ShareError.network(underlying: raw), ShareError.invalidURLPrefix(reason: raw),
+            ShareError.unknown(raw), NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: raw])
+        ]
+        var messages: [String] = []
+        let notifications = CaptureNotificationDelivery(
+            authorizationStatus: { .authorized },
+            authorize: { XCTFail("Already authorized"); return false },
+            send: { request in
+                messages.append(request.content.title + request.content.body)
+                throw ShareError.unknown(raw)
+            },
+            showFailure: { messages.append($0) }
+        )
+        let activity = UploadActivity()
+        activity.automatic = true
+        for error in errors {
+            await notifications.uploadFailed(error, activity: activity)?.value
+        }
+        XCTAssertEqual(messages.count, 2 * errors.count)
+        for message in messages {
+            XCTAssertFalse(message.isEmpty)
+            for token in ["example.invalid", "secret-123", "private.mov"] {
+                XCTAssertFalse(message.contains(token))
+            }
+        }
+    }
+
+    func testCancelledAndCloudFailuresDoNotSendAgain() async {
+        let notifications = CaptureNotificationDelivery(
+            authorizationStatus: { XCTFail("Unexpected status lookup"); return .denied },
+            authorize: { XCTFail("Unexpected authorization"); return false },
+            send: { _ in XCTFail("Unexpected notification") },
+            showFailure: { _ in XCTFail("Unexpected fallback") }
+        )
+        let activity = UploadActivity()
+        activity.automatic = true
+        for error: Error in [CancellationError(), URLError(.cancelled), ExportError.cancelled] {
+            XCTAssertNil(notifications.uploadFailed(error, activity: activity))
+        }
+        await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            XCTAssertNil(notifications.uploadFailed(ShareError.quotaExceeded, activity: activity))
+        }.value
+        var count = 0
+        activity.backgroundNotices = CloudUploadNotices { _, _ in count += 1 }
+        XCTAssertNil(notifications.uploadFailed(ShareError.quotaExceeded, activity: activity))
+        XCTAssertEqual(count, 1)
+    }
+
+    func testManualFailureAndSuccessDoNotUseAutomaticFallback() async {
+        var attempts = 0
+        let notifications = CaptureNotificationDelivery(
+            authorizationStatus: { XCTFail("Unexpected status lookup"); return .denied },
+            authorize: { attempts += 1; return false },
+            send: { _ in XCTFail("Denied") },
+            showFailure: { _ in XCTFail("Unexpected fallback") }
+        )
+        await notifications.uploadFailed(ShareError.invalidCredentials, activity: UploadActivity())?.value
+        await notifications.post(title: "Done", body: "Copied").value
+        XCTAssertEqual(attempts, 2)
+    }
+
+    func testAutomaticFailureFallbackForScreenshotVideoAndGIF() async throws {
+        let fixture = try Fixture(destination: StubDestination(fails: true))
+        defer { fixture.tearDown() }
+        let history = fixture.history
+        let share = try XCTUnwrap(fixture.capture.shareCoordinator)
+        history.shareCoordinator = share
+        history.settings.cloudShareAutoUploadEnabled = true
+        let recorder = RecordingCoordinator(settings: history.settings)
+        recorder.historyCoordinator = history
+        var messages: [String] = []
+        let notifications = CaptureNotificationDelivery(
+            authorizationStatus: { .denied },
+            authorize: { XCTFail("Already denied"); return false },
+            send: { _ in XCTFail("Denied") },
+            showFailure: { messages.append($0) }
+        )
+        let image = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
+        let id = UUID()
+        fixture.capture.performShareAfterCapture(result: image, entryID: id, coord: share,
+                                                 automatic: true, notifications: notifications)
+        try await waitUntil { messages.count == 1 && history.uploads[id] == nil }
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        for (index, format) in [RecordingKit.RecordingFormat.video, .gif].enumerated() {
+            let entry = UUID()
+            recorder.startAutomaticUploadIfNeeded(url: missing, format: format, entryID: entry,
+                                                   notifications: notifications)
+            try await waitUntil { messages.count == index + 2 && history.uploads[entry] == nil }
+        }
+        XCTAssertEqual(messages.count, 3)
     }
 
     func testCaptureInFlightAndHistoryUseOneTransferAndCancelTogether() async throws {
