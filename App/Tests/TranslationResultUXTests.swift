@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import OCRKit
 import SharedKit
@@ -100,15 +101,86 @@ final class TranslationResultUXTests: XCTestCase {
             providers: providers, pick: { selection = $0 }, openSettings: {}, tracking: { _ in }
         )
         button.current = .apple
+        XCTAssertEqual(button.title, String(localized: "Apple Translation"))
+        try attachButton(button, name: "Apple")
         XCTAssertEqual(reads, 0)
-        NotificationCenter.default.post(name: NSPopUpButton.willPopUpNotification, object: button)
-        XCTAssertGreaterThan(reads, 0)
+
         let menu = try XCTUnwrap(button.menu)
-        XCTAssertEqual(menu.items.compactMap { $0.representedObject as? String }, ["apple", "deepL"])
-        XCTAssertEqual(menu.items.last?.title, String(localized: "Translation Settings…"))
-        menu.performActionForItem(at: try XCTUnwrap(menu.items.firstIndex { ($0.representedObject as? String) == "deepL" }))
-        XCTAssertEqual(selection, .deepL)
+        for expected in [TranslationProviderKind.apple, .deepL, .apple] {
+            let before = reads
+            checkProviderMenu(button, providers: [.apple, .deepL], current: expected)
+            XCTAssertGreaterThan(reads, before)
+            let after = reads
+            let next: TranslationProviderKind = expected == .apple ? .deepL : .apple
+            let index = try XCTUnwrap(menu.items.firstIndex { ($0.representedObject as? String) == next.rawValue })
+            menu.performActionForItem(at: index)
+            XCTAssertEqual(selection, next)
+            XCTAssertEqual(button.title, NSLocalizedString(next.displayName, comment: ""))
+            XCTAssertEqual(reads, after)
+        }
+        try attachButton(button, name: "DeepL")
         XCTAssertEqual(settings.translationProvider, .apple)
+    }
+
+    func testProviderMenuKeepsAppleVisibleWhenOfflineOrWithoutKeys() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for offline in [true, false] {
+            let providers = TranslationProviders(
+                settings: AppSettings(defaults: defaults), policy: NetworkPolicy(isOffline: offline)
+            ) { _ in
+                XCTAssertFalse(offline, "Offline menus must not consult the keychain")
+                return nil
+            }
+            var openedSettings = false
+            let button = TranslationProviderButton(
+                providers: providers, pick: { _ in }, openSettings: { openedSettings = true }, tracking: { _ in }
+            )
+            checkProviderMenu(button, providers: [.apple], current: .apple)
+            checkProviderMenu(button, providers: [.apple], current: .apple)
+            let menu = try XCTUnwrap(button.menu)
+            menu.performActionForItem(at: menu.numberOfItems - 1)
+            XCTAssertTrue(openedSettings)
+        }
+    }
+
+    private func checkProviderMenu(
+        _ button: TranslationProviderButton, providers: [TranslationProviderKind], current: TranslationProviderKind
+    ) {
+        NotificationCenter.default.post(name: NSPopUpButton.willPopUpNotification, object: button)
+        let title = NSLocalizedString(current.displayName, comment: "")
+        XCTAssertEqual(button.title, title)
+        XCTAssertEqual(button.itemArray.first?.title, title)
+        XCTAssertNil(button.itemArray.first?.representedObject)
+        // AppKit reserves item zero for the pull-down title during tracking.
+        let visible = button.itemArray.dropFirst().filter { !$0.isHidden }
+        XCTAssertEqual(visible.compactMap { $0.representedObject as? String }, providers.map(\.rawValue))
+        XCTAssertEqual(visible.filter { $0.state == .on }.map(\.title), [title])
+        XCTAssertEqual(visible.dropLast(2).map(\.title), providers.map { NSLocalizedString($0.displayName, comment: "") })
+        XCTAssertTrue(visible.dropLast().last?.isSeparatorItem == true)
+        XCTAssertEqual(visible.last?.title, String(localized: "Translation Settings…"))
+        if let menu = button.menu { button.menuDidClose(menu) }
+    }
+
+    private func attachButton(_ button: TranslationProviderButton, name: String) throws {
+        button.sizeToFit()
+        let bounds = button.bounds.insetBy(dx: -8, dy: -8)
+        let host = NSView(frame: NSRect(origin: .zero, size: bounds.size))
+        host.appearance = NSAppearance(named: .aqua)
+        host.wantsLayer = true
+        host.layer?.backgroundColor = NSColor.white.cgColor
+        host.addSubview(button)
+        defer { button.removeFromSuperview() }
+        button.setFrameOrigin(NSPoint(x: 8, y: 8))
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+        attachment.name = "TranslationProvider-\(name).png"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     func testCopyUsesSelectionOnlyWhenOriginalHasOne() {
