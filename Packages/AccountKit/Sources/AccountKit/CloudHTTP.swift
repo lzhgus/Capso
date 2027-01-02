@@ -3,6 +3,7 @@ import OSLog
 import SharedKit
 
 enum Endpoint: String, Sendable {
+    case saveTranscript, removeTranscript
     case devices, renameDevice, removeDevice, replaceDevice, reselectDevices
     case sendCode, verify, refresh, logout, status, checkout, portal, requestRefund, withdrawRefund, files, deleteFile
 }
@@ -54,17 +55,18 @@ struct CloudHTTP: Sendable {
     }
 
     func request(_ event: Endpoint, url: URL, body: [String: String]? = nil,
-                 token: String? = nil) async throws -> (Data, Int) {
+                 token: String? = nil, document: Data? = nil) async throws -> (Data, Int) {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
                                  timeoutInterval: Self.requestTimeout)
         request.httpMethod = switch event {
+        case .saveTranscript: "PUT"
         case .renameDevice: "PATCH"
         case .status, .files, .devices: "GET"
-        case .withdrawRefund, .deleteFile, .removeDevice: "DELETE"
+        case .withdrawRefund, .deleteFile, .removeTranscript, .removeDevice: "DELETE"
         default: "POST"
         }
-        if let body {
-            request.httpBody = try JSONEncoder().encode(body)
+        if let payload = try document ?? body.map({ try JSONEncoder().encode($0) }) {
+            request.httpBody = payload
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
@@ -92,7 +94,8 @@ struct CloudHTTP: Sendable {
         try Self.checkDevice(result)
         if result.status == 429 {
             let delay = result.retryAfter.flatMap { $0.isFinite && $0 > 0 ? min($0, 3600) : nil }
-            if event == .verify || event == .refresh || (event == .sendCode && delay != nil) {
+            if event == .saveTranscript || event == .removeTranscript || event == .verify ||
+                event == .refresh || (event == .sendCode && delay != nil) {
                 throw RateLimit(retryAfter: delay)
             }
         }

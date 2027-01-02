@@ -77,6 +77,12 @@ final class HistoryCoordinator {
     @ObservationIgnored
     var savePanelPresentation = SavePanelPresentation.live
     let recordingExports = HistoryRecordingExports()
+    @ObservationIgnored var transcriptPages: [UUID: TranscriptPage] = [:]
+
+    func recordingEntry(_ id: UUID) -> HistoryEntry? {
+        timeline.first { $0.id == id && $0.isRecording }
+    }
+
     // A card can leave the grid and be recreated while its upload is queued.
     let uploads = UploadRegistry()
     /// A nil ID revokes every recording when history is cleared.
@@ -792,6 +798,7 @@ final class HistoryCoordinator {
             pendingCloudURLs.completePersistence(id: id)
         }
         guard let store, (try? store.clearCloudURL(url)) != nil else { return }
+        for page in transcriptPages.values where page.link == link { page.detach() }
         updateCachedLinks(where: { $0.cloudURL == url }, url: nil, version: nil)
     }
 
@@ -934,9 +941,16 @@ final class HistoryCoordinator {
         // finish before the transfer can put its link on the clipboard.
         await waitForCopy()
         try checkBlurAnalysis(entryID)
-        return try await coord.upload(file: prepared.url, contentType: prepared.contentType, progress: progress) { url in
+        let link = try await coord.upload(file: prepared.url, contentType: prepared.contentType, progress: progress) { url in
             self.setCloudURL(id: entryID, url: url.absoluteString, version: "raw")
         }
+        if mode == .recording, let cloud = coord.destination as? CloudDestination,
+           UploadActivity.current?.publishedAfterCancel != true {
+            let file = UploadActivity.current?.cloudFile
+            recordingPublished(entryID, link: link, uploaded: nil, access: cloud.access,
+                               owner: file?.owner, file: file?.id)
+        }
+        return link
     }
 
     func deletePreviousFile(_ entry: HistoryEntry, replacingWith link: URL, using sharing: ShareCoordinator) async -> String? {
@@ -1342,6 +1356,7 @@ final class HistoryCoordinator {
             }
             try store.delete(ids: entries.map(\.id))
             for entry in entries {
+                transcriptPages.removeValue(forKey: entry.id)?.detach()
                 if entry.isRecording { onRecordingRevoked?(entry.id, true) }
                 clearDragFileCache(for: entry)
             }
@@ -1371,6 +1386,8 @@ final class HistoryCoordinator {
             uploads.cancelAll()
             recordingExports.cancelAll()
             try HistoryCleanup.clearAll(store: store)
+            for page in transcriptPages.values { page.detach() }
+            transcriptPages.removeAll()
             onRecordingRevoked?(nil, true)
             clearDragFileCaches()
             loadEntries()
@@ -2080,6 +2097,7 @@ final class HistoryCoordinator {
         let retention = HistoryRetention(rawValue: settings.historyRetention) ?? .oneMonth
         do {
             let removed = try HistoryCleanup.enforce(store: store, retention: retention) { entry in
+                transcriptPages.removeValue(forKey: entry.id)?.detach()
                 if entry.isRecording { onRecordingRevoked?(entry.id, true) }
             }
             if removed > 0 {

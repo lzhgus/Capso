@@ -7,6 +7,7 @@ public struct CloudFilePage: Decodable, Sendable {
         public let bytes: Int64
         public let createdAt: String
         public let link: URL?
+        public internal(set) var transcript: Bool? = nil
     }
     public let items: [Item]
     public let nextCursor: UUID?
@@ -14,6 +15,7 @@ public struct CloudFilePage: Decodable, Sendable {
 
 extension CloudAccount {
     public struct Storage: Equatable, Sendable {
+        public internal(set) var supportsTranscript = false
         public let usedBytes: Int64
         public let reservedBytes: Int64
         public let quotaBytes: Int64
