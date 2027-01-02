@@ -335,22 +335,33 @@ public struct InPlaceLayout: Sendable {
                     result[i].bold = true
                 }
             }
-            // A banner title and subtitle can be separate OCR blocks. Require
-            // different widths so a stack of left-aligned labels stays put.
-            for i in regions.indices {
-                let r = regions[i]
-                guard r.masks.count == 1, r.block.source.listPrefix.isEmpty else { continue }
-                result[i].centered = regions.contains { other in
-                    let height = max(r.height, other.height)
-                    let dy = abs(r.original.midY - other.original.midY)
-                    return other.masks.count == 1 && other.block.source.listPrefix.isEmpty
-                        && dy > height * 0.7 && dy < height * 4
-                        && abs(r.left - other.left) > height * 0.4
-                        && abs(r.original.midX - other.original.midX) <= max(2 * scale, height * 0.14)
-                }
-            }
+            alignCenteredLabels(regions, styles: &result, scale: scale)
             alignRows(regions, styles: &result, scale: scale)
             return result
+        }
+
+        // A banner title and subtitle may be separate blocks. Parse list
+        // markers once per label, then compare only nearby horizontal centers.
+        private static func alignCenteredLabels(_ regions: [Region], styles: inout [Style], scale: CGFloat) {
+            let labels = regions.indices.filter {
+                regions[$0].masks.count == 1 && regions[$0].block.source.listPrefix.isEmpty
+            }.sorted { regions[$0].original.midX < regions[$1].original.midX }
+            let maxOffset = max(2 * scale, (labels.map { regions[$0].height }.max() ?? 0) * 0.14)
+            for (offset, i) in labels.enumerated() {
+                let a = regions[i]
+                for j in labels.dropFirst(offset + 1) {
+                    let b = regions[j]
+                    let dx = b.original.midX - a.original.midX
+                    if dx > maxOffset { break }
+                    let height = max(a.height, b.height)
+                    let dy = abs(a.original.midY - b.original.midY)
+                    guard dx <= max(2 * scale, height * 0.14),
+                          dy > height * 0.7, dy < height * 4,
+                          abs(a.left - b.left) > height * 0.4 else { continue }
+                    styles[i].centered = true
+                    styles[j].centered = true
+                }
+            }
         }
 
         private static func alignRows(_ regions: [Region], styles: inout [Style], scale: CGFloat) {
