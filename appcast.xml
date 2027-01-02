@@ -28,25 +28,25 @@
     .footer { color: #a1a1a6; }
   }
 &lt;/style&gt;
-&lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
+&lt;h2&gt;What&amp;#x27;s New&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;fix: keep auto zoom on clicks next to a pause by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/584"&gt;#584&lt;/a&gt;
+&lt;li&gt;&lt;strong&gt;Blur that follows scrolling content.&lt;/strong&gt; Draw a blur on a recording, then turn on Follow Content. The blur moves with the content as the page scrolls. Everything runs on your Mac. Where Capso can&amp;#x27;t find the content, it blurs the whole strip and marks that part on the timeline.
 &lt;/li&gt;
-&lt;li&gt;feat: blur that follows scrolling content by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/585"&gt;#585&lt;/a&gt;
+&lt;li&gt;&lt;strong&gt;Quit without losing a recording.&lt;/strong&gt; If you quit while recording, Capso pauses and asks: Stop and Save, or Continue Recording. Logging out or shutting down saves the recording without asking.
 &lt;/li&gt;
-&lt;li&gt;fix: hold back recordings while their blur is being analyzed by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/586"&gt;#586&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;fix: suggest a clearer frame when blur follow finds little by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/587"&gt;#587&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;fix: keep recordings when Capso quits or closes unexpectedly by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/588"&gt;#588&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;fix: skip automatic recording uploads when saving to History fails by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/589"&gt;#589&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;fix: disable window animations before recording starts by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/590"&gt;#590&lt;/a&gt;
-&lt;/li&gt;
-&lt;li&gt;chore: release 1.8.1 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/591"&gt;#591&lt;/a&gt;
+&lt;li&gt;&lt;strong&gt;Recordings come back after an unexpected close.&lt;/strong&gt; The next time you open Capso, the recording is added to History. You may lose the last moment.
 &lt;/li&gt;&lt;/ul&gt;
-&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.8.0...v1.8.1"&gt;https://github.com/lzhgus/Capso/compare/v1.8.0...v1.8.1&lt;/a&gt;&lt;/p&gt;
+&lt;p&gt;Following is approximate. If the content scrolls in one direction and then moves out sideways, it can become visible. Play the video and check it before you share.&lt;/p&gt;
+&lt;h2&gt;Improvements&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;Recording starts about half a second sooner when a recording is open in the editor.
+&lt;/li&gt;
+&lt;li&gt;Suggested zooms miss fewer clicks in recordings with long pauses.
+&lt;/li&gt;
+&lt;li&gt;Save, Copy and Upload in History wait until the blur analysis of that recording is finished.
+&lt;/li&gt;
+&lt;li&gt;If a recording can&amp;#x27;t be saved to History, it is no longer uploaded automatically without an entry to hold its link.
+&lt;/li&gt;&lt;/ul&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://macward.lzhgus.com/"&gt;MacWard&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
       <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.8.1/Capso-1.8.1.dmg" type="application/octet-stream" sparkle:edSignature="h1/J5N4ByZgruoVSt2suwe1h20d0EG+1uuFH6BjTycYDI50dOhzL2tNKocPHmy04pz56s4yqmNxqT/mf8zWxDQ==" length="16705815" />
     </item>
